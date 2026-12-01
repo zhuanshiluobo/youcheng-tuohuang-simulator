@@ -40,15 +40,14 @@ namespace YC.Domain.Cards
             var owner = state.EffectRuntime.EffectNodes.Find(value => value.EffectId == use.OwnerEffectId);
             if (owner == null) return result;
             var request = state.EffectRuntime.InteractionRequests.LastOrDefault(value => value.OwnerEffectId == owner.EffectId && value.Status == "open" && value.InteractionTypeId == CharacterLifecycleService.ModeInteractionTypeId);
-            var sources = state.CharacterUses.SelectMany(value => value.Modes.Where(mode => mode.SettlementActionId == DoubleUseActionId).Select(mode => new { value.CardInstanceId, Mode = mode })).GroupBy(value => value.CardInstanceId).Select(group => group.First());
-            foreach (var source in sources)
+            var persistentZones = new HashSet<string>(state.ItemZones.Zones.Where(z => z.TemplateId == "core.zone.character_persistent").Select(z => z.ZoneId));
+            foreach (var item in state.ItemZones.Items.Where(i => i.ControllerSubject.PlayerId == viewerPlayerId))
             {
-                var item = state.ItemZones.Items.Find(value => value.ItemId == source.CardInstanceId);
-                if (item == null || item.ControllerSubject.PlayerId != viewerPlayerId) continue;
                 string optionId = OptionId(owner.EffectId, item.ItemId, DoubleUseActionId);
                 bool invoked = IsInvoked(owner, optionId);
-                bool persistent = state.ItemZones.Zones.Any(zone => zone.ZoneId == item.ZoneId && zone.TemplateId == "core.zone.character_persistent") && CharacterLifecycleService.IsSubscriptionActive(state, item.ItemId, source.Mode.AbilityId);
-                if (!persistent && !invoked) continue;
+                if (!invoked && !persistentZones.Contains(item.ZoneId)) continue;
+                var mode = CharacterLifecycleService.PersistentModes(state, item).FirstOrDefault(m => m.SettlementActionId == DoubleUseActionId);
+                if (mode == null) continue;
                 string reason = invoked ? "settlement_already_invoked" :
                     use.Finished || request == null || use.CompletedModes.Count > 0 ? "character_window_closed" :
                     state.Phase != YC.Domain.Rules.GamePhase.ActionRound1 && state.Phase != YC.Domain.Rules.GamePhase.ActionRound2 ? "wrong_phase" :
@@ -58,7 +57,7 @@ namespace YC.Domain.Cards
                 result.Add(new CharacterSettlementOption { OptionId = optionId, InteractionId = request?.GetStableInteractionId() ?? "", OwnerEffectId = owner.EffectId,
                     SourceItemId = item.ItemId, TargetUseId = use.UseId, CandidateId = item.ItemId, AnsweringPlayerId = viewerPlayerId,
                     StateRevision = state.EffectRuntime.StateRevision, CandidateSetVersion = request?.CandidateSetVersion ?? 0,
-                    TitleKey = source.Mode.TitleKey, DescriptionKey = source.Mode.DescriptionKey, DisabledReasonCode = reason, IsEnabled = reason.Length == 0, VisibleToViewer = true });
+                    TitleKey = mode.TitleKey, DescriptionKey = mode.DescriptionKey, DisabledReasonCode = reason, IsEnabled = reason.Length == 0, VisibleToViewer = true });
             }
             return result;
         }

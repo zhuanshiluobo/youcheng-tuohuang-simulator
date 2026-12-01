@@ -114,15 +114,17 @@ namespace YC.Tests.EditMode.ExpansionRules
             var state = State(); var registry = Registry(); RemoveCooperationMarkerForIsolation(state, Business, 1);
             var spec = collective ? Spec(EnterpriseEffectExecutor.UpgradeAllPlayersTypeId, 1, "enterpriseItemId", NormalizedValue.CreateString(ItemId(state, Business)), "levels", NormalizedValue.CreateInteger(1)) :
                 Spec(LuaDomainEffectTypeIds.UpgradeEnterprise, 1, "enterpriseItemIds", Strings(new[] { ItemId(state, Business) }), "levels", NormalizedValue.CreateInteger(1));
-            // 单人先在有标记状态完成范围升级，再损坏结果，不能借缺失值放宽所有负等级。
+            // 从四级生成真实的范围升级收据。满级企业会被排除，产生无候选结果而没有等级字段。
             if (!collective)
             {
                 var marker = state.ItemZones.Items.First(i => i.TypeId == "core.player_marker" && i.OwnerSubject.PlayerId == 1 && i.ZoneId == i.OriginalSupplyZoneId);
-                PlaceMarkerForIsolation(state, marker.ItemId, state.ItemZones.Zones.Single(z => z.ParentId == ItemId(state, Business) && z.OwnerPlayerId == 1).ZoneId, "level_5");
+                PlaceMarkerForIsolation(state, marker.ItemId, state.ItemZones.Zones.Single(z => z.ParentId == ItemId(state, Business) && z.OwnerPlayerId == 1).ZoneId, "level_4");
             }
             var node = Run(state, spec, registry); var archive = HostRecoveryService.CreateArchive(state);
             var resultNode = archive.Snapshot.State.EffectRuntime.EffectNodes.Single(n => n.EffectId == (collective ? node.ChildEffectIds[0] : node.EffectId));
-            resultNode.NormalizedResult.Properties.Single(p => p.Name == "reasonCode").Value = NormalizedValue.CreateString("limit_reached");
+            resultNode.NormalizedResult.Properties.RemoveAll(p => p.Name == "reasonCode");
+            resultNode.NormalizedResult.Properties.Add(new NormalizedValueEntry { Name = "reasonCode", Value = NormalizedValue.CreateString("limit_reached") });
+            resultNode.NormalizedResult.Properties.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
             resultNode.NormalizedResult.Properties.Single(p => p.Name == "newLevel").Value = NormalizedValue.CreateInteger(-1);
             Assert.That(HostRecoveryService.RecoverJson(HostRecoveryService.SerializeArchive(archive), registry).Succeeded, Is.False);
         }

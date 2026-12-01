@@ -101,7 +101,7 @@ namespace YC.Infrastructure.Lua
                     if (effects.Count == 1 && TryReadPaidPlacement(effects[0], out var paidPlacement))
                     {
                         if (registry.InfluenceService == null) throw new InvalidOperationException("event_choice_influence_service_missing");
-                        var legal = registry.InfluenceService.GetLegalPlacementSlotIds(context.State, context.Event.PlayerId)
+                        var legal = registry.InfluenceService.GetLegalPlacementSlotIds(context.State, context.Event.PlayerId, requireSupply: false)
                             .Where(id => id != primary);
                         var scope = ItemTransferEffectExecutor.Value(paidPlacement.NormalizedArguments, "candidateScope");
                         if (scope != null)
@@ -110,17 +110,19 @@ namespace YC.Infrastructure.Lua
                                 value.Kind == NormalizedValueKind.StableReference ? value.ReferenceId : value.StringValue), StringComparer.Ordinal);
                             legal = legal.Where(allowed.Contains);
                         }
-                        if (!legal.Any()) return new[] { EmptyInfluenceSelection(context.Event.PlayerId) };
+                        if (registry.OperationCandidates.Apply(context.State, context.OwnerNode, context.Event.PlayerId, OperationCandidateQuery.Place, legal).Count == 0)
+                            return new[] { EmptyInfluenceSelection(context.Event.PlayerId) };
                     }
                     if (effects.Count == 1 && IsInfluencePreselection(effects[0]))
                     {
                         var choice = effects[0];
                         if (registry.InfluenceService == null) throw new InvalidOperationException("event_choice_influence_service_missing");
-                        var available = new HashSet<string>(registry.InfluenceService.GetLegalPlacementSlotIds(context.State, context.Event.PlayerId), StringComparer.Ordinal);
+                        var available = new HashSet<string>(registry.InfluenceService.GetLegalPlacementSlotIds(context.State, context.Event.PlayerId, requireSupply: false), StringComparer.Ordinal);
                         var options = ItemTransferEffectExecutor.Value(choice.NormalizedArguments, "options");
                         var eligible = options.Items.Select(value => value.Kind == NormalizedValueKind.StableReference ? value.ReferenceId : value.StringValue)
                             .Where(id => !string.IsNullOrEmpty(id) && id != primary && available.Contains(id))
                             .Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList();
+                        eligible = registry.OperationCandidates.Apply(context.State, context.OwnerNode, context.Event.PlayerId, OperationCandidateQuery.Place, eligible);
                         options.Items.Clear();
                         foreach (string id in eligible) options.Items.Add(NormalizedValue.CreateString(id));
                         if (eligible.Count == 0) choice.CompletionHandlerId = string.Empty;

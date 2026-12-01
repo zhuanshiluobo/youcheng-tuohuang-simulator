@@ -292,6 +292,7 @@ namespace YC.Presentation
                 influenceActionPresenter,
                 explorationEventPresenter,
                 () => CanStopCurrentEffect || CanUseSecondModeStop, buildFacilityOptions);
+            influenceActionPresenter.CandidateRegistry = sessionEffectRegistry;
             turnActionPresenter.MoveInteraction.DestinationRegistry = sessionEffectRegistry;
             turnActionPresenter.ActionPanelPresenter.CharacterCoverPrompt =
                 gameplayInteractionHud.DialogRegistry.EffectDialogLayoutProfile.CharacterCoverSelectionDescription;
@@ -2063,8 +2064,6 @@ namespace YC.Presentation
             if (finalScore != null)
             {
                 var state = ReadUiStateWithTrace();
-                // 私密联机尚未安装本人投影时，等待正式视图回调再刷新；其他空状态仍保留错误诊断。
-                if (state == null && commandSubmission?.AwaitingInitialPrivateProjection == true) return;
                 finalScore.RefreshFromState(state);
             }
         }

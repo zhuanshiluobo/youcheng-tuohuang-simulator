@@ -101,10 +101,17 @@ namespace YC.Tests.EditMode
                 var permissions = snapshot.ReadWindowPermissions(); permissions[0].Window.AuthorizedPlayerIds.Clear(); permissions[0].AvailablePlayerIds.Clear();
                 snapshot.ReadBoundary(0).Windows.Clear();
                 group.Sessions[0].State.EffectRuntime.StateRevision += 100;
+                group.Sessions[0].View.Players[0].Name = "展示端修改自己的视图";
+                group.Sessions[0].View.Players[0].HandCardIds.Add("ui-only");
                 Assert.That(JsonConvert.SerializeObject(snapshot.ReadView()), Is.EqualTo(originalView));
                 Assert.That(JsonConvert.SerializeObject(snapshot.ReadWindowPermissions()), Is.EqualTo(originalPermissions));
                 Assert.That(JsonConvert.SerializeObject(snapshot.ReadBoundary(0)), Is.EqualTo(originalBoundary));
                 Assert.Throws<InvalidOperationException>(() => group.Sessions[0].Submit(new GameCommand { Kind = GameCommandKind.EndAction, PlayerId = 3 }));
+                Assert.Throws<InvalidOperationException>(() => group.Sessions[0].ProjectFor(GameStateViewer.Player(1)));
+                var next = ApplyBackgroundAnswer(group, 1, "view-ownership-next-command");
+                Assert.That(next.LastAppliedSequence, Is.EqualTo(1));
+                Assert.That(JsonConvert.SerializeObject(snapshot.ReadView()), Is.EqualTo(originalView), "新修订和UI不得改写旧快照的私有视图。");
+                Assert.That(group.Sessions[0].View.Players[0].HandCardIds, Does.Not.Contain("ui-only"));
             }
             finally { StopBackground(host); }
         }
@@ -251,6 +258,77 @@ namespace YC.Tests.EditMode
             internal BeforeHandle(IGameCommandHandler inner, Action before) { this.inner = inner; this.before = before; }
             public bool CanHandle(GameCommand command) => inner.CanHandle(command);
             public CommandResult Handle(GameState state, GameCommand command) { before(); return inner.Handle(state, command); }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OfficialPreparationStartsFourIndependentReplicasAndEachExecutesTheOrderedCommand(bool enterprise)
+        {
+            const string gameId = "four-replica-preparation-fixture";
+            var order = Enumerable.Range(1, 4).ToList();
+            var seats = order.Select(id => new PlayerSeat { PlayerId = id, PlayerName = "玩家" + id,
+                Color = RoomConfigurationService.GetSeatColor(id - 1) }).ToList();
+            var configuration = new GameRuleConfiguration { MapId = StaticMapDefinitions.FourPlayerMapId, PlayerCount = 4,
+                OfficialPreparationContract = GameRuleConfiguration.OfficialPreparationVersion,
+                EnabledExpansionIds = enterprise ? new List<string> { "core", "enterprise" } : new List<string> { "core" } };
+            var initialRandom = GameplayRandomRuntime.Create(gameId);
+            Built Build(LaunchMode mode, int player, bool deferred)
+            {
+                var contextType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
+                var bootstrapper = Type.GetType("YC.Presentation.GameSessionBootstrapper, Assembly-CSharp", true);
+                var singleton = contextType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+                var previous = singleton.GetValue(null); var setter = singleton.GetSetMethod(true);
+                GameObject root = null;
+                try
+                {
+                    setter.Invoke(null, new object[] { null }); root = new GameObject("四端准备夹具");
+                    var context = root.AddComponent(contextType);
+                    contextType.GetMethods().Single(method => method.Name == "Configure" && method.GetParameters().Length == 9).Invoke(context,
+                        new object[] { mode, player, "four-replica-room", seats, configuration, order, gameId, 42, initialRandom.Clone() });
+                    var method = deferred ? bootstrapper.GetMethod("Build", BindingFlags.NonPublic | BindingFlags.Static, null,
+                        new[] { contextType, typeof(bool), typeof(bool), typeof(bool) }, null) : bootstrapper.GetMethod("Build", BindingFlags.Public | BindingFlags.Static);
+                    var result = method.Invoke(null, deferred ? new object[] { context, false, false, true } : new object[] { context, false, false });
+                    return new Built { Session = (GameSession)result.GetType().GetField("Session").GetValue(result), Registry = (EffectRegistry)result.GetType().GetField("EffectRegistry").GetValue(result) };
+                }
+                finally { if (root != null) UnityEngine.Object.DestroyImmediate(root); setter.Invoke(null, new[] { previous }); }
+            }
+            var built = new[] { Build(LaunchMode.Host, 4, false), Build(LaunchMode.Client, 1, true),
+                Build(LaunchMode.Client, 2, true), Build(LaunchMode.Client, 3, true) };
+            string archive = HostRecoveryService.SerializeArchive(built[0].Session.CreateHostArchive());
+            for (int i = 1; i < built.Length; i++)
+            {
+                var installer = new InitialSimulationCheckpointInstaller(built[i].Session, built[i].Registry, GameStateViewer.Player(i));
+                Assert.That(installer.TryInstall("four.initial", archive, out var installed), Is.True, installed.Diagnostic);
+            }
+            var sessions = built.Select(value => value.Session).ToArray();
+            var coordinators = Enumerable.Range(0, 4).Select(i => new DeterministicSimulationCoordinator(sessions[i],
+                DeterministicSimulationSessionOptions.CreateInitial(i == 0, i == 0 ? 4 : i, sessions[i], order))).ToArray();
+            var host = coordinators[0];
+            host.WindowPermitProduced += permit => { foreach (var client in coordinators.Skip(1)) client.ReceiveWindowPermit(permit); };
+            foreach (var coordinator in coordinators) coordinator.Begin();
+            var boundary = host.ReadBoundary(0);
+            for (int i = 1; i < coordinators.Length; i++)
+            {
+                Assert.That(coordinators[i].ReceiveBoundary(boundary), Is.True);
+                Assert.That(host.ReceiveWindowReady(i, new SimulationWindowReadyDto { GameId = gameId, SimulationEpoch = 1,
+                    MembershipVersion = 1, PlayerId = i, ReplicaId = DeterministicSimulationSessionOptions.ReplicaIdForPlayer(i),
+                    Boundary = coordinators[i].ReadBoundary(0) }), Is.True);
+            }
+            var actor = Enumerable.Range(0, 4).First(i => coordinators[i].ReadWindowPermissions().Any(window => window.CanSubmitForLocalPlayer));
+            int actorId = actor == 0 ? 4 : actor;
+            var command = Answer(sessions[actor], actorId, "four-replica-answer");
+            Assert.That(coordinators[actor].TryCreateLocalProposal(command, out var proposal, out var validation), Is.True, validation.Reason);
+            var admitted = host.AdmitProposal(actorId, proposal);
+            Assert.That(admitted.Status, Is.EqualTo(OperationAdmissionStatus.Accepted), admitted.Reason);
+            foreach (var client in coordinators.Skip(1))
+            {
+                Assert.That(client.ReceiveOrdered(admitted.OrderedCommand).Status, Is.EqualTo(OperationReplicaStatus.Buffered));
+                Assert.That(client.Pump(1), Is.EqualTo(1));
+            }
+            Assert.That(host.Pump(1), Is.EqualTo(1));
+            Assert.That(sessions.Select(value => RuleStateDigestService.Compute(value.State)).Distinct().Count(), Is.EqualTo(1));
+            foreach (var coordinator in coordinators)
+                Assert.That(coordinator.ReceiveOrdered(admitted.OrderedCommand).Status, Is.EqualTo(OperationReplicaStatus.Duplicate));
         }
 
         [Test]

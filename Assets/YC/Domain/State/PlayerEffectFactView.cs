@@ -26,14 +26,14 @@ namespace YC.Domain.State
             var result = new List<PlayerEffectFactView>();
             if (state?.EffectRuntime == null || visible == null || visible.ViewerRole == GameStateViewerRole.Unknown) return result;
             var items = visible.ItemZones.Items.ToDictionary(item => item.ItemId);
-            foreach (var use in state.CharacterUses)
+            var persistentZones = new HashSet<string>(visible.ItemZones.Zones.Where(z => z.Zone.TemplateId == "core.zone.character_persistent").Select(z => z.Zone.ZoneId));
+            foreach (var item in items.Values.Where(i => persistentZones.Contains(i.ZoneId) && i.ControllerSubject.Kind == ItemSubjectKind.Player))
             {
-                if (!items.TryGetValue(use.CardInstanceId, out var item) || item.ControllerSubject.Kind != ItemSubjectKind.Player) continue;
-                foreach (var mode in use.Modes.Where(mode => mode.Activated && mode.SubscriptionActive))
+                foreach (var mode in CharacterLifecycleService.PersistentModes(state, item))
                 {
-                    if (!CharacterLifecycleService.IsSubscriptionActive(state, item.ItemId, mode.AbilityId)) continue;
+                    var use = state.CharacterUses.LastOrDefault(u => u.CardInstanceId == item.ItemId && u.Modes.Any(m => m.AbilityId == mode.AbilityId && m.Activated));
                     var fact = new PlayerEffectFactView { SourceItemId = item.ItemId, DefinitionId = item.DefinitionId,
-                        SourceEffectId = use.OwnerEffectId, AbilityId = mode.AbilityId, DetailPlayerId = item.ControllerSubject.PlayerId,
+                        SourceEffectId = use?.OwnerEffectId ?? "", AbilityId = mode.AbilityId, DetailPlayerId = item.ControllerSubject.PlayerId,
                         Activation = PlayerDetailActivation.Subscription,
                         FactId = StableIdFactory.Create("player_effect", item.ItemId, mode.AbilityId) };
                     if (result.Any(value => value.FactId == fact.FactId)) continue;

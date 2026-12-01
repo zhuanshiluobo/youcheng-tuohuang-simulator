@@ -223,7 +223,7 @@ namespace YC.Presentation
                 Request = request,
                 ExecuteImmediately = executeImmediately,
                 SelectedIds = selectedCandidates,
-                Players = PlayerSelectionRequestAdapter.Build(request,getState(),getLocalPlayerId(),selectedCandidates),
+                Players = PlayerSelectionRequestAdapter.Build(request, getState(), getLocalPlayerId(), selectedCandidates, visible),
                 PlayerSelectionChanged = ids =>
                 { selectedCandidates.Clear(); foreach (var id in PlayerSelectionRequestAdapter.CandidateIds(request,ids)) selectedCandidates.Add(id); },
                 Label = candidateId => FormatCandidateLabel(candidateId, request),

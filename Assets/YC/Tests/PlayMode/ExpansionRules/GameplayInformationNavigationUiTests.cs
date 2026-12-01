@@ -165,11 +165,9 @@ namespace YC.Tests.PlayMode.ExpansionRules
                 Assert.That(model.ConfirmSelection, Is.Null);
                 Assert.That(model.TryUseSpecialAction, Is.Null);
                 yield return f.Capture("真实未结算请求中的只读城市样式", stylePage);
-                yield return f.Click(ButtonObject(stylePage, "CloseButton"), "正常关闭只读城市样式");
-                bool remainedFolded = !requestPage.gameObject.activeInHierarchy;
-                f.Record("资料关闭保留请求显示状态", new { requestId, remainedFolded });
-                if (remainedFolded)
-                    yield return f.Click(ButtonObject(f.Frame, "FoldButton"), "实际展开原未回答企业请求");
+                Assert.That(((Button)Read(f.Frame, "FoldButton")).IsInteractable(), Is.True);
+                yield return f.Click(ButtonObject(f.Frame, "FoldButton"), "从只读城市样式直接展开原未回答企业请求");
+                Assert.That(stylePage.gameObject.activeInHierarchy, Is.False);
                 Assert.That(f.Request.GetStableInteractionId(), Is.EqualTo(requestId));
                 Assert.That(f.Request.StateRevision, Is.EqualTo(revision));
                 Assert.That(f.Request.CandidateIds, Is.EqualTo(candidates));

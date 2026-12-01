@@ -50,7 +50,7 @@ namespace YC.Presentation
                 boundIds[i] = ids[i];
                 items[i].Bind(ids[i], sprites[i], () => Inspect(index), Current);
             }
-            GameplayHudFrame.Active?.ShowInformationPage(gameObject);
+            GameplayHudFrame.Active?.ShowInformationPage(gameObject, DismissInspection);
             if (GameplayHudFrame.Active == null) gameObject.SetActive(true);
             Canvas.ForceUpdateCanvases();
             RefreshSizes(); LayoutRebuilder.ForceRebuildLayoutImmediate(scroll.content);
@@ -79,7 +79,7 @@ namespace YC.Presentation
             viewer.OpenInspect(items[index].Sprite, () =>
             {
                 if (!Current()) { Hide(true); return; }
-                GameplayHudFrame.Active?.ShowInformationPage(gameObject);
+                GameplayHudFrame.Active?.ShowInformationPage(gameObject, DismissInspection);
                 if (GameplayHudFrame.Active == null) gameObject.SetActive(true);
                 Canvas.ForceUpdateCanvases(); scroll.StopMovement(); scroll.horizontalNormalizedPosition = position;
                 EventSystem.current?.SetSelectedGameObject(items[index].gameObject);
@@ -90,6 +90,7 @@ namespace YC.Presentation
             if (showing && !Current()) { Hide(true); return; }
         }
         private void Return() { if (Current()) closed?.Invoke(); else Hide(true); }
+        private void DismissInspection() => Hide(true);
         public void Hide(bool abandon = false)
         {
             showing = false; valid = null; closed = null;

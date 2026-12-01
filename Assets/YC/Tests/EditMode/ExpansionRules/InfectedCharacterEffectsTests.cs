@@ -388,19 +388,72 @@ namespace YC.Tests.EditMode.ExpansionRules
             string id=Card(state,key).ItemId; return state.ItemZones.Items.Where(i=>state.ItemZones.Zones.Any(z=>z.ZoneId==i.ZoneId && z.ParentId==id && z.LocalZoneId=="markers")).ToList();
         }
         private GameStateView View(GameState state,int player=1) => GameStateViewProjector.Project(state,new GameStateViewer{Role=GameStateViewerRole.Player,PlayerId=player});
-        [Test]
-        public void AmiyaInsertionRestoresConsumedReceiptAndResolvesBothGeneratedModesOnce()
+        private void MoveAmiya(GameState state, string destination)
         {
-            var state=State(); Use(state,"amiya","tactic"); StartCard(state,"flowing_shape_gamma","");
-            var use=state.CharacterUses.Last(); var option=CharacterSettlementOptionQuery.GetOptions(state,1,use.UseId).Single();
-            Assert.That(option.IsEnabled,Is.True); Assert.That(CharacterSettlementOptionQuery.GetOptions(state,2,use.UseId),Is.Empty);
+            var card = Card(state, "amiya");
+            var node = Run(state, ItemMovementV4.TransferSpec(1, new[] { card.ItemId }, card.ZoneId, FindZone(state, destination, 1).ZoneId,
+                required: 1, profile: ItemMovementV4.DirectTransferProfile));
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed), node.FailureReason);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AmiyaCooperationLetsPlayerUseJustOneMode(bool leavePersistentZone)
+        {
+            var state = State(formalAbilities: true);
+            MoveAmiya(state, "persistent");
+            if (leavePersistentZone) MoveAmiya(state, "discard");
+            StartCard(state, "flowing_shape_gamma", "");
+            string amiya = Card(state, "amiya").ItemId;
+            Assert.That(registry.GetSettlementOptions(state, 1).Any(o => o.SourceItemId == amiya && o.IsEnabled), Is.EqualTo(!leavePersistentZone));
+            Answer(state, "strategy"); Drain(state);
+            Assert.That(state.CharacterUses.Last().CompletedModes, Is.EqualTo(new[] { "strategy" }));
+            Assert.That(Card(state, "amiya").ZoneId, Is.EqualTo(FindZone(state, leavePersistentZone ? "discard" : "persistent", 1).ZoneId));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AmiyaInsertionRestoresConsumedReceiptAndResolvesBothGeneratedModesOnce(bool directPlacement)
+        {
+            var state = State(formalAbilities: true);
+            if (directPlacement)
+            {
+                string id = Card(state, "amiya").ItemId;
+                MoveAmiya(state, "persistent");
+                MoveAmiya(state, "discard");
+                MoveAmiya(state, "persistent");
+                state = Restore(state);
+                Assert.That(state.CharacterUses.Any(u => u.CardInstanceId == id), Is.False);
+            }
+            else
+            {
+                Use(state, "amiya", "tactic");
+                var archive = JObject.Parse(HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(state)));
+                var saved = archive["Snapshot"]["State"];
+                foreach (var mode in saved["CharacterUses"].SelectMany(u => u["Modes"]))
+                {
+                    Assert.That(mode["SubscriptionActive"], Is.Null);
+                    mode["SubscriptionActive"] = false;
+                }
+                foreach (JObject card in saved["ContentDefinitions"]["Characters"]) card.Remove("PersistentModes");
+                var restored = HostRecoveryService.RecoverJson(archive.ToString(), registry);
+                Assert.That(restored.Succeeded, Is.True, restored.Diagnostic);
+                state = restored.State;
+            }
+            StartCard(state,"flowing_shape_gamma","");
+            var use = state.CharacterUses.Last();
+            var option = registry.GetSettlementOptions(state, 1).Single(o => o.SourceItemId == Card(state, "amiya").ItemId);
+            Assert.That(option.IsEnabled, Is.True);
+            Assert.That(option.LocalId, Is.EqualTo("infected.character.amiya.tactic.optional_insertion"));
+            Assert.That(registry.GetSettlementOptions(state, 2), Is.Empty);
             var engine=new EffectTreeExecutor(state,registry);
             Assert.That(engine.TryInvokeCharacterSettlementOption(1,option.OptionId,use.UseId,option.StateRevision,out _,out string error),Is.True,error);
             for(int i=0;i<100 && !state.CharacterUses.Last().SourceConsumed;i++)Assert.That(engine.Advance(),Is.True);
             state=Restore(state); engine=new EffectTreeExecutor(state,registry);
             Assert.That(engine.TryInvokeCharacterSettlementOption(1,option.OptionId,use.UseId,option.StateRevision,out bool duplicate,out error),Is.True,error); Assert.That(duplicate,Is.True);
-            Assert.That(engine.RunUntilQuiescent().Faulted,Is.False); Answer(state,"strategy-first"); Drain(state);
-            Assert.That(state.CharacterUses.Last().CompletedModes,Is.EqualTo(new[]{"strategy","tactic"}));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
+            Answer(state, directPlacement ? "tactic-first" : "strategy-first"); Drain(state);
+            Assert.That(state.CharacterUses.Last().CompletedModes, Is.EqualTo(directPlacement ? new[] { "tactic", "strategy" } : new[] { "strategy", "tactic" }));
             Assert.That(Card(state,"amiya").ZoneId,Is.EqualTo(FindZone(state,"discard",1).ZoneId));
             Assert.That(Card(state,"flowing_shape_gamma").ZoneId,Is.EqualTo(FindZone(state,"retired").ZoneId));
             Assert.That(state.EffectRuntime.EffectNodes.Count(n=>n.EffectTypeId==CharacterLifecycleService.ConsumeSourceTypeId),Is.EqualTo(1));
@@ -583,9 +636,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             state=State();diceFace=5;StartCard(state,"ceobe","tactic");raw=JObject.Parse(HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(state)));var die=raw["Snapshot"]["State"]["EffectRuntime"]["EffectNodes"].Single(n=>(string)n["EffectTypeId"]==LuaDomainEffectTypeIds.RollDice);die["ContinuationData"]["Properties"].Single(v=>(string)v["Name"]=="diceResult")["Value"]["IntegerValue"]=7;Assert.That(HostRecoveryService.RecoverJson(raw.ToString(),registry).Succeeded,Is.False);
         }
         [Test]
-        public void LockProjectionContainsActualCityAndExpiryAndGavialIsPermanent()
+        public void LockProjectionShowsActualLocationAndExpiryAndGavialIsPermanent()
         {
-            var state=State();DockFixtureCity(state,1);Use(state,"silence_the_paradigmatic","tactic");var projected=View(state,2).MapTokens.Single();Assert.That(projected.ExpiresBeforeActionRoundSequence,Is.EqualTo(2));Assert.That(projected.BoundCityItemId,Is.EqualTo(state.InfluenceLocks.Single().BoundCityItemId));
+            var state=State();DockFixtureCity(state,1);Use(state,"silence_the_paradigmatic","tactic");var projected=View(state,2).MapTokens.Single();Assert.That(projected.ExpiresBeforeActionRoundSequence,Is.EqualTo(2));Assert.That(projected.LocationId,Is.EqualTo(TokenMovementProfileRegistry.GetLocationId(state,state.InfluenceLocks.Single().SourceItemId)));
             Use(state,"gavial_the_invincible","tactic");Assert.That(View(state,2).MapTokens.Single(t=>t.TypeId=="infected.gavial_token").IsPermanent,Is.True);
         }
 
@@ -595,10 +648,12 @@ namespace YC.Tests.EditMode.ExpansionRules
             var zone=state.ItemZones.Zones.Single(z=>z.TemplateId=="core.zone.influence_slots" && z.LegalSlotIds.Contains(slot));SetFixturePosition(state,item,zone.ZoneId);item.SlotId=slot;Valid(state);return item;
         }
         private List<string> Slots(GameState state)=>state.ItemZones.Zones.Where(z=>z.TemplateId=="core.zone.influence_slots").SelectMany(z=>z.LegalSlotIds).ToList();
-        [Test]
-        public void LockBlocksRegionEntryAndCompanyAndReplacementButAllowsExitAndFollowsCity()
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        public void LockBlocksRegionEntryAndCompanyAndReplacementButAllowsExitAndFollowsCity(bool registerMarkerLua, bool movedAside)
         {
-            var state=State();string origin=DockFixtureCity(state,1);var service=new InfluenceService(new MapQueryService(map));
+            var state=State(formalAbilities: registerMarkerLua);string origin=DockFixtureCity(state,1);var service=new InfluenceService(new MapQueryService(map));
             string city=state.ItemZones.Items.Single(i=>i.TypeId=="core.mobile_city" && i.OwnerSubject.PlayerId==1).ItemId;
             string region=InfluenceSubjectQuery.GetRegionId(state,city);
             string source=Slots(state).First(slot=>service.CanPlace(state,2,slot).IsValid && RegionOfSlot(state,slot)==region);
@@ -609,8 +664,19 @@ namespace YC.Tests.EditMode.ExpansionRules
             if(state.Map.Influences.Any(i=>i.InfluenceId==existing.ItemId))Run(state,InfluenceEffectSpecFactory.RemoveInfluence(1,existing.ItemId));
             existing=PlaceFixtureInfluence(state,2,source);string outside=Slots(state).First(slot=>RegionOfSlot(state,slot)!=region && service.CanMove(state,2,existing.ItemId,slot).IsValid);
             Run(state,InfluenceEffectSpecFactory.MoveInfluence(1,existing.ItemId,outside));Assert.That(state.ItemZones.Items.Single(i=>i.ItemId==existing.ItemId).SlotId,Is.EqualTo(outside));
-            Run(state,CityMoveEffectSpecFactory.Move(1,"",true,false));Assert.That(Open(state),Is.Not.Null);string target=Open(state).CandidateIds.First();Answer(state,target);Drain(state);
-            var binding=state.InfluenceLocks.Single();Assert.That(TokenMovementProfileRegistry.GetLocationId(state,binding.SourceItemId),Is.EqualTo(state.FindPlayer(1).CityLocationId));Assert.That(state.FindPlayer(1).CityLocationId,Is.Not.EqualTo(origin));state=Restore(state);
+            var marker = state.InfluenceLocks.Single();
+            string tokenLocation = origin;
+            if (movedAside)
+            {
+                tokenLocation = map.Locations.First(l => l.RegionId != region).LocationId;
+                var token = state.ItemZones.Items.Single(i => i.ItemId == marker.SourceItemId);
+                var move = Run(state, ItemMovementV4.TransferSpec(1, new[] { token.ItemId }, token.ZoneId,
+                    InfluenceLockRules.TokenZone(state, tokenLocation), required: 1, profile: ItemMovementV4.DirectTransferProfile));
+                Assert.That(move.Status, Is.EqualTo(EffectNodeStatus.Completed), move.FailureReason);
+                Assert.That(InfluenceLockRules.PlacementAllowed(state, source), Is.True);
+            }
+            Run(state,CityMoveEffectSpecFactory.Move(1,"",true,false));Assert.That(Open(state),Is.Not.Null);string target=Open(state).CandidateIds.First(id=>id!=tokenLocation);Answer(state,target);Drain(state);
+            Assert.That(TokenMovementProfileRegistry.GetLocationId(state,marker.SourceItemId),Is.EqualTo(registerMarkerLua && !movedAside ? target : tokenLocation));Assert.That(state.FindPlayer(1).CityLocationId,Is.Not.EqualTo(origin));state=Restore(state);
         }
         private string RegionOfSlot(GameState state,string slot)
         {
@@ -715,13 +781,15 @@ namespace YC.Tests.EditMode.ExpansionRules
             var state=State(formalAbilities: true);StartCard(state,"silence_the_paradigmatic","strategy");Answer(state,"special_action.city_style.military_industrial_area");Drain(state);Assert.That(state.Map.Influences,Is.Empty);Assert.That(state.FindPlayer(1).DeclaredCityStyles,Is.Empty);
         }
         [Test]
-        public void CeobeStrategyRestrictsActionChoicesWhileDiceAllowsSpecialAndEmptyHandRecipient()
+        public void CeobeStrategyRestrictsBudgetWhileDiceAllowsSpecialAndEmptyHandRecipient()
         {
             var state=State();StartCard(state,"ceobe","strategy");
             Assert.That(Open(state).InteractionTypeId,Is.EqualTo("action.decline_effect"));Answer(state,"continue");
-            Assert.That(Open(state).CandidateIds,Is.EquivalentTo(new[]{"deploy","dispatch","explore","move_city","build"}));Assert.That(state.FindPlayer(1).Resources.OriginiumShard,Is.EqualTo(19));Drain(state);
+            Assert.That(Open(state),Is.Null);Assert.That(state.FindPlayer(1).Resources.OriginiumShard,Is.EqualTo(19));
+            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes,Is.EquivalentTo(new[]{"deploy","dispatch","explore","move_city","build"}));Drain(state);
             state=State();DockFixtureCity(state,1);foreach(var item in state.ItemZones.Items.Where(i=>i.ZoneId==FindZone(state,"hand",2).ZoneId).ToList())SetFixturePosition(state,item,FindZone(state,"discard",2).ZoneId);
-            diceFace=5;StartCard(state,"ceobe","tactic");Assert.That(Open(state).CandidateIds,Does.Contain("special"));state=Restore(state);Answer(state,"deploy");Drain(state);Assert.That(state.FindPlayer(2).HandCardIds,Is.EqualTo(new[]{Card(state,"ceobe").ItemId}));
+            diceFace=5;StartCard(state,"ceobe","tactic");Assert.That(Open(state).PromptKey,Is.EqualTo("core:interaction.ceobe.transfer.choose"));
+            Assert.That(new MainActionBudgetService().ValidateCanSpendSpecial(state,1).IsValid,Is.True);state=Restore(state);Answer(state,"2");Drain(state);Assert.That(state.FindPlayer(2).HandCardIds,Is.EqualTo(new[]{Card(state,"ceobe").ItemId}));
         }
 
         [Test]

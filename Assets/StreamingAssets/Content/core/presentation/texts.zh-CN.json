@@ -696,7 +696,7 @@
     },
     "core:infected.enterprise.rhodes_island.level_4.description": {
       "parameters": {},
-      "template": "4级：从干员牌堆直接选择1张干员，换出本人手牌或弃牌区的1张角色牌；旧牌展示并回盒，新干员加入手牌。"
+      "template": "4级：从干员牌堆自选1张干员加入手牌，并从本人手牌或弃牌区展示1张角色牌放回游戏盒。也可以放弃自选，获得[icon:core:resource.score|value=1]。"
     },
     "core:infected.enterprise.rhodes_island.level_5.description": {
       "parameters": {},
@@ -1480,6 +1480,22 @@
     "core:interaction.passenger.initial_markers.none": {
       "parameters": {},
       "template": "不放置玩家标记"
+    },
+    "core:payment.build_alternative.name": {
+      "parameters": {},
+      "template": "使用替代费用"
+    },
+    "core:payment.build_alternative.description": {
+      "parameters": {},
+      "template": "执行替代支付效果，抵扣本次建设的剩余费用。"
+    },
+    "core:payment.build_discount.name": {
+      "parameters": {},
+      "template": "建设资源减免"
+    },
+    "core:payment.build_discount.description": {
+      "parameters": {},
+      "template": "选择本次建设要少付的资源及数量。"
     },
     "core:payment.sources.loading": {
       "parameters": {},

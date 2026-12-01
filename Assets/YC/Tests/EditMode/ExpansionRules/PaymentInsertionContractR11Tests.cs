@@ -37,7 +37,9 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             state.ContentDefinitions = state.ContentDefinitions ?? new GameContentDefinitions();
             registry.ContentPackHash = state.ContentPackHash;
-            var mode = state.CharacterUses.Single().Modes.Single(); mode.AbilityId = "operator.passenger.tactic"; mode.Mode = "tactic";
+            state.ContentDefinitions.Characters.Add(new CharacterCardDefinition {
+                TemplateId = "operator.passenger", PersistentModes = new List<CharacterModeDefinition> {
+                    new CharacterModeDefinition { Mode = "tactic", AbilityId = "operator.passenger.tactic", SkillType = "persistent" } } });
             Bind(state, registry, "character/operator.passenger.json", "operator.passenger.payment", -1);
         }
         private static LuaSnapshotValue Snapshot(NormalizedValue n)
@@ -98,7 +100,6 @@ namespace YC.Tests.EditMode.ExpansionRules
             ResourceEffectExecutor.Register(reg); ResourcePaymentChoiceEffectExecutor.Register(reg); ResourcePaymentSubstitutionEffectExecutor.Register(reg);
             GenericLuaEffectExecutor.Register(reg); ItemTransferEffectExecutor.Register(reg); SettlementEntryService.Register(reg); FacilityBuildEffectExecutor.Register(reg);
             CharacterCoverEffectExecutor.Register(reg); CharacterCardLuaCatalog.Register(reg, pack);
-            var mode = state.CharacterUses.Single().Modes.Single(); mode.AbilityId = "operator.passenger.tactic"; mode.Mode = "tactic";
             if (heterogeneous)
             {
                 var markers = state.ItemZones.Items.Where(i => i.TypeId == "core.player_marker" && i.OwnerSubject.PlayerId == 1).ToList();
@@ -106,7 +107,6 @@ namespace YC.Tests.EditMode.ExpansionRules
             }
             Bind(state, reg, "character/operator.passenger.json", "operator.passenger.payment", maxUses, !withAward);
             if (withAward) Bind(state, reg, "award/entrepreneur.award.M01.json", "entrepreneur.award.M01.payment", -1);
-            state.CharacterUses.Clear();
             state.ItemZones.Items.RemoveAll(i => i.TypeId == "core.generated_character_card" || i.TypeId == "core.basic_character_card");
             var card = state.ItemZones.Items.Single(i => i.DefinitionId == "operator.passenger" && i.ControllerSubject.PlayerId == 1);
             card.ZoneId = FindZone(state, "hand", 1).ZoneId;
@@ -305,7 +305,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             var f = Fixture(2); var s = f.Item1; string id = Pay(s, f.Item2); var e = Entry(s, id);
             foreach (var identity in new[] { Tuple.Create(2, s.EffectRuntime.StateRevision), Tuple.Create(1, s.EffectRuntime.StateRevision - 1) })
             { string before = JsonConvert.SerializeObject(s); Assert.That(new EffectTreeExecutor(s, f.Item2).TryInvokeCharacterSettlementOption(identity.Item1, e.OptionId, "", identity.Item2, out _, out _), Is.False); Assert.That(JsonConvert.SerializeObject(s), Is.EqualTo(before)); }
-            s.CharacterUses.Single().Modes.Single(m => m.Mode == "tactic").SubscriptionActive = false;
+            s.ItemZones.Items.Single(i => i.ItemId == s.CharacterUses.Single().CardInstanceId).ZoneId = FindZone(s, "hand", 1).ZoneId;
             string lost = JsonConvert.SerializeObject(s); Assert.That(new EffectTreeExecutor(s, f.Item2).TryInvokeCharacterSettlementOption(1, e.OptionId, "", s.EffectRuntime.StateRevision, out _, out _), Is.False);
             Assert.That(JsonConvert.SerializeObject(s), Is.EqualTo(lost));
         }
@@ -453,7 +453,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             var f = Fixture(1); var s = f.Item1; string id = Pay(s, f.Item2); Invoke(s, f.Item2, Entry(s, id).OptionId);
             Answer(s, f.Item2, NormalizedValue.CreateString("Iron=2"));
-            s.CharacterUses.Single().Modes.Single(m => m.Mode == "tactic").SubscriptionActive = false;
+            s.ItemZones.Items.Single(i => i.ItemId == s.CharacterUses.Single().CardInstanceId).ZoneId = FindZone(s, "hand", 1).ZoneId;
             var owner = s.EffectRuntime.EffectNodes.Single(n => n.EffectId == id); string before = JsonConvert.SerializeObject(s);
             Assert.That(ResourcePaymentPlanService.TryBuild(s, f.Item2, owner, out _, out _), Is.False);
             Assert.That(JsonConvert.SerializeObject(s), Is.EqualTo(before));

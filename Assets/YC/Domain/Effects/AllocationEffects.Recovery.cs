@@ -108,6 +108,7 @@ namespace YC.Domain.Effects
             if(type.IsEnum)return token.Type==JTokenType.Integer && Enum.IsDefined(type,token.Value<int>());
             if(type.IsGenericType && type.GetGenericTypeDefinition()==typeof(List<>))return token is JArray array && array.All(t=>RawShape(t,type.GetGenericArguments()[0]));
             if(token is not JObject obj)return false;
+            if(type==typeof(NormalizedValue))return NormalizedValue.HasValidRawJson(obj);
             var fields=type.GetFields(BindingFlags.Public|BindingFlags.Instance);
             return obj.Properties().Count()==fields.Length && fields.All(f=>obj.Property(f.Name)!=null && (type==typeof(AllocationStateV1) && f.Name=="Result" && obj[f.Name].Type==JTokenType.Null || RawShape(obj[f.Name],f.FieldType)));
         }

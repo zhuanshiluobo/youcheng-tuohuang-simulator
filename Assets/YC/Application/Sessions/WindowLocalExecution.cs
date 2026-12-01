@@ -103,9 +103,9 @@ namespace YC.Application.Sessions
                 b.GameId != options.GameId || b.SimulationEpoch != options.SimulationEpoch || b.MembershipVersion != options.MembershipVersion ||
                 permit.HostValidatedThroughSequence != b.GlobalFenceSequence || permit.HostValidationPrefixDigest != b.CommandPrefixDigest ||
                 b.RuleStateDigestVersion != RuleStateDigestService.DigestVersion || b.FactDigest != OperationCommandCanonicalizer.CanonicalBoundaryDigest(b) ||
-                !Same(permit.ReadyReplicaIds, options.RequiredReplicaIds) || b.RuleStateDigest != RuleStateDigestService.Compute(session.State))
+                !Same(permit.ReadyReplicaIds, options.RequiredReplicaIds) || b.RuleStateDigest != session.ReadRuleDigest())
                 throw new ArgumentException("grant_requires_actual_confirmed_boundary");
-            var open = OperationWindowService.ReadOpenWindows(session.State);
+            var open = OperationWindowService.ReadOpenWindows(session.RuleState);
             var root = open.SingleOrDefault(w => w.OperationWindowId == rootWindowId);
             if (root == null || root.AuthorizedPlayerIds.Count != 1 || root.AuthorizedPlayerIds[0] != owner || !root.AvailablePlayerIds.Contains(owner) ||
                 root.WindowKind != RoundMainlineNodeTypeIds.PlayerActionWindow && root.WindowKind != RoundMainlineNodeTypeIds.PlayerCleanupWindow ||
@@ -130,6 +130,7 @@ namespace YC.Application.Sessions
     public sealed class WindowLocalExecution
     {
         private readonly GameSession session;
+        internal DeterministicSimulationCoordinator TimingOwner { private get; set; }
         private readonly WindowExecutionGrant grant;
         private readonly int localPlayer;
         private readonly bool isHost;
@@ -160,6 +161,7 @@ namespace YC.Application.Sessions
         public GameState FaultState { get; private set; }
         public bool IsStopped => FirstFault != null;
         public bool NeedsBoundary => boundaryReason != "" || seal != null;
+        public bool IsCapacityReached => records.Count >= capacity;
         public bool CanExecuteLocal => !busy && connected && !IsStopped && !NeedsBoundary && localPlayer == grant.OwnerPlayerId;
         public int ActualRuleExecutions { get; private set; }
         public int FullRuleDigestComputations { get; private set; }
@@ -180,22 +182,22 @@ namespace YC.Application.Sessions
                 !WindowExecutionCodec.Same(grant.RequiredReplicaIds, grant.FrozenPlayerIds.Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer)) ||
                 grant.SimulationEpoch < 1 || grant.MembershipVersion < 1 || grant.GrantSerial < 1 || grant.BaseGlobalSequence < 0 ||
                 grant.NextClientSubmission < 1 || grant.BaseGlobalSequence > long.MaxValue - capacity - 1 || grant.NextClientSubmission > long.MaxValue - capacity - 1 ||
-                session.State.GameId != grant.GameId || session.State.ContentPackHash != grant.ContentPackHash ||
-                !session.State.Players.Select(p => p.PlayerId).OrderBy(x => x).SequenceEqual(grant.FrozenPlayerIds.OrderBy(x => x)) ||
+                session.RuleState.GameId != grant.GameId || session.RuleState.ContentPackHash != grant.ContentPackHash ||
+                !session.RuleState.Players.Select(p => p.PlayerId).OrderBy(x => x).SequenceEqual(grant.FrozenPlayerIds.OrderBy(x => x)) ||
                 grant.BaseRuleDigest != Digest() || isHost && hostSequencer == null)
                 throw new ArgumentException("window_execution_identity_or_baseline_invalid");
             if (isHost && (hostSequencer.LastSequencedSequence != grant.BaseGlobalSequence || hostSequencer.PrefixDigest != grant.BasePrefixDigest ||
                 hostSequencer.ReadNextSubmissionSequence(grant.OwnerPlayerId) != grant.NextClientSubmission))
                 throw new ArgumentException("host_ledger_not_at_grant_base");
-            var root = OperationWindowService.ReadOpenWindows(session.State).SingleOrDefault(w => w.OperationWindowId == grant.RootWindowId && w.WindowGeneration == grant.RootGeneration);
+            var root = OperationWindowService.ReadOpenWindows(session.RuleState).SingleOrDefault(w => w.OperationWindowId == grant.RootWindowId && w.WindowGeneration == grant.RootGeneration);
             if (root == null || root.AuthorizedPlayerIds.Count != 1 || root.AuthorizedPlayerIds[0] != grant.OwnerPlayerId ||
                 root.WindowKind != RoundMainlineNodeTypeIds.PlayerActionWindow && root.WindowKind != RoundMainlineNodeTypeIds.PlayerCleanupWindow ||
-                OperationWindowService.ReadOpenWindows(session.State).SelectMany(w => w.AvailablePlayerIds).Any(p => p != grant.OwnerPlayerId))
+                OperationWindowService.ReadOpenWindows(session.RuleState).SelectMany(w => w.AvailablePlayerIds).Any(p => p != grant.OwnerPlayerId))
                 throw new ArgumentException("grant_actual_writer_mismatch");
             foreach (var w in grant.BaseWindows) { windowCounts.Add(w.Window.OperationWindowId, w.FinalCommandSequence); windowPrefixes.Add(w.Window.OperationWindowId, w.WindowPrefixDigest); }
             confirmedIds = new HashSet<string>(alreadyConfirmedCommandIds ?? Array.Empty<string>(), StringComparer.Ordinal);
             previousRecord = grant.GrantId; prefix = grant.BasePrefixDigest;
-            confirmedState = retainStandaloneCheckpoint ? GameStateCloneService.DeepClone(session.State) : null; ConfirmedGlobalSequence = grant.BaseGlobalSequence;
+            confirmedState = retainStandaloneCheckpoint ? GameStateCloneService.DeepClone(session.RuleState) : null; ConfirmedGlobalSequence = grant.BaseGlobalSequence;
         }
 
         // 当前UI生成的原命令，保持其revision/候选/费用参数。失败事务不耗序号、不发送。
@@ -220,16 +222,16 @@ namespace YC.Application.Sessions
                 attemptedCommand = WindowExecutionCodec.Copy(ordered);
                 // 唯一业务规则入口：这里没有网络批准、全状态预执行或第二套effect校验。
                 ActualRuleExecutions++;
-                var rule = session.Submit(ordered.Command.ToCommand());
+                var rule = SubmitRule(ordered, ordered.Command.ToCommand());
                 if (!rule.Succeeded)
                 {
                     if (rule.Validation.ErrorCode == CommandErrorCode.UnknownCommand)
                     { FirstFaultOperation = GameCommandDto.FromCommand(command); return Stop("local_transaction_failed:" + rule.Validation.Reason); }
                     return new WindowExecutionResult { Status = "rule_rejected", RuleResult = rule, Reason = rule.Validation.Reason };
                 }
-                if (session.State.EffectRuntime.Status == EffectRuntimeStatus.PausedFault) return Stop("local_rule_fault_preserved");
+                if (session.RuleState.EffectRuntime.Status == EffectRuntimeStatus.PausedFault) return Stop("local_rule_fault_preserved");
                 var record = new WindowExecutionRecord { GrantId = grant.GrantId, OperationSequence = Tail + 1, Ordered = ordered,
-                    PreviousRecordDigest = previousRecord, ResultRevision = session.State.EffectRuntime.StateRevision, BoundaryReason = DetectBoundary() };
+                    PreviousRecordDigest = previousRecord, ResultRevision = session.RuleState.EffectRuntime.StateRevision, BoundaryReason = DetectBoundary() };
                 record.RecordDigest = WindowExecutionCodec.RecordDigest(record);
                 if (isHost && !AdmitAtHost(record)) return Stop("local_host_ledger_conflict_after_rule_execution");
                 CommitRecord(record, rule);
@@ -280,10 +282,10 @@ namespace YC.Application.Sessions
                     replayStarted = true;
                     if (isHost && !AdmitAtHost(next)) { FirstFaultOperation = WindowExecutionCodec.Copy(next); return Stop("host_admission_conflict"); }
                     ActualRuleExecutions++;
-                    var rule = session.Submit(command);
-                    if (!rule.Succeeded || session.State.EffectRuntime.Status == EffectRuntimeStatus.PausedFault)
+                    var rule = SubmitRule(next.Ordered, command);
+                    if (!rule.Succeeded || session.RuleState.EffectRuntime.Status == EffectRuntimeStatus.PausedFault)
                     { FirstFaultOperation = WindowExecutionCodec.Copy(next); return Stop("replay_rule_rejected_or_faulted:" + rule.Validation.Reason); }
-                    if (session.State.EffectRuntime.StateRevision != next.ResultRevision || DetectBoundary() != next.BoundaryReason) return Stop("replay_result_or_boundary_conflict");
+                    if (session.RuleState.EffectRuntime.StateRevision != next.ResultRevision || DetectBoundary() != next.BoundaryReason) return Stop("replay_result_or_boundary_conflict");
                     pending.Remove(next.OperationSequence); CommitRecord(next, rule);
                 }
                 return Result(r.OperationSequence > Tail ? "buffered" : "replayed");
@@ -295,10 +297,16 @@ namespace YC.Application.Sessions
             }
         }
 
+        private CommandResult SubmitRule(OrderedOperationCommandDto ordered, GameCommand command)
+        {
+            using var timing = TimingOwner == null ? default : TimingOwner.ObserveWindowRule(ordered);
+            return session.Submit(command);
+        }
+
         private bool TryContext(GameCommand command, out OperationCommandContext context, out string reason)
         {
             reason = "";
-            if (!OperationWindowService.TryResolveCommandContext(session.State, command, out context, out var invalid)) { reason = invalid.Reason; return false; }
+            if (!OperationWindowService.TryResolveCommandContext(session.RuleState, command, out context, out var invalid)) { reason = invalid.Reason; return false; }
             if (context.ActingPlayerId != grant.OwnerPlayerId || context.MainWindowPlayerIdAtCreation != grant.OwnerPlayerId ||
                 context.OriginMainOperationWindowId != grant.RootWindowId || context.OperationWindowId == grant.RootWindowId && context.WindowGeneration != grant.RootGeneration)
             { reason = "command_outside_granted_root"; return false; }
@@ -308,7 +316,7 @@ namespace YC.Application.Sessions
         {
             var o = new OrderedOperationCommandDto { GameId = grant.GameId, SimulationEpoch = grant.SimulationEpoch, MembershipVersion = grant.MembershipVersion,
                 ClientSubmissionSequence = grant.NextClientSubmission + Tail, ObservedGlobalSequence = GlobalSequence,
-                ObservedStateRevision = session.State.EffectRuntime.StateRevision, OperationWindowId = c.OperationWindowId, WindowGeneration = c.WindowGeneration,
+                ObservedStateRevision = session.RuleState.EffectRuntime.StateRevision, OperationWindowId = c.OperationWindowId, WindowGeneration = c.WindowGeneration,
                 Command = GameCommandDto.FromCommand(command), GlobalCommandSequence = GlobalSequence + 1,
                 WindowCommandSequence = (windowCounts.TryGetValue(c.OperationWindowId, out var count) ? count : 0) + 1 };
             o.ProposalDigest = OperationCommandCanonicalizer.CanonicalProposalDigest(o);
@@ -316,9 +324,9 @@ namespace YC.Application.Sessions
         }
         private bool AdmitAtHost(WindowExecutionRecord r)
         {
-            var actual = OperationWindowService.ReadOpenWindows(session.State).SingleOrDefault(w => w.OperationWindowId == r.Ordered.OperationWindowId);
+            var actual = OperationWindowService.ReadOpenWindows(session.RuleState).SingleOrDefault(w => w.OperationWindowId == r.Ordered.OperationWindowId);
             // Host本地先执行时源窗可能刚关闭，使用规则持久化的原窗合同，不重建场景或业务状态。
-            if (actual == null) actual = session.State.EffectRuntime.OperationWindows.SingleOrDefault(w => w.OperationWindowId == r.Ordered.OperationWindowId);
+            if (actual == null) actual = session.RuleState.EffectRuntime.OperationWindows.SingleOrDefault(w => w.OperationWindowId == r.Ordered.OperationWindowId);
             if (actual == null) return false;
             if (!windowCounts.ContainsKey(actual.OperationWindowId))
             {
@@ -357,13 +365,18 @@ namespace YC.Application.Sessions
         }
         private string DetectBoundary()
         {
-            var open = OperationWindowService.ReadOpenWindows(session.State);
+            var open = OperationWindowService.ReadOpenWindows(session.RuleState);
             if (!open.Any(w => w.OperationWindowId == grant.RootWindowId && w.WindowGeneration == grant.RootGeneration)) return "window_end";
             if (open.SelectMany(w => w.AvailablePlayerIds).Any(p => p != grant.OwnerPlayerId)) return "other_writer";
             if (!open.Any(w => w.AvailablePlayerIds.Contains(grant.OwnerPlayerId))) return "await_other_response";
             return "";
         }
-        private string Digest() { FullRuleDigestComputations++; return RuleStateDigestService.Compute(session.State); }
+        private string Digest()
+        {
+            string digest = session.ReadRuleDigest(false, out bool computed, out _, out _);
+            if (computed) FullRuleDigestComputations++;
+            return digest;
+        }
         private string ProgressDigest() => WindowExecutionCodec.Hash(windowCounts.Keys.OrderBy(x => x, StringComparer.Ordinal).Select(id =>
             WindowExecutionCodec.Hash(id, WindowExecutionCodec.Number(windowCounts[id]), windowPrefixes[id])).ToArray());
 
@@ -376,6 +389,20 @@ namespace YC.Application.Sessions
             seal = new WindowExecutionSeal { GrantId = grant.GrantId, OperationCount = Tail, GlobalSequence = GlobalSequence,
                 PrefixDigest = prefix, RuleDigest = Digest(), WindowProgressDigest = ProgressDigest(), Reason = boundaryReason == "" ? "explicit_yield" : boundaryReason };
             seal.SealDigest = WindowExecutionCodec.SealDigest(seal); return WindowExecutionCodec.Copy(seal);
+        }
+
+        internal WindowExecutionSeal SealForLocalReady(out WindowExecutionSeal ready, bool explicitYield = false)
+        {
+            ready = null;
+#if ENABLE_IL2CPP || UNITY_EDITOR
+            bool computesLocalDigest = seal == null && !GameStateCloneService.HasTimingObserver;
+            var local = Seal(explicitYield);
+            // 此处没有通知和外部消息。只有本次生成的完整摘要可以复用于紧接的本地 Ready。
+            if (computesLocalDigest) ready = BuildReadyCore(local, local.RuleDigest);
+            return local;
+#else
+            return Seal(explicitYield);
+#endif
         }
         public WindowExecutionResult ReceiveSeal(int verifiedOwnerPlayer, WindowExecutionSeal value)
         {
@@ -392,13 +419,15 @@ namespace YC.Application.Sessions
             catch (Exception ex) { return Reject(value, "seal_decode:" + ex.Message); }
         }
         // BuildReady不执行命令；只有准确尾号/完整摘要一致才可向Host发送Ready。
-        public WindowExecutionSeal BuildReady(WindowExecutionSeal requested)
+        public WindowExecutionSeal BuildReady(WindowExecutionSeal requested) => BuildReadyCore(requested, null);
+
+        private WindowExecutionSeal BuildReadyCore(WindowExecutionSeal requested, string justComputedLocalDigest)
         {
             if (IsStopped || !connected || busy || requested == null || requested.GrantId != grant.GrantId ||
                 requested.OperationCount != Tail || requested.GlobalSequence != GlobalSequence || requested.SealDigest != WindowExecutionCodec.SealDigest(requested) || pending.Count != 0)
                 return null;
             if (requested.Reason != (boundaryReason == "" ? "explicit_yield" : boundaryReason) || requested.PrefixDigest != prefix ||
-                requested.WindowProgressDigest != ProgressDigest() || requested.RuleDigest != Digest())
+                requested.WindowProgressDigest != ProgressDigest() || requested.RuleDigest != (justComputedLocalDigest ?? Digest()))
             { Stop("boundary_digest_conflict"); return null; }
             if (seal != null && seal.SealDigest != requested.SealDigest) { Stop("boundary_seal_conflict"); return null; }
             seal = WindowExecutionCodec.Copy(requested); return WindowExecutionCodec.Copy(seal);
@@ -428,7 +457,7 @@ namespace YC.Application.Sessions
             if (!authenticatedHost || value == null || !WindowExecutionCodec.Same(value.ReadyReplicaIds, grant.RequiredReplicaIds) || BuildReady(value.Seal) == null) return false;
             confirmedSeal = WindowExecutionCodec.Copy(value.Seal);
             if (ConfirmedGlobalSequence == value.Seal.GlobalSequence) return true;
-            if (retainStandaloneCheckpoint) confirmedState = GameStateCloneService.DeepClone(session.State);
+            if (retainStandaloneCheckpoint) confirmedState = GameStateCloneService.DeepClone(session.RuleState);
             ConfirmedGlobalSequence = value.Seal.GlobalSequence; confirmedIds.Clear(); return true;
         }
         // 历史已确认流只核保留原件，不能读取已被后继合法操作改变的共享会话摘要。
@@ -468,7 +497,7 @@ namespace YC.Application.Sessions
                     CommandId = r.Ordered.Command.CommandId, PlayerId = grant.OwnerPlayerId, GlobalCommandSequence = r.Ordered.GlobalCommandSequence,
                     OperationWindowId = r.Ordered.OperationWindowId, WindowCommandSequence = r.Ordered.WindowCommandSequence,
                     Succeeded = true, ErrorCode = CommandErrorCode.None, Reason = "", StateRevision = r.ResultRevision } });
-            var actual = session.State.EffectRuntime.OperationWindows.ToDictionary(w => w.OperationWindowId, StringComparer.Ordinal);
+            var actual = session.RuleState.EffectRuntime.OperationWindows.ToDictionary(w => w.OperationWindowId, StringComparer.Ordinal);
             var ids = grant.BaseWindows.Select(w => w.Window.OperationWindowId).Union(actual.Keys).OrderBy(id => id, StringComparer.Ordinal);
             foreach (string id in ids)
             {
@@ -505,7 +534,7 @@ namespace YC.Application.Sessions
         }
         private WindowExecutionResult Stop(string reason, object operation = null)
         {
-            if (FirstFault == null) { FirstFault = reason; if (operation != null) FirstFaultOperation = WindowExecutionCodec.Copy(operation); FaultState = GameStateCloneService.DeepClone(session.State); }
+            if (FirstFault == null) { FirstFault = reason; if (operation != null) FirstFaultOperation = WindowExecutionCodec.Copy(operation); FaultState = GameStateCloneService.DeepClone(session.RuleState); }
             return Result("stopped", FirstFault);
         }
         private static WindowExecutionResult Result(string status, string reason = "") => new WindowExecutionResult { Status = status, Reason = reason };

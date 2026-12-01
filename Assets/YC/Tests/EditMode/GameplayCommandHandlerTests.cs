@@ -1,6 +1,10 @@
+using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
 using YC.Application.Gameplay;
+using YC.Application.Sessions;
 using YC.Domain.Commands;
+using YC.Domain.Effects;
 using YC.Domain.Influence;
 using YC.Domain.Maps;
 using YC.Domain.Movement;
@@ -282,6 +286,8 @@ namespace YC.Tests.EditMode
         public void MoveCity_Succeeds_PaysCostRemovesOpponentsPlacesSourceInfluenceAndMarksMainActionComplete()
         {
             var state = CreateActionState();
+            state.MapId = StaticMapDefinitions.ThreePlayerTestFixtureMapId;
+            state.Map.OpenLocationIds.Add("city-a");
             AddResourceToken(state, "city-a");
             AddResourceToken(state, "mine-b");
             state.FindPlayer(1).CityLocationId = "city-a";
@@ -302,7 +308,7 @@ namespace YC.Tests.EditMode
                 TargetId = "mine-b"
             });
 
-            Assert.That(result.Succeeded, Is.True);
+            Assert.That(result.Succeeded, Is.True, result.Validation.Reason);
             Assert.That(state.FindPlayer(1).Resources.OriginiumShard, Is.EqualTo(0));
             Assert.That(state.FindPlayer(1).CityLocationId, Is.EqualTo("mine-b"));
             Assert.That(state.FindPlayer(2).InfluenceSupply, Is.EqualTo(30));
@@ -316,6 +322,8 @@ namespace YC.Tests.EditMode
         public void MoveCity_WithInsufficientResource_FailsWithoutMoving()
         {
             var state = CreateActionState();
+            state.MapId = StaticMapDefinitions.ThreePlayerTestFixtureMapId;
+            state.Map.OpenLocationIds.Add("city-a");
             AddResourceToken(state, "city-a");
             AddResourceToken(state, "mine-b");
             state.FindPlayer(1).CityLocationId = "city-a";
@@ -368,6 +376,75 @@ namespace YC.Tests.EditMode
             Assert.That(result.Succeeded, Is.False);
             Assert.That(result.Validation.ErrorCode, Is.EqualTo(CommandErrorCode.InvalidTarget));
             Assert.That(state.CurrentPlayerId, Is.EqualTo(1));
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void BackgroundEndActionKeepsRoundResultsAndRollbackWhenUsingCommandWork(bool observer, bool failDuringCommit)
+        {
+            var seed = CreateActionState();
+            var registry = new EffectRegistry();
+            var round = new RoundExecutionService(registry);
+            Assert.That(round.PrepareActionWindowForSmoke(seed, 1).IsValid, Is.True);
+            seed.FindPlayer(1).CompletedMainActionsThisTurn = 1;
+            seed.FindPlayer(1).ActedMainActionThisTurn = true;
+            if (failDuringCommit) seed.EffectRuntime.StepCount = int.MaxValue;
+            var retained = new List<GameState>();
+            if (observer)
+                registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.end_action_observer",
+                    "InteractionAnswered", "*", "test.end_action_observer", context =>
+                    {
+                        retained.Add(context.State);
+                        return new List<EffectSpec>();
+                    }));
+            string before = RuleStateDigestService.Compute(seed);
+
+            (CommandResult result, GameState state, bool answeredInWork, bool createdInWork, bool transferredWork) Apply(bool ownWork)
+            {
+                var session = new GameSession(GameStateCloneService.DeepClone(seed));
+                session.RegisterHandler(new EndActionCommandHandler(new RoundAdvanceService(round)));
+                void Owner(string method, params object[] args) => typeof(GameSession)
+                    .GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(session, args);
+                Owner("BindBackgroundExecutionWithCommitMode", 132L, 1, ownWork);
+                Owner("ClaimBackgroundOwner", 132L);
+                try
+                {
+                    session.EnableConfirmedRecoveryCapture();
+                    session.ExecutionTimings.Enabled = true;
+                    var result = session.Submit(new GameCommand
+                    {
+                        Kind = GameCommandKind.EndAction,
+                        CommandId = "test-end-action-owned",
+                        PlayerId = 1
+                    });
+                    var after = RuleStateDigestService.Compute(session.State);
+                    if (observer) retained[retained.Count - 1].EffectRuntime.RuleEvents.Clear();
+                    Assert.That(RuleStateDigestService.Compute(session.State), Is.EqualTo(after));
+                    var timing = session.ExecutionTimings.Snapshot();
+                    return (result, GameStateCloneService.DeepClone(session.State), timing.ContainsKey("kernel.answer.command_work.calls"),
+                        timing.ContainsKey("kernel.mainline.command_work.calls"), timing.ContainsKey("recovery.capture.owned_work.calls"));
+                }
+                finally
+                {
+                    Owner("ReleaseBackgroundOwner", 132L);
+                }
+            }
+
+            var baseline = Apply(false);
+            var candidate = Apply(true);
+            Assert.That(candidate.result.Succeeded, Is.EqualTo(!failDuringCommit), candidate.result.Validation.Reason);
+            Assert.That(candidate.result.Succeeded, Is.EqualTo(baseline.result.Succeeded));
+            Assert.That(candidate.result.Validation.Reason, Is.EqualTo(baseline.result.Validation.Reason));
+            Assert.That(GameStateCloneService.AreEquivalent(candidate.state, baseline.state), Is.True);
+            Assert.That(baseline.answeredInWork || baseline.createdInWork, Is.False);
+            Assert.That(candidate.answeredInWork, Is.EqualTo(!observer));
+            Assert.That(candidate.createdInWork, Is.EqualTo(!failDuringCommit));
+            Assert.That(baseline.transferredWork, Is.False);
+            Assert.That(candidate.transferredWork, Is.EqualTo(!failDuringCommit));
+            Assert.That(candidate.state.CurrentPlayerId, Is.EqualTo(failDuringCommit ? 1 : 2));
+            Assert.That(RuleStateDigestService.Compute(seed), Is.EqualTo(before));
+            if (failDuringCommit) Assert.That(RuleStateDigestService.Compute(candidate.state), Is.EqualTo(before));
         }
 
         [Test]

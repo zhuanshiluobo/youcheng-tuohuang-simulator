@@ -159,6 +159,28 @@ namespace YC.Tests.PlayMode.ExpansionRules
         }
 
         [UnityTest]
+        public IEnumerator OccupiedBuildSlotHighlightsOnlyWhenLegal()
+        {
+            yield return Start();
+            var slots = Bindings("cityBoardSlotBindings");
+            var occupied = slots.First(slot => !(bool)Read(slot, "IsEmpty"));
+            int index = (int)Read(occupied, "SlotIndex");
+            var image = (Image)Read(occupied, "Image");
+            var outline = (Outline)Read(occupied, "Outline");
+            void ShowCandidates(params int[] candidates) =>
+                Call(Panel, "SetBuildInteraction", true, Array.Empty<string>(), candidates, string.Empty);
+
+            ShowCandidates();
+            var background = image.color;
+            var border = outline.effectColor;
+            ShowCandidates(index);
+            Assert.That(image.color != background || outline.effectColor != border, Is.True, "已有设施的合法格应得到选格提示");
+            ShowCandidates((index + 1) % slots.Length);
+            Assert.That(image.color, Is.EqualTo(background));
+            Assert.That(outline.effectColor, Is.EqualTo(border));
+        }
+
+        [UnityTest]
         public IEnumerator RawFacilityReplacementAndSupplyOrderRefreshWithoutUnrelatedInstanceChurn()
         {
             yield return Start();

@@ -85,8 +85,7 @@ namespace YC.Presentation
         internal GameState PublishedState { get { EnsureSimulationLocalProjection(); return simulationProjectionState; } }
         internal GameStateView PublishedView { get { EnsureSimulationLocalProjection(); return simulationProjectionView; } }
         public bool UsesDeterministicSimulation => usesDeterministicSimulation;
-        public bool UsesPrivateTransport => usesPrivateTransport;
-        public bool UsesNetworkProjection => UsesDeterministicSimulation || UsesPrivateTransport;
+        public bool UsesNetworkProjection => UsesDeterministicSimulation;
         public string LastPaymentSourcePageFailure { get; private set; }
         public int LastPaymentSourcePageViewer { get; private set; }
         public PaymentSourceQuery LastPaymentSourcePageQuery { get; private set; }
@@ -121,16 +120,13 @@ namespace YC.Presentation
             return response.Page;
         }
         private void OnPaymentSourcePageAvailable()
-        { if (!disposed && (SimulationBindingIsCurrent || PrivateBindingIsCurrent)) refreshFromState?.Invoke(); }
+        { if (!disposed && SimulationBindingIsCurrent) refreshFromState?.Invoke(); }
         public RegionControlPreview ReadRegionControlPreview(GameState visibleState, int viewer, EffectRegistry registry)
         {
             if (disposed || launchContext?.IsLeavingGameplay == true || visibleState?.EffectRuntime == null || registry == null ||
                 visibleState.FindPlayer(viewer) == null) return null;
             string game = visibleState.GameId, content = visibleState.ContentPackHash;
             int revision = visibleState.EffectRuntime.StateRevision;
-            if (UsesPrivateTransport)
-                return IsSimulationReady && viewer == localPlayerId
-                    ? simulationTransport.ReadPrivateRegionPreview(game, content, revision) : null;
             string key = game + "|" + content + "|" + viewer + "|" + revision;
             if (regionPreviewKey == key && regionPreview != null) return regionPreview;
             if (regionPreviewKey != key) { regionPreviewKey = key; regionPreview = null; regionPreviewFailed = false; nextRegionPreviewRetry = 0; }
@@ -153,9 +149,8 @@ namespace YC.Presentation
             catch (Exception error) when (!(error is OutOfMemoryException)) { regionPreviewFailed = true; Debug.LogException(error, logContext); }
             return regionPreview;
         }
-        public bool IsSimulationReady => !disposed && (UsesPrivateTransport
-            ? PrivateBindingIsCurrent && simulationTransport.IsPrivateRoomReady
-            : !UsesDeterministicSimulation || SimulationBindingIsCurrent && simulationCoordinator != null && !simulationCoordinator.IsStopped && !simulationCoordinator.RequiresRecovery);
+        public bool IsSimulationReady => !disposed && (!UsesDeterministicSimulation ||
+            SimulationBindingIsCurrent && simulationCoordinator != null && !simulationCoordinator.IsStopped && !simulationCoordinator.RequiresRecovery);
         public string InitializationFailure { get; private set; }
         private int traceSubmissionFlags = -1;
         public bool CanSubmitForLocalPlayer
@@ -163,7 +158,7 @@ namespace YC.Presentation
             get
             {
                 bool result = !disposed && (launchContext == null || !launchContext.IsLeavingGameplay) &&
-                    (UsesPrivateTransport ? IsSimulationReady && simulationTransport.CanSubmitPrivateCommand : UsesDeterministicSimulation
+                    (UsesDeterministicSimulation
                         ? IsSimulationReady && !simulationCoordinator.HasPendingLocalApplication && simulationPermissions.Values.Any(value => value)
                         : !GameSessionBootstrapper.IsNetworkLaunch(launchContext) || commandTransport != null);
                 if (InteractionLatencyTrace.Enabled)
@@ -237,8 +232,6 @@ namespace YC.Presentation
             if (!GameSessionBootstrapper.IsNetworkLaunch(launchContext)) { Initialize(); return; }
             if (disposed || commandTransport != null || UsesNetworkProjection)
                 throw new InvalidOperationException("submission_transport_mode_already_selected");
-            if (session.State.SetupRecipe?.Preparation != null)
-            { InitializePrivate(effectRegistry); return; }
             usesDeterministicSimulation = true;
             try
             {
@@ -273,8 +266,8 @@ namespace YC.Presentation
                     if (launchContext.Mode == LaunchMode.Host)
                     {
                         var data = launchContext.RestoreData ?? throw new InvalidOperationException("续局规则存档已丢失。");
-                        var baseline = SimulationConfirmedRecoveryInstaller.ReadBaseline(data.SimulationCheckpointJson);
-                        archive = () => data.SimulationCheckpointJson;
+                        var baseline = data.ReadRecoveryBaseline();
+                        archive = () => data.GetOrBuildSimulationCheckpointJson();
                         savedCoordinator = () => DeterministicSimulationCoordinator.FromConfirmedRecovery(session, options, baseline, session.State);
                     }
                     else
@@ -539,7 +532,7 @@ namespace YC.Presentation
                 if (command?.Parameters != null && command.Parameters.TryGetValue("requestId", out var request))
                     InteractionLatencyTrace.Point("submit.request", command.CommandId, request);
             }
-            if (disposed || UsesDeterministicSimulation && !SimulationBindingIsCurrent || UsesPrivateTransport && !PrivateBindingIsCurrent)
+            if (disposed || UsesDeterministicSimulation && !SimulationBindingIsCurrent)
             {
                 appliedLocally = false;
                 return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.UnknownCommand,
@@ -603,11 +596,9 @@ namespace YC.Presentation
             if (!ReferenceEquals(simulationTransport, null))
             {
                 simulationTransport.PaymentSourcePageAvailable -= OnPaymentSourcePageAvailable;
-                simulationTransport.RegionControlPreviewAvailable -= OnPaymentSourcePageAvailable;
                 bool ownsTransport = OwnsSimulationTransport;
                 simulationSubscriptionGeneration++;
                 UnbindSimulationSubscriptions();
-                UnbindPrivateSubscriptions();
                 if (ownsTransport)
                 {
                     SimulationTransportOwners.Remove(simulationTransport);

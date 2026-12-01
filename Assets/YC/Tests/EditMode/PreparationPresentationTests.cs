@@ -7,6 +7,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using YC.Domain.Enterprises;
 using YC.Domain.Interactions;
@@ -95,6 +96,9 @@ namespace YC.Tests.EditMode
             var slot = (Component)Field(page, "preparationPreviewButton");
             var open = (Button)Property(slot, "Button");
             Assert.That(open.gameObject.activeInHierarchy, Is.True, "中间卡牌请求应提供企业查看入口。");
+            var secondary = (Component)((Array)Field(page, "actionButtons")).GetValue(1);
+            Assert.That(secondary.transform.parent.gameObject.activeSelf, Is.False,
+                "只有查看和确认两个动作时，空的次要按钮槽不应占据它们之间的位置。");
             var confirm = page.GetComponentsInChildren<Button>(true).Single(button => button.name == "Confirm Selection");
             Assert.That(confirm.interactable, Is.True);
             var scroll = (ScrollRect)Property(page, "OptionScroll");
@@ -222,6 +226,243 @@ namespace YC.Tests.EditMode
             Assert.That(rows.Take(2).Select(row => ((GameObject)Field(row, "Root")).activeSelf), Is.All.True);
             Assert.That(rows.Skip(2).Select(row => ((GameObject)Field(row, "Root")).activeSelf), Is.All.False);
             Assert.That(layout.preferredHeight, Is.EqualTo(baseline));
+        }
+
+        [Test]
+        public void ActionPanelFitsBothAxesWithoutStretchingButtonsOrTabs()
+        {
+            var fit = root.GetComponentInChildren(RuntimeType("UiFitColumnContent"), true);
+            var viewport = (RectTransform)fit.transform;
+            var content = (RectTransform)Field(fit, "content");
+            var tabs = root.GetComponentInChildren(RuntimeType("UiMainActionTabs"), true);
+            var bar = (RectTransform)((Button[])Field(tabs, "tabs"))[0].transform.parent;
+            var panel = (RectTransform)((Button)Field(tabs, "cityStyleRegionButton")).transform.parent;
+            viewport.SetParent(root.transform, false);
+            viewport.anchorMin = viewport.anchorMax = new Vector2(.5f, .5f);
+            var frameHeight = panel.GetComponent<LayoutElement>().preferredHeight;
+            var designWidth = (float)Field(fit, "designWidth");
+            float Run(float width, float height)
+            {
+                viewport.sizeDelta = new Vector2(width, height);
+                Canvas.ForceUpdateCanvases();
+                Canvas.ForceUpdateCanvases();
+                var scale = content.localScale;
+                Assert.That(scale.x, Is.EqualTo(scale.y).Within(.001f));
+                Assert.That(panel.rect.height, Is.EqualTo(frameHeight).Within(.1f));
+                Assert.That(panel.rect.width / panel.rect.height, Is.EqualTo(designWidth / frameHeight).Within(.001f));
+                Assert.That(bar.rect.height, Is.EqualTo(bar.GetComponent<LayoutElement>().preferredHeight).Within(.1f));
+                var corners = new Vector3[4];
+                panel.GetWorldCorners(corners);
+                foreach (var corner in corners)
+                {
+                    var local = viewport.InverseTransformPoint(corner);
+                    Assert.That(local.y, Is.InRange(viewport.rect.yMin - .1f, viewport.rect.yMax + .1f));
+                    Assert.That(local.x, Is.InRange(viewport.rect.xMin - .1f, viewport.rect.xMax + .1f));
+                }
+                return scale.x;
+            }
+            float initialScale = Run(552, 1100);
+            Assert.That(Run(390, 1100), Is.LessThan(initialScale));
+            Assert.That(Run(552, 480), Is.LessThan(initialScale));
+            Assert.That(Run(552, 1100), Is.EqualTo(initialScale).Within(.001f));
+        }
+
+        [Test]
+        public void DedicatedPlayerListGivesLongExpandedDetailTheVacantHeight()
+        {
+            var modules = (Component)Property(hud, "MainModules");
+            var layout = (Component)Field(modules, "playerCityLayout");
+            var column = (RectTransform)layout.transform;
+            // 独立给原玩家列提供可用高度，长列表数据只用于验证展开与滚动。
+            column.SetParent(root.transform, false);
+            column.anchorMin = column.anchorMax = new Vector2(.5f, .5f);
+            column.sizeDelta = new Vector2(416, 900);
+            ((RectTransform)Field(modules, "cityRegion")).gameObject.SetActive(false);
+            var panel = ((GameObject[])Field(modules, "opponentDetailPanels"))[0];
+            var scroll = panel.GetComponent<ScrollRect>();
+            var host = ((RectTransform[])Field(modules, "opponentDetailContents"))[0];
+            RectTransform last = null;
+            for (int i = 0; i < 18; i++)
+            {
+                var row = new GameObject("详情夹具行", typeof(RectTransform), typeof(LayoutElement));
+                last = (RectTransform)row.transform;
+                last.SetParent(host, false);
+                row.GetComponent<LayoutElement>().preferredHeight = 80f;
+            }
+            Call(layout, "SetExpanded", 0, 200f);
+            Canvas.ForceUpdateCanvases();
+            float sharedHeight = scroll.viewport.rect.height;
+            Call(layout, "SetDedicatedColumn", true);
+            Canvas.ForceUpdateCanvases();
+            Assert.That(scroll.viewport.rect.height, Is.GreaterThan(sharedHeight));
+            Assert.That(scroll.content.rect.height, Is.GreaterThan(scroll.viewport.rect.height));
+            var wheel = new PointerEventData(null) { scrollDelta = Vector2.down * (scroll.content.rect.height / scroll.scrollSensitivity + 1f) };
+            ExecuteEvents.Execute(scroll.gameObject, wheel, ExecuteEvents.scrollHandler);
+            Canvas.ForceUpdateCanvases();
+            var corners = new Vector3[4];
+            last.GetWorldCorners(corners);
+            Assert.That(corners.All(corner =>
+            {
+                float y = scroll.viewport.InverseTransformPoint(corner).y;
+                return y >= scroll.viewport.rect.yMin - 1f && y <= scroll.viewport.rect.yMax + 1f;
+            }), Is.True, "滚动后应能看到末行。");
+            Call(layout, "SetExpanded", -1, 0f);
+            Assert.That(panel.activeSelf, Is.False);
+        }
+
+        [TestCase("Assets/Scenes/SampleScene.unity")]
+        [TestCase("Assets/Scenes/ThreePlayerScene.unity")]
+        public void FullHdCooperationBorrowsOnePileRowHeightOnlyForTheFifthBoard(string path)
+        {
+            var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            try
+            {
+                var actual = scene.GetRootGameObjects().SelectMany(item =>
+                    item.GetComponentsInChildren(RuntimeType("GameplayExpansionUi"), true)).Single();
+                var scroll = (ScrollRect)Field(actual, "cooperationScroll");
+                var pileRow = (RectTransform)((LayoutElement)Field(actual, "cardPileRowLayout")).transform;
+                var cooperation = (RectTransform)((LayoutElement)Field(actual, "cooperationRegionLayout")).transform;
+                var canvas = cooperation.GetComponentInParent<Canvas>().rootCanvas;
+                canvas.renderMode = RenderMode.WorldSpace;
+                var canvasRect = (RectTransform)canvas.transform;
+                canvasRect.sizeDelta = new Vector2(1920, 1080);
+                canvasRect.localScale = Vector3.one;
+                var view = new GameStateView();
+                view.ItemZones.Zones.Add(new ZoneStateView { Zone = new ZoneInstanceState { ZoneId = "boards", TemplateId = "core.zone.enterprise_display" } });
+                Vector2 DisplayedSize(RectTransform panel)
+                {
+                    var corners = new Vector3[4];
+                    panel.GetWorldCorners(corners);
+                    return canvasRect.InverseTransformPoint(corners[2]) - canvasRect.InverseTransformPoint(corners[0]);
+                }
+                void Show(int count, bool fullHd = true)
+                {
+                    view.ItemZones.Items.Clear();
+                    for (int i = 0; i < count; i++)
+                        view.ItemZones.Items.Add(new ItemInstanceState { ItemId = "board." + i, ZoneId = "boards", DefinitionId = "fixture.company" });
+                    Call(actual, "RefreshCooperation", view);
+                    Call(actual, "ApplyCooperationLayout", fullHd);
+                    Canvas.ForceUpdateCanvases();
+                    Canvas.ForceUpdateCanvases();
+                    Call(actual, "UpdateCooperationScroll");
+                }
+
+                Show(4);
+                var basePile = pileRow.rect.height;
+                var baseCooperation = cooperation.rect.height;
+                Assert.That(DisplayedSize(cooperation).x, Is.EqualTo(552f).Within(.1f));
+                Assert.That(DisplayedSize(cooperation).y, Is.EqualTo(282f).Within(.1f));
+                Assert.That(scroll.vertical, Is.False);
+                Show(5);
+                var extra = cooperation.rect.height - baseCooperation;
+                Assert.That(DisplayedSize(cooperation).x, Is.EqualTo(552f).Within(.1f));
+                Assert.That(DisplayedSize(cooperation).y, Is.EqualTo(282f + (float)Field(actual, "cooperationRowStep")).Within(.1f));
+                Assert.That(extra, Is.Positive, $"合作区 {baseCooperation}→{cooperation.rect.height}，" +
+                    $"牌区 {pileRow.rect.height}，父容器 {((RectTransform)cooperation.parent).rect}，画布 {canvasRect.rect}");
+                Assert.That(basePile - pileRow.rect.height, Is.EqualTo(extra).Within(.1f));
+                Assert.That(scroll.vertical, Is.False);
+                Assert.That(scroll.content.rect.height * scroll.content.localScale.y, Is.LessThanOrEqualTo(scroll.viewport.rect.height + .1f));
+
+                Show(6);
+                Assert.That(cooperation.rect.height, Is.EqualTo(baseCooperation + extra).Within(.1f));
+                Assert.That(scroll.vertical, Is.True);
+                Assert.That(scroll.content.rect.height * scroll.content.localScale.y, Is.GreaterThan(scroll.viewport.rect.height));
+                scroll.verticalNormalizedPosition = 0f;
+                Assert.That(scroll.content.anchoredPosition.y, Is.Positive);
+                Show(5);
+                Assert.That(scroll.content.anchoredPosition.y, Is.EqualTo(0f).Within(.1f));
+                Assert.That(scroll.vertical, Is.False);
+                Show(5, false);
+                Assert.That(cooperation.rect.height, Is.EqualTo(baseCooperation).Within(.1f));
+                Assert.That(scroll.vertical, Is.True);
+                scroll.verticalNormalizedPosition = 0f;
+                Show(4, false);
+                Assert.That(scroll.vertical, Is.False);
+                ExecuteEvents.Execute(scroll.gameObject, new PointerEventData(null) { scrollDelta = Vector2.down * 12f }, ExecuteEvents.scrollHandler);
+                Assert.That(scroll.content.anchoredPosition.y, Is.EqualTo(0f).Within(.1f));
+                Assert.That(scroll.content.rect.height * scroll.content.localScale.y, Is.LessThanOrEqualTo(scroll.viewport.rect.height + .1f));
+                Show(0, false);
+                Assert.That(scroll.vertical, Is.False);
+                Show(4);
+                Assert.That(pileRow.rect.height, Is.EqualTo(basePile).Within(.1f));
+                Assert.That(cooperation.rect.height, Is.EqualTo(baseCooperation).Within(.1f));
+            }
+            finally { EditorSceneManager.CloseScene(scene, true); }
+        }
+
+        [TestCase("Assets/Scenes/SampleScene.unity")]
+        [TestCase("Assets/Scenes/ThreePlayerScene.unity")]
+        public void CityBoardFitsAndCentersWhenFewerPlayersShareTheColumn(string path)
+        {
+            var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            try
+            {
+                Component Find(string type) => scene.GetRootGameObjects()
+                    .SelectMany(item => item.GetComponentsInChildren(RuntimeType(type), true)).Single();
+                var modules = Find("GameplayMainModules");
+                var build = Find("BuildInfoPanelView");
+                Assert.That(Call(Property(build, "Controller"), "Bind", build), Is.EqualTo(true));
+                var board = ((RawImage)Property(build, "CityBoardImage")).rectTransform;
+                var slots = (Component[])Property(build, "CityBoardSlots");
+                var lookup = RuntimeType("CityBoardSlotLayout").GetMethod("TryGetSlotIndex");
+                var region = (RectTransform)Field(modules, "cityRegion");
+                var cityLayout = (LayoutGroup)Field(modules, "cityArtworkLayout");
+                var padding = cityLayout.padding;
+                var canvas = region.GetComponentInParent<Canvas>().rootCanvas;
+                canvas.renderMode = RenderMode.WorldSpace;
+                var canvasRect = (RectTransform)canvas.transform;
+                canvasRect.sizeDelta = new Vector2(1920f, 1080f);
+                canvasRect.localScale = Vector3.one;
+
+                void Show(int players)
+                {
+                    var view = new GameStateView();
+                    for (int id = 1; id <= players; id++)
+                    {
+                        view.Players.Add(new PlayerStateView { PlayerId = id });
+                        view.LaunchPlayerOrder.Add(id);
+                    }
+                    Call(modules, "Render", null, view, 1, null);
+                    Canvas.ForceUpdateCanvases();
+                    Canvas.ForceUpdateCanvases();
+                }
+
+                Show(4);
+                var baseline = board.rect.size;
+                void CheckBoard(int count)
+                {
+                    Show(count);
+                    var available = region.rect.size - new Vector2((float)Property(cityLayout, "HorizontalInsets"), (float)Property(cityLayout, "VerticalInsets"));
+                    var scale = Mathf.Min(available.x / baseline.x, available.y / baseline.y);
+                    Assert.That(scale, Is.GreaterThan(1f), count + " 人局应能用空席腾出的空间放大城市图");
+                    Assert.That(Vector2.Distance(board.rect.size, baseline * scale), Is.LessThan(.1f));
+                    var center = (Vector2)region.InverseTransformPoint(board.TransformPoint(board.rect.center));
+                    var contentCenter = region.rect.center + new Vector2(padding.left - padding.right, padding.bottom - padding.top) * .5f;
+                    Assert.That(Vector2.Distance(center, contentCenter), Is.LessThan(.1f));
+                    Assert.That(slots.Length, Is.EqualTo(12));
+                    for (int i = 0; i < slots.Length; i++)
+                    {
+                        var slot = (RectTransform)slots[i].transform;
+                        var point = RectTransformUtility.WorldToScreenPoint(null, slot.TransformPoint(slot.rect.center));
+                        var args = new object[] { board, point, null, -1 };
+                        Assert.That(lookup.Invoke(null, args), Is.EqualTo(true));
+                        Assert.That(args[3], Is.EqualTo(i), $"城市图放大后，设施格 {i} 的显示位置与输入应一致");
+                    }
+                    TestContext.WriteLine($"{count} 人局城市图 {board.rect.size:F1}，可用区域 {available:F1}，四人局 {baseline:F1}");
+                }
+                CheckBoard(3);
+                CheckBoard(2);
+                var column = region.parent.GetComponent<LayoutElement>();
+                var originalWidth = column.preferredWidth;
+                column.preferredWidth = (baseline.x + board.rect.width) * .5f;
+                CheckBoard(2);
+                Assert.That(region.rect.height - padding.vertical, Is.GreaterThan(board.rect.height + 1f),
+                    "此用例应留下垂直余量，以验证城市图在宽度受限时仍能上下居中");
+                column.preferredWidth = originalWidth;
+                Show(4);
+                Assert.That(Vector2.Distance(board.rect.size, baseline), Is.LessThan(.1f));
+            }
+            finally { EditorSceneManager.CloseScene(scene, true); }
         }
 
         [TestCase("Assets/Scenes/SampleScene.unity")]

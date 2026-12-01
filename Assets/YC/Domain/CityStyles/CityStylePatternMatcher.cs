@@ -166,7 +166,7 @@ namespace YC.Domain.CityStyles
             var result = new List<CityStyleFacilityCandidate>();
             var usedSlots = BuildUsedSlotSet(player);
             bool entityState = YC.Domain.Items.ItemZoneLegacyProjection.IsActive(state);
-            var usedInstances = new HashSet<string>(player.DeclaredCityStyles.SelectMany(declaration => declaration.UsedFacilityIds), StringComparer.Ordinal);
+            var usedInstances = entityState ? FacilityLayerQuery.DeclaredItemIds(state, player.PlayerId) : null;
             var facilities = state.Map.Facilities.ToArray();
             for (var i = 0; i < facilities.Length; i++)
             {

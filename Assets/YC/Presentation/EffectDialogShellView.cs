@@ -412,6 +412,7 @@ namespace YC.Presentation
                 }
 
                 if (!IsCardPicker) action.transform.SetParent(footer == null ? expandedContent : footer, false);
+                else action.transform.parent.gameObject.SetActive(true);
                 if (footer != null) footer.gameObject.SetActive(true);
                 action.Button.onClick.RemoveAllListeners();
                 // 固定按钮槽可被多个请求复用；每次获取后由新请求重新决定是否禁用。
@@ -428,6 +429,8 @@ namespace YC.Presentation
             if (!IsCardPicker || preparationPreviewButton == null || preparationPreviewButton.transform.parent == null)
                 throw new InvalidOperationException("卡牌选择页缺少准备阶段企业查看按钮。 ");
             if (footer != null) footer.gameObject.SetActive(true);
+            // 查看企业与次要动作同时出现时保留两个按钮；仅查看时让空槽让位。
+            actionButtons[1].transform.parent.gameObject.SetActive(actionButtons[1].gameObject.activeSelf);
             preparationPreviewButton.Button.onClick.RemoveAllListeners();
             preparationPreviewButton.Button.interactable = true;
             preparationPreviewButton.transform.parent.gameObject.SetActive(true);
@@ -438,6 +441,7 @@ namespace YC.Presentation
         private void ResetPreparationPreviewButton()
         {
             if (preparationPreviewButton == null) return;
+            actionButtons[1].transform.parent.gameObject.SetActive(true);
             preparationPreviewButton.Button.onClick.RemoveAllListeners();
             preparationPreviewButton.gameObject.SetActive(false);
             if (preparationPreviewButton.transform.parent != null)

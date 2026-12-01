@@ -24,6 +24,9 @@ namespace YC.Domain.State
         public List<string> CurrentIds = new List<string>();
         public NormalizedValue Context = NormalizedValue.CreateObject(new List<NormalizedValueEntry>());
 
+        // 大型候选池的映射仅随本次查询传给 Lua，不受单个持久化值的元素上限影响。
+        public List<NormalizedValue> SpecialOptions;
+
         public CandidateSetDraft Clone()
         {
             return new CandidateSetDraft
@@ -36,6 +39,7 @@ namespace YC.Domain.State
                 CandidatePoolIds = CandidatePoolIds == null ? null : new List<string>(CandidatePoolIds),
                 DefaultCandidateIds = DefaultCandidateIds == null ? null : new List<string>(DefaultCandidateIds),
                 CurrentIds = CurrentIds == null ? null : new List<string>(CurrentIds),
+                SpecialOptions = SpecialOptions?.Select(row => row.Clone()).ToList(),
                 Context = Context == null ? null : Context.Clone()
             };
         }

@@ -265,7 +265,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             Call(expansion,"Configure",new Func<GameStateView>(()=>visible),new Func<int>(()=>2),null,null,new Action<GameCommand>(_=>{}));
             var projected=InteractionRequestProjector.ProjectForPlayer(request,2,visible,state.GameId);
             var adapter=T("PlayerSelectionRequestAdapter");var staticFlags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-            object Build(InteractionRequestProjection p)=>adapter.GetMethod("Build",staticFlags).Invoke(null,new object[]{p,state,2,new[]{"p3"}});
+            object Build(InteractionRequestProjection p)=>adapter.GetMethod("Build",staticFlags).Invoke(null,new object[]{p,state,2,new[]{"p3"},visible});
             var config=Build(projected);Assert.That(config,Is.Not.Null,"可见正式 typed player 候选必须复用原玩家选择页");
             Assert.That(Read(config,"SelectedIds"),Is.EqualTo(new[]{3}));Assert.That(Read(config,"Min"),Is.EqualTo(1));Assert.That(Read(config,"Max"),Is.EqualTo(1));Assert.That(Read(config,"AllowCancel"),Is.False);
             var cases=new List<object>();

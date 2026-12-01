@@ -249,7 +249,9 @@ namespace YC.Domain.Interactions
                 try
                 {
                     ExecutionWorkRetentionScope.Expose(state);
-                    patches = policy.PatchProvider(new CandidatePolicyContext(draft.Clone(), policy, state));
+                    var input = draft.Clone();
+                    input.CurrentIds = new List<string>(current);
+                    patches = policy.PatchProvider(new CandidatePolicyContext(input, policy, state));
                 }
                 catch (Exception exception)
                 {

@@ -35,6 +35,7 @@ namespace YC.Tests.EditMode
             current["Resources"] = new JObject { ["Originium"] = 91, ["OriginiumShard"] = 92,
                 ["Iron"] = 93, ["PureOriginium"] = 94, ["GoldVoucher"] = 95 };
             data.ArchiveJson = archive.ToString(Formatting.None);
+            data.Preview = null;
             data.Validate();
             string before = JsonConvert.SerializeObject(data);
 

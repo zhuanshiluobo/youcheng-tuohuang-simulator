@@ -212,32 +212,71 @@ namespace YC.Infrastructure.Lua
                     officialActive.Count(d => d.ContentType == "city_style" && (int?)d.Data["level"] == 1) != (infected ? 10 : 8) || officialActive.Count(d => d.ContentType == "city_style" && (int?)d.Data["level"] == 2) != (infected ? 5 : 4) ||
                     !activeDefinitions.Any(d => d.RuntimeId == "event_red_03" && d.Replaces != null) || !activeDefinitions.Any(d => d.RuntimeId == "event_yellow_02" && d.Replaces != null)) throw new InvalidOperationException("content_not_ready");
             }
-            if (mechanisms.Contains("entrepreneur_selection.v1")) EntrepreneurContentCatalog.ValidateReady(pack, recipe);
-            if (installedPack.DiyComposition != null) recipe.Entries.AddRange(installedPack.DiyAppendEntries);
             // 在替换定义前按配方槽位筛选，避免用最终卡牌 ID 猜测地图限制。
             if (recipe.Entries.Any(e => e.ApplicableMapIds == null ||
                 e.ApplicableMapIds.Any(id => id != StaticMapDefinitions.ThreePlayerMapId && id != StaticMapDefinitions.FourPlayerMapId) ||
                 e.ApplicableMapIds.Distinct(StringComparer.Ordinal).Count() != e.ApplicableMapIds.Count))
                 throw new InvalidOperationException("setup_recipe_map_restriction_invalid");
             recipe.Entries.RemoveAll(e => e.ApplicableMapIds.Count > 0 && !e.ApplicableMapIds.Contains(configuration.MapId));
+            var bySlot = activeDefinitions.ToDictionary(d => d.RuntimeId, StringComparer.Ordinal);
+            string ActiveId(string id) => bySlot.TryGetValue(pack.ActiveSlotId(id), out var current) ? current.DefinitionId : id;
             foreach (var entry in recipe.Entries)
             {
-                var definition = activeDefinitions.SingleOrDefault(d => d.RuntimeId == entry.DefinitionId || d.DefinitionId == entry.DefinitionId);
-                if (definition == null)
+                if (!bySlot.TryGetValue(pack.ActiveSlotId(entry.DefinitionId), out var definition))
                 {
                     if (!new[] { "core.player_marker", "core.mobile_city" }.Contains(entry.DefinitionId)) throw new InvalidOperationException("content_not_ready");
                     entry.TypeId = entry.DefinitionId;
                     continue;
                 }
                 entry.DefinitionId = definition.DefinitionId;
-                string type = definition.ItemTypeId;
-                if (string.IsNullOrEmpty(type)) type = definition.ContentType == "character" ? "core.basic_character_card" : definition.ContentType == "facility" ? "core.facility_card" : definition.ContentType == "event" ? "core.event_card" : "core.board_card";
-                entry.TypeId = type;
+                entry.TypeId = definition.SetupItemType;
             }
             recipe.CardZoneDeclarations = activeDefinitions.Where(d => d.CardZones.Count > 0).Select(d => new ItemCardZoneDeclaration { DefinitionId = d.DefinitionId, CardZones = GameStateCloneService.DeepClone(d.CardZones) }).ToList();
+            if (infected) ValidateInfectedRecipe(pack, recipe, ActiveId);
+            if (installedPack.DiyComposition != null)
+            {
+                var additions = installedPack.DiyAppendEntries;
+                var types = ItemTypeRegistry.CreateBuiltIn();
+                recipe.InitialBasicCharacterCount += additions.Where(entry => entry.PerPlayer && entry.InitialZoneRole == "hand" &&
+                    types.IsAssignableTo(entry.TypeId, "core.basic_character_card")).Sum(entry => entry.Quantity);
+                recipe.Entries.AddRange(additions);
+            }
+            if (mechanisms.Contains("entrepreneur_selection.v1")) EntrepreneurContentCatalog.ValidateReady(pack, recipe);
+            var enterprisePlan = recipe.Preparation?.Enterprise;
+            if (enterprisePlan != null)
+            {
+                enterprisePlan.Pool.CandidateDefinitionIds = enterprisePlan.Pool.CandidateDefinitionIds.ConvertAll(ActiveId);
+                enterprisePlan.Pool.RequiredDefinitionIds = enterprisePlan.Pool.RequiredDefinitionIds.ConvertAll(ActiveId);
+                foreach (var fixedItem in enterprisePlan.Fixed) fixedItem.DefinitionId = ActiveId(fixedItem.DefinitionId);
+            }
+            var changes = modes.OrderBy(mode => (int?)mode["preparationOrder"] ?? int.MaxValue)
+                .ThenBy(mode => (string)mode["modeId"], StringComparer.Ordinal)
+                .SelectMany(mode => DiyRuleMode.ReadEnterpriseChanges(mode, (string)mode["modeId"])).ToList();
+            if (changes.Count > 0)
+            {
+                if (recipe.Preparation?.Enterprise == null) throw new InvalidOperationException("preparation_enterprise_mechanism_mismatch");
+                var enterprises = activeDefinitions.Where(d => d.ContentType == "enterprise").ToList();
+                foreach (var change in changes)
+                {
+                    change.DefinitionId = ActiveId(change.DefinitionId);
+                    if (change.Operation == "replace") change.ReplacementId = ActiveId(change.ReplacementId);
+                }
+                changes.RemoveAll(change => change.Operation == "replace" && change.DefinitionId == change.ReplacementId);
+                var available = recipe.Entries.Where(entry => entry.Condition.Kind != "entrepreneur_selected" &&
+                    enterprises.Any(d => d.DefinitionId == entry.DefinitionId)).Select(entry => entry.DefinitionId);
+                if (recipe.Preparation.DistributionInputs.Count == 0)
+                {
+                    var plan = recipe.Preparation.Enterprise;
+                    plan.PlayerCounts.RemoveAll(rule => rule.PlayerCount != configuration.PlayerCount);
+                    if (plan.PlayerCounts.Count == 0)
+                        throw new InvalidOperationException("preparation_distribution_player_count_missing");
+                    PreparationEnterpriseChange.Apply(plan, changes, available);
+                }
+                else
+                    recipe.Preparation.EnterpriseChanges = changes;
+            }
             recipe.Validate();
             ValidatePreparationEnterpriseReferences(recipe, activeDefinitions);
-            if (infected) ValidateInfectedRecipe(pack, recipe);
             var scripts = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var definition in activeDefinitions)
             {
@@ -270,7 +309,7 @@ namespace YC.Infrastructure.Lua
                 foreach (System.Text.RegularExpressions.Match call in System.Text.RegularExpressions.Regex.Matches(source, @"\b(Effect|Flow)\s*\.\s*([A-Za-z_]\w*)\s*\("))
                     if (!(call.Groups[1].Value == "Effect" ? MoonSharpLuaRuntimeHost.SupportedEffectConstructors : MoonSharpLuaRuntimeHost.SupportedFlowConstructors).Contains(call.Groups[2].Value)) throw new InvalidOperationException("content_not_ready");
             }
-            var fingerprint = new StringBuilder(GameProtocolVersions.Identity + "|" + configuration.RuleModeId + "|" + configuration.RuleContractVersion + "|" + manifest["version"] + "|" + string.Join(",", enabled.OrderBy(id => id, StringComparer.Ordinal)));
+            var fingerprint = new StringBuilder(GameProtocolVersions.ContentIdentity + "|" + configuration.RuleModeId + "|" + configuration.RuleContractVersion + "|" + manifest["version"] + "|" + string.Join(",", enabled.OrderBy(id => id, StringComparer.Ordinal)));
             if (configuration.AdditionalRuleModeIds?.Count > 0)
                 fingerprint.Append("\nmodes.v1:").Append(string.Join(",", configuration.AdditionalRuleModeIds.OrderBy(id => id, StringComparer.Ordinal)));
             if (installedPack.DiyComposition != null) fingerprint.Append("\ndiy.lock.v1:").Append(installedPack.DiyComposition.LockHash);
@@ -386,9 +425,14 @@ namespace YC.Infrastructure.Lua
                 if (missing.Length > 0) throw new InvalidOperationException("diy_pack_capability_missing:" + locked.PackId + ":" + missing);
             }
         }
-        private static void ValidateInfectedRecipe(ExternalContentPack pack, GameSetupRecipe recipe)
+        private static void ValidateInfectedRecipe(ExternalContentPack pack, GameSetupRecipe recipe, Func<string, string> activeId)
         {
-            bool Has(string id, string type, string role, int quantity, bool perPlayer = false) => recipe.Entries.Count(e => e.DefinitionId == id) == 1 && recipe.Entries.Count(e => e.DefinitionId == id && e.TypeId == type && e.InitialZoneRole == role && e.Quantity == quantity && e.PerPlayer == perPlayer) == 1;
+            bool Has(string slot, string type, string role, int quantity, bool perPlayer = false)
+            {
+                string id = activeId(slot);
+                return recipe.Entries.Count(e => e.DefinitionId == id) == 1 && recipe.Entries.Any(e =>
+                    e.DefinitionId == id && e.TypeId == type && e.InitialZoneRole == role && e.Quantity == quantity && e.PerPlayer == perPlayer);
+            }
             if (recipe.InitialBasicCharacterCount != 8 || recipe.BasicCharacterKeepCount != 5 || recipe.MaxRetainedBasicCharacterCount != 5 ||
                 !Has("infected.character.amiya", "core.basic_character_card", "hand", 1, true) ||
                 !Has("infected.component.company_marker", "infected.company_marker", "company_markers", 8) ||
@@ -397,7 +441,7 @@ namespace YC.Infrastructure.Lua
                 recipe.Entries.Where(e => e.TypeId == "core.operator_card" && e.InitialZoneRole == "operator_deck" && !e.PerPlayer && e.Condition.Kind == "always").Sum(e => e.Quantity) != 16 ||
                 recipe.Entries.Where(e => e.TypeId == "core.generated_character_card" && e.InitialZoneRole == "flowing_shapes" && !e.PerPlayer && e.Condition.Kind == "always").Sum(e => e.Quantity) != 3 ||
                 recipe.Entries.Where(e => e.TypeId == "core.award_card" && e.InitialZoneRole == "awards" && !e.PerPlayer).Sum(e => e.Quantity) != 4 ||
-                !pack.ActiveDefinitions.Any(d => d.DefinitionId == "infected.enterprise.rhodes_island" && d.RuntimeId == "enterprise.rhodes_island") ||
+                !pack.ActiveDefinitions.Any(d => d.DefinitionId == activeId("infected.enterprise.rhodes_island") && d.RuntimeId == "enterprise.rhodes_island") ||
                 pack.ActiveDefinitions.Any(d => d.DefinitionId == "enterprise.rhodes_island")) throw new InvalidOperationException("content_not_ready");
             foreach (string color in new[] { "red", "blue", "yellow" })
                 if (!Has("infected.facility.rhodes_office_" + color, "core.facility_card", "facility_deck", 1)) throw new InvalidOperationException("content_not_ready");

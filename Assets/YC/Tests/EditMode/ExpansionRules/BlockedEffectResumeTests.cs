@@ -82,6 +82,63 @@ namespace YC.Tests.EditMode.ExpansionRules
             return command;
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void BackgroundAnswerCanUseCommandWorkWithoutChangingCommitOrRollback(bool observable, bool failDuringCommit)
+        {
+            var seed = State();
+            var registry = Registry();
+            var engine = new EffectTreeExecutor(seed, registry);
+            engine.CreateRoot(EffectSpec.Create(WaitType, playerId: 1));
+            Quiesce(engine);
+            if (failDuringCommit) seed.EffectRuntime.StepCount = int.MaxValue;
+            var answer = Answer(Open(seed), true);
+            var retained = new List<GameState>();
+            if (observable)
+                registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.retains.answer", "InteractionAnswered", "*", "test.retains.answer",
+                    context => { retained.Add(context.State); return new List<EffectSpec>(); }));
+            string initial = RuleStateDigestService.Compute(seed);
+
+            (GameState state, bool usedCommandWork, bool transferredWork, CommandResult result) Apply(bool ownWork)
+            {
+                var session = new GameSession(GameStateCloneService.DeepClone(seed));
+                session.RegisterHandler(new AnswerInteractionCommandHandler(registry));
+                void Owner(string method, params object[] inputs) => typeof(GameSession)
+                    .GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(session, inputs);
+                Owner("BindBackgroundExecutionWithCommitMode", 89L, 1, ownWork);
+                Owner("ClaimBackgroundOwner", 89L);
+                try
+                {
+                    session.EnableConfirmedRecoveryCapture();
+                    session.ExecutionTimings.Enabled = true;
+                    var result = session.Submit(GameCommandDto.FromCommand(answer).ToCommand());
+                    string committed = RuleStateDigestService.Compute(session.State);
+                    if (observable) retained[retained.Count - 1].EffectRuntime.InteractionRequests.Clear();
+                    Assert.That(RuleStateDigestService.Compute(session.State), Is.EqualTo(committed));
+                    var timings = session.ExecutionTimings.Snapshot();
+                    return (GameStateCloneService.DeepClone(session.State), timings.ContainsKey("kernel.answer.command_work.calls"),
+                        timings.ContainsKey("recovery.capture.owned_work.calls"), result);
+                }
+                finally { Owner("ReleaseBackgroundOwner", 89L); }
+            }
+
+            var baseline = Apply(false);
+            var candidate = Apply(true);
+            var expected = RuleStateDigestService.Compute(baseline.state);
+            Assert.That(candidate.result.Succeeded, Is.EqualTo(!failDuringCommit));
+            Assert.That(candidate.result.Succeeded, Is.EqualTo(baseline.result.Succeeded));
+            Assert.That(candidate.result.Validation.Reason, Is.EqualTo(baseline.result.Validation.Reason));
+            Assert.That(RuleStateDigestService.Compute(candidate.state), Is.EqualTo(expected));
+            Assert.That(RuleStateDigestService.Compute(seed), Is.EqualTo(initial));
+            Assert.That(baseline.usedCommandWork, Is.False);
+            Assert.That(candidate.usedCommandWork, Is.EqualTo(!observable));
+            Assert.That(baseline.transferredWork, Is.False);
+            Assert.That(candidate.transferredWork, Is.EqualTo(!failDuringCommit));
+            Assert.That(retained, Has.Count.EqualTo(observable ? 2 : 0));
+            if (failDuringCommit) Assert.That(expected, Is.EqualTo(initial));
+        }
+
         [Test]
         public void ThreeWaitingLevelsDoNotCloneOrPublishWhileTheRealInteractionIsUnanswered()
         {

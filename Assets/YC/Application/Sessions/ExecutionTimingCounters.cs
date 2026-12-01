@@ -23,7 +23,7 @@ namespace YC.Application.Sessions
             "input.callback", "fixture.append", "fixture.write", "fixture.capture",
             "ancestry.filter.index", "scoring.archive.descendants", "cleanup.obligation.descendants",
             "transfer.structural_preview",
-            "entity.validation.compare", "entity.validation.snapshot", "entity.validation.reused", "attachment.descendant_index", "normalized.canonical_equal", "kernel.independent_execution_writes", "hud.action_panel.characters", "hud.action_panel.model", "hud.action_panel.rows", "hud.action_panel.frame", "hud.action_panel.modules", "hud.action_panel.expansion", "kernel.recycled_continuation_work", "kernel.unique_write_proof_downgraded", "handler.copy.journal_prefix", "character.item_world.publish"
+            "entity.validation.compare", "entity.validation.snapshot", "entity.validation.reused", "attachment.descendant_index", "normalized.canonical_equal", "kernel.independent_execution_writes", "hud.action_panel.characters", "hud.action_panel.model", "hud.action_panel.rows", "hud.action_panel.frame", "hud.action_panel.modules", "hud.action_panel.expansion", "kernel.recycled_continuation_work", "kernel.unique_write_proof_downgraded", "handler.copy.journal_prefix", "character.item_world.publish", "kernel.reused_submitted_work"
 
         };
         private readonly long[] calls = new long[Phases.Length];
@@ -223,6 +223,7 @@ namespace YC.Application.Sessions
                 case "kernel.unique_write_proof_downgraded": return 76;
                 case "handler.copy.journal_prefix": return 77;
                 case "character.item_world.publish": return 78;
+                case "kernel.reused_submitted_work": return 79;
                 default: return -1;
             }
         }

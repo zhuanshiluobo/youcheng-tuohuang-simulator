@@ -62,6 +62,14 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        internal bool UsesEffectBasedBuild => effectRegistry != null;
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             if (ItemZoneLegacyProjection.IsActive(state) && effectRegistry == null)
                 return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, "实体建设需要正式效果宿主。"));
@@ -145,13 +153,13 @@ namespace YC.Application.Gameplay
                 string preparationId = GetParameter(command, PaymentPreparationOwnerEffectIdParameter);
                 string preparationDiagnostic = "";
                 bool created = preparationId.Length > 0 ? executor.TryCreatePreparedPlayerActionEffect(command.PlayerId, preparationId,
-                    buildSpec, state.EffectRuntime.CurrentRoundExecutionId ?? "", command.CommandId, out buildEffectId, out preparationDiagnostic) :
+                    buildSpec, state.EffectRuntime.CurrentRoundExecutionId ?? "", command.CommandId, out buildEffectId, out preparationDiagnostic, commandOwnsWork) :
                     executor.TryCreatePlayerActionEffect(
                         command.PlayerId,
                         buildSpec,
                         state.EffectRuntime.CurrentRoundExecutionId ?? string.Empty,
                         command.CommandId ?? string.Empty,
-                        out buildEffectId);
+                        out buildEffectId, commandOwnsWork);
                 if (!created)
                 {
                     return CommandResult.Invalid(ValidationResult.Failure(
@@ -159,7 +167,7 @@ namespace YC.Application.Gameplay
                         "建设 Effect 创建失败：" + (preparationId.Length > 0 ? preparationDiagnostic : executor.LastDiagnostic)));
                 }
 
-                EffectRunReport report = executor.RunUntilQuiescent();
+                EffectRunReport report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
                 if (report.Faulted)
                 {
                     return CommandResult.Invalid(ValidationResult.Failure(

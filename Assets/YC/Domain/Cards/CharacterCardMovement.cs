@@ -62,7 +62,7 @@ namespace YC.Domain.Cards
             var service = new ItemTransferService(); var validation = service.Validate(preview, request);
             if (!validation.IsValid) return EffectStepResult.Failed(validation.ReasonCode);
             var moved = service.RelocateItems(work, request);
-            foreach (string id in moved.MovedItemIds) CharacterLifecycleService.DetachExitedSubscriptions(preview, id);
+            foreach (string id in moved.MovedItemIds) CharacterLifecycleService.DetachExitedFacilityBindings(preview, id);
             CharacterLifecycleService.ExitEmptyCarriers(work, moved.PositionChanges.Select(c => c.From.ZoneId));
             work.Node.Visibility = GameStateVisibilityPolicy.Owner;
             var step = EffectStepResult.Completed(Object("changed", NormalizedValue.CreateBoolean(moved.Changed),

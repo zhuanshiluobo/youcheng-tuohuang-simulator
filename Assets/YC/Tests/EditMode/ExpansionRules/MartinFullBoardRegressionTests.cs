@@ -15,7 +15,7 @@ namespace YC.Tests.EditMode.ExpansionRules
     // 隔离复现：正式马丁脚本和实体设施；人工摆放只用于构造满板前提，不计正常对局覆盖。
     public sealed class MartinFullBoardRegressionTests : MartinContentTestFixture
     {
-        private GameState FullBoard(bool withInfluence, out ItemInstanceState target)
+        private GameState FullBoard(bool withInfluence, out ItemInstanceState target, bool zeroOnNegative = false)
         {
             var state = State("entrepreneur.round.M.7", true);
             Assert.That(Pack.ActiveDefinitions.Count(value => value.DefinitionId == "entrepreneur.round.M.7"), Is.EqualTo(1), "隔离内容须含正式第七回合定义");
@@ -24,12 +24,15 @@ namespace YC.Tests.EditMode.ExpansionRules
             for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
             {
                 string definition = slot < 6 ? "building_014" : "building_019";
+                if (zeroOnNegative && slot == 0) definition = "building_010";
                 var item = Card(state, definition);
-                Assert.That(FacilityCardDatabase.Get(state, item.DefinitionId).Score, Is.EqualTo(0));
+                Assert.That(FacilityCardDatabase.Get(state, item.DefinitionId).Score, Is.EqualTo(zeroOnNegative && slot == 0 ? -1 : 0));
                 Position(state, item, Cell(state, slot).CellZoneId);
             }
-            target = Supply(state, "building_022", 0);
-            Assert.That(FacilityCardDatabase.Get(state, target.DefinitionId).Score, Is.GreaterThan(0));
+            target = Supply(state, zeroOnNegative ? "building_014" : "building_022", 0);
+            int score = FacilityCardDatabase.Get(state, target.DefinitionId).Score;
+            if (zeroOnNegative) Assert.That(score, Is.Zero);
+            else Assert.That(score, Is.GreaterThan(0));
             if (withInfluence) OwnInfluence(state);
             Assert.That(BuildFacilityService.FindFirstEmptyCityBoardSlot(state, 1), Is.EqualTo(-1));
             return state;
@@ -60,10 +63,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             }
         }
 
-        [Test]
-        public void MainActionFullBoardPaysAndPlacesUsingRealOverlayObligation()
+        [TestCase(false)] [TestCase(true)]
+        public void MainActionFullBoardPaysAndPlacesUsingRealOverlayObligation(bool zeroOnNegative)
         {
-            var state = FullBoard(true, out var target);
+            var state = FullBoard(true, out var target, zeroOnNegative);
             var builder = new RoundMainChainBuilder();
             var order = new List<int> { 1, 2, 3 };
             var chain = builder.Build(state.GameId, builder.CreateRoundExecutionId(state.GameId, 2, order), 2, order, 1);
@@ -76,6 +79,12 @@ namespace YC.Tests.EditMode.ExpansionRules
             runtime.MainNodes.AddRange(chain.Nodes); runtime.ActiveMainNodeId = window.NodeId; window.Status = EffectNodeStatus.Ready;
             var advanced = new RoundExecutionService(Registry).Advance(state);
             Assert.That(advanced.IsValid, Is.True, advanced.Reason);
+            var visible = GameStateViewProjector.ProjectForPlayer(state, 1, Registry);
+            var publicState = PlayerView(state, visible);
+            var query = new BuildFacilityOptionQueryService(new BuildFacilityService(), Registry.FacilityBuildCandidates);
+            var option = query.Query(publicState, 1, query.QueryCandidates(publicState, 1), visible, target.ItemId).Single();
+            Assert.That(option.CanBuild, Is.True, option.Reason);
+            var previewSlots = option.SlotOptions.Where(value => value.IsLegal).Select(value => value.CityBoardSlotIndex.ToString()).ToArray();
             int initialGold = state.FindPlayer(1).Resources.GoldVoucher;
             int initialBudget = state.FindPlayer(1).RemainingMainActionsThisTurn;
             string oldTop = Cell(state, 0).TopItemId;
@@ -92,6 +101,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             var result = new BuildFacilityCommandHandler(new BuildFacilityService(), new RoundAdvanceService(), Registry).Handle(state, command);
             Assert.That(result.Succeeded, Is.True, result.Validation?.Reason);
             Assert.That(Open(state).InteractionTypeId, Is.EqualTo(FacilityBuildEffectExecutor.PlacementInteractionType));
+            Assert.That(Open(state).CandidateIds, Is.EquivalentTo(previewSlots));
+            if (zeroOnNegative) Assert.That(Open(state).CandidateIds, Is.EqualTo(new[] { "0" }));
             Answer(state, NormalizedValue.CreateString("0"));
             Assert.That(Open(state).InteractionTypeId, Is.EqualTo("effect.influence.remove.target"));
             Answer(state, NormalizedValue.CreateString(Open(state).CandidateIds.First()));
@@ -117,10 +128,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(request.CandidateIds, Does.Contain(target.ItemId));
             Assert.That(state.FindPlayer(1).Resources.PureOriginium, Is.EqualTo(pure - 1));
             var visible = GameStateViewProjector.ProjectForPlayer(state, 1, Registry);
-            var factory = System.Type.GetType("YC.Presentation.PlayerUiReadStateFactory, Assembly-CSharp", true);
-            var publicState = (GameState)factory.GetMethod("Create", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
-                .Invoke(null, new object[] { state, visible, 1 });
-            Assert.That(publicState, Is.Not.Null);
+            var publicState = PlayerView(state, visible);
             var options = new BuildFacilityOptionQueryService(new BuildFacilityService(), Registry.FacilityBuildCandidates)
                 .QueryForEffectBuild(publicState, 1, visible, request.OwnerEffectId);
             var option = options.Single(value => value.FacilityId == target.ItemId);
@@ -141,6 +149,13 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(remaining));
             Assert.That(state.EffectRuntime.AbilityActionInvocations.Single(value => value.ActionId == "entrepreneur.face.M12.action").Outcome,
                 Is.EqualTo("completed"));
+        }
+
+        private static GameState PlayerView(GameState state, GameStateView visible)
+        {
+            var factory = System.Type.GetType("YC.Presentation.PlayerUiReadStateFactory, Assembly-CSharp", true);
+            return (GameState)factory.GetMethod("Create", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                .Invoke(null, new object[] { state, visible, 1 });
         }
     }
 }

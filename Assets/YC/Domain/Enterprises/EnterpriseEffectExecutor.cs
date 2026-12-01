@@ -298,7 +298,11 @@ namespace YC.Domain.Enterprises
         {
             var node = context.Node;
             target = UpgradeTarget(node);
-            if (Value(node.NormalizedArguments, "enterpriseItemIds") == null || Value(node.ContinuationData, "selectedEnterpriseItemId") != null) return null;
+            if (Value(node.NormalizedArguments, "enterpriseItemIds") == null)
+            {
+                return node.FlowStage.Length == 0 && UpgradeExcluded(context, target) ? EffectStepResult.Failed("enterprise_upgrade_target_excluded") : null;
+            }
+            if (Value(node.ContinuationData, "selectedEnterpriseItemId") != null) return null;
             var query = new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions);
             if (node.FlowStage.Length == 0)
             {
@@ -324,13 +328,15 @@ namespace YC.Domain.Enterprises
             }
             else candidates = candidates.Where(id => query.CanUpgrade(context.State, UpgradePlayer(node), id)).ToList();
             string selected = node.FlowStage == "choose_enterprise" ? Answer(context) : string.Empty;
+            bool answeredLegalTarget = candidates.Contains(selected);
+            candidates = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Upgrade, candidates, targetPlayerId: UpgradePlayer(node));
             if (candidates.Count == 0)
             {
                 var empty = NoCandidates(); AddUpgradeActors(node, empty.NormalizedResult); return empty.WithFlowStage("finished");
             }
             if (!candidates.Contains(selected))
             {
-                if (candidates.Count == 1) selected = candidates[0];
+                if (candidates.Count == 1 && !answeredLegalTarget) selected = candidates[0];
                 else return EffectStepResult.Continue("choose_enterprise").AddInteraction(PrepareInteraction(context,
                     new EffectInteractionSpec { InteractionTypeId = "enterprise.upgrade", AnsweringPlayerId = node.PlayerId,
                         Visibility = "owner", PromptKey = "enterprise.upgrade.choose", AnswerSchema = "candidate_id", MinSelections = 1, MaxSelections = 1 }.WithCandidates(candidates)));
@@ -417,6 +423,13 @@ namespace YC.Domain.Enterprises
             }
             reason = string.Empty; return true;
         }
+        private static bool UpgradeExcluded(EffectExecutionContext context, string target)
+        {
+            if (!context.Registry.OperationCandidates.Has(OperationCandidateQuery.Upgrade)) return false;
+            var active = new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions).GetEnterpriseItemIds(context.State);
+            return !context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Upgrade, active, targetPlayerId: UpgradePlayer(context.Node)).Contains(target);
+        }
+
         private static EffectStepResult ChangeLevel(EffectExecutionContext context)
         {
             var invalid = CheckArguments(context); if (invalid != null) return invalid;
@@ -424,6 +437,8 @@ namespace YC.Domain.Enterprises
             string enterpriseItemId = Text(node.NormalizedArguments, "enterpriseItemId", Text(node.ContinuationData, "selectedEnterpriseItemId"));
             query.RequireDefinition(context.State, enterpriseItemId);
             int levelDelta = node.EffectTypeId == LuaDomainEffectTypeIds.UpgradeEnterprise ? Number(node.NormalizedArguments, "levels") : Number(node.NormalizedArguments, "levelDelta");
+            if (levelDelta > 0 && node.FlowStage.Length == 0 && Value(node.NormalizedArguments, "enterpriseItemIds") == null && UpgradeExcluded(context, enterpriseItemId))
+                return EffectStepResult.Failed("enterprise_upgrade_target_excluded");
             bool resolveArrivalReward = node.EffectTypeId == LuaDomainEffectTypeIds.UpgradeEnterprise || Flag(node.NormalizedArguments, "resolveArrivalReward");
             int currentLevel = query.GetLevel(context.State, UpgradePlayer(node), enterpriseItemId);
             if (node.FlowStage.Length == 0)
@@ -498,8 +513,7 @@ namespace YC.Domain.Enterprises
             }
             string previous = query.GetActiveDepartmentItemId(context.State, enterpriseItemId);
             int level = query.GetLevel(context.State, node.PlayerId, enterpriseItemId);
-            var relation = context.State.ItemZones.Relations.Single(value => value.RelationTypeId == EnterpriseStateQuery.ActiveDepartmentRelation && value.SourceItemId == enterpriseItemId);
-            relation.TargetItemId = departmentItemId;
+            EnterpriseStateQuery.InstallDepartment(context.State, enterpriseItemId, departmentItemId);
             string abilityId = query.GetRewardAbilityId(context.State, enterpriseItemId, level, out _);
             Set(node, "departmentItemId", NormalizedValue.CreateString(departmentItemId)); Set(node, "previousDepartmentItemId", NormalizedValue.CreateString(previous));
             node.NormalizedResult = Object("changed", NormalizedValue.CreateBoolean(true), "enterpriseItemId", NormalizedValue.CreateString(enterpriseItemId), "departmentItemId", NormalizedValue.CreateString(departmentItemId));

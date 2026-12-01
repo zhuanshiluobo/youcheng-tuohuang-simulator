@@ -343,7 +343,14 @@ namespace YC.Presentation.Validation
             var room = menu.RoomPanel;
             for (int wait = 0; wait < 30 && !room.gameObject.activeInHierarchy; wait++) yield return Settle();
             Require(room.gameObject.activeInHierarchy, "创建房间后没有正常进入房间面板");
+            var roomLayoutSizes = Argument("--yc-room-layout-sizes=");
+            if (!string.IsNullOrEmpty(roomLayoutSizes))
+            {
+                yield return CheckRoomLayout(room, roomLayoutSizes);
+                yield break;
+            }
             if (EntrepreneurUiMode) yield return ConfigureEntrepreneurRoom(room);
+            else if (LayoutGalleryRequested) yield return ConfigureLayoutGalleryRoom(room);
             else
             {
             stage = "房间正常配置企业感染者与四人热座";
@@ -379,6 +386,12 @@ namespace YC.Presentation.Validation
             hud = (GameplayInteractionHudView)Read(mobile, "gameplayInteractionHud");
             Require(session != null && registry != null && hud != null, "正常开局场景装配引用缺失");
             if (!NetworkMode) Require(State.Players.Count == ExpectedLocalPlayerCount, "正常开局人数与房间配置不符");
+            if (LayoutGalleryRequested)
+            {
+                var map = (SpriteRenderer)Read(MapDisplayController.Active, "mapRenderer");
+                Write("开局地图中心.json", new { State.GameId, Width = Screen.width, Height = Screen.height,
+                    MapCenterX = Camera.main.WorldToScreenPoint(map.transform.TransformPoint(map.sprite.bounds.center)).x });
+            }
             if (EntrepreneurUiMode && !NetworkMode) Require(State.RuleConfiguration.RuleModeId == "entrepreneur", "正式开局未采用企业家模式");
             ObserveGateway(mobile);
             BindFullGameTiming();
@@ -453,6 +466,14 @@ namespace YC.Presentation.Validation
                 }
                 else if (harvestOrder.Count == ExpectedLocalPlayerCount && (amiyaCovered || State.Round >= 3)) break;
                 if (UiRegressionShouldStop) { yield return UiRegressionStop(); yield break; }
+                if (Argument("--yc-hud-info-fold=") == "true" && Request != null)
+                    yield return CheckFoldedRequestWhileBrowsing();
+                if (LayoutGalleryRequested && State.Phase == GamePhase.ActionRound1 &&
+                    Request == null && (Read(hud.Frame, "visiblePage") as GameObject)?.activeInHierarchy != true)
+                {
+                    yield return CaptureLayoutGallery();
+                    yield break;
+                }
                 yield return UiRegressionCheckpoint();
                 yield return NetworkMode ? NetworkWrapStep(RunActionStep(step)) : RunActionStep(step);
                 }
@@ -4566,6 +4587,8 @@ namespace YC.Presentation.Validation
         private void Finish(Exception failure)
         {
             if (finished) return; finished = true;
+            if (LayoutGalleryRequested && failure == null && !layoutGalleryCaptured)
+                failure = new InvalidOperationException("本局尚未取得主页面截图");
             fullGamePerformanceLog?.Dispose(); fullGamePerformanceLog = null;
             UnbindFullGameTiming();
             if (failure == null && NetworkMode && !string.IsNullOrEmpty(networkTerminalStrictFailure))

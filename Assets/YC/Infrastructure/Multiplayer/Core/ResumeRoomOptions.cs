@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Tasks;
 using YC.Application.Sessions;
 using YC.Domain.Rules;
@@ -24,11 +22,16 @@ namespace YC.Infrastructure.Multiplayer
         public long SimulationEpoch, ConfirmedGlobalSequence;
         public int MembershipVersion;
         public string CommandPrefixDigest, CheckpointId, MetadataDigest;
-        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public string PrivateProtocol;
-        public const string PrivateProtocolVersion = "private-authority.v1";
-        [Newtonsoft.Json.JsonIgnore] public bool IsPrivate => PrivateProtocol == PrivateProtocolVersion;
         public ResumeRoomOptions Clone() => Newtonsoft.Json.JsonConvert.DeserializeObject<ResumeRoomOptions>(Newtonsoft.Json.JsonConvert.SerializeObject(this));
+        internal MatchSaveSeat HostSeat => Seats.Single(s => s.PlayerId == HostPlayerId);
+        internal ResumeRoomOptions ForHost(Func<MatchSaveSeat, bool> ownsSeat)
+        {
+            var seats = Seats.Where(ownsSeat).ToArray();
+            if (seats.Length != 1) throw new InvalidOperationException("当前账号无法匹配存档中的唯一玩家席位。");
+            var roomOptions = Clone();
+            roomOptions.HostPlayerId = seats[0].PlayerId;
+            return roomOptions;
+        }
         public static ResumeRoomOptions FromSave(MatchSaveData save) => FromSaveCore(save, null);
         public static ResumeRoomOptions FromSaveWithValidation(MatchSaveData save, MatchSaveData.ValidationScope validation)
         {
@@ -39,11 +42,8 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (validation == null) save.Validate(); else validation.Validate(save);
             if (save.Mode != LaunchMode.Host) throw new InvalidOperationException("只有联机存档可以创建续局房间。");
-            if (!string.IsNullOrEmpty(save.PrivateCheckpointJson)) return CreatePrivateOptions(save);
-            var baseline = validation == null ? SimulationConfirmedRecoveryInstaller.ReadBaseline(save.SimulationCheckpointJson) : validation.ReadRecoveryBaseline(save);
+            var baseline = validation == null ? save.ReadRecoveryBaseline() : validation.ReadRecoveryBaseline(save);
             var metadata = save.ReadLaunchMetadata();
-            if (metadata.RandomState?.AlgorithmVersion != GameplayRandomRuntime.AlgorithmVersion)
-                throw new InvalidOperationException("private_random_resume_requires_private_transport");
             return new ResumeRoomOptions { MapId = save.MapId, GameId = save.GameId, ContentHash = save.ContentHash,
                 Round = save.Round, HostPlayerId = save.LocalPlayerId, Configuration = metadata.Configuration,
                 RandomRuntime = metadata.RandomState, EventDeckSeed = metadata.EventDeckSeed, LaunchPlayerOrder = metadata.LaunchPlayerOrder,
@@ -51,55 +51,8 @@ namespace YC.Infrastructure.Multiplayer
                 ConfirmedGlobalSequence = baseline.ConfirmedGlobalSequence, CommandPrefixDigest = baseline.CommandPrefixDigest,
                 CheckpointId = baseline.CheckpointId, MetadataDigest = baseline.MetadataDigest }.Clone();
         }
-        /// <summary>构造仅含公开信息的私密续局摘要。</summary>
-        public static ResumeRoomOptions FromPrivateSave(MatchSaveData save)
-        {
-            if (save == null) throw new ArgumentNullException(nameof(save));
-            save.Validate();
-            return CreatePrivateOptions(save);
-        }
-
-        // 调用者已经完成完整存档校验；避免菜单读取大存档后重复解析同一检查点。
-        private static ResumeRoomOptions CreatePrivateOptions(MatchSaveData save)
-        {
-            if (save.Mode != LaunchMode.Host || string.IsNullOrEmpty(save.PrivateCheckpointJson))
-                throw new InvalidOperationException("private_resume_save_required");
-            var checkpoint = PrivateHostCheckpoint.Parse(save.PrivateCheckpointJson);
-            var metadata = save.ReadLaunchMetadata();
-            if (metadata.RandomState?.AlgorithmVersion != GameplayRandomRuntime.PrivateAlgorithmVersion)
-                throw new InvalidOperationException("private_resume_random_invalid");
-            // 公开房间随机对象只满足原房间协议的启动形状，绝不携带房主密钥或私密游标。
-            var value = new ResumeRoomOptions { PrivateProtocol = PrivateProtocolVersion, MapId = save.MapId, GameId = save.GameId,
-                ContentHash = save.ContentHash, Round = save.Round, HostPlayerId = save.LocalPlayerId, Configuration = metadata.Configuration,
-                RandomRuntime = GameplayRandomRuntime.Create(save.GameId), EventDeckSeed = metadata.EventDeckSeed, LaunchPlayerOrder = metadata.LaunchPlayerOrder,
-                Seats = save.Seats, SimulationEpoch = checked(checkpoint.SessionEpoch + 1), MembershipVersion = checkpoint.MembershipVersion,
-                ConfirmedGlobalSequence = checkpoint.CommittedSequence, CommandPrefixDigest = PrivateProtocolVersion, CheckpointId = checkpoint.CheckpointId };
-            value.MetadataDigest = value.PrivateMetadataDigest();
-            value.Validate(); return value.Clone();
-        }
-        private string PrivateMetadataDigest()
-        {
-            var value = new { PrivateProtocol, MapId, GameId, ContentHash, Round, HostPlayerId, EventDeckSeed, Configuration,
-                RandomRuntime, LaunchPlayerOrder, Seats = Seats?.OrderBy(seat => seat.PlayerId).ToArray(), SimulationEpoch,
-                ConfirmedGlobalSequence, MembershipVersion, CommandPrefixDigest, CheckpointId };
-            using var hash = SHA256.Create();
-            return string.Concat(hash.ComputeHash(Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(value)))
-                .Select(item => item.ToString("x2")));
-        }
-        public bool MatchesPrivateSave(MatchSaveData save)
-        {
-            try
-            {
-                if (!IsPrivate || save == null) return false;
-                Validate();
-                var expected = FromPrivateSave(save);
-                return expected.MetadataDigest == MetadataDigest && expected.CheckpointId == CheckpointId;
-            }
-            catch (Exception error) when (!(error is OutOfMemoryException)) { return false; }
-        }
         public DeterministicSimulationSessionOptions Options(bool host, int playerId)
         {
-            if (IsPrivate) throw new InvalidOperationException("private_resume_requires_private_transport");
             return new DeterministicSimulationSessionOptions {
                 IsHost = host, LocalPlayerId = playerId, GameId = GameId, ContentPackHash = ContentHash,
                 SimulationEpoch = SimulationEpoch, MembershipVersion = MembershipVersion,
@@ -115,21 +68,17 @@ namespace YC.Infrastructure.Multiplayer
                 Configuration == null || !Configuration.TryValidateFrozenShape(out _) || Configuration.PlayerCount != Seats.Count ||
                 Configuration.MapId != MapId || Configuration.ContentPackHash != ContentHash || string.IsNullOrEmpty(ContentHash) ||
                 !TurnOrderService.IsValidPlayerOrder(LaunchPlayerOrder, Seats.Select(s => s.PlayerId)) ||
-                RandomRuntime?.AlgorithmVersion != GameplayRandomRuntime.AlgorithmVersion ||
                 !GameplayRandomRuntime.TryValidate(RandomRuntime, GameId, EventDeckSeed, out _) ||
                 SimulationEpoch <= 1 || MembershipVersion <= 0 || ConfirmedGlobalSequence < 0 ||
                 string.IsNullOrEmpty(CommandPrefixDigest) || string.IsNullOrEmpty(CheckpointId) || string.IsNullOrEmpty(MetadataDigest))
                 throw new InvalidOperationException("续局房间摘要不完整或与存档配置不一致。");
-            if (PrivateProtocol != null && (!IsPrivate || CommandPrefixDigest != PrivateProtocolVersion || RandomRuntime.PrivateKeyHex != null ||
-                RandomRuntime.Streams.Count != 0 || MetadataDigest != PrivateMetadataDigest()))
-                throw new InvalidOperationException("私密续局房间摘要无效。");
         }
 
         public void ApplyTo(RoomState room, PlayerSeat host, IRoomContentCapabilityProvider content)
         {
             Validate();
-            if (host == null || host.PlayerId != HostPlayerId || host.SteamId != Seats.Single(s => s.PlayerId == HostPlayerId).SteamId)
-                throw new InvalidOperationException("只有原房主可以创建此续局房间。");
+            if (host == null || host.PlayerId != HostPlayerId || host.SteamId != HostSeat.SteamId)
+                throw new InvalidOperationException("建房玩家与续局房主席位不符。");
             if (content == null || !content.TryValidate(Configuration, out _) || content.GetContentPackHash(Configuration) != ContentHash)
                 throw new InvalidOperationException("存档的内容版本或扩展配置与本机不一致。");
             room.Resume = Clone(); room.WaitingMembers.Clear(); room.PendingSeatSwaps.Clear();

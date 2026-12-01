@@ -140,6 +140,13 @@ namespace YC.Domain.Effects
                 if (paymentSource == null) return "payment_token_source_authority_invalid";
                 return ValidateTransferWithSource(context.State, paymentSource, request, context.Registry.AbilityDeclarations);
             }
+            var owner = ResourcePaymentPlanService.ItemCostOwner(context.State, context.Node);
+            if (owner != null)
+            {
+                var draft = owner.Payment.SourceDrafts.Find(d => d.Status == "valid" && d.Rule.ItemCost != null &&
+                    request.ItemIds.Count > 0 && request.ItemIds.All(d.SelectedItemIds.Contains));
+                return ValidateTransferWithSource(context.State, draft?.Rule.SourceRef, request, context.Registry.AbilityDeclarations);
+            }
             return ValidateTransferWithSource(context.State, Source(context.State, context.Node, context.Registry.AbilityDeclarations, context.Registry),
                 request, context.Registry.AbilityDeclarations, !requireCarrierAuthority && !context.Registry.HasAbilityCatalog && Number(context.Node.NormalizedArguments, "apiVersion") == 1);
         }

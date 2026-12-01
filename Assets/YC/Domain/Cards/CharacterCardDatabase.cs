@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
@@ -200,6 +201,7 @@ namespace YC.Domain.Cards
                 Name = source.Name,
                 BackVisualKey = source.BackVisualKey,
                 IsExternalDefinition = source.IsExternalDefinition,
+                PersistentModes = GameStateCloneService.DeepClone(source.PersistentModes),
                 ConfiguredStrategyAbilityId = source.ConfiguredStrategyAbilityId,
                 ConfiguredTacticAbilityId = source.ConfiguredTacticAbilityId,
                 StrategyEffect = source.StrategyEffect,
@@ -238,11 +240,16 @@ namespace YC.Domain.Cards
             return true;
         }
 
+        private static bool SamePersistentModes(List<CharacterModeDefinition> left, List<CharacterModeDefinition> right) =>
+            ReferenceEquals(left, right) || left != null && right != null && left.Count == right.Count &&
+            left.Zip(right, (a, b) => a.Mode == b.Mode && a.AbilityId == b.AbilityId && a.SettlementActionId == b.SettlementActionId &&
+                a.TitleKey == b.TitleKey && a.DescriptionKey == b.DescriptionKey).All(equal => equal);
+
         private static bool TemplatesEqual(
             CharacterCardDefinition left,
             CharacterCardDefinition right)
         {
-            return left.CardId == right.CardId &&
+            return SamePersistentModes(left.PersistentModes, right.PersistentModes) && left.CardId == right.CardId &&
                    left.TemplateId == right.TemplateId &&
                    left.Name == right.Name &&
                    left.BackVisualKey == right.BackVisualKey &&

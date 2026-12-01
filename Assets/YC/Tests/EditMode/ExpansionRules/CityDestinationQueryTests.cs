@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Newtonsoft.Json;
 using NUnit.Framework;
 using YC.Domain.Effects;
 using YC.Domain.Interactions;
@@ -8,6 +9,7 @@ using YC.Domain.Movement;
 using YC.Domain.State;
 using YC.Domain.Rules;
 using YC.Domain.Travel;
+using YC.Infrastructure.Lua;
 
 namespace YC.Tests.EditMode.ExpansionRules
 {
@@ -32,6 +34,35 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Assert.That(result.HardExclusions.Single().CandidateId,Is.EqualTo(CityMoveCandidateQueryService.CandidatePrefix+target));
                 Assert.That(f.Snapshot(),Is.EqualTo(before));
             }
+        }
+
+        [Test]
+        public void NativeDestinationSnapshotMatchesEagerQueryAndLeavesStateUntouched()
+        {
+            using var f = new CollectionPlanTestFixture();
+            string target = f.RemotePoint(2);
+            f.Put(2, target, true);
+            f.Put(2, target, false);
+            var query = new CityDestinationQuery(1, "fixture.move", "specified", "standard", new[] { target });
+            var service = new CityDestinationQueryService(f.Map, f.Registry);
+            string before = f.Snapshot();
+            string expected;
+            using (LuaEffectEventDispatcher.UseEagerQuerySnapshotsForDiagnostics())
+                expected = JsonConvert.SerializeObject(service.Query(f.State, query));
+
+            int native = 0, deferred = 0;
+            using (LuaEffectEventDispatcher.VerifyDeferredQuerySnapshotsForDiagnostics())
+            using (GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            {
+                if (phase == "city.destination.native_snapshot") native++;
+                if (phase.StartsWith("lua.snapshot.deferred.unused_", StringComparison.Ordinal)) deferred++;
+            }))
+            {
+                Assert.That(JsonConvert.SerializeObject(service.Query(f.State, query)), Is.EqualTo(expected));
+            }
+            Assert.That(native, Is.GreaterThan(0));
+            Assert.That(deferred, Is.GreaterThan(0));
+            Assert.That(f.Snapshot(), Is.EqualTo(before));
         }
 
         [Test]

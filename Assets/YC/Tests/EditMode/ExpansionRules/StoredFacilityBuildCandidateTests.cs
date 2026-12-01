@@ -58,6 +58,27 @@ namespace YC.Tests.EditMode.ExpansionRules
             facilityDefinitionId = core.CreateFacilities().First(facility => !facility.Unique && !facility.HasEntryEffect && facility.GoldVoucherCost > 0).FacilityId;
         }
 
+        [Test]
+        public void CandidateLuaUsesOnlyTheExecutingPlayersActivePersistentCard()
+        {
+            const string cardPath = "character/operator.closure.json", luaPath = "lua/characters/operator.closure.tactic.lua";
+            var card = JObject.Parse(File.ReadAllText(Path.Combine(pack.RootPath, cardPath)));
+            card["abilities"].Single(entry => (string)entry["candidateKindFilter"] == "facility.build.card")["candidateKindFilter"] = OperationCandidateQuery.Place;
+            string script = pack.GetScript(luaPath).Replace("if ctx.payload.candidateKind ~= 'facility.build.card' then return {} end",
+                "if ctx.payload.cardInstanceRef and ctx.payload.candidateKind == 'influence.place.slot' then return {Candidate.Intersect({ids={},reasonCode='fixture.active'})} end");
+            pack = ExternalContentPack.Load(artifacts.CopyContent(pack.RootPath, "持续角色的影响力候选", new Dictionary<string,string> {
+                [cardPath] = card.ToString(), [luaPath] = script }));
+            var state = State();
+            var service = new YC.Domain.Influence.InfluenceService(new MapQueryService(StaticMapDefinitions.CreateThreePlayerMap()));
+            InfluenceEffectExecutor.Register(registry, service);
+            string slot = service.GetLegalPlacementSlotIds(state, 1).First();
+            Assert.That(Run(state, InfluenceEffectSpecFactory.PlaceInfluence(1, slot)).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Store(state); state = Restore(state);
+            slot = service.GetLegalPlacementSlotIds(state, 1).First();
+            Assert.That(Run(state, InfluenceEffectSpecFactory.PlaceInfluence(1, slot)).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            Assert.That(Run(state, InfluenceEffectSpecFactory.PlaceInfluence(2, service.GetLegalPlacementSlotIds(state, 2).First())).Status, Is.EqualTo(EffectNodeStatus.Completed));
+        }
+
         private GameState State()
         {
             registry = new EffectRegistry { ContentPackHash = pack.ContentHash };

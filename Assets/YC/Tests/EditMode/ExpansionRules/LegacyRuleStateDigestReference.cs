@@ -107,7 +107,7 @@ namespace YC.Tests.EditMode.ExpansionRules
                 {
                     if (gameLogs && field.LogMessage) continue;
                     writer.Write(field.Record);
-                    WriteValue(writer, field.Field.GetValue(value), active, false, root && field.RootLogs);
+                    WriteValue(writer, field.GetValue(value), active, false, root && field.RootLogs);
                 }
             }
             finally { active.Remove(value); }
@@ -197,13 +197,15 @@ namespace YC.Tests.EditMode.ExpansionRules
 
         private sealed class FieldPlan
         {
-            internal readonly FieldInfo Field;
+            internal readonly Func<object, object> GetValue;
             internal readonly byte[] Record;
             internal readonly bool RootLogs, LogMessage;
             internal FieldPlan(FieldInfo field)
             {
-                Field = field;
-                Record = LegacyRuleStateDigestReference.Record(TypeName(field.DeclaringType), field.Name, TypeName(field.FieldType));
+                bool oldJournal = field.DeclaringType == typeof(EffectRuntimeState) && field.Name == "JournalStorage";
+                GetValue = oldJournal ? value => ((EffectRuntimeState)value).Journal : field.GetValue;
+                Record = LegacyRuleStateDigestReference.Record(TypeName(field.DeclaringType), oldJournal ? "Journal" : field.Name,
+                    TypeName(oldJournal ? typeof(List<RuleJournalEntry>) : field.FieldType));
                 RootLogs = field.DeclaringType == typeof(GameState) && field.Name == nameof(GameState.Logs);
                 LogMessage = field.DeclaringType == typeof(GameLogEntry) && field.Name == nameof(GameLogEntry.Message);
             }

@@ -323,11 +323,15 @@ namespace YC.Application.Gameplay
                         structural = ValidationResult.Failure(CommandErrorCode.OccupiedSlot, "城市面板没有合法建设槽位。");
                     if (scope.FixedFacilityId.Length > 0 && fixedSlot >= 0 && !slots.Any(slot => slot.CityBoardSlotIndex == fixedSlot && slot.IsLegal))
                         structural = ValidationResult.Failure(CommandErrorCode.OccupiedSlot, "指定的城市格已不可建设。");
-                    var cost = query.GetEffectiveResourceCost(definitionId);
+                    var build = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == selectionOwnerEffectId);
+                    var cost = FacilityBuildContract.ApplyDiscount(query.GetEffectiveResourceCost(definitionId), build);
+                    bool CanPay(string mode) => FacilityBuildContract.HasPaymentOptions(build)
+                        ? candidates.Queries.CanPayBuildCost(state, build, id, mode == "gold" ? new ResourceSet { GoldVoucher = definition.GoldVoucherCost } : cost, mode)
+                        : mode == "gold" ? player.Resources.GoldVoucher >= definition.GoldVoucherCost :
+                            player.Resources.CanPay(cost) || ResourceEffectExecutor.CanPayWithStoredMarkers(state, playerId, cost);
                     ValidationResult Payment(string mode) => !structural.IsValid ? structural : !scope.AllowsPaymentMode(mode) ?
                         ValidationResult.Failure(CommandErrorCode.InvalidTarget, "本次建设未授权该支付方式。") :
-                        (mode == "gold" ? player.Resources.GoldVoucher >= definition.GoldVoucherCost :
-                            player.Resources.CanPay(cost) || ResourceEffectExecutor.CanPayWithStoredMarkers(state, playerId, cost)) ? ValidationResult.Success :
+                        CanPay(mode) ? ValidationResult.Success :
                         ValidationResult.Failure(CommandErrorCode.InsufficientResource, "资源不足，无法按所选方式建设该设施。");
                     var resources = Payment("resources"); var gold = Payment("gold");
                     var validation = !structural.IsValid ? structural : resources.IsValid || gold.IsValid ? ValidationResult.Success : resources;

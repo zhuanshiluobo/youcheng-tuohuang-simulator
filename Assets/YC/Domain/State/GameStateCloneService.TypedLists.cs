@@ -8,7 +8,55 @@ namespace YC.Domain.State
         // 封闭可序列化DTO跳过重复类型分类/元数据字典查找。
         // 仍走同一字段计划、循环诊断和引用对集合；静态字段只保存类型计划。
         private static class KnownDto<T> where T : class
-        { internal static readonly StateCopyMetadata Plan = StateCopyMetadata.For(typeof(T)); }
+        {
+            internal static readonly StateCopyMetadata Plan = StateCopyMetadata.For(typeof(T));
+#if DEVELOPMENT_BUILD || UNITY_EDITOR || YC_CROSSPLAY_TABLET
+            internal static readonly string CopyListPhase =
+                typeof(T) == typeof(EffectNodeRuntimeState) ? "handler.copy.unique.effect_nodes" :
+                typeof(T) == typeof(MainlineNodeRuntimeState) ? "handler.copy.unique.main_nodes" :
+                typeof(T) == typeof(InteractionRequest) ? "handler.copy.unique.requests" :
+                typeof(T) == typeof(RuleEvent) ? "handler.copy.unique.rule_events" :
+                typeof(T) == typeof(DispatchReceipt) ? "handler.copy.unique.dispatch_receipts" :
+                typeof(T) == typeof(RuleJournalEntry) ? "handler.copy.unique.journal" : null;
+#endif
+        }
+
+#if ENABLE_IL2CPP || UNITY_EDITOR
+        // 生成器只为密封 DTO 调用此入口。空项与派生列表仍按各自的原比较规则处理。
+        private static bool IdenticalKnownDto<T>(T left, T right, bool readOnly) where T : class
+        {
+#if YC_QA_PREVIOUS_FIELD_COMPARISON && YC_CROSSPLAY_TABLET
+            return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(T));
+#else
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            var plan = KnownDto<T>.Plan;
+            if (!readOnly) return plan.HasIdenticalCopyFields(left, right);
+            var compare = plan.ReadOnlyEquivalentFields;
+            return compare != null ? compare(left, right) : HaveIdenticalReadOnlyFields(left, right);
+#endif
+        }
+
+        private static bool IdenticalNativeList<T>(List<T> left, List<T> right, bool readOnly) where T : class
+        {
+#if YC_QA_PREVIOUS_FIELD_COMPARISON && YC_CROSSPLAY_TABLET
+            return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(List<T>));
+#else
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            if (left.GetType() != typeof(List<T>) || right.GetType() != typeof(List<T>))
+                return readOnly && HaveIdenticalReadOnlyFields(left, right);
+            if (left.Count != right.Count) return false;
+            if (typeof(T) == typeof(string))
+            {
+                for (int i = 0; i < left.Count; i++)
+                    if (!ReferenceEquals(left[i], right[i])) return false;
+                return true;
+            }
+            for (int i = 0; i < left.Count; i++)
+                if (!IdenticalKnownDto(left[i], right[i], readOnly)) return false;
+            return true;
+#endif
+        }
+#endif
 
         private static T CloneKnownDto<T>(T source, DiagnosticPath path, HashSet<object> active) where T : class
         {
@@ -44,18 +92,41 @@ namespace YC.Domain.State
         internal static List<T> CopyKnownList<T>(List<T> target, List<T> source, DiagnosticPath path,
             HashSet<ReferencePair> visited, HashSet<object> active) where T : class
         {
-            if (TryCopyJournalPrefix(target, source, path, active)) return target;
+#if DEVELOPMENT_BUILD || UNITY_EDITOR || YC_CROSSPLAY_TABLET
+            using var listTiming = copyingUniqueTarget && currentTimingScope != null && KnownDto<T>.CopyListPhase != null
+                ? MeasureDiagnostic(KnownDto<T>.CopyListPhase) : default;
+#endif
+            if (TryCopyHistoryPrefix(target, source, path, active)) return target;
             if (target == null || target.GetType()!=source.GetType())return CloneKnownList(source,path,active);
             if (target.Count==0 && source.Count==0)return target;
             if (!copyingUniqueTarget && !visited.Add(new ReferencePair(target,source)))return target;
             if (source.Count>target.Capacity)target.Capacity=source.Count;
             int shared=Math.Min(target.Count,source.Count);
-            for(int i=0;i<shared;i++)
-                if (!copyingUniqueTarget || disableUnchangedCopy || !HasIdenticalCopyValue(target[i], source[i], typeof(T)))
-                    target[i]=CopyKnownDto(target[i],source[i],path.AtIndex(i),visited,active);
+#if ENABLE_IL2CPP || UNITY_EDITOR
+            // 此入口只接收原生列表与密封 DTO。每个列表取一次同一份字段计划，旧日志仍用专门的字段合同。
+            Func<object, object, bool> compare = null;
+            if (shared > 0 && copyingUniqueTarget && !disableUnchangedCopy)
+                compare = typeof(T) == typeof(RuleJournalEntry) && JournalEntryShape.Value
+                    ? CompareJournalListEntries : KnownDto<T>.Plan.IdenticalCopyFields;
+#endif
+            for (int i = 0; i < shared; i++)
+            {
+                var left = target[i];
+                var right = source[i];
+#if ENABLE_IL2CPP || UNITY_EDITOR
+                if (compare != null && left != null && right != null && compare(left, right)) continue;
+#else
+                if (copyingUniqueTarget && !disableUnchangedCopy && HasIdenticalCopyValue(left, right, typeof(T))) continue;
+#endif
+                target[i] = CopyKnownDto(left, right, path.AtIndex(i), visited, active);
+            }
             while(target.Count>source.Count)target.RemoveAt(target.Count-1);
             for(int i=target.Count;i<source.Count;i++)target.Add(CloneKnownDto(source[i],path.AtIndex(i),active));
             return target;
         }
+#if ENABLE_IL2CPP || UNITY_EDITOR
+        private static bool CompareJournalListEntries(object left, object right) =>
+            HasIdenticalJournalEntry((RuleJournalEntry)left, (RuleJournalEntry)right);
+#endif
     }
 }

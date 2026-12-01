@@ -34,10 +34,10 @@
 | `script` | 内容包内已登记 Lua 文件路径 |
 | `version` | 非空处理器版本 |
 | `mode` | 角色的 `strategy` 或 `tactic`；角色定义要求各有一个 |
-| `skillType` | `normal/persistent/one_shot`；observedEvents 非空时必须 persistent |
+| `skillType` | `normal/persistent/one_shot`。角色牌在持续区时，其所有 `persistent` 能力生效。DIY 直接移入也生效，移出即停止，移回即恢复。移动本身不执行使用牌时的 Lua 正文。observedEvents 非空时必须 persistent |
 | `observedEvents` | 无重复事件名数组；仅允许本节白名单 |
 | `observerSubjectPolicy` | 有订阅时必填 `self` 或 `departed_owner`；无订阅时为空。self 按本人来源／事件资格处理，departed_owner 按离场原主体相关资格处理 |
-| `candidateKindFilter` | 观察 CandidateSetBuilding 时固定 `facility.build.card`；其他时候为空 |
+| `candidateKindFilter` | 观察 `CandidateSetBuilding` 时填写下列设施、影响力或企业候选类型，其他时候为空 |
 | `eventResponseAttachments` | 事件名到 `RequiredChild`／`DeferredPlayerResponse` 的对象；事件必须也在 observedEvents 中 |
 | `completionHandlerId` | 可选已登记完成续接 ID；装配时关联同脚本，不是 Lua 函数名 |
 | `cleanupScript` | 可选包内脚本路径；在符合资格的玩家收尾时调用 |
@@ -46,9 +46,9 @@
 
 角色 observedEvents 白名单恰好为：
 
-`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`CandidateSetBuilding`。
+`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`CandidateSetBuilding`、`PostEntranceHandRetentionStarting`。
 
-`CandidateSetBuilding` 要求 `observerSubjectPolicy='self'`，当前角色接的是设施建设候选，而不是任意候选页。`DeferredPlayerResponse` 只允许离场两事件且必须 departed_owner；默认是 RequiredChild。这些字段的完整包体位置和资源引用见 JSON 文档。
+`CandidateSetBuilding` 要求 `observerSubjectPolicy='self'`，持续角色可修改自己执行操作的设施、影响力或企业候选。`DeferredPlayerResponse` 只允许离场两事件且必须 departed_owner；默认是 RequiredChild。这些字段的完整包体位置和资源引用见 JSON 文档。
 
 ### 2.2 通用 `abilitySources[]` 与 `abilityHandlers[]`
 
@@ -99,11 +99,13 @@
 | `CharacterCardCovered` | 正常主链完成一位玩家盖牌 | 角色／通用来源；附加盖放不冒发此事件 |
 | `CharacterCoverCompleted` | 全体正常盖牌任务收口 | 通用来源；不同于单人盖牌 |
 | `CharacterEffectCompleted` | 单项角色能力结束的记录 | 当前生产者发为 `ResponseKind=None`，内核直接跳过分发；名称在白名单不代表可靠它获得 Lua 响应 |
+| `CharacterUseStarting` | 已确定角色实例，尚未选择策略／计谋 | 响应可返回 `Effect.SetCharacterDoubleUseRule({apiVersion=1,player=ctx.playerId,scope="current_use",enabled=true})`。事件携带 `useId`、`cardInstanceId`、`canDoubleUse` |
 | `CharacterUseFinished` | 整次角色使用结束 | 角色／通用来源；与一次策略／计谋完成不同 |
 | `EffectCompleted` | 某个具体效果提交完成／正常失败事实 | 通用来源须 completedEffectTypes；完成处理器走精确续接绑定；见第 5 节 |
 | `CollectionStarted` | 正常主链采集阶段开始 | 角色／通用来源；不是每次额外采集都重复发布的承诺 |
 | `OperatorDispatchStarting` | 特派读取配置后、抽牌前；此时尚未移动任何候选牌 | 角色持续订阅、通用来源 event、DIY 模式／扩展 ruleBindings；专门返回 `{drawCountDelta=整数}`，无效果子节点或页面 |
-| `CityMoveCompleted` | 城市移动及其前置移动子流程收口 | 通用来源；后续入场／事件响应仍是正式子树 |
+| `PostEntranceHandRetentionStarting` | 入场后生成删牌候选之前，每人一次 | 角色持续订阅、通用来源 event、模式及扩展 ruleBindings 可用 `Effect.ProtectFromEntranceDiscard({itemIds={id1,id2}})` 保护本人的手牌实例 |
+| `CityMoveCompleted` | 城市抵达目的地、清理影响力及其离场响应结束后 | 通用来源；后续入场／事件响应仍是正式子树 |
 | `InfluenceRemoved` | 真实影响力离场 | 角色／通用来源；必须按离场身份及协议处理 |
 | `InfluenceReplaced` | 真实替换相关事实 | 角色／通用来源；规范离场协议避免对同一离场重复领取 |
 | `FacilityPlaced` | 设施真实落位，具有建设事实 | 通用来源；选择根不是第二次落位，不能重复奖励 |
@@ -174,9 +176,9 @@
 
 ### 4.4 城市与设施
 
-`CityMoveCompleted`：`playerId` 是移动玩家整数，`sourceLocationId/targetLocationId` 是起终点 ID。
+`CityMoveCompleted`：`playerId` 是移动玩家整数，`sourceLocationId/targetLocationId` 是起终点 ID。目的地事件由此触发。所有响应结清后，移动玩家才在起点放置己方影响力。
 
-此事件及 `BeforeCityMove` 属于正式城市移动流程。`MoveItem` 使用 `core.mobile_city_move` 直接转移城市物品时，两者都不会发布，也不执行城市入场正文；不能用订阅 `CityMoveCompleted` 的脚本推断所有城市位置变更。需要观察该物品转移的结果时，使用对应 `MoveItem` 的完成续接／收据。
+淬羽赫默的「锁定协议」用这个事件判断标记是否跟随。标记监听 `CityMoveCompleted`，Lua 读取 `ctx.payload.playerId`、`sourceLocationId` 和 `targetLocationId`。当所属玩家移城，且这枚有效标记位于起点的 Token 区时，脚本返回 `Effect.MoveItem` 将它移到终点的 Token 区。单独挪开的标记留在实际位置。用 `MoveItem` 直接转移城市只移动棋子，不产生正式移城的完成事件。
 
 `FacilityPlaced` 的实际建设事实，以及对应实际 Build 完成载荷附加的 `buildFacts`：
 
@@ -270,6 +272,7 @@ end
 | `outcome` | `completed` 或 `failed`，先判断该项 |
 | `failureReason` | 失败原因字符串，成功通常为空 |
 | `normalizedResult` | 该接口自己的结果；可以是字符串、整数、对象或空值 |
+| `movedItemOrigins` | 成功完成的 `effect.item.move` v4 向可见该事件的 Lua 观察者提供数组。每行含 `itemId` 和移动前的 `fromZoneId`，顺序与实际移动一致。仅包含该玩家能看见来源区内身份的实移项，无符合项时为空数组。 |
 | `continuationContext` | WithContext 绑定的对象，仅真实续接存在时提供 |
 | `interactionId` | Choice 完成且确有有效回答时补入，指向最后一个实际完成请求；旧回答不充当本次来源，空候选直接完成没有该字段 |
 | `buildFacts` | 实际建设节点的建设事实；选择外层不重复补入 |
@@ -367,7 +370,34 @@ return {Candidate.Remove({ids=idsToExclude,reasonCode='diy.rule.excluded'})}
 
 通用 `queryKinds` 中的 `city_destination.v1` 是一个特殊路由：实际以 CandidateSetBuilding 的候选补丁协议调用来源，只允许 `Candidate.Remove` 作硬排除，**不返回 `{queryId,basisDigest,items}`**。它与一般设施候选修正共享候选语法，但权能不同。
 
-DIY 模式／扩展也可通过 `ruleBindings` 订阅 `CandidateSetBuilding`，当前 `candidateKind` 只开放 `city_destination` 和 `facility.build.card`，采用普通候选补丁合同。此绑定与上述 `queryKinds` 硬排除路由不同，登记字段见 [包体作者指南](DIY包体作者指南.md#规则绑定)。两种入口均为只读，不挂接 Effect 或写入 memory。
+DIY 模式／扩展也可通过 `ruleBindings` 订阅 `CandidateSetBuilding`，可订阅 `city_destination`、`facility.build.card` 以及下表中的操作，采用普通候选补丁合同。此绑定与上述 `queryKinds` 硬排除路由不同，登记字段见 [包体作者指南](DIY包体作者指南.md#规则绑定)。两种入口均为只读，不挂接 Effect 或写入 memory。
+
+| `candidateKind` | 候选 ID | 结算时机 |
+| --- | --- | --- |
+| `influence.place.slot` | 地图槽位 ID | 放置选点、指定槽位，或在指定地点查找空槽 |
+| `influence.remove.target` | 影响力实例 ID | 选择、指定单枚、严格批量移除 |
+| `influence.move.source` | 影响力实例 ID | 选择或指定要移动的影响力 |
+| `influence.move.destination` | 地图槽位 ID | 为每枚影响力分别计算目的地，`context.sourceItemId` 是该枚的实例 ID |
+| `influence.replace.target` | 旧影响力实例 ID | 移除旧影响力之前。随后放置新影响力也会经过放置候选 |
+| `enterprise.upgrade` | 企业板实例 ID | 选择或指定升级企业，含正向改级、不同企业、全员升级、先升级再发动 |
+| `enterprise.special` | 特效候选 ID | 选择、指定、借用、整组发动。用 `context.specials` 中的 `candidateId/enterpriseItemId/specialId` 对照 |
+
+`ctx.payload.context` 提供 `effectTypeId`、`sourceId`、`reasonId`、`causeKind` 和 `targetPlayerId`。企业升级的 `targetPlayerId` 是本次被升级的玩家，借用特效时是提供解锁等级的玩家。手选页按补丁结果展示，提交时再按当前状态检查。已指定的目标被排除时不会改选其他实例或槽位。严格批量移除或移动中任一目标被排除，本次整组均不提交。城市移动清理途经影响力时，受保护的标记留在原位，继续结算目的地事件和起点放置。
+
+例如，在 `influence.remove.target` 的处理器里保护一枚已知实例。参数 `protectedId` 可由脚本按卡牌规则查询得到。
+
+```lua
+local function protect(ctx, protectedId)
+    for _, id in ipairs(ctx.payload.currentIds) do
+        if id == protectedId then
+            return {Candidate.Remove({ids={id}, reasonCode='diy.protected'})}
+        end
+    end
+    return {}
+end
+```
+
+`Candidate.Intersect({ids={},reasonCode=...})` 可清空当前集合。`Candidate.Remove`、`Add`、`Intersect` 按策略顺序应用，后续策略能在本次合法池内重新加入普通补丁移除的 ID。指定目标始终按最终集合结算。
 
 城市目的地 payload 中，`context.startLocationId` 是出发地点，`context.destinations` 每项含 `candidateId/locationId` 映射；应向 `Candidate.*.ids` 回传其中的 **candidateId**，不是直接填 locationId。当前 `MoveCity` 传入的池仅含相邻地点；向补丁添加池外地点会拒绝整个候选查询，不能借此实现非相邻移动。普通补丁完成后还会应用硬排除、目标政策及正式移动校验。
 
@@ -437,6 +467,8 @@ resource_profile 的空 entries 是空方案，不等于字段缺失；同一玩
 | `insertion` | 可选，正式插入入口 `{apiVersion=1,maxUses=1,presentation=结算表现对象}` |
 
 itemCost：`localZoneId` 为真实来源载体内区域；`countPerUnit` 为 1～99；`destinationKind` 为 `original_supply` 或 `retired`；`operationProfileId` 可选合法 Token profile，默认 `core.cube_storage`；`selectionPolicy` 为 `equivalent`（默认，事实完全等价时自动定实例）或 `explicit`（需要明确选实例）。载体由真实来源绑定，不接受任意 cardInstanceId 来消费别人的标记。
+
+确认付款后，付款节点通过一个 `effect.item.move` 子效果消耗选定的物品。多个来源的物品一起移动，余款和物品费用只扣一次。Lua 可在 `completedEffectTypes` 中填写 `effect.item.move`，监听移动的 `EffectCompleted`。如果取走最后一枚标记会触发载体的离场规则，载体先按正常角色牌移动效果结算，再完成物品移动和付款。
 
 报价、分配草稿、选择消耗实例、最终付款是不同阶段。只有正式提交才扣资源／移动消耗物，配额与 current draft、付款代数一起复验。
 

@@ -18,6 +18,9 @@ namespace YC.Domain.Rules
     public static class ExpansionSetupFlow
     {
         public const string RetentionTypeId = "setup.basic_character.retain";
+        public const string RetentionStartingEvent = "PostEntranceHandRetentionStarting";
+        public const string ProtectFromDiscardTypeId = "setup.entrance_discard.protect";
+        public const string ProtectedCardsKey = "protectedEntranceHandIds";
         public const string RoundPreparationTypeId = "round.prepare_cover";
         public const string InitialInfluenceTypeId = "setup.initial_influence";
         public const string EnterpriseChoiceInteraction = "setup.enterprise.choose";
@@ -29,8 +32,16 @@ namespace YC.Domain.Rules
         {
 
             EntrepreneurFlow.Register(registry);
-            if (!registry.TryGet(RetentionTypeId, out _)) registry.Register(RetentionTypeId, RetainBasicCharacters, EffectExecutorKind.IntrinsicFlow);
-            if (!registry.TryGet(RoundPreparationTypeId, out _)) registry.Register(new EffectRegistration(RoundPreparationTypeId, PrepareRound, EffectExecutorKind.IntrinsicFlow, "2.0.0") { ExecutionDoesNotRetainState = true });
+            if (!registry.TryGet(RetentionTypeId, out _)) registry.Register(RetentionTypeId, RetainPostEntranceHand, EffectExecutorKind.IntrinsicFlow);
+            if (!registry.TryGet(ProtectFromDiscardTypeId, out _)) registry.Register(ProtectFromDiscardTypeId, ProtectFromEntranceDiscard, EffectExecutorKind.IntrinsicFlow);
+            if (!registry.TryGet(RoundPreparationTypeId, out _))
+                registry.Register(new EffectRegistration(RoundPreparationTypeId, PrepareRound, EffectExecutorKind.IntrinsicFlow, "2.0.0")
+                {
+                    ExecutionDoesNotRetainState = true,
+                    ExecutionPreservesUniqueReferences = EffectRegistry.BuiltinFlowPublicationProofsEnabled,
+                    ExecutionPreservesJournalPrefix = EffectRegistry.BuiltinFlowPublicationProofsEnabled,
+                    ExecutionPreservesRuleEventPrefix = EffectRegistry.BuiltinFlowPublicationProofsEnabled
+                });
             if (!registry.TryGet(InitialInfluenceTypeId, out _)) registry.Register(InitialInfluenceTypeId, InitialInfluence, EffectExecutorKind.IntrinsicFlow);
         }
         public static EffectSpec RetentionSpec(int player) => EffectSpec.Create(RetentionTypeId, playerId: player);
@@ -58,12 +69,21 @@ namespace YC.Domain.Rules
             string id = Answer(context);
             return string.IsNullOrEmpty(id) ? new List<string>() : new List<string> { id };
         }
+        internal static IEnumerable<ItemInstanceState> ReservedCopies(GameState state, SetupRecipeEntry entry)
+        {
+            string reserve = FindZone(state, "reserve").ZoneId;
+            int count = entry.Quantity * (entry.PerPlayer ? state.Players.Count : 1);
+            var ids = new HashSet<string>(Enumerable.Range(0, count).Select(index => StableIdFactory.Create("item",
+                state.GameId, entry.DefinitionId, entry.EntryId, index.ToString(System.Globalization.CultureInfo.InvariantCulture))), StringComparer.Ordinal);
+            return state.ItemZones.Items.Where(item => item.ZoneId == reserve && ids.Contains(item.ItemId));
+        }
+
         internal static bool ActivateConditionalComponents(EffectExecutionContext context, List<string> boards)
         {
             bool initializedOperators = false;
             var runtimeIds = boards.Select(id => context.Registry.EnterpriseDefinitions.FindEnterprise(context.State.ItemZones.Items.Single(i => i.ItemId == id).DefinitionId).RuntimeId).ToList();
             foreach (var entry in context.State.SetupRecipe.Entries.Where(e => e.Condition.Kind == "enterprise_selected" && runtimeIds.Contains(e.Condition.RuntimeId)))
-                foreach (var item in context.State.ItemZones.Items.Where(i => i.DefinitionId == entry.DefinitionId && i.ZoneId == FindZone(context.State, "reserve").ZoneId).ToList())
+                foreach (var item in ReservedCopies(context.State, entry))
                     {
                     string destination = context.State.ItemZones.Zones.Single(z => z.LocalZoneId == entry.InitialZoneRole && z.OwnerPlayerId == (entry.PerPlayer ? item.OwnerSubject.PlayerId : -1)).ZoneId;
                     ItemZoneStateMigrator.SetPosition(context.State, item, destination);
@@ -76,10 +96,28 @@ namespace YC.Domain.Rules
         {
             if (context?.State?.SetupRecipe == null || string.IsNullOrEmpty(abilityId)) throw new ArgumentException("ability_components_context_invalid");
             foreach (var entry in context.State.SetupRecipe.Entries.Where(e => e.Condition.Kind == "ability_granted" && e.Condition.AbilityId == abilityId))
-                foreach (var item in context.State.ItemZones.Items.Where(i => i.DefinitionId == entry.DefinitionId && i.ZoneId == FindZone(context.State, "reserve").ZoneId && (!entry.PerPlayer || i.OwnerSubject.PlayerId == context.Node.PlayerId)).ToList())
+                foreach (var item in ReservedCopies(context.State, entry).Where(i => !entry.PerPlayer || i.OwnerSubject.PlayerId == context.Node.PlayerId))
                     ItemZoneStateMigrator.SetPosition(context.State, item, FindZone(context.State, entry.InitialZoneRole, entry.PerPlayer ? context.Node.PlayerId : -1).ZoneId);
         }
-        public static EffectStepResult RetainBasicCharacters(EffectExecutionContext context)
+        private static EffectStepResult ProtectFromEntranceDiscard(EffectExecutionContext context)
+        {
+            var owner = context.Node;
+            while (owner != null && owner.EffectTypeId != RetentionTypeId)
+                owner = context.State.EffectRuntime.EffectNodes.Find(node => node.EffectId == owner.ParentEffectId);
+            if (owner?.FlowStage != "awaiting_retention_responses" || owner.PlayerId != context.Node.PlayerId)
+                return EffectStepResult.Failed("entrance_discard_protection_outside_window");
+            var ids = ReadIds(Value(context.Node.NormalizedArguments, "itemIds"));
+            var hand = FindZone(context.State, "hand", owner.PlayerId);
+            if (ids.Except(context.State.ItemZones.Items.Where(item => item.ZoneId == hand.ZoneId).Select(item => item.ItemId)).Any())
+                return EffectStepResult.Failed("entrance_discard_protection_not_in_hand");
+            var protectedIds = ReadIds(Value(owner.ContinuationData, ProtectedCardsKey));
+            Set(owner, ProtectedCardsKey, Strings(protectedIds.Union(ids)));
+            context.Node.Visibility = GameStateVisibilityPolicy.Owner;
+            return EffectStepResult.Completed();
+        }
+
+        // 玩家入场及其事件结算后，在同一个效果节点内选择并秘密移出多余的手牌。
+        private static EffectStepResult RetainPostEntranceHand(EffectExecutionContext context)
         {
             var recipe = context.State.SetupRecipe;
             if (recipe == null) return EffectStepResult.Completed();
@@ -87,21 +125,54 @@ namespace YC.Domain.Rules
             if (Flag(node.ContinuationData, "basicCharacterRetentionCompleted")) return EffectStepResult.Completed();
             var types = ItemTypeRegistry.CreateBuiltIn();
             var hand = FindZone(context.State, "hand", player);
-            int discardCount = recipe.InitialBasicCharacterCount - recipe.BasicCharacterKeepCount;
-            if (node.FlowStage == string.Empty)
+            var handCards = context.State.ItemZones.Items.Where(item => item.ZoneId == hand.ZoneId &&
+                item.ControllerSubject.Kind == ItemSubjectKind.Player && item.ControllerSubject.PlayerId == player &&
+                types.IsAssignableTo(item.TypeId, "core.character_card")).Select(item => item.ItemId)
+                .OrderBy(id => id, StringComparer.Ordinal).ToList();
+            if (node.FlowStage == string.Empty && context.Registry.HasEventSubscribers(RetentionStartingEvent))
             {
-                var initial = context.State.ItemZones.Items.Where(i => i.ZoneId == hand.ZoneId && i.ControllerSubject.Kind == ItemSubjectKind.Player && i.ControllerSubject.PlayerId == player && types.IsAssignableTo(i.TypeId, "core.basic_character_card")).Select(i => i.ItemId).OrderBy(id => id, StringComparer.Ordinal).ToList();
-                if (initial.Count != recipe.InitialBasicCharacterCount) return EffectStepResult.Failed("initial_basic_character_count_mismatch");
-                Set(node, "initialBasicCharacterIds", Strings(initial));
-                if (discardCount == 0) { Set(node, "selectedBasicCharacterDiscardIds", Strings(Array.Empty<string>())); return EffectStepResult.Continue("retire_selected_basic"); }
-                return Choose(context, "choose_basic_character_discards", BasicCharacterInteraction, player, initial, discardCount, discardCount);
+                node.Visibility = GameStateVisibilityPolicy.Owner;
+                return EffectStepResult.Continue("awaiting_retention_responses").AddEvent(new EffectEventRequest
+                {
+                    EventId = StableIdFactory.Create("event", node.EffectId, RetentionStartingEvent),
+                    EventType = RetentionStartingEvent, PlayerId = player, SourceEffectId = node.EffectId, OwnerNodeId = node.EffectId,
+                    Visibility = GameStateVisibilityPolicy.Owner, ResponseKind = RuleEventResponseKind.Effects,
+                    Payload = Object("keepCount", NormalizedValue.CreateInteger(recipe.BasicCharacterKeepCount), "handItemIds", Strings(handCards))
+                });
             }
+            if (node.FlowStage == "awaiting_retention_responses" && Waiting(context))
+                return EffectStepResult.NoProgress("等待入场后删牌的事件响应。");
+            var protectedCards = ReadIds(Value(node.ContinuationData, ProtectedCardsKey));
+            if (node.FlowStage == string.Empty || node.FlowStage == "awaiting_retention_responses")
+            {
+                protectedCards = protectedCards.Intersect(handCards).ToList();
+                if (Value(node.ContinuationData, ProtectedCardsKey) != null)
+                    Set(node, ProtectedCardsKey, Strings(protectedCards));
+                var candidates = handCards.Except(protectedCards).ToList();
+                int discardCount = Math.Min(candidates.Count, handCards.Count - recipe.BasicCharacterKeepCount);
+                if (discardCount <= 0)
+                {
+                    Set(node, "basicCharacterRetentionCompleted", NormalizedValue.CreateBoolean(true));
+                    node.Visibility = GameStateVisibilityPolicy.Owner;
+                    return EffectStepResult.Completed(Object("retainedCount", NormalizedValue.CreateInteger(handCards.Count),
+                        "retiredCount", NormalizedValue.CreateInteger(0))).WithFlowStage("finished");
+                }
+                Set(node, "initialBasicCharacterIds", Strings(handCards));
+                if (discardCount == candidates.Count)
+                {
+                    Set(node, "selectedBasicCharacterDiscardIds", Strings(candidates));
+                    return EffectStepResult.Continue("retire_selected_basic");
+                }
+                return Choose(context, "choose_basic_character_discards", BasicCharacterInteraction, player, candidates, discardCount, discardCount);
+            }
+            var frozen = ReadIds(Value(node.ContinuationData, "initialBasicCharacterIds"));
+            int keepCount = Math.Max(recipe.BasicCharacterKeepCount, protectedCards.Count);
+            int requiredDiscards = Math.Max(0, frozen.Count - keepCount);
             if (node.FlowStage == "choose_basic_character_discards")
             {
                 var selected = Selected(context);
-                if (selected.Count != discardCount || selected.Distinct().Count() != selected.Count) return EffectStepResult.Failed("basic_character_discard_count_invalid");
-                var initial = ReadIds(Value(node.ContinuationData, "initialBasicCharacterIds"));
-                if (selected.Any(id => !initial.Contains(id))) return EffectStepResult.Failed("basic_character_candidate_changed");
+                if (selected.Count != requiredDiscards || selected.Distinct().Count() != selected.Count) return EffectStepResult.Failed("basic_character_discard_count_invalid");
+                if (selected.Any(id => !frozen.Contains(id) || protectedCards.Contains(id))) return EffectStepResult.Failed("basic_character_candidate_changed");
                 Set(node, "selectedBasicCharacterDiscardIds", Strings(selected));
                 return EffectStepResult.Continue("retire_selected_basic");
             }
@@ -117,14 +188,13 @@ namespace YC.Domain.Rules
                 return EffectStepResult.Continue("retire_unselected_basic");
             }
             if (node.FlowStage != "retire_selected_basic" && node.FlowStage != "retire_unselected_basic") throw new InvalidOperationException("basic_character_retention_stage_invalid");
-            var frozen = ReadIds(Value(node.ContinuationData, "initialBasicCharacterIds"));
             var retained = node.FlowStage == "retire_unselected_basic" ? ReadIds(Value(node.ContinuationData, "selectedBasicCharacterIds")) :
                 frozen.Except(ReadIds(Value(node.ContinuationData, "selectedBasicCharacterDiscardIds"))).ToList();
             var retired = node.FlowStage == "retire_selected_basic" ? ReadIds(Value(node.ContinuationData, "selectedBasicCharacterDiscardIds")) : frozen.Except(retained).ToList();
-            if (frozen.Count != recipe.InitialBasicCharacterCount || frozen.Distinct().Count() != frozen.Count ||
-                retained.Count != recipe.BasicCharacterKeepCount || retained.Distinct().Count() != retained.Count || retained.Any(id => !frozen.Contains(id)) ||
-                retired.Count != discardCount || retired.Distinct().Count() != retired.Count || retired.Any(id => !frozen.Contains(id)) ||
-                frozen.Any(id => !context.State.ItemZones.Items.Any(i => i.ItemId == id && i.ZoneId == hand.ZoneId && i.ControllerSubject.Kind == ItemSubjectKind.Player && i.ControllerSubject.PlayerId == player && types.IsAssignableTo(i.TypeId, "core.basic_character_card"))))
+            if (frozen.Distinct().Count() != frozen.Count ||
+                retained.Count != keepCount || retained.Distinct().Count() != retained.Count || retained.Any(id => !frozen.Contains(id)) || protectedCards.Except(retained).Any() ||
+                retired.Count != requiredDiscards || retired.Distinct().Count() != retired.Count || retired.Any(id => !frozen.Contains(id)) ||
+                !handCards.SequenceEqual(frozen.OrderBy(id => id, StringComparer.Ordinal)))
                 return EffectStepResult.Failed("basic_character_candidate_changed");
             // 一次整组转移与完成事实共同提交；公开结果只包含数量。
             var request = new ItemTransferRequest { ExecutingPlayerId = player, ItemIds = retired, ExpectedSource = new ItemPositionRef { ZoneId = hand.ZoneId }, Destination = new ZoneRef { ZoneId = FindZone(context.State, "secret_retired").ZoneId }, InsertionKind = "unordered", OperationProfileId = "core.character_card_transfer", CarrierPolicyId = "preserve", RequiredCount = retired.Count };
@@ -135,17 +205,16 @@ namespace YC.Domain.Rules
             node.Visibility = GameStateVisibilityPolicy.Owner;
             return EffectStepResult.Completed(Object("retainedCount", NormalizedValue.CreateInteger(retained.Count), "retiredCount", NormalizedValue.CreateInteger(retired.Count))).WithFlowStage("finished");
         }
+        internal static EffectStepResult ChooseInitialInfluenceSlot(EffectExecutionContext context, IReadOnlyList<string> slots) =>
+            Choose(context, "awaiting_target", "setup.influence.optional", context.Node.PlayerId, slots, 0, 1, true);
+
         private static EffectStepResult InitialInfluence(EffectExecutionContext context)
         {
             if (context.State.Players.Count != 2 || context.Node.PlayerId == context.State.StartPlayerId) return EffectStepResult.Completed();
             if (context.Node.FlowStage == string.Empty)
-            {
-                var map = new MapQueryService(StaticMapDefinitions.Resolve(context.State.MapId));
-                var service = new InfluenceService(map);
-                var slots = service.GetLegalPlacementSlotIds(context.State, context.Node.PlayerId);
-                if (slots.Count == 0) return EffectStepResult.Completed();
-                return Choose(context, "awaiting_initial_influence", "setup.influence.optional", context.Node.PlayerId, slots, 0, 1, true);
-            }
+                return EffectStepResult.Continue("placing_initial_influence").AddChild(
+                    InfluenceEffectSpecFactory.CreatePlaceInfluence(context.Node.PlayerId, "", "setup.initial_influence"));
+            // 兼容此前由准备阶段直接打开的待答选位。
             if (context.Node.FlowStage == "awaiting_initial_influence")
             {
                 var selected = Selected(context); if (selected.Count == 0) return EffectStepResult.Completed();
@@ -169,7 +238,8 @@ namespace YC.Domain.Rules
                 {
                     if (node.FlowStage == "resolving_red_zone_upgrade") { if (Waiting(context)) return EffectStepResult.NoProgress("等待企业升级。"); Set(node, "nextIndex", NormalizedValue.CreateInteger(index + 1)); return EffectStepResult.Continue("choose_red_zone_upgrade"); }
                     var query = new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions);
-                    var candidates = query.GetEnterpriseItemIds(context.State).Where(id => query.CanUpgrade(context.State, order[index], id)).ToList();
+                    var candidates = context.Registry.OperationCandidates.Apply(context.State, node, order[index], OperationCandidateQuery.Upgrade,
+                        query.GetEnterpriseItemIds(context.State).Where(id => query.CanUpgrade(context.State, order[index], id)));
                     if (candidates.Count == 0)
                     {
                         Set(node, "nextIndex", NormalizedValue.CreateInteger(index + 1));
@@ -181,6 +251,15 @@ namespace YC.Domain.Rules
                 }
                 Set(node, "nextIndex", NormalizedValue.CreateInteger(0)); return EffectStepResult.Continue("choose_supply_retirement");
             }
+            if (node.FlowStage == "retiring_supply_layer")
+            {
+                if (Waiting(context)) return EffectStepResult.NoProgress("等待供应设施退场。");
+                var slot = Text(node.ContinuationData, "originalSupplySlotZoneId");
+                var refill = EffectStepResult.Continue("refilling_supply");
+                if (FacilityLayerQuery.ResolveSupply(context.State, slot).ItemIds.Count == 0)
+                    refill.AddChild(RefillSpec(order[index], slot));
+                return refill;
+            }
             if (node.FlowStage == "choose_supply_retirement" || node.FlowStage == "awaiting_supply_retirement" || node.FlowStage == "refilling_supply")
             {
                 int count = InfectedRoundRules.GetSupplyRetirementCount(context.State, order.Count);
@@ -190,12 +269,22 @@ namespace YC.Domain.Rules
                     return EffectStepResult.Continue("entrepreneur_faces");
                 }
                 if (node.FlowStage == "refilling_supply") { if (Waiting(context)) return EffectStepResult.NoProgress("等待供应补牌。"); Set(node, "nextIndex", NormalizedValue.CreateInteger(index + 1)); return EffectStepResult.Continue("choose_supply_retirement"); }
-                var supply = context.State.ItemZones.Items.Where(i => context.State.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.TemplateId == "core.zone.facility_supply_slot")).ToList();
+                var supply = FacilityLayerQuery.Supply(context.State).Where(layer => layer.TopItemId.Length != 0)
+                    .ToDictionary(layer => layer.TopItemId, StringComparer.Ordinal);
                 if (supply.Count == 0) { Set(node, "nextIndex", NormalizedValue.CreateInteger(index + 1)); return EffectStepResult.Continue("choose_supply_retirement"); }
-                if (node.FlowStage == "choose_supply_retirement") return Choose(context, "awaiting_supply_retirement", SupplyRetirementInteraction, order[index], supply.Select(i => i.ItemId), 1, 1);
-                var item = supply.SingleOrDefault(i => i.ItemId == Answer(context)); if (item == null) return EffectStepResult.Failed("supply_candidate_changed");
-                string slot = item.ZoneId; Set(node, "originalSupplySlotZoneId", NormalizedValue.CreateString(slot));
-                return EffectStepResult.Continue("refilling_supply").AddChild(ItemMovementV4.TransferSpec(order[index], new[] { item.ItemId }, slot, FindZone(context.State, "retired").ZoneId, "unordered", 1)).AddChild(RefillSpec(order[index], slot));
+                if (node.FlowStage == "choose_supply_retirement" || !supply.TryGetValue(Answer(context), out var selected))
+                {
+                    // 旧确认档可能还存着下层卡候选，当前请求使用重新核对的层顶。
+                    var candidates = context.State.ItemZones.Items.Where(item => supply.ContainsKey(item.ItemId)).Select(item => item.ItemId);
+                    return Choose(context, "awaiting_supply_retirement", SupplyRetirementInteraction, order[index], candidates, 1, 1);
+                }
+                string slot = selected.SlotZoneId;
+                Set(node, "originalSupplySlotZoneId", NormalizedValue.CreateString(slot));
+                var transfer = ItemMovementV4.TransferSpec(order[index], new[] { selected.TopItemId }, slot,
+                    FindZone(context.State, "retired").ZoneId, "unordered", 1);
+                if (selected.ItemIds.Count > 1)
+                    return EffectStepResult.Continue("retiring_supply_layer").AddChild(transfer);
+                return EffectStepResult.Continue("refilling_supply").AddChild(transfer).AddChild(RefillSpec(order[index], slot));
             }
             if (node.FlowStage == "entrepreneur_faces" || node.FlowStage == "awaiting_entrepreneur_face")
             {

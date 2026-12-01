@@ -61,10 +61,18 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        internal bool UsesEffectBasedMove(GameCommand command) => useEffectPipeline && command.Kind == GameCommandKind.MoveCity;
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
-            if (useEffectPipeline && command.Kind == GameCommandKind.MoveCity)
+            if (UsesEffectBasedMove(command))
             {
-                return HandleEffectMove(state, command);
+                return HandleEffectMove(state, command, commandOwnsWork);
             }
 
             if (command.Kind == GameCommandKind.ResolvePendingChoice || IsResolvingMoveCityEvent(state, command))
@@ -142,7 +150,7 @@ namespace YC.Application.Gameplay
             return CommandResult.SuccessResult(events, "Player " + command.PlayerId + " moved city to " + result.TargetLocationId + ".");
         }
 
-        private CommandResult HandleEffectMove(GameState state, GameCommand command)
+        private CommandResult HandleEffectMove(GameState state, GameCommand command, bool commandOwnsWork)
         {
             var guard = MainActionCommandGuard.Validate(state, command, effectRegistry);
             if (!guard.IsValid) return CommandResult.Invalid(guard);
@@ -168,19 +176,19 @@ namespace YC.Application.Gameplay
             string preparationId = GetParameter(command, "paymentPreparationOwnerEffectId");
             string preparationDiagnostic = "";
             bool created = preparationId.Length > 0 ? executor.TryCreatePreparedPlayerActionEffect(command.PlayerId, preparationId,
-                moveSpec, "", command.CommandId, out nodeId, out preparationDiagnostic) : executor.TryCreatePlayerActionEffect(
+                moveSpec, "", command.CommandId, out nodeId, out preparationDiagnostic, commandOwnsWork) : executor.TryCreatePlayerActionEffect(
                     command.PlayerId,
                     moveSpec,
                     string.Empty,
                     command.CommandId,
-                    out nodeId);
+                    out nodeId, commandOwnsWork);
             if (!created)
             {
                 return Invalid(preparationId.Length > 0 ? SettlementHostProtocol.ErrorCode(preparationDiagnostic) : CommandErrorCode.InvalidTarget,
                     preparationId.Length > 0 ? preparationDiagnostic : executor.LastDiagnostic);
             }
 
-            EffectRunReport report = executor.RunUntilQuiescent();
+            EffectRunReport report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted)
             {
                 return Invalid(CommandErrorCode.InvalidTarget, "城市移动 Effect 无法继续：" + report.FaultCode);

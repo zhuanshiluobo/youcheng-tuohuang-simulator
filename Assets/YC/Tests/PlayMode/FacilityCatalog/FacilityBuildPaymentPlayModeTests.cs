@@ -56,7 +56,7 @@ namespace YC.Tests.PlayMode
             Assert.That(renderers.Cast<object>().Contains(facility), Is.True, "已绑定实例必须是实际注册的渲染器。");
         }
 
-        private static void ConfigureLaunch(string scene)
+        internal static void ConfigureLaunch(string scene)
         {
             // 真实Awake需要正式启动上下文；使用原配置入口生成顺序，不注入局内状态。
             var context = T("GameLaunchContext").GetMethod("Ensure").Invoke(null, null);
@@ -71,7 +71,7 @@ namespace YC.Tests.PlayMode
                 seatType.GetField("IsReady").SetValue(seat, true);
                 seats.Add(seat);
             }
-            var configuration = new GameRuleConfiguration { PlayerCount = 2,
+            var configuration = new GameRuleConfiguration { PlayerCount = 2, OfficialPreparationContract = GameRuleConfiguration.OfficialPreparationVersion,
                 MapId = scene == "ThreePlayerScene" ? "map-three-players" : "map-four-players" };
             context.GetType().GetMethod("ConfigureNewLocal").Invoke(context,
                 new object[] { 1, "startup-lifecycle-test", seats, configuration, null, null });

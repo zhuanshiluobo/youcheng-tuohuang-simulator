@@ -53,12 +53,12 @@ namespace YC.Infrastructure.Lua
                         var source = state.ItemZones.Items.Find(i => i.ItemId == offer.SourceItemId && i.DefinitionId == item.Definition.DefinitionId &&
                             i.ControllerSubject.Kind == ItemSubjectKind.Player && i.ControllerSubject.PlayerId == context.PlayerId);
                         var activation = FindActivation(state, offer.SourceItemId, item.Ability.AbilityId, context.PlayerId);
-                        if (source == null || activation == null || !CharacterLifecycleService.IsSubscriptionActive(state, source.ItemId, item.Ability.AbilityId))
+                        if (source == null || !CharacterLifecycleService.IsSubscriptionActive(state, source.ItemId, item.Ability.AbilityId))
                             throw new InvalidOperationException("settlement_offer_source_not_authorized");
                         var entry = SettlementEntryService.RegisterOffer(window, offer);
                         entry.AbilityId = item.Ability.AbilityId;
                         entry.SourceDefinitionId = item.Definition.DefinitionId;
-                        entry.SourceEffectId = activation.EffectId;
+                        entry.SourceEffectId = activation?.EffectId ?? context.OwnerEffectId;
                     }
                 }
             }, (state, window, entry, forceRefresh) =>
@@ -93,7 +93,7 @@ namespace YC.Infrastructure.Lua
         {
             var player = state.FindPlayer(window.PlayerId);
             var sources = state.ItemZones.Items.Where(i => i.ControllerSubject.Kind == ItemSubjectKind.Player && i.ControllerSubject.PlayerId == window.PlayerId &&
-                CharacterLifecycleService.IsSubscriptionActive(state, i.ItemId, abilityId) && FindActivation(state, i.ItemId, abilityId, window.PlayerId) != null)
+                CharacterLifecycleService.IsSubscriptionActive(state, i.ItemId, abilityId))
                 .OrderBy(i => i.ItemId, StringComparer.Ordinal).Select(i => Source(state, window, i.ItemId, abilityId, true)).ToList();
             var facts = Object("sourceItems", NormalizedValue.CreateArray(sources));
             if (entry != null)

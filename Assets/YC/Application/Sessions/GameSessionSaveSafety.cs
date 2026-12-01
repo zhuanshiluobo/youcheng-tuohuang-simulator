@@ -20,14 +20,14 @@ namespace YC.Application.Sessions
         public SaveCaptureSafety ReadSaveCaptureSafety()
         {
             if (IsBackgroundReader) return SaveCaptureSafety.OwnerUnavailable;
-            if (Volatile.Read(ref saveCriticalDepth) != 0 || EffectSaveActivity.IsExecuting(State)) return SaveCaptureSafety.Executing;
-            if (State.EffectRuntime?.Status == EffectRuntimeStatus.PausedFault) return SaveCaptureSafety.Faulted;
-            return EffectTreeExecutor.IsStableForSave(State) ? SaveCaptureSafety.Safe : SaveCaptureSafety.PendingProgress;
+            if (Volatile.Read(ref saveCriticalDepth) != 0 || EffectSaveActivity.IsExecuting(RuleState)) return SaveCaptureSafety.Executing;
+            if (RuleState.EffectRuntime?.Status == EffectRuntimeStatus.PausedFault) return SaveCaptureSafety.Faulted;
+            return EffectTreeExecutor.IsStableForSave(RuleState) ? SaveCaptureSafety.Safe : SaveCaptureSafety.PendingProgress;
         }
         private void EnsureSaveCaptureOutsideExecution()
         {
             EnsureExecutionOwner();
-            if (Volatile.Read(ref saveCriticalDepth) != 0 || EffectSaveActivity.IsExecuting(State)) throw new InvalidOperationException("save_capture_execution_active");
+            if (Volatile.Read(ref saveCriticalDepth) != 0 || EffectSaveActivity.IsExecuting(RuleState)) throw new InvalidOperationException("save_capture_execution_active");
         }
         // 热座所有保存入口共用；始终从当前稳定状态及原日志continuation建立同一份固定捕获。
         public GameSessionRecoveryExport CaptureStableSavePoint()
@@ -42,10 +42,11 @@ namespace YC.Application.Sessions
             var safety = ReadSaveCaptureSafety();
             if (safety != SaveCaptureSafety.Safe) throw new InvalidOperationException("save_capture_not_stable:" + safety);
             EnsureSaveCaptureOutsideExecution();
-            var capture = PrepareRecoveryCapture(State, pendingActionLog, latestRecoveryCapture?.Point.CommandId ?? string.Empty);
+            var capture = OwnsCurrentBackgroundCommit ? latestRecoveryCapture :
+                PrepareRecoveryCapture(RuleState, pendingActionLog, latestRecoveryCapture?.Point.CommandId ?? string.Empty);
             // 一次热座保存不启用联机逐命令确认捕获；若联机此前已启用，则保持原状态。
             // 未启用的确认窗口不保留两份完整图；独立导出任务完成后即可回收捕获。
-            if (confirmedRecoveryCaptureEnabled) RetainRecoveryCapture(capture);
+            if (confirmedRecoveryCaptureEnabled && !ReferenceEquals(capture, latestRecoveryCapture)) RetainRecoveryCapture(capture);
             return capture;
         }
         public async Task<GameSessionRecoveryExport> CaptureStableSavePointAsync(CancellationToken cancellation = default)

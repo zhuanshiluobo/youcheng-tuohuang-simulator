@@ -62,7 +62,10 @@ namespace YC.Infrastructure.Lua
                     {
                         var candidate = new LuaHandlerDefinition(ability.SubscriptionId + ".candidates", eventType, ability.CandidateKindFilter,
                             script, EffectHandlerRole.Observer, abilityId: ability.AbilityId, responseKind: "candidatePatches");
-                        registry.FacilityBuildCandidates.RegisterPersistentPolicy(candidate.SubscriptionId, ability.AbilityId, ability.CandidateKindFilter,
+                        if (OperationCandidateQuery.Supports(ability.CandidateKindFilter))
+                            registry.OperationCandidates.RegisterPersistentPolicy(candidate.SubscriptionId, ability.AbilityId, ability.CandidateKindFilter,
+                                (state, draft, itemId) => dispatcher.InvokePersistentCandidatePatches(candidate, state, draft, itemId));
+                        else registry.FacilityBuildCandidates.RegisterPersistentPolicy(candidate.SubscriptionId, ability.AbilityId, ability.CandidateKindFilter,
                             (state, draft, itemId) => dispatcher.InvokePersistentCandidatePatches(candidate, state, draft, itemId));
                         continue;
                     }
@@ -90,7 +93,7 @@ namespace YC.Infrastructure.Lua
                         CharacterLifecycleService.RegisterPersistentObserver(registry, ability.AbilityId, "PlayerCleanupStarted", cleanupScript.DefinitionVersion,
                             cleanupScript.ContentHash, context => ability.Settlement?.EntryKind == SettlementEntryService.CleanupOrder
                                 ? settlements.CreateCleanupResponse(context, ability.AbilityId, dispatcher.Invoke(handler, context),
-                                    ItemTransferEffectExecutor.Value(context.OwnerNode.NormalizedArguments, "cardInstanceId").ReferenceId, context.OwnerNode.EffectId)
+                                    ItemTransferEffectExecutor.Value(context.Event.HostOnlyPayload, "cardInstanceRef").ReferenceId, context.OwnerNode.EffectId)
                                 : ability.SettlementActionId == CharacterContentEffectExecutor.CleanupActionId
                                 ? CharacterContentEffectExecutor.WrapCleanupOffer(context, ability.AbilityId, dispatcher.Invoke(handler, context))
                                 : dispatcher.Invoke(handler, context));

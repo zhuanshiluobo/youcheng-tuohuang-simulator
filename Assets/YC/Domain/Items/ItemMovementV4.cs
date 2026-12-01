@@ -85,7 +85,18 @@ namespace YC.Domain.Items
                 throw new InvalidOperationException(inputReason);
             if (Text(context.Node.NormalizedArguments, "player") != context.Node.PlayerId.ToString(CultureInfo.InvariantCulture)) return EffectStepResult.Failed("transfer_permission_denied");
             if (CoverOperation(context.Node.NormalizedArguments)) return ExecuteCover(context);
-            if (!MarkerSubset(context.Node.NormalizedArguments)) return ExecuteCommon(context);
+            var args = context.Node.NormalizedArguments;
+            if (context.Node.ItemMovementV4 == null && context.Node.CommonItemMovementV4 == null &&
+                context.State.EffectRuntime.DeferredResponses.Count > 0 && (Text(args, "operation") == "transfer" || Text(args, "operation") == "transfer_batch" || Text(args, "operation") == ResourcePaymentPlanService.ItemCostBatch))
+            {
+                // 离场响应可能正代管指定物品。在绑定源区前等待它的去向，随后按实际位置规划转移。
+                var ids = Legs(args).Select(leg => Value(leg, "selector")).Where(selector => Text(selector, "mode") == "explicit")
+                    .SelectMany(selector => Value(selector, "itemIds").Items.Select(id => id.StringValue)).ToList();
+                if (ids.Count > 0 && CharacterLifecycleService.TryAwaitDeferredDependencies(context, new DeferredDependencyQuery {
+                    DependencyKind = DeferredDependencyKind.ExactItemUse, ItemIds = ids }))
+                    return CharacterLifecycleService.DeferredDependencyWait();
+            }
+            if (!MarkerSubset(args)) return ExecuteCommon(context);
             var service = new ItemTransferService();
             if (context.Node.ItemMovementV4 == null)
             {
@@ -153,7 +164,7 @@ namespace YC.Domain.Items
             if (!MarkerSubset(node.NormalizedArguments)) return TryValidateCommonState(state, node, out reason);
             if (node.CommonItemMovementV4 != null) return false;
             var plan = node.ItemMovementV4;
-            if (plan == null) return node.FlowStage.Length == 0 && node.PositionChanges.Count == 0 && node.Status != EffectNodeStatus.Completed;
+            if (plan == null) return CharacterLifecycleService.GetResumableFlowStage(node).Length == 0 && node.PositionChanges.Count == 0 && node.Status != EffectNodeStatus.Completed;
             if (plan.ContractVersion != ContractVersion || plan.OwnerEffectId != node.EffectId || plan.ExecutingPlayerId != node.PlayerId ||
                 Text(node.NormalizedArguments, "player") != node.PlayerId.ToString(CultureInfo.InvariantCulture) ||
                 plan.ArgumentsDigest != ItemTransferService.MovementV4Digest(node.NormalizedArguments) || plan.Transfers == null || plan.Items == null ||
@@ -184,6 +195,7 @@ namespace YC.Domain.Items
             if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
                 return token is JArray array && array.All(t => RawShape(t, type.GetGenericArguments()[0]));
             if (token is not JObject obj) return false;
+            if (type == typeof(NormalizedValue)) return NormalizedValue.HasValidRawJson(obj);
             var fields = type.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
             return obj.Properties().Count() == fields.Length && fields.All(f => obj.Property(f.Name) != null &&
                 ((type == typeof(ItemMovementPlanV4) || type == typeof(CommonItemMovementPlanV4) || type == typeof(CharacterCoverMovementPlanV4)) && f.Name == "Receipt" && obj[f.Name].Type == JTokenType.Null || type==typeof(CommonItemMovementPlanV4)&&f.Name=="FacilityPlacement"&&obj[f.Name].Type==JTokenType.Null||type==typeof(MainCoverFlowStateV1)&&f.Name=="NoChangeReceipt"&&obj[f.Name].Type==JTokenType.Null||RawShape(obj[f.Name], f.FieldType)));

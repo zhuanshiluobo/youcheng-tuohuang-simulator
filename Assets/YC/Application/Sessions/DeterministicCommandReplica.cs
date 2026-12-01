@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using YC.Domain.Commands;
@@ -23,6 +24,104 @@ namespace YC.Application.Sessions
             internal OperationCommandOutcomeDto Outcome;
             internal string Prefix;
         }
+
+        internal readonly struct PublishedReceipt
+        {
+            private readonly long epoch, submission;
+            private readonly string proposalDigest, orderedDigest;
+            private readonly OperationCommandOutcomeDto outcome;
+            internal int StateRevision => outcome.StateRevision;
+
+            internal PublishedReceipt(OrderedOperationCommandDto command, OperationCommandOutcomeDto ownedOutcome)
+            {
+                epoch = command.SimulationEpoch;
+                submission = command.ClientSubmissionSequence;
+                proposalDigest = command.ProposalDigest;
+                orderedDigest = command.OrderedCommandDigest;
+                outcome = ownedOutcome;
+            }
+
+            internal OperationCommandOutcomeDto ExportOutcome() => OperationCommandCanonicalizer.SnapshotOutcome(outcome);
+
+            internal SimulationConfirmedCommandReceiptDto Export() => new SimulationConfirmedCommandReceiptDto
+            {
+                SourceSimulationEpoch = epoch,
+                ClientSubmissionSequence = submission,
+                ProposalDigest = proposalDigest,
+                OrderedDigest = orderedDigest,
+                Outcome = ExportOutcome()
+            };
+        }
+
+        internal readonly struct PublishedHistory
+        {
+            private readonly ConcurrentDictionary<long, PublishedReceipt> receipts;
+            private readonly SimulationConfirmedCommandReceiptDto[] restoredReceipts;
+            private readonly string gameId;
+            private readonly long epoch, baseSequence, appliedThrough;
+            private readonly int membership, baseRevision;
+            internal long ConfirmedSequence { get; }
+            internal string PrefixDigest { get; }
+
+            internal PublishedHistory(ConcurrentDictionary<long, PublishedReceipt> receipts, SimulationConfirmedCommandReceiptDto[] restoredReceipts,
+                string gameId, long epoch, int membership, long baseSequence, int baseRevision,
+                long appliedThrough, long validatedThrough, string digest)
+            {
+                this.receipts = receipts;
+                this.restoredReceipts = restoredReceipts;
+                this.gameId = gameId;
+                this.epoch = epoch;
+                this.membership = membership;
+                this.baseSequence = baseSequence;
+                this.baseRevision = baseRevision;
+                this.appliedThrough = appliedThrough;
+                ConfirmedSequence = validatedThrough;
+                PrefixDigest = digest;
+            }
+
+            internal bool TryReadRevision(long sequence, out int revision)
+            {
+                if (sequence == baseSequence)
+                {
+                    revision = baseRevision;
+                    return true;
+                }
+                if (sequence > baseSequence && sequence <= appliedThrough && receipts.TryGetValue(sequence, out var receipt))
+                {
+                    revision = receipt.StateRevision;
+                    return true;
+                }
+                revision = 0;
+                return false;
+            }
+
+            internal CommandValidationPrefixDto ExportValidation()
+            {
+                var prefix = new CommandValidationPrefixDto
+                {
+                    GameId = gameId,
+                    SimulationEpoch = epoch,
+                    MembershipVersion = membership,
+                    ValidatedThroughSequence = ConfirmedSequence,
+                    PrefixDigest = this.PrefixDigest,
+                    Outcomes = new List<OperationCommandOutcomeDto>(checked((int)(ConfirmedSequence - baseSequence)))
+                };
+                for (long sequence = baseSequence; sequence < ConfirmedSequence;)
+                    prefix.Outcomes.Add(receipts[++sequence].ExportOutcome());
+                return prefix;
+            }
+
+            internal List<SimulationConfirmedCommandReceiptDto> ExportConfirmedReceipts()
+            {
+                var result = new List<SimulationConfirmedCommandReceiptDto>(
+                    checked(restoredReceipts.Length + (int)(ConfirmedSequence - baseSequence)));
+                foreach (var receipt in restoredReceipts)
+                    result.Add(OperationCommandCanonicalizer.SnapshotConfirmedReceipt(receipt));
+                for (long sequence = baseSequence; sequence < ConfirmedSequence;)
+                    result.Add(receipts[++sequence].Export());
+                return result;
+            }
+        }
         private readonly object gate = new object();
         private readonly GameSession session;
         private readonly string gameId;
@@ -32,6 +131,9 @@ namespace YC.Application.Sessions
         private readonly Dictionary<string, WindowLedger> windows = new Dictionary<string, WindowLedger>(StringComparer.Ordinal);
         private readonly SortedDictionary<long, OrderedOperationCommandDto> buffered = new SortedDictionary<long, OrderedOperationCommandDto>();
         private readonly SortedDictionary<long, AppliedRecord> applied = new SortedDictionary<long, AppliedRecord>();
+        // 已应用的结果在本副本内只追加。发布视图按当时的两个序号读取，展示线程无需锁住规则执行。
+        private ConcurrentDictionary<long, PublishedReceipt> publishedReceipts;
+        private SimulationConfirmedCommandReceiptDto[] publishedRestoredReceipts;
         private readonly Dictionary<string, long> commandIds = new Dictionary<string, long>(StringComparer.Ordinal);
         private readonly Dictionary<int, long> nextSubmission = new Dictionary<int, long>();
         private readonly List<SimulationConfirmedCommandReceiptDto> confirmedReceipts = new List<SimulationConfirmedCommandReceiptDto>();
@@ -47,7 +149,7 @@ namespace YC.Application.Sessions
         public DeterministicCommandReplica(GameSession session, long simulationEpoch, int membershipVersion,
             int maximumBufferedCommands = 256, int maximumAppliedCommands = 4096, long baseGlobalSequence = 0,
             string baseCommandPrefixDigest = null, GameStateViewer? projectionViewer = null, int maximumRegisteredWindows = 256)
-            : this(session, session?.State.GameId, simulationEpoch, membershipVersion, maximumBufferedCommands,
+            : this(session, session?.RuleState.GameId, simulationEpoch, membershipVersion, maximumBufferedCommands,
                 maximumAppliedCommands, baseGlobalSequence, baseCommandPrefixDigest, projectionViewer, maximumRegisteredWindows) { }
 
         private DeterministicCommandReplica(GameSession session, string identityGameId, long simulationEpoch, int membershipVersion,
@@ -72,16 +174,37 @@ namespace YC.Application.Sessions
         private int requestContractVersion, checkpointStateRevision;
         internal void ConfigureRequestContractValidation(int version, int baseRevision)
         { lock (gate) { requestContractVersion = version; checkpointStateRevision = baseRevision; } }
-        internal Dictionary<long, int> ReadObservedStateRevisions(int baseRevision)
+        internal PublishedHistory CapturePublishedHistory(long throughSequence, int baseRevision)
         {
             lock (gate)
             {
-                var result = new Dictionary<long, int> { [baseSequence] = baseRevision };
-                foreach (var pair in applied) result[pair.Key] = pair.Value.Outcome.StateRevision;
-                return result;
+                if (publishedReceipts == null) throw new InvalidOperationException("replica_publication_not_enabled");
+                if (throughSequence < baseSequence || throughSequence > lastApplied)
+                    throw new ArgumentOutOfRangeException(nameof(throughSequence));
+                if (!TryReadAppliedPrefix(throughSequence, out var throughPrefix))
+                    throw new InvalidOperationException("confirmed_prefix_missing");
+                return new PublishedHistory(publishedReceipts, publishedRestoredReceipts, gameId, epoch, membership, baseSequence, baseRevision,
+                    lastApplied, throughSequence, throughPrefix);
             }
         }
-        internal void EnableDeferredRevisionValidation() { lock (gate) deferredRevisionValidation = true; }
+        internal void EnableDeferredRevisionValidation()
+        {
+            lock (gate)
+            {
+                deferredRevisionValidation = true;
+                publishedRestoredReceipts ??= confirmedReceipts.ToArray();
+                publishedReceipts ??= new ConcurrentDictionary<long, PublishedReceipt>(applied.Select(pair =>
+                    new KeyValuePair<long, PublishedReceipt>(pair.Key, new PublishedReceipt(pair.Value.Command, pair.Value.Outcome))));
+            }
+        }
+
+        private void RecordApplied(OrderedOperationCommandDto command, CommandResult result,
+            OperationCommandOutcomeDto ownedOutcome, string resultingPrefix)
+        {
+            long sequence = command.GlobalCommandSequence;
+            applied.Add(sequence, new AppliedRecord { Command = command, Result = result, Outcome = ownedOutcome, Prefix = resultingPrefix });
+            if (publishedReceipts != null) publishedReceipts[sequence] = new PublishedReceipt(command, ownedOutcome);
+        }
         public int BufferedCommandCount { get { lock (gate) return buffered.Count; } }
         public OrderedOperationCommandDto FailureCommand { get { lock (gate) return failureCommand == null ? null : OperationCommandCanonicalizer.SnapshotOrdered(failureCommand); } }
         public CommandResult FailureResult { get { lock (gate) return failureResult; } }
@@ -154,7 +277,7 @@ namespace YC.Application.Sessions
                         if (waiting.OrderedCommandDigest != owned.OrderedCommandDigest) return Stop(owned, "ordered_sequence_conflict", "已缓存全局号的载荷冲突。", null);
                         owned = waiting;
                     }
-                    if (session.State.GameId != gameId) return Stop(owned, "replica_game_changed", "会话局身份在模拟中发生变化。", null);
+                    if (session.RuleState.GameId != gameId) return Stop(owned, "replica_game_changed", "会话局身份在模拟中发生变化。", null);
                     if (!windows.TryGetValue(owned.OperationWindowId, out var window) || window.Facts.WindowGeneration != owned.WindowGeneration)
                         return Reply(OperationReplicaStatus.Rejected, "window_not_registered", "编序记录没有匹配已登记窗口。");
                     if (!window.Facts.AuthorizedPlayerIds.Contains(owned.Command.PlayerId))
@@ -174,7 +297,7 @@ namespace YC.Application.Sessions
                     var reply = Reply(OperationReplicaStatus.Applied, string.Empty, string.Empty);
                     while (owned != null)
                     {
-                        if (applied.Count + confirmedReceipts.Count >= historyCapacity)
+                        if ((long)applied.Count + confirmedReceipts.Count >= historyCapacity)
                         {
                             if (!buffered.ContainsKey(owned.GlobalCommandSequence) && buffered.Count < bufferCapacity) buffered.Add(owned.GlobalCommandSequence, owned);
                             reply.Status = OperationReplicaStatus.Backpressure; reply.ErrorCode = "replica_history_capacity";
@@ -189,7 +312,7 @@ namespace YC.Application.Sessions
                         }
                         // 保留原 expectedRevision；只调用一次真实 Submit，不在这里重建答案或额外推进 Effect。
                         if (deferredRevisionValidation && owned.ObservedGlobalSequence == lastApplied &&
-                            owned.ObservedStateRevision != (session.State.EffectRuntime?.StateRevision ?? 0))
+                            owned.ObservedStateRevision != (session.RuleState.EffectRuntime?.StateRevision ?? 0))
                         {
                             var mismatch = Stop(owned, "observed_revision_mismatch", "执行到原观察前缀时版本不一致，保留原提案并进入恢复。", null);
                             mismatch.Outcomes.AddRange(reply.Outcomes); return mismatch;
@@ -223,7 +346,7 @@ namespace YC.Application.Sessions
                             CommandId = owned.Command.CommandId, PlayerId = owned.Command.PlayerId, GlobalCommandSequence = owned.GlobalCommandSequence,
                             OperationWindowId = owned.OperationWindowId, WindowCommandSequence = owned.WindowCommandSequence,
                             Succeeded = result.Succeeded, ErrorCode = result.Validation?.ErrorCode ?? CommandErrorCode.UnknownCommand,
-                            Reason = result.Validation?.Reason ?? string.Empty, StateRevision = session.State.EffectRuntime?.StateRevision ?? 0
+                            Reason = result.Validation?.Reason ?? string.Empty, StateRevision = session.RuleState.EffectRuntime?.StateRevision ?? 0
                         };
                         if (!result.Succeeded)
                         {
@@ -231,7 +354,7 @@ namespace YC.Application.Sessions
                             failure.Outcomes.AddRange(reply.Outcomes); failure.Outcomes.Add(outcome); return failure;
                         }
                         string nextPrefix = OperationCommandCanonicalizer.CanonicalLogPrefixDigest(prefix, owned);
-                        applied.Add(owned.GlobalCommandSequence, new AppliedRecord { Command = owned, Result = result, Outcome = outcome, Prefix = nextPrefix });
+                        RecordApplied(owned, result, outcome, nextPrefix);
                         commandIds.Add(owned.Command.CommandId, owned.GlobalCommandSequence); nextSubmission[owned.Command.PlayerId] = expectedSubmission + 1;
                         window.Prefix = OperationCommandCanonicalizer.CanonicalLogPrefixDigest(window.Prefix, owned);
                         window.Sequence = owned.WindowCommandSequence; lastApplied = owned.GlobalCommandSequence; prefix = nextPrefix;
@@ -273,9 +396,9 @@ namespace YC.Application.Sessions
                     return Stop(owned, "local_window_receipt_conflict", "已执行窗口命令的身份或连续账本冲突，保留首现场。", result);
                 var outcome = new OperationCommandOutcomeDto { CommandId = owned.Command.CommandId, PlayerId = owned.Command.PlayerId,
                     GlobalCommandSequence = owned.GlobalCommandSequence, OperationWindowId = owned.OperationWindowId, WindowCommandSequence = owned.WindowCommandSequence,
-                    Succeeded = true, ErrorCode = result.Validation.ErrorCode, Reason = result.Validation.Reason, StateRevision = session.State.EffectRuntime.StateRevision };
+                    Succeeded = true, ErrorCode = result.Validation.ErrorCode, Reason = result.Validation.Reason, StateRevision = session.RuleState.EffectRuntime.StateRevision };
                 prefix = OperationCommandCanonicalizer.CanonicalLogPrefixDigest(prefix, owned);
-                applied.Add(owned.GlobalCommandSequence, new AppliedRecord { Command = owned, Result = result, Outcome = outcome, Prefix = prefix });
+                RecordApplied(owned, result, outcome, prefix);
                 commandIds.Add(owned.Command.CommandId, owned.GlobalCommandSequence); nextSubmission[owned.Command.PlayerId] = owned.ClientSubmissionSequence + 1;
                 window.Prefix = OperationCommandCanonicalizer.CanonicalLogPrefixDigest(window.Prefix, owned); window.Sequence = owned.WindowCommandSequence;
                 lastApplied = owned.GlobalCommandSequence;
@@ -297,16 +420,20 @@ namespace YC.Application.Sessions
             }
         }
 
+        internal string[] ReadAppliedCommandIds()
+        {
+            // 恢复前的收据和本代已应用命令都登记在去重索引中；窗口只读 ID。
+            lock (gate) return commandIds.Keys.ToArray();
+        }
+
         public List<SimulationConfirmedCommandReceiptDto> ReadConfirmedReceipts(long throughSequence)
         {
             lock (gate)
             {
                 if (throughSequence < baseSequence || throughSequence > lastApplied) throw new ArgumentOutOfRangeException(nameof(throughSequence));
                 var result = confirmedReceipts.Select(OperationCommandCanonicalizer.SnapshotConfirmedReceipt).ToList();
-                result.AddRange(applied.Where(pair => pair.Key <= throughSequence).Select(pair => new SimulationConfirmedCommandReceiptDto {
-                    SourceSimulationEpoch = pair.Value.Command.SimulationEpoch, ClientSubmissionSequence = pair.Value.Command.ClientSubmissionSequence,
-                    ProposalDigest = pair.Value.Command.ProposalDigest, OrderedDigest = pair.Value.Command.OrderedCommandDigest,
-                    Outcome = OperationCommandCanonicalizer.SnapshotOutcome(pair.Value.Outcome) }));
+                result.AddRange(applied.Where(pair => pair.Key <= throughSequence)
+                    .Select(pair => new PublishedReceipt(pair.Value.Command, pair.Value.Outcome).Export()));
                 return result;
             }
         }

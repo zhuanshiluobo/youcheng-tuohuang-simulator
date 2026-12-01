@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
 using YC.Domain.Rules;
+using YC.Domain.Items;
 
 namespace YC.Infrastructure.Lua
 {
@@ -32,7 +33,7 @@ namespace YC.Infrastructure.Lua
         }
     }
 
-    /// <summary>组合阶段的来源寻址、替换链和事件追加校验；尚需正式加载器完成其余定义校验与装配。</summary>
+    /// <summary>组合阶段的来源寻址、替换链和开局追加校验；尚需正式加载器完成其余定义校验与装配。</summary>
     public sealed class DiyCompositeCatalog
     {
         private readonly ExternalContentPack core;
@@ -56,7 +57,7 @@ namespace YC.Infrastructure.Lua
                 foreach (var document in locked.Snapshot.Definitions)
                 {
                     var item = new DiyCompositeDefinition { SourcePackId = locked.PackId, SourceVersion = locked.Version };
-                    item.SetDefinition(document.Source.ToObject<ExternalContentDefinition>()); all.Add(item);
+                    item.SetDefinition(ExternalContentPack.ReadDefinition(document.Source)); all.Add(item);
                 }
             var duplicate = all.GroupBy(x => x.DefinitionId, StringComparer.Ordinal).FirstOrDefault(x => x.Count() > 1);
             if (duplicate != null) throw new InvalidDataException("定义身份跨包冲突：" + duplicate.Key);
@@ -108,9 +109,10 @@ namespace YC.Infrastructure.Lua
             return definition.SourcePackId == "core" ? core.GetArtworkBytes(relative) : resolved.GetPack(definition.SourcePackId).Files.ReadBytes(relative);
         }
 
-        public IReadOnlyList<SetupRecipeEntry> BuildEventAdditions(string mapId)
+        public IReadOnlyList<SetupRecipeEntry> BuildAdditions(string mapId)
         {
             var result = new List<SetupRecipeEntry>();
+            var types = ItemTypeRegistry.CreateBuiltIn();
             foreach (var locked in resolved.Packs)
                 foreach (var recipe in locked.Snapshot.Recipes)
                 {
@@ -119,20 +121,49 @@ namespace YC.Infrastructure.Lua
                     {
                         if (entry.ApplicableMapIds.Count > 0 && !entry.ApplicableMapIds.Contains(mapId)) continue;
                         if (!byDefinitionId.TryGetValue(entry.DefinitionId, out var original) || original.SourcePackId != locked.PackId ||
-                            original.Value.ExpansionId != recipe.ExpansionId || original.Value.ContentType != "event" || original.Value.Replaces != null)
-                            throw new InvalidDataException("事件追加项必须引用本包启用的新事件，不能重复追加替换项：" + entry.EntryId);
-                        string expected = (int?)original.Value.Data["color"] switch { 0 => "event_green", 1 => "event_yellow", 2 => "event_red", _ => "" };
-                        if (entry.InitialZoneRole != expected) throw new InvalidDataException("事件颜色与追加牌堆不一致：" + entry.EntryId);
-                        var final = Definitions.SingleOrDefault(x => x.RuntimeId == original.DefinitionId);
-                        if (final == null) throw new InvalidDataException("追加事件没有最终槽位：" + entry.EntryId);
-                        if ((int?)final.Value.Data["color"] != (int?)original.Value.Data["color"])
-                            throw new InvalidDataException("最终替换事件颜色与追加牌堆不一致：" + entry.EntryId);
-                        result.Add(new SetupRecipeEntry { EntryId = entry.EntryId, DefinitionId = final.DefinitionId, TypeId = "core.event_card",
-                            Quantity = entry.Quantity, InitialZoneRole = entry.InitialZoneRole });
+                            original.Value.ExpansionId != recipe.ExpansionId || original.Value.Replaces != null)
+                            throw new InvalidDataException("追加项必须引用本包启用的新定义，不能重复追加替换项：" + entry.EntryId);
+                        var final = Definitions.Single(x => x.RuntimeId == original.DefinitionId);
+                        ValidateDestination(original.Value, entry, types);
+                        ValidateDestination(final.Value, entry, types);
+                        result.Add(new SetupRecipeEntry { EntryId = entry.EntryId, DefinitionId = final.DefinitionId,
+                            TypeId = final.Value.SetupItemType, Quantity = entry.Quantity, InitialZoneRole = entry.InitialZoneRole,
+                            PerPlayer = entry.PerPlayer, Condition = entry.Condition });
                     }
                 }
-            if (result.Select(x => x.EntryId).Distinct(StringComparer.Ordinal).Count() != result.Count) throw new InvalidDataException("事件追加配方身份重复");
+            if (result.Select(x => x.EntryId).Distinct(StringComparer.Ordinal).Count() != result.Count) throw new InvalidDataException("追加配方身份重复");
             return result.AsReadOnly();
+        }
+
+        private static void ValidateDestination(ExternalContentDefinition definition, DiyAppendEntry entry, ItemTypeRegistry types)
+        {
+            string role = entry.InitialZoneRole;
+            string content = definition.ContentType;
+            bool personal = role == "hand" || role == "supply" || role.StartsWith("city_cell_", StringComparison.Ordinal);
+            bool assignedLater = entry.Condition.Kind == "entrepreneur_selected";
+            if (assignedLater && entry.PerPlayer || role != "reserve" && personal != (entry.PerPlayer || assignedLater))
+                throw new InvalidDataException("追加项的区域与所有者不一致：" + entry.EntryId);
+            bool Is(string type) => types.IsAssignableTo(definition.SetupItemType, type);
+            bool valid = role switch {
+                "event_green" or "event_yellow" or "event_red" => content == "event" && role == ((int?)definition.Data["color"] switch {
+                    0 => "event_green", 1 => "event_yellow", 2 => "event_red", _ => "" }),
+                "operator_deck" => Is("core.operator_card"),
+                "character_deck" or "hand" => Is("core.character_card"),
+                "flowing_shapes" => Is("core.generated_character_card"),
+                "facility_deck" => Is("core.facility_card"),
+                "city_styles" => content == "city_style",
+                "departments" => content == "department",
+                "company_markers" => Is("infected.company_marker"),
+                "awards" => Is("core.award_card"),
+                "contracts" => Is(ItemTypeRegistry.ContractTokenTypeId),
+                "map_tokens" => Is("core.token"),
+                "supply" => content == "component" || Is("core.facility_card"),
+                "reserve" => true,
+                _ => role.StartsWith("city_cell_", StringComparison.Ordinal) &&
+                    int.TryParse(role.Substring(10), out int cell) && cell >= 0 && cell < YC.Domain.Facilities.BuildFacilityService.CityBoardSlotCount &&
+                    role == "city_cell_" + cell && Is("core.facility_card")
+            };
+            if (!valid) throw new InvalidDataException("追加项的内容类型或颜色与目标区域不符：" + entry.EntryId + "/" + role);
         }
 
         internal static bool InDependencyClosure(string source, string target, DiyResolvedContent resolved)

@@ -43,10 +43,11 @@ namespace YC.Application.Sessions
         // 独立、有界 metadata 编码；不借单命令的 1MiB 上限处理恢复账本。
         public static string CanonicalRecoveryMetadataDigest(SimulationRecoveryBaselineDto value)
         {
-            if (value == null || value.Windows == null || value.Windows.Count > 4096 || value.ConfirmedCommands == null || value.ConfirmedCommands.Count > 4096 ||
+            if (value == null || value.Windows == null || value.ConfirmedCommands == null ||
                 value.FrozenPlayerIds == null || value.FrozenPlayerIds.Count > 256 || value.RequiredReplicaIds == null || value.RequiredReplicaIds.Count > 256 ||
                 value.NextSubmissionSequences == null || value.NextSubmissionSequences.Count > 256) throw new ArgumentException("recovery_metadata_capacity");
-            using (var stream = new MemoryStream())
+            using (var sha = SHA256.Create())
+            using (var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write))
             using (var writer = new BinaryWriter(stream, Utf8, true))
             {
                 Text(writer, "yc.confirmed-recovery.metadata.v1"); writer.Write(value.ProtocolVersion); Text(writer, value.GameId);
@@ -68,7 +69,6 @@ namespace YC.Application.Sessions
                     writer.Write(fact.FinalCommandSequence); writer.Write(fact.CommandCount); writer.Write(DigestBytes(fact.WindowPrefixDigest));
                     if (fact.AvailablePlayerIds == null || fact.AvailablePlayerIds.Count > 256) throw new ArgumentException("recovery_window_capacity");
                     writer.Write(fact.AvailablePlayerIds.Count); foreach (int id in fact.AvailablePlayerIds.OrderBy(id => id)) writer.Write(id);
-                    if (stream.Length > 8 * 1024 * 1024) throw new ArgumentException("recovery_metadata_capacity");
                 }
                 writer.Write(value.ConfirmedCommands.Count);
                 foreach (var receipt in value.ConfirmedCommands.OrderBy(receipt => receipt.Outcome.GlobalCommandSequence))
@@ -77,10 +77,12 @@ namespace YC.Application.Sessions
                     writer.Write(DigestBytes(receipt.ProposalDigest)); writer.Write(DigestBytes(receipt.OrderedDigest));
                     Text(writer, o.CommandId); writer.Write(o.PlayerId); writer.Write(o.GlobalCommandSequence); Text(writer, o.OperationWindowId);
                     writer.Write(o.WindowCommandSequence); writer.Write(o.Succeeded); writer.Write((int)o.ErrorCode); Text(writer, o.Reason); writer.Write(o.StateRevision);
-                    if (stream.Length > 8 * 1024 * 1024) throw new ArgumentException("recovery_metadata_capacity");
                 }
-                writer.Flush(); if (stream.Length > 8 * 1024 * 1024) throw new ArgumentException("recovery_metadata_capacity");
-                return Hash(stream.ToArray());
+                writer.Flush();
+                stream.FlushFinalBlock();
+                var result = new StringBuilder(64);
+                foreach (byte item in sha.Hash) result.Append(item.ToString("x2", CultureInfo.InvariantCulture));
+                return result.ToString();
             }
         }
 
@@ -365,7 +367,7 @@ namespace YC.Application.Sessions
         {
             if (value == null) { writer.Write(-1); return; }
             int count = Utf8.GetByteCount(value);
-            if (count > MaximumFieldBytes || writer.BaseStream.Length + 4L + count > MaximumPayloadBytes)
+            if (count > MaximumFieldBytes || writer.BaseStream.CanSeek && writer.BaseStream.Length + 4L + count > MaximumPayloadBytes)
                 throw new ArgumentException("command_payload_too_large");
             writer.Write(count); writer.Write(Utf8.GetBytes(value));
         }

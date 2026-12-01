@@ -16,6 +16,8 @@ namespace YC.Infrastructure.Multiplayer
         public int HostPlayerId = -1;
         public int LocalPlayerId = -1;
         public bool HasStarted;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool SupportsSeatProfiles;
         public string GameId = string.Empty;
         public int EventDeckSeed;
         public bool RandomReady;
@@ -64,7 +66,7 @@ namespace YC.Infrastructure.Multiplayer
                 Configuration = Configuration?.Clone(),
                 Resume = Resume?.Clone(),
                 WaitingMembers = WaitingMembers.ConvertAll(m => new RoomMember { MemberId = m.MemberId, PlayerName = m.PlayerName }),
-                HasStarted = HasStarted,
+                HasStarted = HasStarted, SupportsSeatProfiles = SupportsSeatProfiles,
                 GameId = GameId, EventDeckSeed = EventDeckSeed, RandomReady = RandomReady,
                 RandomAlgorithmVersion = RandomAlgorithmVersion, RandomRuntime = RandomRuntime?.Clone(),
                 LaunchPlayerOrder = LaunchPlayerOrder == null ? null : new List<int>(LaunchPlayerOrder),

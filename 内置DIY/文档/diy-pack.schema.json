@@ -121,8 +121,8 @@
     "ruleBinding": {
       "type": "object", "additionalProperties": false, "required": ["bindingId", "eventType", "script", "version"],
       "properties": {
-          "bindingId": {"$ref": "#/$defs/identity"}, "eventType": {"enum": ["PlayerCleanupStarted", "RoundStarted", "RoundEnded", "CharacterCardCovered", "CharacterCoverCompleted", "CharacterUseFinished", "CollectionStarted", "OperatorDispatchStarting", "CityMoveCompleted", "FacilityPlaced", "FinalScoringStarted", "CandidateSetBuilding", "EffectCompleted"]},
-        "candidateKind": {"enum": ["city_destination", "facility.build.card"]},
+          "bindingId": {"$ref": "#/$defs/identity"}, "eventType": {"enum": ["PlayerCleanupStarted", "RoundStarted", "RoundEnded", "PostEntranceHandRetentionStarting", "CharacterCardCovered", "CharacterCoverCompleted", "CharacterUseStarting", "CharacterUseFinished", "CollectionStarted", "OperatorDispatchStarting", "CityMoveCompleted", "FacilityPlaced", "FinalScoringStarted", "CandidateSetBuilding", "EffectCompleted"]},
+        "candidateKind": {"enum": ["city_destination", "facility.build.card", "influence.place.slot", "influence.remove.target", "influence.move.source", "influence.move.destination", "influence.replace.target", "enterprise.upgrade", "enterprise.special"]},
           "completedEffectTypes": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9._-]+$", "not": {"anyOf": [{"const": "effect.ability.source.resolve"}, {"pattern": "[\\r\\n]"}]}}},
           "completionPolicy": {"enum": ["succeeded", "terminal"]},
         "script": {"$ref": "#/$defs/text"}, "version": {"$ref": "#/$defs/text"},
@@ -149,6 +149,10 @@
       "properties": {
         "modeId": {"$ref": "#/$defs/identity"}, "displayName": {"$ref": "#/$defs/text"}, "description": {"$ref": "#/$defs/text"},
         "requires": {"$ref": "#/$defs/strings"}, "conflicts": {"$ref": "#/$defs/strings"}, "preparationOrder": {"type": "integer", "minimum": 0, "maximum": 2147483647}, "requiredCapabilities": {"$ref": "#/$defs/strings"}, "applicableMapIds": {"$ref": "#/$defs/strings"}, "mechanisms": {"$ref": "#/$defs/strings"},
+        "enterpriseChanges": {"type": "array", "items": {"oneOf": [
+          {"type": "object", "additionalProperties": false, "required": ["operation", "definitionId"], "properties": {"operation": {"enum": ["add", "disable"]}, "definitionId": {"$ref": "#/$defs/identity"}}},
+          {"type": "object", "additionalProperties": false, "required": ["operation", "definitionId", "replacementId"], "properties": {"operation": {"const": "replace"}, "definitionId": {"$ref": "#/$defs/identity"}, "replacementId": {"$ref": "#/$defs/identity"}}}
+        ]}},
         "setupRecipeRefs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/recipeRef"}},
         "ruleBindings": {"type": "array", "items": {"$ref": "#/$defs/ruleBinding"}}, "preparation": {"$ref": "#/$defs/preparation"}
       }
@@ -156,7 +160,7 @@
     "expansion": {
       "type": "object", "additionalProperties": false, "required": ["expansionId", "displayName", "description"],
       "properties": {
-        "expansionId": {"$ref": "#/$defs/identity"}, "displayName": {"$ref": "#/$defs/text"}, "description": {"$ref": "#/$defs/text"},
+        "expansionId": {"$ref": "#/$defs/identity"}, "displayName": {"$ref": "#/$defs/text"}, "description": {"$ref": "#/$defs/text"}, "details": {"$ref": "#/$defs/text"},
         "applicableModes": {"$ref": "#/$defs/strings"}, "requires": {"$ref": "#/$defs/strings"}, "conflicts": {"$ref": "#/$defs/strings"}, "requiredCapabilities": {"$ref": "#/$defs/strings"},
         "ruleBindings": {"type": "array", "items": {"$ref": "#/$defs/ruleBinding"}}
       }

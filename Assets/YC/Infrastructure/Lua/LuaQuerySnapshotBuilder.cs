@@ -128,7 +128,7 @@ namespace YC.Infrastructure.Lua
             return A(values.OrderBy(v => v.Get("id").StringValue, StringComparer.Ordinal));
         }
 
-        internal static LuaSnapshotValue Content(GameState state, ItemZoneStateView visible, List<LuaSnapshotValue> instances)
+        internal static LuaSnapshotValue Content(GameState state, ItemZoneStateView visible, List<LuaSnapshotValue> instances, YC.Domain.Enterprises.EnterpriseDefinitions boards)
         {
             using var readScope = ReadOnlyStateQueryScope.Begin(state);
             var definitions = Definitions(state);
@@ -137,7 +137,18 @@ namespace YC.Infrastructure.Lua
             var visibleItemIds = new HashSet<string>(byItem.Keys, StringComparer.Ordinal);
             var authoritativeZones = state.ItemZones.Zones.ToDictionary(z=>z.ZoneId,StringComparer.Ordinal);
             var enriched = new List<LuaSnapshotValue>();
-            foreach (var value in instances)
+            // 准备结果公开后，储备实体可供 DIY 选择，秘密回盒仍使用玩家自己的可见实例。
+            var reserveInstances = new List<LuaSnapshotValue>();
+            if (PreparationFrameworkFlow.BoardsReleased(state))
+            {
+                var reserve = visible.Zones.Find(z => z.Zone.TemplateId == "core.zone.box_reserve");
+                foreach (var item in state.ItemZones.Items.Where(i => i.ZoneId == reserve?.Zone.ZoneId && !byItem.ContainsKey(i.ItemId)))
+                {
+                    byItem.Add(item.ItemId, item);
+                    reserveInstances.Add(O(E("id", S(item.ItemId)), E("definitionId", S(item.DefinitionId))));
+                }
+            }
+            foreach (var value in instances.Concat(reserveInstances))
             {
                 string id = value.Get("id").StringValue;
                 byItem.TryGetValue(id, out var item);
@@ -146,6 +157,8 @@ namespace YC.Infrastructure.Lua
                 if (item != null)
                 {
                     fields["zoneId"] = S(item.ZoneId); fields["typeId"] = S(item.TypeId); fields["slotId"] = S(item.SlotId);
+                    if (item.TypeId == "infected.influence_lock_token")
+                        fields["influenceLockActive"] = B(state.InfluenceLocks.Any(l => l.SourceItemId == item.ItemId && l.Active));
                     fields["originalSupplyZoneId"] = S(item.OriginalSupplyZoneId);
                     fields["localStateDigest"] = S(ItemTransferService.LocalStateDigest(item));
                     // owner保留既有实例投影的玩家控制者语义；不能因补查询悄悄改写旧Lua的筛选条件。
@@ -157,10 +170,16 @@ namespace YC.Infrastructure.Lua
                 { fields["contentType"] = definition.Get("contentType"); fields["tags"] = definition.Get("tags");
                     if (definition.Get("contentType").StringValue == "facility")
                         foreach (string name in new[] { "color", "unique", "uniqueGroupId", "hasEntryEffect", "reserveOnly" }) fields[name] = definition.Get(name); }
+                if (item?.TypeId == "core.board_card")
+                {
+                    string boardKind = boards.GetBoardContentType(item.DefinitionId);
+                    if (boardKind.Length > 0) fields["contentType"] = S(boardKind);
+                }
                 enriched.Add(O(fields.Select(p => E(p.Key, p.Value)).ToArray()));
             }
             // 显式区域参数允许解析手牌、退役区与牌堆；隐藏牌堆仅公开区域元数据，牌面与牌序仍按原投影遮蔽。
-            var zones = visible.Zones.Where(z => z.IdentitiesVisible || z.Zone.TemplateId == "core.zone.character_hand" || z.Zone.TemplateId == "core.zone.box_retired" || z.Zone.TemplateId == "core.zone.card_deck")
+            var zones = visible.Zones.Where(z => z.IdentitiesVisible || z.Zone.TemplateId == "core.zone.character_hand" || z.Zone.TemplateId == "core.zone.box_retired" ||
+                z.Zone.TemplateId == "core.zone.box_secret_retired" || z.Zone.TemplateId == "core.zone.box_reserve" || z.Zone.TemplateId == "core.zone.card_deck")
                 .Select(z => O(E("id", S(z.Zone.ZoneId)), E("templateId", S(z.Zone.TemplateId)), E("localZoneId", S(z.Zone.LocalZoneId)),
                     E("parentId", S(z.Zone.ParentId)), E("parentKind", S(z.Zone.ParentKind.ToString())), E("owner", S(Player(z.Zone.OwnerPlayerId))), E("itemCount", N(z.ItemCount)),
                     E("orderRevision", z.IdentitiesVisible ? N(OrderRevision(state, z.Zone.ZoneId)) : LuaSnapshotValue.Null),

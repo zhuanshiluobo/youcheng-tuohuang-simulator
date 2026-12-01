@@ -158,7 +158,7 @@ namespace YC.Infrastructure.Multiplayer
                     var resume = room.Resume;
                     room.GameId = resume.GameId; room.EventDeckSeed = resume.EventDeckSeed;
                     room.RandomRuntime = resume.RandomRuntime.Clone();
-                    room.RandomAlgorithmVersion = GameplayRandomRuntime.AlgorithmVersion;
+                    room.RandomAlgorithmVersion = resume.RandomRuntime.AlgorithmVersion;
                     room.LaunchPlayerOrder = new List<int>(resume.LaunchPlayerOrder);
                     room.RandomReady = room.HasStarted = true; room.StateRevision++;
                     return string.Empty;
@@ -223,7 +223,7 @@ namespace YC.Infrastructure.Multiplayer
             return true;
         }
 
-        public bool TryOccupySeat(RoomState room, PlayerSeat player, out string reasonCode)
+        public bool TryOccupySeat(RoomState room, PlayerSeat player, out string reasonCode, int preferredSeat = -1)
         {
             reasonCode = "seat_occupied";
             if (room == null || player == null || player.PlayerId <= 0 || room.HasStarted) return false;
@@ -231,7 +231,8 @@ namespace YC.Infrastructure.Multiplayer
             lock (room)
             {
                 if (FindSlot(room, player.PlayerId) != null) return false;
-                var target = room.SeatSlots.Find(s => s.Status == "open" && s.Occupant == null);
+                var target = room.SeatSlots.Find(s => s.SeatIndex == preferredSeat && s.Status == "open" && s.Occupant == null)
+                    ?? room.SeatSlots.Find(s => s.Status == "open" && s.Occupant == null);
                 if (target == null) return false;
                 target.Occupant = player.Clone(); target.Status = "occupied";
                 target.Occupant.Color = GetSeatColor(target.SeatIndex);

@@ -30,30 +30,51 @@ namespace YC.Domain.State
             internal ItemWorldNodePreviewScope(bool full,bool verify) { fullItemWorldNodePreviews=previousFull||full;verifyItemWorldNodePreviews=previousVerify||verify; }
             public void Dispose() { if(closed)return;closed=true;fullItemWorldNodePreviews=previousFull;verifyItemWorldNodePreviews=previousVerify; }
         }
+        [ThreadStatic] private static HashSet<Type> nativeItemWorldTypes;
         private static bool IsNativeItemWorldReference(Type type)
         {
+            var known = nativeItemWorldTypes ??= new HashSet<Type>();
+            if (known.Contains(type)) return true;
             bool accepted=type.IsValueType || type==typeof(string) || type.IsArray && type.GetArrayRank()==1 ||
                 type.IsGenericType && type.GetGenericTypeDefinition()==typeof(List<>) ||
                 !typeof(IList).IsAssignableFrom(type) && type.Assembly==typeof(GameState).Assembly && type.IsSerializable;
-            if(!accepted)rejectedItemWorldPreviewType=type.FullName;
+            if (accepted)
+            {
+                if (known.Count < 512) known.Add(type);
+            }
+            else rejectedItemWorldPreviewType=type.FullName;
             return accepted;
         }
         private static bool IsItemWorldPreviewField(string name) => name=="ItemZones" || name=="CharacterUses" || name=="CharacterCoverSlots" ||
             name=="FacilityCharacterBindings" || name=="Players" || name=="Map" || name=="Decks";
 
-        // 只证明借用部分是不会执行扩展枚举/回调的原生持久数据；七个写集完整脱离。
-        // 临时严格标记仅约束本次引用形状遍历，finally先复原，再运行任何克隆/规则/计时回调。
-        // 不影响公开Clone/Copy、正常引用证明或回调合同，不跨提交缓存资格。
+        // 借用字段必须是原生持久数据。用同一集合检查写集，可同时发现跨字段别名。
+        // 若写集包含扩展类型，恢复原有的全图检查；严格检查期间不枚举扩展集合。
         private static bool HasItemWorldNodePreviewShape(GameState source)
         {
+            using var timing = MeasureDiagnostic("transfer.node_preview.shape");
             var seen=reusableUniquenessReferences ?? new HashSet<object>(ReferenceEqualityComparer.Instance);
-            reusableUniquenessReferences=null;bool previous=requireNativeItemWorldReferences;bool native=true;
+            reusableUniquenessReferences=null;
+            bool previous=requireNativeItemWorldReferences;
             rejectedItemWorldPreviewType=null;
             try
             {
                 requireNativeItemWorldReferences=true;
-                foreach(var field in StateCopyMetadata.For(typeof(GameState)).ReferenceFields)
-                    if(!IsItemWorldPreviewField(field.Name) && !VisitPublicationShape(field.GetValue(source),seen)) { native=false;break; }
+                seen.Add(source);
+                var fields = StateCopyMetadata.For(typeof(GameState)).ReferenceFields;
+                foreach(var field in fields)
+                    if(!IsItemWorldPreviewField(field.Name) && !VisitPublicationShape(field.GetValue(source),seen)) return false;
+                if (!useFullPublicationShapeTraversal && !IsSchedulingCopyVerificationEnabled)
+                {
+                    foreach (var field in fields)
+                    {
+                        if (!IsItemWorldPreviewField(field.Name) || VisitPublicationShape(field.GetValue(source), seen)) continue;
+                        if (rejectedItemWorldPreviewType == null) return false;
+                        break;
+                    }
+                    if (rejectedItemWorldPreviewType == null) return true;
+                    rejectedItemWorldPreviewType = null;
+                }
             }
             finally
             {
@@ -61,7 +82,7 @@ namespace YC.Domain.State
                 int count=seen.Count;seen.Clear();
                 if(count<=MaximumRetainedUniquenessReferences && reusableUniquenessReferences==null)reusableUniquenessReferences=seen;
             }
-            return native && HasUniqueMutableReferences(source);
+            return HasUniqueMutableReferences(source);
         }
         internal static GameState CreateItemWorldNodePreview(GameState source,string nodeId,out GameState reference) =>
             CreateItemWorldNodePreviewForPublication(source,nodeId,out reference,out _);

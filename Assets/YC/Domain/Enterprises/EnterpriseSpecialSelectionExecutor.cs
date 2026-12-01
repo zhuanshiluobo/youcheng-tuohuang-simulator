@@ -31,7 +31,9 @@ namespace YC.Domain.Enterprises
             if (node.FlowStage.Length == 0)
             {
                 Freeze(context, query, unlockedByPlayerId, upgrade ? Number(node.NormalizedArguments, "levels") : 0);
-                if (node.FrozenEnterpriseSpecials.Count == 0) return Finish(node, false, "no_candidates");
+                if (node.FrozenEnterpriseSpecials.Count == 0)
+                    return Text(node.NormalizedArguments, "specialId").Length > 0 && context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special)
+                        ? EffectStepResult.Failed("enterprise_special_not_unlocked") : Finish(node, false, "no_candidates");
                 if (all)
                 {
                     var groups = node.FrozenEnterpriseSpecials.Select(value => value.Candidate.EnterpriseItemId).Distinct().ToList();
@@ -65,6 +67,11 @@ namespace YC.Domain.Enterprises
             {
                 string selectedEnterpriseItemId = Answer(context);
                 if (!node.FrozenEnterpriseSpecials.Any(value => value.Candidate.EnterpriseItemId == selectedEnterpriseItemId)) throw new InvalidOperationException("enterprise_special_group_invalid");
+                node.FrozenEnterpriseSpecials = RemainingFrozen(context, query, unlockedByPlayerId);
+                if (node.FrozenEnterpriseSpecials.Count == 0) return Finish(node, false, "no_candidates");
+                var groups = node.FrozenEnterpriseSpecials.Select(value => value.Candidate.EnterpriseItemId).Distinct().ToList();
+                if (!groups.Contains(selectedEnterpriseItemId))
+                    return Request(context, "choose_group", "enterprise.special.group", groups, 1);
                 SelectGroup(node, selectedEnterpriseItemId); return RequestOrder(context);
             }
             if (node.FlowStage == "choose_order")
@@ -74,6 +81,13 @@ namespace YC.Domain.Enterprises
                 var order = values.Select(value => value?.Kind == NormalizedValueKind.StableReference ? value.ReferenceId : value?.StringValue ?? "").ToList();
                 if (order.Count != node.FrozenEnterpriseSpecials.Count || order.Distinct().Count() != order.Count || order.Any(id => !node.FrozenEnterpriseSpecials.Any(value => value.Candidate.CandidateId == id)))
                     throw new InvalidOperationException("enterprise_special_order_invalid");
+                var allowed = RemainingFrozen(context, query, unlockedByPlayerId);
+                if (allowed.Count < node.FrozenEnterpriseSpecials.Count)
+                {
+                    node.FrozenEnterpriseSpecials = allowed;
+                    Set(node, "frozenSpecialIds", Strings(allowed.Select(value => value.Candidate.SpecialId)));
+                    return allowed.Count == 0 ? Finish(node, false, "no_candidates") : RequestOrder(context);
+                }
                 node.FrozenEnterpriseSpecials = order.Select(id => node.FrozenEnterpriseSpecials.Single(value => value.Candidate.CandidateId == id)).ToList();
                 Set(node, "frozenSpecialIds", Strings(node.FrozenEnterpriseSpecials.Select(value => value.Candidate.SpecialId)));
                 return EffectStepResult.Continue("resolve_frozen");
@@ -119,21 +133,60 @@ namespace YC.Domain.Enterprises
         }
         private static void Freeze(EffectExecutionContext context, EnterpriseStateQuery query, int unlockedByPlayerId, int levelDelta)
         {
+            context.Node.FrozenEnterpriseSpecials = ReadCandidates(context, query, unlockedByPlayerId, levelDelta);
+        }
+
+        private static List<FrozenEnterpriseSpecial> ReadCandidates(EffectExecutionContext context, EnterpriseStateQuery query, int unlockedByPlayerId, int levelDelta)
+        {
             var args = context.Node.NormalizedArguments;
             var requested = Value(args, "enterpriseItemIds")?.Items.Select(value => value.StringValue).ToList();
             var candidates = query.GetSpecialCandidates(context.State, context.Node.PlayerId, unlockedByPlayerId,
                 Value(args, "candidateIds") == null ? levelDelta : 5, requested)
                 .Where(candidate => { var definition = query.RequireDefinition(context.State, candidate.EnterpriseItemId); int level = definition.Levels.Single(entry => entry.AbilityId == candidate.SpecialId).Level;
                     return level >= Number(args, "minLevel", 1) && level <= Number(args, "maxLevel", 5) && IsInCandidateScope(args, candidate.CandidateId); });
-            context.Node.FrozenEnterpriseSpecials = candidates.Select(candidate => new FrozenEnterpriseSpecial { Candidate = candidate, UnlockedByPlayerId = unlockedByPlayerId,
+            var options = candidates.Select(candidate => new FrozenEnterpriseSpecial { Candidate = candidate, UnlockedByPlayerId = unlockedByPlayerId,
                 EnterpriseDefinitionId = context.State.ItemZones.Items.Single(item => item.ItemId == candidate.EnterpriseItemId).DefinitionId }).ToList();
             // 已有 all 父节点的基础子式沿冻结范围，不用中途下降或上升重新判定解锁。
             var parent = context.State.EffectRuntime.EffectNodes.Find(value => value.EffectId == context.Node.ParentEffectId);
             if (parent?.EffectTypeId == ActivateAllTypeId)
             {
                 var frozen = parent.FrozenEnterpriseSpecials.Single(value => value.Candidate.EnterpriseItemId == requested.Single() && value.Candidate.SpecialId == Text(args, "specialId"));
-                context.Node.FrozenEnterpriseSpecials = new List<FrozenEnterpriseSpecial> { GameStateCloneService.DeepClone(frozen) };
+                var group = new EffectExecutionContext(context.State, parent, context.Registry);
+                return RemainingFrozen(group, query, unlockedByPlayerId).Where(value => value.Candidate.CandidateId == frozen.Candidate.CandidateId)
+                    .Select(value => GameStateCloneService.DeepClone(value)).ToList();
             }
+            if (context.Node.EffectTypeId == UpgradeThenActivateTypeId && context.Registry.OperationCandidates.Has(OperationCandidateQuery.Upgrade))
+            {
+                var upgrades = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Upgrade,
+                    options.Select(value => value.Candidate.EnterpriseItemId).Distinct());
+                options.RemoveAll(value => !upgrades.Contains(value.Candidate.EnterpriseItemId));
+            }
+            if (context.Node.EffectTypeId == ActivateAllTypeId && context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special))
+            {
+                // 已冻结的解锁资格会跨越组内其他特效引起的降级，仍属于策略的合法池。
+                var liveIds = new HashSet<string>(options.Select(value => value.Candidate.CandidateId), StringComparer.Ordinal);
+                options.AddRange(context.Node.FrozenEnterpriseSpecials.Where(value => liveIds.Add(value.Candidate.CandidateId)));
+            }
+            return FilterSpecials(context, options, unlockedByPlayerId);
+        }
+
+        private static List<FrozenEnterpriseSpecial> RemainingFrozen(EffectExecutionContext context, EnterpriseStateQuery query, int unlockedByPlayerId)
+        {
+            var frozen = context.Node.FrozenEnterpriseSpecials;
+            if (!context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special)) return frozen;
+            var allowed = new HashSet<string>(ReadCandidates(context, query, unlockedByPlayerId, 0).Select(value => value.Candidate.CandidateId));
+            return frozen.Where(value => allowed.Contains(value.Candidate.CandidateId)).ToList();
+        }
+
+        private static List<FrozenEnterpriseSpecial> FilterSpecials(EffectExecutionContext context, List<FrozenEnterpriseSpecial> options, int unlockedByPlayerId)
+        {
+            if (!context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special) || options.Count == 0) return options;
+            var facts = options.Select(value => Object("candidateId", NormalizedValue.CreateString(value.Candidate.CandidateId),
+                "enterpriseItemId", NormalizedValue.CreateString(value.Candidate.EnterpriseItemId),
+                "specialId", NormalizedValue.CreateString(value.Candidate.SpecialId))).ToList();
+            var allowed = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Special,
+                options.Select(value => value.Candidate.CandidateId), targetPlayerId: unlockedByPlayerId, specialOptions: facts);
+            return options.Where(value => allowed.Contains(value.Candidate.CandidateId)).ToList();
         }
         private static bool StillLegal(EffectExecutionContext context, EnterpriseStateQuery query, FrozenEnterpriseSpecial selected, int levelDelta, bool frozenRange)
         {
@@ -143,6 +196,12 @@ namespace YC.Domain.Enterprises
             var definition = query.RequireDefinition(context.State, item.ItemId);
             var special = definition.Levels.SingleOrDefault(level => level.Kind == "special" && level.AbilityId == selected.Candidate.SpecialId);
             if (special == null || special.Level > selected.Candidate.EffectiveLevelCeiling) return false;
+            if (context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special) ||
+                levelDelta > 0 && context.Registry.OperationCandidates.Has(OperationCandidateQuery.Upgrade))
+            {
+                var eligible = ReadCandidates(context, query, selected.UnlockedByPlayerId, levelDelta);
+                if (!eligible.Any(value => value.Candidate.CandidateId == selected.Candidate.CandidateId)) return false;
+            }
             return frozenRange || Value(context.Node.NormalizedArguments, "candidateIds") != null ||
                 query.GetSpecialCandidates(context.State, context.Node.PlayerId, selected.UnlockedByPlayerId, levelDelta, new[] { item.ItemId }).Any(candidate => candidate.CandidateId == selected.Candidate.CandidateId);
         }

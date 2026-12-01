@@ -340,6 +340,10 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 536233927053355161, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
+      propertyPath: settingsGear
+      value:
+      objectReference: {fileID: 2109812031}
     - target: {fileID: 174254055163450458, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_Name
       value: "\u591A\u4EBA\u8054\u673A Button"
@@ -732,6 +736,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: fe87c0e1cc204ed48ad3b37840f39efc, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+--- !u!224 &2109812031 stripped
+RectTransform:
+  m_CorrespondingSourceObject: {fileID: 2538255031731043687, guid: b8c82ab37df14894f9d7ca148f923a1b, type: 3}
+  m_PrefabInstance: {fileID: 427043675}
+  m_PrefabAsset: {fileID: 0}
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

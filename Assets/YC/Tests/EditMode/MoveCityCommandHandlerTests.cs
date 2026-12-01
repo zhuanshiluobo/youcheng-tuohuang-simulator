@@ -114,6 +114,7 @@ namespace YC.Tests.EditMode
                 TargetId = "A-02"
             });
             Assert.That(state.PendingCardSession, Is.Not.Null);
+            Assert.That(state.Map.Influences.Exists(i => i.LocationId == "A-01" && i.PlayerId == 1), Is.False);
             state.PendingChoice = null;
 
             var result = handler.Handle(state, new GameCommand
@@ -135,6 +136,7 @@ namespace YC.Tests.EditMode
             Assert.That(player.Resources.PureOriginium, Is.EqualTo(reward.PureOriginium));
             Assert.That(player.Resources.GoldVoucher, Is.EqualTo(reward.GoldVoucher));
             Assert.That(player.ActedMainActionThisTurn, Is.True);
+            Assert.That(state.Map.Influences.Exists(i => i.LocationId == "A-01" && i.PlayerId == 1), Is.True);
             Assert.That(result.Events[0].Kind, Is.EqualTo(GameEventKind.ChoiceResolved));
         }
 
@@ -372,6 +374,7 @@ namespace YC.Tests.EditMode
         {
             return new GameState
             {
+                MapId = StaticMapDefinitions.FourPlayerMapId,
                 Phase = GamePhase.ActionRound1,
                 CurrentPlayerId = 1,
                 Players =

@@ -11,12 +11,25 @@ namespace YC.Presentation
         [SerializeField, Min(0)] private float maximumExpandedDetailHeight = 220f;
         private int expandedSeat = -1;
         private float requestedDetailHeight;
+        private bool dedicatedColumn;
+
+        public void SetDedicatedColumn(bool value)
+        {
+            if (dedicatedColumn == value) return;
+            dedicatedColumn = value;
+            if (expandedSeat >= 0) ApplyDetails();
+        }
 
         public void SetExpanded(int index, float preferredHeight)
         {
             if (expandedSeat == index && Mathf.Approximately(requestedDetailHeight, preferredHeight)) return;
             expandedSeat = index;
             requestedDetailHeight = preferredHeight;
+            ApplyDetails();
+        }
+
+        private void ApplyDetails()
+        {
             for (var i = 0; details != null && i < details.Length; i++)
             {
                 if (details[i] == null) continue;
@@ -24,9 +37,9 @@ namespace YC.Presentation
                 if (element != null)
                 {
                     element.minHeight = minimumExpandedDetailHeight;
-                    element.preferredHeight = Mathf.Clamp(preferredHeight,
+                    element.preferredHeight = Mathf.Clamp(requestedDetailHeight,
                         minimumExpandedDetailHeight, maximumExpandedDetailHeight);
-                    element.flexibleHeight = 0;
+                    element.flexibleHeight = dedicatedColumn && i == expandedSeat ? 1f : 0f;
                 }
                 details[i].gameObject.SetActive(i == expandedSeat);
             }

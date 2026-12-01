@@ -19,13 +19,23 @@ namespace YC.Domain.Cards
         public List<CharacterModeContract> Modes = new List<CharacterModeContract>();
     }
 
-    /// <summary>内容声明的模式合同及本次使用事实；不保存第二份牌位置。</summary>
+    /// <summary>角色牌内容声明的模式和结算入口。</summary>
     [Serializable]
-    public sealed class CharacterModeContract
+    public class CharacterModeDefinition
     {
         public string Mode = string.Empty, AbilityId = string.Empty, SkillType = "normal";
         public string SettlementActionId = string.Empty, TitleKey = string.Empty, DescriptionKey = string.Empty;
-        public bool Activated, SubscriptionActive;
+    }
+
+    /// <summary>单次使用保存的模式合同及结算记录。</summary>
+    [Serializable]
+    public sealed class CharacterModeContract : CharacterModeDefinition
+    {
+        public CharacterModeDefinition ToDefinition() => new CharacterModeDefinition {
+            Mode = Mode, AbilityId = AbilityId, SkillType = SkillType, SettlementActionId = SettlementActionId,
+            TitleKey = TitleKey, DescriptionKey = DescriptionKey };
+
+        public bool Activated;
         public string LastCleanupKey = string.Empty;
     }
 

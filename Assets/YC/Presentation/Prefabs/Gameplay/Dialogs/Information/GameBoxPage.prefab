@@ -3240,6 +3240,7 @@ MonoBehaviour:
   inspectHint: "单击、长按或右键查看卡牌，点击空白返回游戏盒"
   enterprisePile: {fileID: 2901857267588542088}
   enterpriseListTitle: "游戏盒 · 企业合作板 {0}"
+  facilityListTitle: "游戏盒 · 设施牌 {0}"
   characterInspectHint: "单击查看正反面，点击空白返回游戏盒"
   eventListPrefab: {fileID: 4993870697752216771, guid: b919a64a0bdd4e14a3c06bbe5644a89a, type: 3}
   enterpriseBoardItemPrefab: {fileID: 9100005, guid: f376736afbb44a2ababb197f9f869100, type: 3}

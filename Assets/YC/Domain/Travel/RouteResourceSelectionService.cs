@@ -74,7 +74,7 @@ namespace YC.Domain.Travel
         {
             // 公共预览只判断公开资格；隐藏顶牌的有效选项仍在正式受理时由原探索服务复验。
             var player = state.FindPlayer(playerId);
-            if (string.IsNullOrEmpty(player.CityLocationId) || player.InfluenceSupply <= 0) return Array.Empty<string>();
+            if (string.IsNullOrEmpty(player.CityLocationId)) return Array.Empty<string>();
             var tokens = new HashSet<string>(state.Map.ResourceTokens.ToArray().Select(value => value.LocationId), StringComparer.Ordinal);
             var occupied = new HashSet<string>(state.Map.Influences.ToArray().Select(value => value.SlotId), StringComparer.Ordinal);
             var cities = new HashSet<string>(state.Players.Where(value => value.PlayerId != playerId).Select(value => value.CityLocationId), StringComparer.Ordinal);

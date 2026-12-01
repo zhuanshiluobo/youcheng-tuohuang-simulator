@@ -38,10 +38,13 @@ namespace YC.Domain.Effects
             registry.Register(new EffectRegistration(InvokeType,Invoke,EffectExecutorKind.IntrinsicFlow,Version) { ExecutionDoesNotRetainState=true });
             registry.RegisterSettlementSourceContract(new SettlementSourceContract(InvokeType,InvokeType,SettlementLocalId,
                 SettlementEntryService.CleanupOrder,"",SettlementWholeEffectPolicy.Required));
-            registry.RegisterEventHandler(new EffectEventHandlerRegistration("cleanup.obligation.due","PlayerCleanupStarted","","cleanup.obligation.due",c=>
+            var dueRegistration = new EffectEventHandlerRegistration("cleanup.obligation.due","PlayerCleanupStarted","","cleanup.obligation.due",c=>
                 c.State.EffectRuntime.CleanupObligations.Where(r=>r.Status=="pending" && r.PlayerId==c.Event.PlayerId && r.DueRound==c.State.Round &&
                     !c.State.EffectRuntime.EffectNodes.Any(n=>n.EffectTypeId==InvokeType && Text(n.NormalizedArguments,"obligationId")==r.ObligationId))
-                .OrderBy(r=>r.ObligationId,StringComparer.Ordinal).Select(r=>InvokeSpec(c.State,r,c.Event,c.State.Round)).ToList(),EffectHandlerRole.Observer));
+                .OrderBy(r=>r.ObligationId,StringComparer.Ordinal).Select(r=>InvokeSpec(c.State,r,c.Event,c.State.Round)).ToList(),EffectHandlerRole.Observer)
+                .WithNonRetainedStateContract(() => true);
+            dueRegistration.HandlerPreservesUniqueReferences = true;
+            registry.RegisterEventHandler(dueRegistration);
         }
         internal static EffectSpec InvokeSpec(GameState state,CleanupObligationRecord r,RuleEvent e,int round)
         {

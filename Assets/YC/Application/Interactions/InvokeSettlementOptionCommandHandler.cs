@@ -23,10 +23,16 @@ namespace YC.Application.Interactions
         { this.registry = registry ?? throw new ArgumentNullException(nameof(registry)); this.roundExecutionService = roundExecutionService; }
         public bool CanHandle(GameCommand command) => command?.Kind == GameCommandKind.InvokeSettlementOption;
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             if (state == null || command == null || !CanHandle(command)) return Invalid("结算请求无效。");
-            if (Parameter(command, "intent") == SpecialActionChoiceCommand.Intent) return SpecialActionChoiceCommand.Handle(state, registry, command, roundExecutionService);
-            if (Parameter(command, "intent") == AbilityActionCommand.Intent) return AbilityActionCommand.Handle(state, registry, command, roundExecutionService);
+            if (Parameter(command, "intent") == SpecialActionChoiceCommand.Intent) return SpecialActionChoiceCommand.Handle(state, registry, command, roundExecutionService, commandOwnsWork);
+            if (Parameter(command, "intent") == AbilityActionCommand.Intent) return AbilityActionCommand.Handle(state, registry, command, roundExecutionService, commandOwnsWork);
             if (!int.TryParse(Parameter(command, "expectedRevision"), NumberStyles.None, CultureInfo.InvariantCulture, out int revision)) return Invalid("结算请求缺少有效版本。");
             var executor = roundExecutionService == null ? new EffectTreeExecutor(state, registry) : roundExecutionService.CreateCommandExecutor(state);
             bool alreadyInvoked; string reason;
@@ -38,10 +44,10 @@ namespace YC.Application.Interactions
             else if (!executor.TryInvokeCharacterSettlementOption(command.PlayerId, Parameter(command, "optionId"), Parameter(command, "useId"), revision, out alreadyInvoked, out reason)) return Invalid(reason);
             if (!alreadyInvoked)
             {
-                var report = executor.RunUntilQuiescent(); if (report.Faulted) return Invalid("结算效果无法继续：" + report.FaultCode);
+                var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent(); if (report.Faulted) return Invalid("结算效果无法继续：" + report.FaultCode);
                 if (roundExecutionService != null)
                 {
-                    var advance = roundExecutionService.Advance(state);
+                    var advance = commandOwnsWork ? roundExecutionService.AdvanceInCommandWork(state) : roundExecutionService.Advance(state);
                     if (!advance.IsValid) return CommandResult.Invalid(advance);
                 }
                 else new RoundExecutionProjector().Project(state);

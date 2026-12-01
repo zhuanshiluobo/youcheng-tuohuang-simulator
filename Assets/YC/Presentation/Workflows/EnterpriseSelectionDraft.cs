@@ -49,6 +49,7 @@ namespace YC.Presentation.Workflows
         public GameplayTextRef[] Details = Array.Empty<GameplayTextRef>();
         public bool SupportsDepartmentBrowsing;
         public EnterpriseDepartmentProjection ActiveDepartment;
+        public string[] RemainingAwardDefinitions = Array.Empty<string>();
         internal EnterpriseBoardProjection Copy()
         {
             var copy = (EnterpriseBoardProjection)MemberwiseClone();
@@ -56,6 +57,7 @@ namespace YC.Presentation.Workflows
             copy.PlayerIds = PlayerIds == null ? null : (int[])PlayerIds.Clone();
             copy.PlayerColors = PlayerColors == null ? null : (int[])PlayerColors.Clone();
             copy.ActiveDepartment = ActiveDepartment?.Copy();
+            copy.RemainingAwardDefinitions = (string[])RemainingAwardDefinitions.Clone();
             copy.Details = (Details ?? Array.Empty<GameplayTextRef>()).Select(value => value?.Clone()).ToArray();
             return copy;
         }

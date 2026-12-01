@@ -153,6 +153,7 @@ namespace YC.Infrastructure.Lua
             string[] genericTypes =
             {
                 CleanupObligation.ScheduleType,
+                ExpansionSetupFlow.ProtectFromDiscardTypeId,
                 ContentPrimitiveEffectExecutor.IncompleteEffect,
                 CityStyleMarkerReturnChoice.TypeId,
                 ContentLifecycleEffectExecutor.RetireFacilityTypeId, ContentLifecycleEffectExecutor.ReturnMarkerTypeId, RewardGrantEffectExecutor.TypeId,
@@ -225,7 +226,7 @@ namespace YC.Infrastructure.Lua
             if (typeId == LuaDomainEffectTypeIds.Choice) return GenericLuaEffectExecutor.ValidateChoiceArguments(spec?.RawArguments);
             if (typeId == ExplorationEffectTypeIds.Explore) return ExplorationContract.ValidateArguments(spec?.RawArguments);
             if (typeId == FacilityEntryEffectTypeIds.Build && FacilityBuildContract.IsV3(spec?.RawArguments)) return FacilityBuildContract.ValidateArguments(spec.RawArguments);
-            if (typeId == FacilityEntryEffectTypeIds.Build && new[] { "allowDecline", "effectId", "includeStoredFacilities", "excludeRainbow", "maxGoldVoucherCost" }.Any(k => ItemTransferEffectExecutor.Value(spec?.RawArguments, k) != null))
+            if (typeId == FacilityEntryEffectTypeIds.Build && new[] { "allowDecline", "effectId", "includeStoredFacilities", "excludeRainbow", "maxGoldVoucherCost", "resourceDiscount", "paymentOptions", "alternativePayment" }.Any(k => ItemTransferEffectExecutor.Value(spec?.RawArguments, k) != null))
                 return "build_contract_version_required";
             string error = ValidateRawObject(spec);
             if (error.Length > 0) return error;
@@ -837,6 +838,7 @@ namespace YC.Infrastructure.Lua
                     sourceSpec.EffectTypeId,
                     arguments,
                     context.PlayerId);
+                if (spec.EffectTypeId == ExpansionSetupFlow.ProtectFromDiscardTypeId) spec.Visibility = GameStateVisibilityPolicy.Owner;
                 // 脚本版本属于内容/handler 收据；节点执行版本由正式 Registry 的
                 // EffectRegistration 决定，避免同一通用 Effect 因内容版本不同而失配。
                 spec.AllocationOptions = AllocationEffects.CloneOptions(sourceSpec.AllocationOptions);
@@ -965,6 +967,7 @@ namespace YC.Infrastructure.Lua
                         var args = registration.ArgumentBuilder(child);
                         if (args == null || !args.TryValidate(out error)) throw new ArgumentException(error);
                         var compiled = EffectSpec.Create(child.EffectTypeId, args, playerId);
+                        if (compiled.EffectTypeId == ExpansionSetupFlow.ProtectFromDiscardTypeId) compiled.Visibility = GameStateVisibilityPolicy.Owner;
                         compiled.AllocationOptions = AllocationEffects.CloneOptions(child.AllocationOptions);
                         compiled.Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(child.Presentation);
                         compiled.Settlement = GameStateCloneService.DeepClone(child.Settlement);
@@ -1001,7 +1004,9 @@ namespace YC.Infrastructure.Lua
                         return false;
                     }
                 }
-                target.NestedEffectGroups.Add(children);
+                if (target.EffectTypeId == FacilityEntryEffectTypeIds.Build && ItemTransferEffectExecutor.Value(target.NormalizedArguments, "alternativePayment") != null)
+                    target.BuildPaymentEffects = children.Select(child => child.ToPersistentDefinition()).ToList();
+                else target.NestedEffectGroups.Add(children);
             }
             return true;
         }

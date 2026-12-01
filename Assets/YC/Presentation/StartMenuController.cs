@@ -835,7 +835,7 @@ namespace YC.Presentation
             joinRoomInput = panel.RoomCodeInput;
             roomStatusText = panel.StatusText;
             roomStatusText.text = string.Empty;
-            panel.ShowConnectionType(LocalMirrorTestMode.IsEnabled);
+            panel.ShowConnectionType(LocalMirrorTestMode.IsEnabled, OnlineRoomServiceProvider.UseEos);
         }
 
         private async void ConnectToRoom()
@@ -853,9 +853,7 @@ namespace YC.Presentation
 
             var roomCode = joinRoomInput.text.Trim();
             joiningRoom = true;
-            SetRoomStatus(LocalMirrorTestMode.IsEnabled
-                ? "正在连接 Mirror 本地测试房间..."
-                : "正在通过 Steam Lobby / P2P 加入房间...");
+            SetRoomStatus(view.JoinPanel.ConnectingMessage(LocalMirrorTestMode.IsEnabled, OnlineRoomServiceProvider.UseEos));
 
             try
             {

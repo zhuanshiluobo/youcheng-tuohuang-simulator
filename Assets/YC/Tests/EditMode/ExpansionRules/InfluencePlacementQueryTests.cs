@@ -73,9 +73,10 @@ namespace YC.Tests.EditMode.ExpansionRules
                 case "city": f.MoveOpponentCity("A"); break;
                 case "road": f.AddRoad("R0"); break;
                 case "lock":
-                    var city = f.State.ItemZones.Items.Single(item => item.PhysicalKind == ItemPhysicalKind.MobileCity && item.OwnerSubject.PlayerId == 1);
-                    city.ZoneId = f.Child("A", "core.zone.map_location", "core.zone.city_dock").ZoneId;
-                    f.State.InfluenceLocks.Add(new InfluenceLockState { LockId = "query-lock", BoundCityItemId = city.ItemId, Active = true, ExpiresBeforeActionRoundSequence = 3 }); break;
+                    var token = new ItemInstanceState { ItemId = "query-token", TypeId = "infected.influence_lock_token", PhysicalKind = ItemPhysicalKind.Token,
+                        ZoneId = f.Child("A", "core.zone.map_location", "core.zone.map_tokens").ZoneId };
+                    f.State.ItemZones.Items.Add(token);
+                    f.State.InfluenceLocks.Add(new InfluenceLockState { LockId = "query-lock", SourceItemId = token.ItemId, Active = true, ExpiresBeforeActionRoundSequence = 3 }); break;
                 case "supply": f.State.ItemZones.Items.RemoveAll(item => item.TypeId == "core.player_marker" && item.OwnerSubject.PlayerId == 1); break;
                 case "closed": f.State.Map.OpenLocationIds.Remove("A"); break;
                 case "custom": f.Service.PlacementAllowed = (state, slot) => slot != affected; break;
@@ -196,7 +197,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             public Fixture(bool entityMode)
             {
                 this.entityMode = entityMode;
-                Map = new GameMapDefinition { MapId = "placement-query", MinPlayers = 2, MaxPlayers = 4 };
+                Map = new GameMapDefinition { MapId = StaticMapDefinitions.ThreePlayerMapId, MinPlayers = 2, MaxPlayers = 4 };
                 Map.Regions.Add(new MapRegionDefinition { RegionId = "region" });
                 foreach (var id in new[] { "A", "B", "C" })
                     Map.Locations.Add(new MapLocationDefinition { LocationId = id, RegionId = "region", InfluenceSlotCount = 3, CanDockCity = true });

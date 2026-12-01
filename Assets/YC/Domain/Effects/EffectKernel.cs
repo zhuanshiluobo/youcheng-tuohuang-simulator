@@ -112,6 +112,8 @@ namespace YC.Domain.Effects
     public sealed class EffectSpec
     {
         public YC.Domain.Items.ItemMoveInputNormalizationV1 ItemMoveInput;
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public List<EffectSpecRuntimeState> BuildPaymentEffects;
         public List<AllocationOptionV1> AllocationOptions;
         public RequiredEffectOutcome RequiredOutcome;
         public EffectExecutionBinding ExecutionBinding;
@@ -215,6 +217,7 @@ namespace YC.Domain.Effects
             {
                 ItemMoveInput = GameStateCloneService.DeepClone(ItemMoveInput),
                 Settlement = GameStateCloneService.DeepClone(Settlement),
+                BuildPaymentEffects = GameStateCloneService.DeepClone(BuildPaymentEffects),
                 AllocationOptions = AllocationEffects.CloneOptions(AllocationOptions),
                 Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(Presentation),
                 EffectTypeId = EffectTypeId ?? string.Empty,
@@ -585,7 +588,15 @@ namespace YC.Domain.Effects
         internal bool ExecutionPreservesUniqueReferences { get; set; }
         // 独立合同：执行器及内核封闭写集只追加日志，不改已有日志前缀。
         internal bool ExecutionPreservesJournalPrefix { get; set; }
+        // 旧规则事件的另一条合同。执行器只可新增事件，已盖章事件的任一字段均不可改写。
+        internal bool ExecutionPreservesRuleEventPrefix { get; set; }
         public Func<EffectSpec, string> Validator { get; set; }
+        private Func<EffectSpec, string> nativeReadOnlySpecValidator;
+
+        internal Func<EffectSpec, string> NativeReadOnlySpecValidator
+        {
+            set => Validator = nativeReadOnlySpecValidator = value;
+        }
 
         internal void Validate(EffectSpec spec)
         {
@@ -604,10 +615,16 @@ namespace YC.Domain.Effects
                     "Effect 定义版本不匹配：" + EffectTypeId);
             }
 
-            if (Validator != null)
+            var validator = Validator;
+            if (validator != null)
             {
-                if (!InfluenceEffectExecutor.IsNativeReadOnlyPlacementValidator(Validator)) ExecutionWorkRetentionScope.InvalidateAllJournalProofs();
-                string reason = Validator(spec);
+                if (!ReferenceEquals(validator, nativeReadOnlySpecValidator) &&
+                    !InfluenceEffectExecutor.IsNativeReadOnlyPlacementValidator(validator))
+                {
+                    using var unverified = GameStateCloneService.MeasureDiagnostic("kernel.spec_validator.unverified", EffectTypeId);
+                    ExecutionWorkRetentionScope.NoteExternalStateCallback(null);
+                }
+                string reason = validator(spec);
                 if (!string.IsNullOrEmpty(reason))
                 {
                     throw new KernelException(EffectFaultCodes.InvalidEffectSpec, reason);
@@ -670,12 +687,14 @@ namespace YC.Domain.Effects
         internal bool HandlerPreservesUniqueReferences { get; set; }
         // 与引用独立性分开：不建立别名的处理器仍可能合法修改旧日志。
         internal bool HandlerPreservesJournalPrefix { get; set; }
+        internal bool HandlerPreservesRuleEventPrefix { get; set; }
         /// <summary>声明回调及其嵌套调用不保留State或任何可变子对象；条件不成立时保持默认独立图隔离。</summary>
         public EffectEventHandlerRegistration WithNonRetainedStateContract(Func<bool> condition)
         {
             stateNotRetained = condition ?? throw new ArgumentNullException(nameof(condition));
             HandlerPreservesUniqueReferences = false; // 外部重设条件即撤销内置只读证明。
             HandlerPreservesJournalPrefix = false;
+            HandlerPreservesRuleEventPrefix = false;
             return this;
         }
         // 显式回调合同：返回true时，Handler及其嵌套调用不向外保留State或其可变子对象。
@@ -732,6 +751,7 @@ namespace YC.Domain.Effects
         // 正式恢复时复核完整的玩法来源与精确包锁，不靠模式名称猜测来源。
         public IGameRuleCatalog FrozenRuleCatalog { get; set; }
         public GameplayPresentationProvider GameplayPresenter { get; set; }
+        public OperationCandidateQuery OperationCandidates { get; } = new OperationCandidateQuery();
         public YC.Domain.Facilities.FacilityBuildCandidateQuery FacilityBuildCandidates { get; set; } = new YC.Domain.Facilities.FacilityBuildCandidateQuery();
         public GameRuleConfiguration LaunchConfiguration { get; set; }
         public Dictionary<string, string> CharacterActivationSubscriptions { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -852,6 +872,8 @@ namespace YC.Domain.Effects
 
         public bool HasPrimaryEventHandler(string eventType, string routeKey) => eventHandlers.Exists(candidate =>
             candidate != null && candidate.Role == EffectHandlerRole.Primary && candidate.EventType == eventType && candidate.RouteKey == routeKey);
+
+        internal bool HasEventSubscribers(string eventType) => eventHandlers.Exists(handler => handler.EventType == eventType);
 
         internal EffectEventHandlerRegistration FindEventHandler(string subscriptionId) =>
             eventHandlers.Find(candidate => candidate.SubscriptionId == subscriptionId);
@@ -1105,6 +1127,7 @@ namespace YC.Domain.Effects
                 : data.NormalizedArguments.Clone())
             {
                 ItemMoveInput = GameStateCloneService.DeepClone(data.ItemMoveInput),
+                BuildPaymentEffects = GameStateCloneService.DeepClone(data.BuildPaymentEffects),
                 AllocationOptions = AllocationEffects.CloneOptions(data.AllocationOptions),
                 Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(data.Presentation),
                 Settlement = GameStateCloneService.DeepClone(data.Settlement),
@@ -1167,6 +1190,7 @@ namespace YC.Domain.Effects
                 data.NormalizedArguments == null ? NormalizedValue.CreateNull() : data.NormalizedArguments.Clone())
             {
                 ItemMoveInput = GameStateCloneService.DeepClone(data.ItemMoveInput),
+                BuildPaymentEffects = GameStateCloneService.DeepClone(data.BuildPaymentEffects),
                 AllocationOptions = AllocationEffects.CloneOptions(data.AllocationOptions),
                 Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(data.Presentation),
                 Settlement = GameStateCloneService.DeepClone(data.Settlement),
@@ -1274,6 +1298,7 @@ namespace YC.Domain.Effects
 
     public partial class EffectTreeExecutor
     {
+        private const string InteractionAnsweredEvent = "InteractionAnswered";
         private readonly GameState state;
         private readonly EffectRegistry registry;
         private readonly EffectRuntimeLimits limits;
@@ -1287,8 +1312,10 @@ namespace YC.Domain.Effects
         private sealed class SchedulingWork : IDisposable
         {
             internal readonly bool AllowStatusPublication;
-            public SchedulingWork() : this(false) { }
-            internal SchedulingWork(bool allowStatusPublication){AllowStatusPublication=allowStatusPublication;}
+            internal readonly bool InPlaceCommandWork;
+            public SchedulingWork() : this(false, false) { }
+            internal SchedulingWork(bool allowStatusPublication, bool inPlaceCommandWork = false)
+            { AllowStatusPublication = allowStatusPublication; InPlaceCommandWork = inPlaceCommandWork; }
             private GameState work;
             private GameState publishedTo;
             private bool publishedStatus, reuseThisAdvance;
@@ -1317,8 +1344,17 @@ namespace YC.Domain.Effects
                 int index=work.EffectRuntime.EffectNodes.FindIndex(n=>n.EffectId==nodeId);
                 return index<0 ? (SchedulingCommitProof?)null : new SchedulingCommitProof(work,work.EffectRuntime.EffectNodes[index],index);
             }
+            public GameState PrepareInPlace(GameState committed)
+            {
+                preparedFromPublishedWork=AllowStatusPublication && ReferenceEquals(validatedState,committed) &&
+                    validatedRevision==committed.EffectRuntime.StateRevision && validatedSteps==committed.EffectRuntime.StepCount;
+                work=committed;
+                reuseThisAdvance=false;
+                return committed;
+            }
             public GameState Prepare(GameState committed)
             {
+                if (InPlaceCommandWork) return PrepareInPlace(committed);
                 // 同一Run内紧邻的成功提交已经完整校验；全量独立复制也保留这份基线。
                 // 初次进入/跨Run/没有真实提交/别名目标均没有凭据，后续仍须未暴露的私有纯状态路径。
                 bool recycledBaseline=work!=null && reuseThisAdvance && ReferenceEquals(publishedTo,committed) &&
@@ -1333,7 +1369,7 @@ namespace YC.Domain.Effects
                 return work;
             }
 
-            public void PublishedStatus(GameState committed) {publishedTo=committed;publishedStatus=true;}
+            public void PublishedStatus(GameState committed) {publishedTo=committed;publishedStatus=!InPlaceCommandWork;}
 
             internal bool KeepUnescapedExecution(GameState completedWork, GameState committed,bool preservesUniqueReferences=false)
             {
@@ -1420,6 +1456,13 @@ namespace YC.Domain.Effects
             string roundId,
             string sourceId,
             out string nodeId)
+            => TryCreateRootCore(spec, roundId, sourceId, false, out nodeId);
+
+        internal bool TryCreateMainlineRoot(EffectSpec spec, string roundId, string sourceId,
+            bool commandOwnsWork, out string nodeId)
+            => TryCreateRootCore(spec, roundId, sourceId, commandOwnsWork, out nodeId);
+
+        private bool TryCreateRootCore(EffectSpec spec, string roundId, string sourceId, bool commandOwnsWork, out string nodeId)
         {
             nodeId = string.Empty;
             try
@@ -1445,6 +1488,11 @@ namespace YC.Domain.Effects
                     spec.StableKey ?? string.Empty);
                 nodeId = createdNodeId;
 
+                bool useCommandWork = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled &&
+                    spec.EffectTypeId == RoundExecutionService.MainlineEffectTypeId &&
+                    string.IsNullOrEmpty(spec.CompletionHandlerId) && spec.ExecutionBinding == null &&
+                    spec.PersistentSourceFacts == null && spec.Settlement == null && CanKeepPreparedWorkPrivate();
+                using var commandWorkTiming = useCommandWork ? GameStateCloneService.MeasureDiagnostic("kernel.mainline.command_work") : default;
                 CommitNewState(
                     "effect.create:" + nodeId,
                     new List<RuleJournalEntry>(),
@@ -1463,7 +1511,8 @@ namespace YC.Domain.Effects
                         if (node.EffectTypeId.StartsWith("effect.ability.", StringComparison.Ordinal)) runtime.AbilityActionProtocolVersion = 1;
                         AddContinuationBinding(runtime, node);
                     },
-                    new[] { nodeId });
+                    new[] { nodeId },
+                    alreadyInCommandWork: useCommandWork);
                 return true;
             }
             catch (KernelException exception)
@@ -1492,6 +1541,13 @@ namespace YC.Domain.Effects
             int playerId,
             EffectSpec spec,
             out string nodeId)
+            => TryAttachToCurrentPlayerActionWindow(playerId, spec, out nodeId, commandOwnsWork: false);
+
+        private bool TryAttachToCurrentPlayerActionWindow(
+            int playerId,
+            EffectSpec spec,
+            out string nodeId,
+            bool commandOwnsWork)
         {
             nodeId = string.Empty;
             if (spec == null)
@@ -1515,7 +1571,7 @@ namespace YC.Domain.Effects
 
             try
             {
-                nodeId = CreateChild(window.ExecutionEffectId, spec);
+                nodeId = CreateChild(window.ExecutionEffectId, spec, commandOwnsWork);
                 return true;
             }
             catch (Exception exception)
@@ -1532,11 +1588,21 @@ namespace YC.Domain.Effects
             string roundId,
             string sourceId,
             out string nodeId)
+            => TryCreatePlayerActionEffect(playerId, spec, roundId, sourceId, out nodeId, commandOwnsWork: false);
+
+        internal bool TryCreatePlayerActionEffect(
+            int playerId,
+            EffectSpec spec,
+            string roundId,
+            string sourceId,
+            out string nodeId,
+            bool commandOwnsWork)
         {
             if (Runtime.EffectNodes.Any(node => ResourcePaymentPreparationService.IsCurrentPreparation(state, node, playerId)))
             { nodeId = ""; lastDiagnostic = "payment_preparation_cancel_required"; return false; }
-            if (TryAttachToCurrentPlayerActionWindow(playerId, spec, out nodeId)) return true;
-            if (!string.IsNullOrEmpty(Runtime.ActiveMainNodeId)) return false;
+            bool hadMainline = commandOwnsWork && !string.IsNullOrEmpty(Runtime.ActiveMainNodeId);
+            if (TryAttachToCurrentPlayerActionWindow(playerId, spec, out nodeId, commandOwnsWork)) return true;
+            if (hadMainline || !string.IsNullOrEmpty(Runtime.ActiveMainNodeId)) return false;
             return TryCreateRoot(spec, roundId, sourceId, out nodeId);
         }
 
@@ -1643,12 +1709,18 @@ namespace YC.Domain.Effects
         }
 
         public string CreateChild(string parentEffectId, EffectSpec spec)
+            => CreateChild(parentEffectId, spec, commandOwnsWork: false);
+
+        private string CreateChild(string parentEffectId, EffectSpec spec, bool commandOwnsWork)
         {
             string nodeId = string.Empty;
             try
             {
                 ValidateSpec(spec, 0, 0);
-                GameState work = GameStateCloneService.DeepClone(state);
+                bool useCommandWork = commandOwnsWork && CanAttachActionInCommandWork(GetNode(parentEffectId), spec);
+                using var commandWorkTiming = useCommandWork ? GameStateCloneService.MeasureDiagnostic("kernel.action_attach.command_work") : default;
+                GameState work = useCommandWork ? state : GameStateCloneService.DeepClone(state);
+                if (useCommandWork) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 EffectNodeRuntimeState parent = work.EffectRuntime.EffectNodes.Find(
                     candidate => candidate.EffectId == parentEffectId);
                 if (parent == null)
@@ -1671,7 +1743,9 @@ namespace YC.Domain.Effects
                     entries,
                     -1,
                     -1,
-                    new[] { parentEffectId, nodeId });
+                    new[] { parentEffectId, nodeId },
+                    alreadyInCommandWork: useCommandWork);
+                if (useCommandWork) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 return nodeId;
             }
             catch (KernelException exception)
@@ -1794,7 +1868,7 @@ namespace YC.Domain.Effects
                 if (TryStartReady(out nodeId, schedulingWork)) return true;
                 if (TryExecuteRunning(out nodeId, schedulingWork)) return true;
                 if (Runtime.Status != EffectRuntimeStatus.Active) return false;
-                if (TryResumeBlocked(out nodeId, schedulingWork)) return true;
+                if (TryResumeBlockedCore(out nodeId, schedulingWork)) return true;
                 if (TryRefreshFacilityInteractions()) return true;
 
                 if (HasNonTerminalNodes() && !HasOpenInteraction() && !SettlementEntryService.HasPendingPlayerSelection(Runtime) &&
@@ -1848,15 +1922,23 @@ namespace YC.Domain.Effects
         }
 
         public EffectRunReport RunUntilQuiescent(int maxSteps = -1)
+            => RunPreparedUntilQuiescent(maxSteps, null, false);
+
+        internal EffectRunReport RunInCommandWorkUntilQuiescent(int maxSteps = -1)
+            => RunPreparedUntilQuiescent(maxSteps, null, true);
+
+        private EffectRunReport RunPreparedUntilQuiescent(int maxSteps, GameState submittedWork, bool commandOwnsWork = false)
         {
             using var diagnostic = GameStateCloneService.MeasureDiagnostic("kernel.run");
             using var stableIds = StableIdFactory.BeginSynchronousReuseScope();
             using var inputValidation = YC.Domain.Items.ItemMoveInputNormalization.BeginSynchronousValidationScope();
             using var entityValidation = YC.Domain.Items.EntityValidationSnapshot.Begin();
             using var saveActivity = EffectSaveActivity.Enter(state);
-            bool uniqueTarget = GameStateCloneService.HasUniqueMutableReferences(state);
+            bool inPlaceWork = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && !GameStateCloneService.IsSchedulingCopyVerificationEnabled;
+            bool uniqueTarget = inPlaceWork || GameStateCloneService.IsProvenUniqueCopyTarget(state) ||
+                GameStateCloneService.HasUniqueMutableReferences(state);
             using var uniqueCopy = GameStateCloneService.BeginUniqueCopyTarget(state, uniqueTarget);
-            using var schedulingWork = new SchedulingWork(uniqueTarget);
+            using var schedulingWork = new SchedulingWork(uniqueTarget, inPlaceWork);
             string timingDiagnostic = TimingHandlerRegistry.ValidateBindings(state, registry);
             if (Runtime.Status == EffectRuntimeStatus.Active && !string.IsNullOrEmpty(timingDiagnostic))
                 Fault("timing_binding_invalid", timingDiagnostic, string.Empty, string.Empty);
@@ -1868,6 +1950,13 @@ namespace YC.Domain.Effects
                 !TryValidateContinuationBindings(out continuationFaultCode, out continuationFaultMessage))
             {
                 Fault(continuationFaultCode, continuationFaultMessage, string.Empty, string.Empty);
+            }
+
+            // 回答刚在同一调用中发布。进入新的调度作用域后仍须核对两张图的独立性。
+            if (!inPlaceWork && submittedWork != null && uniqueTarget && Runtime.Status == EffectRuntimeStatus.Active &&
+                schedulingWork.KeepUnescapedExecution(submittedWork, state))
+            {
+                using var reusedAnswer = GameStateCloneService.MeasureDiagnostic("kernel.reused_submitted_work");
             }
 
             while (steps < budget && Runtime.Status == EffectRuntimeStatus.Active)
@@ -2006,11 +2095,41 @@ namespace YC.Domain.Effects
             NormalizedValue answer,
             out string diagnostic,
             out CommandErrorCode errorCode)
-            => TrySubmitInteractionCore(requestId, answeringPlayerId, expectedRevision, answer, null, out diagnostic, out errorCode);
+            => TrySubmitInteractionCore(requestId, answeringPlayerId, expectedRevision, answer, null,
+                out diagnostic, out errorCode, false, out _);
+
+        internal bool TrySubmitInteractionInCommandWork(string requestId, int answeringPlayerId,
+            NormalizedValue answer, out string diagnostic)
+        {
+            var request = FindInteraction(requestId);
+            return TrySubmitInteractionCore(requestId, answeringPlayerId, request?.StateRevision ?? -1, answer, null,
+                out diagnostic, out _, false, out _, commandOwnsWork: true);
+        }
+
+        internal bool TrySubmitAndAdvanceInteraction(GameCommand command, string requestId, int expectedRevision,
+            NormalizedValue answer, string contractDigest, out string diagnostic, out CommandErrorCode errorCode,
+            out EffectRunReport report, bool commandOwnsWork = false)
+        {
+            bool prepareForRun = !ExecutionWorkRetentionScope.RecyclingDisabled;
+            GameState submittedWork;
+            bool accepted = contractDigest == null
+                ? TrySubmitInteractionCore(requestId, command.PlayerId, expectedRevision, answer, null,
+                    out diagnostic, out errorCode, prepareForRun, out submittedWork, commandOwnsWork)
+                : TrySubmitInteractionAtContractCore(command, answer, contractDigest,
+                    out diagnostic, out errorCode, prepareForRun, out submittedWork, commandOwnsWork);
+            report = accepted ? RunPreparedUntilQuiescent(-1, submittedWork, commandOwnsWork) : null;
+            return accepted;
+        }
 
         internal bool TrySubmitInteractionAtRequestContract(GameCommand command, NormalizedValue answer, string expectedContractDigest,
             out string diagnostic, out CommandErrorCode errorCode)
+            => TrySubmitInteractionAtContractCore(command, answer, expectedContractDigest, out diagnostic, out errorCode, false, out _);
+
+        private bool TrySubmitInteractionAtContractCore(GameCommand command, NormalizedValue answer, string expectedContractDigest,
+            out string diagnostic, out CommandErrorCode errorCode, bool prepareForRun, out GameState submittedWork,
+            bool commandOwnsWork = false)
         {
+            submittedWork = null;
             diagnostic = string.Empty; errorCode = CommandErrorCode.InvalidTarget;
             if (Runtime.CurrentOperationContext?.SourceCommandId != command.CommandId || Runtime.CurrentOperationContext.ActingPlayerId != command.PlayerId)
             { diagnostic = "请求合同入口缺少原有序命令的可信执行上下文。"; return false; }
@@ -2023,12 +2142,14 @@ namespace YC.Domain.Effects
             if (!int.TryParse(command.Parameters.TryGetValue("expectedRevision", out var revision) ? revision : "", out int expectedRevision) || expectedRevision < 0)
             { diagnostic = "交互回答缺少有效的原expectedRevision。"; return false; }
             return TrySubmitInteractionCore(request.GetStableInteractionId(), command.PlayerId, expectedRevision, answer, expectedContractDigest,
-                out diagnostic, out errorCode);
+                out diagnostic, out errorCode, prepareForRun, out submittedWork, commandOwnsWork);
         }
 
         private bool TrySubmitInteractionCore(string requestId, int answeringPlayerId, int expectedRevision,
-            NormalizedValue answer, string verifiedContractDigest, out string diagnostic, out CommandErrorCode errorCode)
+            NormalizedValue answer, string verifiedContractDigest, out string diagnostic, out CommandErrorCode errorCode,
+            bool prepareForRun, out GameState submittedWork, bool commandOwnsWork = false)
         {
+            submittedWork = null;
             diagnostic = string.Empty;
             errorCode = CommandErrorCode.InvalidTarget;
             if (Runtime.Status != EffectRuntimeStatus.Active)
@@ -2037,6 +2158,7 @@ namespace YC.Domain.Effects
                 return false;
             }
 
+            bool commitInCommandWork = false;
             try
             {
                 string id = requestId ?? string.Empty;
@@ -2091,6 +2213,9 @@ namespace YC.Domain.Effects
                 if (!PreparationFrameworkFlow.TryValidateConfirmationAnswer(state, registry, requestOwner, request, answer, out reason))
                 { diagnostic = reason; return false; }
 
+                // 支付复核可能使用调用方注册的报价或候选规则。已发布的恢复点不得保留其输入。
+                if (commandOwnsWork && requestOwner?.Payment != null && ExecutionWorkRetentionScope.IsTracking(state))
+                    ExecutionWorkRetentionScope.Expose(state);
                 if (!ResourcePaymentPreparationService.TryValidateConfirmationAnswer(state, registry, requestOwner, request, answer, out reason))
                 { diagnostic = reason; return false; }
                 if (requestOwner?.Payment?.Preparation?.AuthorizationKind == "effect_build")
@@ -2103,7 +2228,12 @@ namespace YC.Domain.Effects
                     !(answer.Kind == NormalizedValueKind.Boolean && !answer.BooleanValue && request.AllowDecline))
                 { diagnostic = "effect_build_requires_preparation"; return false; }
 
-                GameState work = GameStateCloneService.DeepClone(state);
+                commitInCommandWork = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && CanKeepAnswerWorkPrivate();
+                using var commandWorkTiming = commitInCommandWork ? GameStateCloneService.MeasureDiagnostic("kernel.answer.command_work") : default;
+                GameState work = commitInCommandWork ? state : GameStateCloneService.DeepClone(state);
+                using var retention = !commitInCommandWork && prepareForRun ? new ExecutionWorkRetentionScope(work) : null;
+                // 事件载荷及日志都可以引用回答。保留工作图时先与调用方的可变输入脱离。
+                if (prepareForRun || commitInCommandWork) answer = answer.Clone();
                 EffectRuntimeState runtime = work.EffectRuntime;
                 InteractionRequest workingRequest = FindInteraction(runtime, id);
                 EffectNodeRuntimeState owner = runtime.EffectNodes.Find(candidate => candidate.EffectId == workingRequest.OwnerEffectId);
@@ -2154,7 +2284,7 @@ namespace YC.Domain.Effects
                 {
                     new EffectEventRequest
                     {
-                        EventType = "InteractionAnswered",
+                        EventType = InteractionAnsweredEvent,
                         SourceEffectId = owner.EffectId,
                         OwnerNodeId = owner.EffectId,
                         PlayerId = answeringPlayerId,
@@ -2180,22 +2310,45 @@ namespace YC.Domain.Effects
                     Detail = "interaction_answered",
                     Payload = answer
                 });
-                CommitPreparedWork(work, "interaction.answer:" + id, entries, eventStart, receiptStart, new[] { owner.EffectId });
+                CommitPreparedWork(work, "interaction.answer:" + id, entries, eventStart, receiptStart, new[] { owner.EffectId },
+                    alreadyInCommandWork: commitInCommandWork);
+                if (retention?.CanTrustIndependentWrites == true) submittedWork = work;
                 errorCode = CommandErrorCode.None;
                 return true;
             }
             catch (KernelException exception)
             {
                 diagnostic = exception.Message;
-                Fault(exception.Code, exception.Message, string.Empty, string.Empty);
+                if (!commitInCommandWork) Fault(exception.Code, exception.Message, string.Empty, string.Empty);
                 return false;
             }
             catch (Exception exception)
             {
                 diagnostic = exception.Message;
-                Fault(EffectFaultCodes.InvalidRuntimeState, exception.Message, string.Empty, string.Empty);
+                if (!commitInCommandWork) Fault(EffectFaultCodes.InvalidRuntimeState, exception.Message, string.Empty, string.Empty);
                 return false;
             }
+        }
+
+        // 只有外层会丢弃整个失败工作图，且此次回答和校验无法向外部回调交出该图时，
+        // 才共用外层事务。后续推进中的各效果仍保留逐步提交和故障边界。
+        private bool CanKeepAnswerWorkPrivate()
+            => !registry.HasEventSubscribers(InteractionAnsweredEvent) && CanKeepPreparedWorkPrivate();
+
+        // 仅共用添加普通行动节点的事务，效果本身仍在各自的工作图推进。
+        private bool CanAttachActionInCommandWork(EffectNodeRuntimeState parent, EffectSpec spec)
+            => !ExecutionWorkRetentionScope.RecyclingDisabled && parent != null && parent.ExecutionBinding == null &&
+               (spec.EffectTypeId == CityMoveEffectTypeIds.Move || spec.EffectTypeId == FacilityEntryEffectTypeIds.Build) &&
+               string.IsNullOrEmpty(spec.CompletionHandlerId) && spec.ExecutionBinding == null &&
+               spec.PersistentSourceFacts == null && spec.Settlement == null && CanKeepPreparedWorkPrivate();
+
+        private bool CanKeepPreparedWorkPrivate()
+        {
+            return !Runtime.InfluenceDepartures.Exists(departure => departure == null || departure.Status == "open") &&
+                !Runtime.DeferredResponses.Exists(response => response == null || response.ProtocolVersion != 1 ||
+                    response.Status == DeferredResponseStatus.Queued) &&
+                !Runtime.InfluenceDepartureBatches.Exists(batch => batch == null || batch.Sealed &&
+                    FindUnqueuedDepartureOffers(state, batch).Count != 0);
         }
 
         private bool IsDeferredResourceCollectionCompletion(
@@ -2390,6 +2543,7 @@ namespace YC.Domain.Effects
                 if (node != null && node.Status == EffectNodeStatus.Created && IsSchedulingEligible(node))
                 {
                     nodeId = node.EffectId;
+                    using var step = EffectStepTiming.Measure(node, "ready");
                     CommitStatus(nodeId, EffectNodeStatus.Ready, "effect.ready", schedulingWork);
                     return true;
                 }
@@ -2407,6 +2561,7 @@ namespace YC.Domain.Effects
                 if (node != null && node.Status == EffectNodeStatus.Ready && IsSchedulingEligible(node))
                 {
                     nodeId = node.EffectId;
+                    using var step = EffectStepTiming.Measure(node, "running");
                     CommitStatus(nodeId, EffectNodeStatus.Running, "effect.running", schedulingWork);
                     return true;
                 }
@@ -2445,7 +2600,9 @@ namespace YC.Domain.Effects
             return false;
         }
 
-        private bool TryResumeBlocked(out string nodeId, SchedulingWork schedulingWork)
+        private bool TryResumeBlocked(out string nodeId) => TryResumeBlockedCore(out nodeId, null);
+
+        private bool TryResumeBlockedCore(out string nodeId, SchedulingWork schedulingWork)
         {
             nodeId = string.Empty;
             for (int i = 0; i < Runtime.EffectNodes.Count; i++)
@@ -2455,9 +2612,12 @@ namespace YC.Domain.Effects
                 nodeId = node.EffectId;
                 string currentNodeId = nodeId;
                 if (HasUnresolvedBlocker(Runtime, node)) continue;
-                GameState work = (ExecutionWorkRetentionScope.RecyclingDisabled ? null : schedulingWork?.TakeForExecution(state)) ?? GameStateCloneService.DeepClone(state);
+                using var step = EffectStepTiming.Measure(node, "resume");
+                bool inPlaceWork = schedulingWork?.InPlaceCommandWork == true;
+                GameState work = inPlaceWork ? state : ((ExecutionWorkRetentionScope.RecyclingDisabled ? null : schedulingWork?.TakeForExecution(state)) ?? GameStateCloneService.DeepClone(state));
+                if (inPlaceWork) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 // 这里只执行内核自己的解阻/终态逻辑；所有外部状态回调仍令凭据失效。
-                using var retention = !ExecutionWorkRetentionScope.RecyclingDisabled && schedulingWork?.AllowStatusPublication==true
+                using var retention = !inPlaceWork && !ExecutionWorkRetentionScope.RecyclingDisabled && schedulingWork?.AllowStatusPublication==true
                     ? new ExecutionWorkRetentionScope(work) : null;
                 EffectNodeRuntimeState workingNode = work.EffectRuntime.EffectNodes.Find(candidate => candidate.EffectId == currentNodeId);
                 ResolveTerminalTargetBlockersOnWorking(work.EffectRuntime, workingNode);
@@ -2465,7 +2625,8 @@ namespace YC.Domain.Effects
                 var entries = new List<RuleJournalEntry>();
                 int eventStart = work.EffectRuntime.RuleEvents.Count;
                 int receiptStart = work.EffectRuntime.DispatchReceipts.Count;
-                if (workingNode.PendingOutcome != EffectPendingOutcome.None)
+                bool onlyResolvesBlockers = workingNode.PendingOutcome == EffectPendingOutcome.None;
+                if (!onlyResolvesBlockers)
                 {
                     TryCompleteNodeOnWorking(work, workingNode, entries);
                 }
@@ -2474,8 +2635,11 @@ namespace YC.Domain.Effects
                     workingNode.Status = EffectNodeStatus.Ready;
                 }
 
-                CommitPreparedWork(work, "effect.resume:" + nodeId, entries, eventStart, receiptStart, new[] { nodeId });
-                if(retention?.CanRecycle==true && schedulingWork.KeepUnescapedExecution(work,state))
+                CommitPreparedWork(work, "effect.resume:" + nodeId, entries, eventStart, receiptStart, new[] { nodeId }, alreadyInCommandWork: inPlaceWork);
+                if (inPlaceWork) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
+                // 单纯解阻只更新 blocker 和状态枚举。终态路径仍按完整引用图核验。
+                if (!inPlaceWork && retention?.CanRecycle == true && schedulingWork.KeepUnescapedExecution(work, state,
+                    onlyResolvesBlockers && EffectRegistry.BuiltinFlowPublicationProofsEnabled && retention.CanTrustIndependentWrites))
                 {
                     using var recycled=GameStateCloneService.MeasureDiagnostic("kernel.recycled_resume_work");
                 }
@@ -2489,6 +2653,7 @@ namespace YC.Domain.Effects
         {
             using var diagnostic = GameStateCloneService.MeasureDiagnostic("kernel.execute");
             EffectNodeRuntimeState source = GetNode(nodeId);
+            using var step = EffectStepTiming.Measure(source, "execute");
             string retiredContract = ContentPrimitiveEffectExecutor.RetiredExecutionOwnerReason(state, source);
             if (retiredContract.Length > 0) throw new KernelException(EffectFaultCodes.InvalidRuntimeState, retiredContract);
             if (AbilityActionRecovery.IsRetiredMarkerPayment(source.EffectTypeId))
@@ -2497,22 +2662,33 @@ namespace YC.Domain.Effects
             if (!string.IsNullOrEmpty(source.DefinitionVersion) && source.DefinitionVersion != registration.DefinitionVersion && !ItemTransferEffectExecutor.CanRestoreLegacy(state, source) && !InfluenceEffectExecutor.CanRestoreLegacy(state, source) &&
                 !ResourceEffectExecutor.CanRestoreLegacyGain(source.EffectTypeId, source.DefinitionVersion, source.NormalizedArguments))
                 throw new KernelException(EffectFaultCodes.DefinitionVersionMismatch, "Effect 定义版本与存档不匹配：" + source.EffectTypeId + "。请使用原定义恢复；不支持重新解释旧节点。");
-            GameState work = schedulingWork?.TakeForExecution(state) ?? GameStateCloneService.DeepClone(state);
+            bool closedExecutor = registration.ExecutionDoesNotRetainState ||
+                AbilityActionExecutor.CanRecycleClosedContinuation(state, source, registry, registration);
+            bool eligibleForOwnership = closedExecutor &&
+                source.ExecutionBinding == null && source.PersistentSourceFacts == null && source.Settlement == null;
+            bool inPlaceWork = schedulingWork?.InPlaceCommandWork == true && closedExecutor;
+            GameState work = inPlaceWork
+                ? state
+                : (schedulingWork != null && !schedulingWork.InPlaceCommandWork ? schedulingWork.TakeForExecution(state) : null)
+                  ?? GameStateCloneService.DeepClone(state);
             EffectNodeRuntimeState node = work.EffectRuntime.EffectNodes.Find(candidate => candidate.EffectId == nodeId);
             // 仅已审计内置处理器且没有执行授权/持久来源/结算元数据才获凭据；普通注册保持完整隔离。
             // 续接元数据本身只被复制及校验；真正分发回调时仍按回调合同Expose。
             // 可选门只创建脱离原图的请求；接受后执行同一处理器，未知回调仍使凭据失效。
-            bool closedExecutor = registration.ExecutionDoesNotRetainState ||
-                AbilityActionExecutor.CanRecycleClosedContinuation(state, source, registry, registration);
-            bool auditedExecution = !ExecutionWorkRetentionScope.RecyclingDisabled && closedExecutor && schedulingWork?.AllowStatusPublication == true &&
-                source.ExecutionBinding == null && source.PersistentSourceFacts == null && source.Settlement == null;
-            if(!auditedExecution)
+            bool auditedExecution = !inPlaceWork && !ExecutionWorkRetentionScope.RecyclingDisabled && schedulingWork?.AllowStatusPublication == true && eligibleForOwnership;
+            if (inPlaceWork)
+            {
+                YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
+            }
+            else if(!auditedExecution)
             {
                 string reason=ExecutionWorkRetentionScope.RecyclingDisabled ? "disabled" : !closedExecutor ? "executor" : schedulingWork?.AllowStatusPublication!=true ? "shape" : "metadata";
                 using var notRecycled=GameStateCloneService.MeasureDiagnostic("kernel.work_ineligible."+reason,source.EffectTypeId);
             }
             if (!registration.ExecutionPreservesJournalPrefix) ExecutionWorkRetentionScope.InvalidateAllJournalProofs();
-            using var retention = auditedExecution ? new ExecutionWorkRetentionScope(work, state, registration.ExecutionPreservesJournalPrefix) : null;
+            if (!registration.ExecutionPreservesRuleEventPrefix) ExecutionWorkRetentionScope.InvalidateEventPrefixProofs();
+            using var retention = auditedExecution ? new ExecutionWorkRetentionScope(work, state, registration.ExecutionPreservesJournalPrefix,
+                registration.ExecutionPreservesRuleEventPrefix) : null;
 
             if (ItemTransferEffectExecutor.CanRestoreLegacy(work, node)) node.DefinitionVersion = registration.DefinitionVersion;
             if (ResourceEffectExecutor.CanRestoreLegacyGain(node.EffectTypeId, node.DefinitionVersion, node.NormalizedArguments))
@@ -2548,7 +2724,7 @@ namespace YC.Domain.Effects
                     MaxSelections = 1
                 });
                 gate.WithFlowStage("awaiting_decline");
-                ApplyStepResult(work, node, gate, new List<RuleJournalEntry>());
+                ApplyStepResult(work, node, gate, new List<RuleJournalEntry>(), alreadyInCommandWork: inPlaceWork);
                 return;
             }
 
@@ -2558,7 +2734,8 @@ namespace YC.Domain.Effects
                     work,
                     node,
                     EffectStepResult.Failed("player_declined"),
-                    new List<RuleJournalEntry>());
+                    new List<RuleJournalEntry>(),
+                    alreadyInCommandWork: inPlaceWork);
                 return;
             }
 
@@ -2572,6 +2749,7 @@ namespace YC.Domain.Effects
                 AbilityActionExecutor.ObserveBodyStep(work, node);
                 using (GameStateCloneService.MeasureDiagnostic("kernel.executor"))
                 using (GameStateCloneService.MeasureDiagnostic("executor", node.EffectTypeId))
+                using (EffectStepTiming.Measure(node, "executor"))
                 result = registration.Executor(new EffectExecutionContext(work, node, registry, limits,
                     dependencies => TryAttachDeferredResponseDependenciesOnWorking(work, nodeId, dependencies, entries),
                     (targets, reason) => AttachCompletionDependenciesOnWorking(work, nodeId, targets, reason, entries)));
@@ -2596,16 +2774,19 @@ namespace YC.Domain.Effects
                 throw new KernelException(EffectFaultCodes.NoProgress, "Effect 处理器没有产生进展：" + result.FailureReason);
             }
 
-            ApplyStepResult(work, node, result, entries);
-            bool trustIndependentWrites=registration.ExecutionPreservesUniqueReferences && retention?.CanTrustIndependentWrites==true;
-            if(registration.ExecutionPreservesUniqueReferences && retention?.CanRecycle==true && !trustIndependentWrites)
-            {using var downgraded=GameStateCloneService.MeasureDiagnostic("kernel.unique_write_proof_downgraded");}
-            if (retention?.CanRecycle == true && work.EffectRuntime.Status == EffectRuntimeStatus.Active &&
-                schedulingWork.KeepUnescapedExecution(work, state,trustIndependentWrites))
+            ApplyStepResult(work, node, result, entries, alreadyInCommandWork: inPlaceWork);
+            if (!inPlaceWork)
             {
-                using var recycled=GameStateCloneService.MeasureDiagnostic("kernel.recycled_executor",node.EffectTypeId);
-                if(!string.IsNullOrEmpty(source.ContinuationHandlerId)){using var continuation=GameStateCloneService.MeasureDiagnostic("kernel.recycled_continuation_work");}
-                if(source.AllowDecline){using var optional=GameStateCloneService.MeasureDiagnostic("kernel.recycled_optional_executor",node.EffectTypeId);}
+                bool trustIndependentWrites=registration.ExecutionPreservesUniqueReferences && retention?.CanTrustIndependentWrites==true;
+                if(registration.ExecutionPreservesUniqueReferences && retention?.CanRecycle==true && !trustIndependentWrites)
+                {using var downgraded=GameStateCloneService.MeasureDiagnostic("kernel.unique_write_proof_downgraded");}
+                if (retention?.CanRecycle == true && work.EffectRuntime.Status == EffectRuntimeStatus.Active &&
+                    schedulingWork.KeepUnescapedExecution(work, state,trustIndependentWrites))
+                {
+                    using var recycled=GameStateCloneService.MeasureDiagnostic("kernel.recycled_executor",node.EffectTypeId);
+                    if(!string.IsNullOrEmpty(source.ContinuationHandlerId)){using var continuation=GameStateCloneService.MeasureDiagnostic("kernel.recycled_continuation_work");}
+                    if(source.AllowDecline){using var optional=GameStateCloneService.MeasureDiagnostic("kernel.recycled_optional_executor",node.EffectTypeId);}
+                }
             }
         }
 
@@ -2613,9 +2794,11 @@ namespace YC.Domain.Effects
             GameState work,
             EffectNodeRuntimeState node,
             EffectStepResult result,
-            List<RuleJournalEntry> entries)
+            List<RuleJournalEntry> entries,
+            bool alreadyInCommandWork = false)
         {
             using var diagnostic = GameStateCloneService.MeasureDiagnostic("kernel.apply");
+            using var step = EffectStepTiming.Measure(node, "apply");
             ValidateResult(result);
             int eventStart = work.EffectRuntime.RuleEvents.Count;
             int receiptStart = work.EffectRuntime.DispatchReceipts.Count;
@@ -2729,7 +2912,10 @@ namespace YC.Domain.Effects
                 entries,
                 eventStart,
                 receiptStart,
-                new[] { node.EffectId });
+                new[] { node.EffectId },
+                sampledNode: node,
+                alreadyInCommandWork: alreadyInCommandWork);
+            if (alreadyInCommandWork) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
         }
 
         private void TryCompleteNodeOnWorking(
@@ -3001,6 +3187,8 @@ namespace YC.Domain.Effects
                     using (GameStateCloneService.MeasureDiagnostic("kernel.handler"))
                     using (GameStateCloneService.MeasureDiagnostic("event_handler", handler.SubscriptionId))
                     {
+                        if (!handler.HandlerPreservesRuleEventPrefix)
+                            ExecutionWorkRetentionScope.InvalidateEventPrefixProofs();
                         if (ExecutionWorkRetentionScope.IsTracking(work))
                         {
                             bool nonRetained = handler.DoesNotRetainWorkingState();
@@ -4101,6 +4289,7 @@ namespace YC.Domain.Effects
             {
                 ItemMoveInput = GameStateCloneService.DeepClone(spec.ItemMoveInput),
                 Settlement = GameStateCloneService.DeepClone(spec.Settlement),
+                BuildPaymentEffects = GameStateCloneService.DeepClone(spec.BuildPaymentEffects),
                 AllocationOptions = AllocationEffects.CloneOptions(spec.AllocationOptions),
                 Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(spec.Presentation),
                 EffectId = nodeId,
@@ -4290,14 +4479,21 @@ namespace YC.Domain.Effects
             Action<GameState> mutation,
             IList<string> touchedNodeIds,
             SchedulingWork schedulingWork = null,
-            bool statusOnly = false)
+            bool statusOnly = false,
+            bool alreadyInCommandWork = false)
         {
-            GameState work = schedulingWork == null
+            bool inPlace = alreadyInCommandWork || schedulingWork?.InPlaceCommandWork == true;
+            GameState work = inPlace ? state : schedulingWork == null
                 ? GameStateCloneService.DeepClone(state)
                 : schedulingWork.Prepare(state);
+            if (inPlace)
+            {
+                if (statusOnly && schedulingWork != null) schedulingWork.PrepareInPlace(state);
+                YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
+            }
             SchedulingCommitProof? statusProof=statusOnly && schedulingWork!=null && touchedNodeIds?.Count==1
                 ? schedulingWork.CaptureStatusProof(touchedNodeIds[0]) : null;
-            using var retention = statusOnly && schedulingWork?.AllowStatusPublication==true
+            using var retention = statusOnly && (inPlace || schedulingWork?.AllowStatusPublication==true)
                 ? new ExecutionWorkRetentionScope(work) : null;
             mutation(work);
             if (entries.Count == 0)
@@ -4311,8 +4507,10 @@ namespace YC.Domain.Effects
             }
 
             CommitPreparedWork(work, commandId, entries, -1, -1, touchedNodeIds,
-                statusOnly && schedulingWork?.AllowStatusPublication==true ? touchedNodeIds[0] : null,statusProof);
-            if(statusOnly && schedulingWork!=null)
+                statusOnly && schedulingWork?.AllowStatusPublication==true ? touchedNodeIds[0] : null, statusProof,
+                alreadyInCommandWork: inPlace);
+            if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
+            if(!inPlace && statusOnly && schedulingWork!=null)
             {
                 if(retention?.CanRecycle==true) schedulingWork.PublishedStatus(state);
                 else schedulingWork.Dispose();
@@ -4327,8 +4525,11 @@ namespace YC.Domain.Effects
             int receiptStart,
             IList<string> touchedNodeIds,
             string statusPublicationNodeId = null,
-            SchedulingCommitProof? statusValidationProof = null)
+            SchedulingCommitProof? statusValidationProof = null,
+            EffectNodeRuntimeState sampledNode = null,
+            bool alreadyInCommandWork = false)
         {
+            using var sampledCommit = EffectStepTiming.Measure(sampledNode, "commit.detail.total");
             using var diagnostic = GameStateCloneService.MeasureDiagnostic("kernel.commit");
             using var saveActivity = EffectSaveActivity.Enter(state);
             if (work == null || work.EffectRuntime == null) throw new KernelException(EffectFaultCodes.InvalidRuntimeState, "工作状态为空。");
@@ -4341,7 +4542,7 @@ namespace YC.Domain.Effects
             using (GameStateCloneService.MeasureDiagnostic("kernel.departure"))
             if ((!unchangedStaticConstraints || GameStateCloneService.IsSchedulingCopyVerificationEnabled) && !InfluenceDepartureProtocol.Validate(work, out var departureReason)) throw new KernelException(EffectFaultCodes.InvalidRuntimeState, departureReason);
             using (GameStateCloneService.MeasureDiagnostic("kernel.attachment"))
-            if (!InfluencePlaceAttachment.Validate(work, registry, out var attachmentReason)) throw new KernelException(EffectFaultCodes.InvalidRuntimeState, attachmentReason);
+            if ((!unchangedStaticConstraints || GameStateCloneService.IsSchedulingCopyVerificationEnabled) && !InfluencePlaceAttachment.Validate(work, registry, out var attachmentReason)) throw new KernelException(EffectFaultCodes.InvalidRuntimeState, attachmentReason);
             using (GameStateCloneService.MeasureDiagnostic("kernel.deferred"))
             if (!TryValidateDeferredResponses(work, registry, out string deferredReason))
                 throw new KernelException(EffectFaultCodes.InvalidRuntimeState, deferredReason);
@@ -4357,10 +4558,12 @@ namespace YC.Domain.Effects
             }
 
             work.EffectRuntime.StepCount = checked(work.EffectRuntime.StepCount + 1);
-            OperationWindowService.Synchronize(work);
+            using (EffectStepTiming.Measure(sampledNode, "commit.detail.windows"))
+                OperationWindowService.Synchronize(work);
             RuleCommit commit;
             try
             {
+                using var rules = EffectStepTiming.Measure(sampledNode, "commit.detail.rules");
                 commit = statusValidationProof.HasValue && ExecutionWorkRetentionScope.IsTracking(work)
                     ? RuleCommit.ApplyPreparedSchedulingCommit(work,commandId ?? string.Empty,statusValidationProof.Value,commitEntries.ToArray())
                     : RuleCommit.ApplyPreparedEffectCommit(work, commandId ?? string.Empty, commitEntries.ToArray());
@@ -4377,6 +4580,7 @@ namespace YC.Domain.Effects
                     ", revision=" + work.EffectRuntime.StateRevision.ToString(CultureInfo.InvariantCulture) + "）",
                     exception);
             }
+            using (EffectStepTiming.Measure(sampledNode, "commit.detail.stamp"))
             for (int i = 0; i < commit.Entries.Count; i++)
             {
                 RuleJournalEntry entry = commit.Entries[i];
@@ -4420,9 +4624,11 @@ namespace YC.Domain.Effects
                 }
             }
 
+            if (alreadyInCommandWork) return;
+            using var publication = EffectStepTiming.Measure(sampledNode, "commit.detail.publish");
             using var journalPublication = ExecutionWorkRetentionScope.BeginJournalPublication(work, state);
             if(statusPublicationNodeId==null || !ExecutionWorkRetentionScope.IsTracking(work) || !GameStateCloneService.TryPublishSchedulingState(state,work,statusPublicationNodeId))
-                GameStateCloneService.CopyTo(state, work);
+                GameStateCloneService.PublishPreparedState(state, work);
         }
 
         private static string BoundFaultMessage(string message)

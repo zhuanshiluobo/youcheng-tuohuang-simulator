@@ -84,6 +84,12 @@ namespace YC.Application.Sessions
                 }
                 return;
             }
+            if (type == typeof(NormalizedValue))
+            {
+                if (token is not JObject nv || !NormalizedValue.HasValidRawJson(nv, depth))
+                    throw new InvalidOperationException("field_object_required:" + path);
+                return;
+            }
             if (!IsRawDto(type) || token is not JObject value) throw new InvalidOperationException("field_object_required:" + path);
             var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public);
             if (value.Properties().Count() != fields.Length) throw new InvalidOperationException("field_shape:" + path);

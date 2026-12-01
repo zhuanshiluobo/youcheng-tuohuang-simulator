@@ -162,7 +162,7 @@ namespace YC.Application.Sessions
                 if (owned.ClientSubmissionSequence < expected) return Reject("submission_before_base", "提案号早于已知连续前缀，无法确认。", expected);
                 if (owned.ObservedGlobalSequence > lastSequence || owned.ObservedGlobalSequence < window.Facts.OpenedAtGlobalSequence)
                     return Reject("observed_prefix_invalid", "提案观察前缀与已公布窗口不一致。", expected);
-                if (log.Count + confirmedCommandIds.Count >= capacity || lastSequence >= long.MaxValue - 1 || window.Sequence >= long.MaxValue - 1)
+                if ((long)log.Count + confirmedCommandIds.Count >= capacity || lastSequence >= long.MaxValue - 1 || window.Sequence >= long.MaxValue - 1)
                     return new OperationCommandAdmissionResult { Status = OperationAdmissionStatus.Backpressure, ErrorCode = "sequencer_capacity",
                         Reason = "编序日志或序号容量已满，保留原日志并暂停受理。", ExpectedClientSubmissionSequence = expected };
 

@@ -133,7 +133,8 @@ namespace YC.Domain.Items
             copy.ItemZones.Zones.Add(zone);
             AddOrder(copy, zone);
             if (!new ItemZoneQuery(types, templates).TryValidate(copy, out reasonCode)) return false;
-            GameStateCloneService.CopyTo(state, copy);
+            state.ItemZones.Zones.Add(zone);
+            AddOrder(state, zone);
             zoneId = id;
             return true;
         }

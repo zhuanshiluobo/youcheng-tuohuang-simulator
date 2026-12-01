@@ -4,7 +4,7 @@ using YC.Domain.Rules;
 
 namespace YC.Domain.State
 {
-    public enum GameBoxCardKind { Character = 0, Event = 1, EnterpriseCooperation = 2 }
+    public enum GameBoxCardKind { Character = 0, Event = 1, EnterpriseCooperation = 2, Facility = 3 }
 
     /// <summary>只记录规则明确放回的组件；不由弃牌、剩余牌堆或玩家库存推算。</summary>
     [Serializable]

@@ -103,6 +103,7 @@ end
 | `GameData.Get()` | 无 | `eventId/eventType/stateRevision/playerCount/definitionVersion/gameId/phaseId/round/maxRounds/actionRound/startPlayerId/currentPlayerId/contentVersion` |
 | `GameData.GetRound()` | 无 | 当前大回合整数 |
 | `GameData.GetActionRound()` | 无 | 当前行动轮整数 |
+| `GameData.GetMainlineOrigin()` | 无 | 当前效果所属的主链分支摘要，只读。没有主链来源时返回 `nil` |
 | `GameData.GetPhase()` | 无 | 阶段 ID |
 | `GameData.GetPlayers()` | 无 | 本局玩家引用数组 |
 | `GameData.GetTurnOrder()` | 无 | 当前行动顺序的玩家引用数组 |
@@ -115,6 +116,24 @@ end
 | `PlayerData.GetCityLocation(player)` | 同上 | 城市所在地图地点 ID；城市不在地图停靠区时返回空字符串 `""`，不是 nil |
 | `PlayerData.GetHand(player)` / `PlayerData.GetDiscard(player)` | 同上 | 实际卡牌 ID 数组；其他玩家私有信息受调用权限限制 |
 | `PlayerData.GetBuiltFacilities(player)` | 同上 | 已建设施快照；需要叠层时使用设施专门查询 |
+
+`GameData.GetMainlineOrigin()` 从本次调用的效果沿父节点回溯，返回主链直属的第一个效果。同一次行动中的支付、选择和嵌套行动都能读到外层行动，延后响应按触发事件追溯。摘要包含主链节点的 `mainNodeId`、`mainNodeTypeId`，以及首个效果的 `effectId`、`effectTypeId`。
+
+| `category` | `actionType` 的含义 |
+| --- | --- |
+| `main_action` | 主要行动。部署 `deploy`、调度 `dispatch`、探索 `explore`、移动城市 `move_city`、建设 `build`、特殊行动 `special` |
+| `quick_action` | 快速行动。使用角色牌 `use_character_card`、宣告城市样式 `declare_city_style`、发动奖励 `activate_award`、其他快速能力 `ability_action` |
+| `effect` | 其他直属效果，`actionType` 为其效果类型 ID |
+| `mainline` | 正在执行主链节点本身，`actionType` 为主链阶段 ID，例如 `collection` |
+
+宣告附带 `cityStyleId`。角色牌使用者可读 `cardInstanceId`，执行已确定的登记行动时可读 `actionId`。此查询适用于提供 `GameData` 的 Lua 入口。
+
+```lua
+local origin = GameData.GetMainlineOrigin()
+if origin and origin.category == "main_action" and origin.actionType == "build" then
+    -- 当前效果属于一次建设主要行动
+end
+```
 
 ### 2.2 `Global`
 
@@ -136,6 +155,7 @@ end
 | `Global.Content.FindZones(filter?)` | 下表过滤器 → 区域数组 |
 | `Global.Content.FindInstances(filter?)` | 下表过滤器 → 实例数组 |
 | `Global.Facilities.GetCityLayers(playerId)` | 玩家字符串键，如 `p1` → 每格 `slotIndex/cellZoneId/topItemId/coveredZoneId/coveredItemIds/allItemIds/orderDigest/orderRevision` |
+| `Global.Facilities.IsDeclared(itemId)` | 传设施实例 ID，返回布尔值。城市面板顶牌和被盖住的牌均可查，离开面板或实例不存在时返回 `false` |
 | `Global.Facilities.GetTowerAdjacency(playerId)` | 同上 → `towerItemId/slotIndex/adjacentTopItemIds` 数组 |
 | `Global.Facilities.GetSupplyLayers()` | 无参数 → 每槽 `slotIndex/slotZoneId/topItemId/itemIds/orderDigest/orderRevision` |
 | `Global.Facilities.GetFactsDigest(playerId)` | 玩家字符串键 → 当前设施事实摘要；用于检测变动 |
@@ -165,6 +185,8 @@ end
 除布尔、数组、整数外，上表筛选值均为不超过 1024 字符的字符串；使用查询得到的真实键，不自行拼出隐藏区域或实例。
 
 `FindZones` 可以查询牌堆区域的 ID、类型和数量等元数据，包括干员牌堆。隐藏牌堆的 `topItemId/orderRevision/orderDigest` 为 nil，`FindInstances` 不因此公开堆内牌面或顺序；取得区域 ID 不代表获得任意读取或移动其中卡牌的权限。
+
+企业选择结果公开后，用 `Global.Content.FindZones({localZoneId='reserve'})` 定位储备区，再用 `Global.Content.FindInstances({zoneId=区域ID})` 查询其中的实体。可加 `contentType='enterprise'` 筛选企业合作板，或加 `contentType='department'` 筛选科室板。秘密退场区按执行玩家的可见权限查询。将实例的 `id` 和 `zoneId` 分别传给 `selector.itemIds` 和 `selector.expectedSource.zoneId`。
 
 ### 2.3 `SourceData`
 
@@ -353,11 +375,13 @@ UI：通用数量页的效果分配模式 → 每行显示该效果文本 → �
 
 | API | 字段：类型、范围、默认及作用 | 预期 UI 操作页面顺序 |
 | --- | --- | --- |
-| `Effect.GainResource` | 必填 `recipient` 玩家、`resourceType` 普通资源名、`amount` 整数 1～100；可选 `reasonId` 原因字符串 | 无独立页面，增加资源 |
+| `Effect.GainResource` | 必填 `recipient` 玩家、`resourceType` 普通资源名、`amount` 正整数（效果参数最多可表示 1,000,000,000），可选 `reasonId` 原因字符串 | 无独立页面，按指定数量发放。单种资源余额最多为 2,147,483,647，超出时本次发放失败，保留原余额 |
 | `Effect.GainResource` 资格式 | 上述字段＋必须成对给 `apiVersion=2`、`qualification={kind='minimum_balance',resourceTypes={...}}`；集合 2～5 种普通资源名，无重复且含本次获得类型。执行前比较这些资源当前库存，允许并列最少 | 无独立页面；不再满足最少资格时失败、不发奖 |
 | `Effect.GainScore` | 必填 `recipient`、`amount` 整数 1～100；可选 `reasonId` 原因字符串 | 无独立页面，增加分数 |
 | `Effect.LoseResource` | 必填 `apiVersion=1`、`player` 发起者、`targetPlayer` 扣减对象、`resourceType`、`amount` 非负整数（执行器上限 Int32.MaxValue）；可选 `completionHandlerId` | 无独立页面；最多扣实际可用量，完成结果 `amount` 是实际值。0 不开数量页 |
 | `Effect.LoseScore` | 必填 `player`、正整数 `amount`；可选整数 `minimumScore`，是扣分下限；省略不自动保底 0 | 无独立页面，直接扣分 |
+
+多次获得同种资源时，如果余额累计超过 10 亿，终局资源计分查询会因该余额超出规范化整数范围而失败。
 
 `LoseResource` 不是足额付款。转移资源时只能按其实际完成量发给收款人；数量 0 不构造 `GainResource(amount=0)`。
 
@@ -410,6 +434,8 @@ UI：替代分配页 → 必要时选择真实消耗实例 → 确认／放弃�
 
 ## 6. 城市、设施、探索和主要行动
 
+直接旋转城市面板上的设施时，使用 `Effect.RotateFacilityCard({player=ctx.playerId,itemId=id})`。该实例立即计为已宣告，重复执行结果相同。此操作只标记设施，不产生城市样式的宣告奖励。
+
 ### 6.1 `Effect.Build`
 
 当前推荐 v3，建设执行定义版本为 `2.3.0`。它既负责选设施，也负责真实付款、取牌、落位和入场，不能用普通 `MoveItem` 免费搬进城市来代替建设。存档中的建设节点必须匹配当前执行定义版本，不自动把旧节点改写为新的付款流程。
@@ -429,6 +455,9 @@ UI：替代分配页 → 必要时选择真实消耗实例 → 确认／放弃�
 | `includeStoredFacilities` | 仅 supply/select 可选 | 布尔，默认 false；纳入有权限的存储设施 |
 | `excludeRainbow` | select 可选 | 布尔，默认 false；排除彩虹设施 |
 | `maxGoldVoucherCost` | 可选 | 非负整数，金券费用上限；执行器上限 Int32.MaxValue |
+| `resourceDiscount` | 可选 | 例如 `{Iron=2}`。选资源付款时，本次建设的铁费用减少 2，最低为零。填整数如 `resourceDiscount=2` 表示合计最多减两份资源，玩家可在资源付款时选择如何分配或跳过（0～99） |
+| `paymentOptions` | 可选 | 本次建设付款可用的插入结算数组。每项带 `insertion`，玩家可以跳过、配置或撤回 |
+| `alternativePayment` | 可选 | `{effects={...}, presentation=...}`。玩家可在本次建设付款时执行任意 Lua Effect 来抵扣剩余费用。`presentation` 可省略 |
 | `facilityId` | explicit 必填，select 不填 | 真实设施实例 ID，不是定义 ID |
 | `cityBoardSlotIndex` | explicit 可选 | `-1` 或省略由流程处理位置；`0～11` 指定城市格，仍检查占用／叠建规则 |
 
@@ -446,6 +475,35 @@ UI：替代分配页 → 必要时选择真实消耗实例 → 确认／放弃�
 完成结果含 `outcome/builtItemId/definitionId/buildEffectId`；只有实际建成且必要响应完成才是 `built`。放弃／无候选不会返回可当作建成凭据的实例 ID。
 
 仍接受原合法无版本直接建设输入：`player`（或原归一化的 `recipient`）、`facilityId`／`facilityInstanceId`、`cityBoardSlotIndex`、`paymentMode`、`reserveForFree`、`sourceId`、`sourceKind`、`sourceKey`、`expectedSourceZoneId`、`consumeMainAction`。位置、费用和来源字段含义同上；reserveForFree 默认为 false，true 使用备用免费建设；consumeMainAction 默认 true，备用免费路径不扣主行动；sourceId 为来源标识。旧路径在实例未命中时仍允许唯一供应顶牌的定义 ID 解析，因此新内容必须使用 v3 和实际实例，避免依赖此兼容规则。缺目标不自动开选择。
+
+建设费用的插入结算可以在 `Effect.Build` 的参数中这样填写。下例允许玩家从三种基础资源中合计少付两份，由玩家决定各少付多少。添加 `unitResourceCost` 并填入 `{GoldVoucher=1}`，就改为每抵扣一份须支付一张金券。费用在最终确认付款时一并扣除。需要用卡上存放的物品支付时，可在该项中填写真实能力来源的 `sourceKey` 和既有付款合同的 `itemCost`，使用该来源有权操作的载体区域。确认付款后，物品由付款节点下的 `Effect.MoveItem` 移动。若移走最后一枚标记触发角色牌离场，该牌的移动也会结算。
+
+```lua
+paymentOptions = {{
+    ruleId = 'discount',
+    allowedResourceTypes = {'Originium', 'OriginiumShard', 'Iron'},
+    maxUnits = 2,
+    insertion = {apiVersion = 1, maxUses = 1, presentation = {
+        label = Text.Ref('mypack:discount.name'),
+        description = Text.Ref('mypack:discount.description'),
+        ariaLabel = Text.Ref('mypack:discount.name')
+    }}
+}}
+```
+
+也可以把弃一张手牌作为整笔剩余费用的替代支付。下例中的 `cardId` 是已指定的手牌实例，`handZoneId` 和 `discardZoneId` 是付款玩家的真实区域 ID。玩家点击这项插入结算后才弃牌。跳过或弃牌失败时仍可原价付款。若要在结算时选牌，可用 `Effect.Choice` 列出可弃的牌，在各分支执行对应的转移。选用一串效果时按顺序执行，每步成功后才执行下一步，全部成功才抵扣。已经执行的效果会保留，最终确认付款和读档都不会重复执行。
+
+```lua
+alternativePayment = {
+    effects = {Effect.MoveItem({
+        apiVersion = 4, operation = 'transfer', player = ctx.playerId,
+        selector = {mode = 'explicit', itemIds = {cardId},
+            expectedSource = {zoneId = handZoneId}},
+        destination = {zoneId = discardZoneId}, insertion = {kind = 'unordered'},
+        operationProfileId = 'core.character_card_transfer', requiredCount = 1
+    })}
+}
+```
 
 ### 6.2 `Effect.Explore`
 
@@ -476,7 +534,7 @@ select 不接受 `routeIds/recipients`。UI：select 走地图选目标／选路
 | `decisionPlayer` | 当前调用玩家 | 前置决策玩家 |
 | `declinePromptKey` | 空 | 前置执行／放弃提示键 |
 
-UI：可选执行／放弃 → 移动前响应 → 未指定目标时地图选点 → 基础费用付款（免除时跳过）→ 影响力离场及响应 → 城市移动 → 入场／事件子效果。`clearInfluencePolicy='move'` 时还需逐枚选择合法目的槽。`movementMode/candidateScope/sourceInfluencePolicy` 虽仍在构造白名单，但当前归一化不保留、不控制执行；不要填写它们期待产生另一条流程。
+UI：可选执行／放弃 → 移动前响应 → 未指定目标时地图选点 → 基础费用付款（免除时跳过）→ 城市抵达目的地 → 清理途经路线及目的地的其他方影响力并结算离场响应 → 结算目的地事件及其响应 → 在起点可用槽放置一枚己方影响力。`clearInfluencePolicy='move'` 时还需逐枚选择合法目的槽。`movementMode/candidateScope/sourceInfluencePolicy` 虽仍在构造白名单，但当前归一化不保留、不控制执行；不要填写它们期待产生另一条流程。
 
 `MoveCity` 仍是正式城市移动流程：城市须在地图上，目的地须相邻，并通过停靠、目标政策及其他规则复验。免基础费用、指定 `targetLocationId` 或修改候选都不会取消相邻要求。`city_destination` 的原始池只包含本次相邻候选；`Candidate.Add` 填入池外的非相邻点会使候选查询失败，不会扩展移动范围。需要直接离图、回图或跨不相邻地点转移城市物品时，使用第 8.1.1 节的 `MoveItem` 合同。
 
@@ -487,10 +545,10 @@ UI：可选执行／放弃 → 移动前响应 → 未指定目标时地图选�
 | `Effect.RetireFacility` | `apiVersion=2,player,facilityItemId,expectedCellZoneId,expectedOrderDigest`；实例、城市格和摘要来自当前选择／查询。v1 仍接受，但不强制后两项；新内容用 v2 防止叠层改变 | 无选设施页 → 复验当前顶层及摘要 → 退役／绑定牌离场／必要响应 |
 | `Effect.ActivateFacilityEntry` | `player`、`instanceId`，指本人实际设施实例 | 无选设施页 → 执行该设施入场正文，页面由正文决定 |
 | `Effect.GrantMainActions` | `player`、整数 `amount`（1～1,000,000,000，受普通规范化整数范围限制，累计额度也不得溢出）；`lockCharacterCard` 可选布尔，默认 true；`allowedActionTypes` 可省略／空表示不限制，非空时为 `deploy/dispatch/explore/move_city/build/special` 中任意无重复组合 | 无独立页面；增加本行动轮指定范围的额度，立即继续后续效果，不等待额度用完 |
-| `Effect.ExecuteMainAction` | `player,executionMode='immediate',allowedActionTypes`；候选数组非空、无重复，元素来自 `build/explore/move_city/deploy/dispatch/special`；不接受 amount 或 lockCharacterCard | 逻辑主行动选择页（单项也选择）→ 所选实际行动及必要响应 → 完成 → 后续效果 |
+| `Effect.ExecuteMainAction` | `player,executionMode='immediate',allowedActionTypes`；数组非空、无重复，元素来自 `build/explore/move_city/deploy/dispatch/special`；不接受 amount 或 lockCharacterCard | 增加一次指定范围的主要行动额度，立即继续后续效果；回到主链后通过主页面执行行动 |
 | `Effect.OverrideNextStartPlayer` | `player` 发起上下文、必填 `targetPlayer` 实际目标玩家；`scope` 默认且只支持 `current_round` | 无页面；记录本轮产生的下一大回合起始玩家覆盖。只填 player 不足以指定目标 |
 
-`ExecuteMainAction` 不赠送额度，结果为 `outcome/executed/actionType/actionEffectId/actionResult`；只有子树实际完成且 `outcome='completed'` 才有 `executed=true`。`grant_budget/facility_entry` 模式不支持；额度用 `GrantMainActions`，设施入场用 `ActivateFacilityEntry`。
+`ExecuteMainAction` 现在授予一次额度，不锁定角色牌，也不等待行动执行。全部六种类型均在数组中时等同无限制额度；其余数组只限制新增的这一批额度。执行器完成后保留结果字段 `outcome/executed/actionType/actionEffectId/actionResult`：授予成功时 `outcome='completed'`、`executed=false`，行动类型和行动效果 ID 为空、行动结果为 `nil`，因为行动尚未执行。依赖旧版 `executed=true` 的内容需要调整后续逻辑。`grant_budget/facility_entry` 模式仍不支持；需要指定数量或锁定角色牌时使用 `GrantMainActions`，设施入场用 `ActivateFacilityEntry`。
 
 `GrantMainActions.allowedActionTypes` 中，`deploy` 是部署，`dispatch` 是调度，`explore` 是探索，`move_city` 是移动城市，`build` 是建设，`special` 是特殊行动。列表只控制新授予的这批额度，不改变此前额度；未知类型、重复项和非字符串元素会被拒绝。`lockCharacterCard=true` 会同时锁定本玩家行动轮的角色牌使用，填 false 则不因本次授予新增该锁定，不会解除已有锁定。
 
@@ -528,6 +586,8 @@ Effect.GrantMainActions({
 | `Effect.MoveInfluence` | `executingPlayer,targetInfluence`；`targetSlotId?`；公共筛选／原因 | 来源和目标都指定则直接移动；缺目标槽则地图选目的槽 → 确认 → 移动及响应 |
 | `Effect.ReplaceInfluence` | `executingPlayer,targetInfluence,replacementSource,replacementOwner`；可选 `placementFailurePolicy='keep_removal'`、`itemTypeId`、公共筛选／原因 | 无目标选择页 → 旧影响力移除及响应 → 原槽放置替代影响力及响应 |
 
+放置节点执行时按最终的 `ownerSubject` 和 `itemTypeId` 从对应供应区取一枚标记。连续放置按节点逐枚结算。普通标记、帮派标记或公司标记耗尽时，该放置节点直接完成，返回 `changed=false`、`reasonCode="insufficient_supply"`，跳过选位和 `InfluencePlaced` 事件。例如，保罗第 3 回合选定 P03 或 P04 后，探索和城市移动的基础放置会改用帮派标记。帮派供应为空时放置零枚，探索事件和城市移动仍正常结算。
+
 严格 v2 不接受 `targetInfluence/candidateScope/destination/causeKind`。选择数量和当前合法数量都必须满足要求才提交；它可用于条件左式，也可独立使用。`ReplaceInfluence` 不是同样的足量原子费用：放置失败保留已发生的移除，没有整组替换回滚。
 
 公开 Lua 的 `MoveInfluence` 不接受执行器内部 `moves` 数组。需要多步用下述 v3 或多个明确效果，不把内部 DTO 当作公开字段。
@@ -554,7 +614,7 @@ Effect.GrantMainActions({
 | `nextPromptKey` | 不填 | 后续选择提示键 |
 | `interactionType` | 不填 | 移动只接受空、`lua.choice`、`character.ability.choice.move`；不用于借用无关页面 |
 
-UI：普通模式逐次在地图选择，执行该次操作并等待响应后刷新候选；移动还要选择对应目的槽。完整模式在地图多选，显示已选项，选足后确认；严格移除复用 v2 足量提交。替换仍逐项按 `keep_removal` 执行，没有“全部替换失败则撤回移除”的保证。
+UI：普通模式逐次在地图选择，执行该次操作并等待响应后刷新候选；移动还要选择对应目的槽。完整模式在地图多选，显示已选项，选足后确认；严格移除复用 v2 足量提交。替换逐项按 `keep_removal` 执行。新标记不足时原影响力照常移除，本次计入 `actualRemovedCount`，实际替换数 `completedCount` 为零。
 
 已确定目标、不需要任何选择的影响力效果通常只产生简要结算和地图变化；其事件响应仍可能展开别的页面。因此“该操作无选择页”和“整棵响应树没有交互”是两件事。
 
@@ -566,7 +626,7 @@ UI：普通模式逐次在地图选择，执行该次操作并等待响应后刷
 | `Effect.PlaceRoad` | 必填 `apiVersion=1,player,routeId`；真实合法路线与道路库存 | 无选择页，放置道路 |
 | `Effect.SetLocationsOpen` | 必填 `locations` 地点 ID 数组（最多 16）、`isOpen` 布尔；`reasonId?` 原因字符串 | 无选择页，改变地点开放状态 |
 | `Effect.OperateToken` | 必填 `apiVersion=1,player,tokenItemId,operation='move',destinationLocationId,operationProfileId='core.adjacent_location_token_move'` | 无选 Token／选地点页，明确目标后移动及响应 |
-| `Effect.CreateCityInfluenceLock` | 必填 `apiVersion=1,player,definitionId`；定义须为已登记锁组件且来源合法 | 无选择页；建立来源绑定锁，跟随和到期由规则处理 |
+| `Effect.CreateCityInfluenceLock` | 必填 `apiVersion=1,player,definitionId`，定义须为已登记的影响力禁放组件 | 在玩家城市当前地点放置标记。禁放范围取标记所在地区，到期时收回。标记通过赫默的 Lua 响应 `CityMoveCompleted` |
 | `Effect.RevealEventCard` | 实际生效参数：`targetLocationId`（兼容 `resourcePoint`）为真实地点、`eventColor` 可取 `green/yellow/red`、默认 green；`primaryInfluenceSlot?` 为真实槽位引用；`player` 使用当前调用上下文 | 不先选地图地点；若已有资源点标记跳过，否则翻牌 → 有选项时事件牌选项页 → 分支付款／放置影响力等子页面 |
 
 `RevealEventCard` 的 `eventDeck/placeResourcePointIndicator/postResolveDestination/allowedOptions/targetLocation` 仍在构造白名单，但不进入当前实际归一化，不控制流程。不能用它们定制翻牌。Event 文档说明事件牌调用与规则事件的区别。
@@ -598,7 +658,7 @@ Effect.MoveItem({
 | `selector` | 必填 | `explicit` 或 `top`，结构见下表 |
 | `destination` | 必填 | `{zoneId=真实区域ID,mustBeEmpty?=布尔}`，默认不额外要求全区为空；或 Token 使用 `{kind='original_supply'}` 回各自真实原供应 |
 | `insertion` | 必填 | `{kind='unordered'}` 无序区、`{kind='top'}` 顶、`{kind='bottom'}` 底、`{kind='slot',slotId=真实槽位}`；必须匹配区域结构。original_supply 只允许 unordered |
-| `operationProfileId` | 必填 | 下表转移 profile 之一；决定物品类型和来源／目的域规则，不是任意权限开关 |
+| `operationProfileId` | 默认 `core.item_transfer` | 省略即可直接移动实体。填写下表中的其他值可使用对应的专用操作 |
 | `requiredCount` | 必填 | 0～99；本笔必须满足的最低数量，top 不得超过 count。正数不足整笔失败；0 允许合法零变化 |
 | `carrierPolicy` | 默认 `preserve` | 仅此值；载物仍遵守载体生命周期自动离场策略 |
 | `reveal` | 默认 false | 仅角色牌 profile 可用；真实移动后公开展示事实并等待响应，不是额外确认 |
@@ -610,17 +670,22 @@ Effect.MoveItem({
 
 | profile | 适用功能 |
 | --- | --- |
+| `core.item_transfer` | 通用直接移动。可移动企业家能力牌和轮次牌、企业合作板、科室板、城市样式、事件牌、设施牌、角色牌、城市、道路、骰子、契约及其他 Token。目标区须接收该实体，插入方式须匹配目标区的顺序或槽位。向已有设施的城市格放牌会盖住原顶牌，移走顶牌会露出下一张。玩家标记进入计分轨槽位（如 `score_13`）会更新所属玩家的分数 |
 | `core.facility_card_transfer` | 设施牌转移；不自动执行建设、城市叠层或入场奖励 |
-| `core.character_card_transfer` | 角色牌转移、交接和载物退出；原所有权不因此随控制权改变 |
+| `core.character_card_transfer` | 角色牌转移、交接和载物退出。角色牌在持续区时，其声明的持续能力生效，移出即失效，移回即恢复。直接移入持续区不会执行使用角色牌时的 Lua 正文。原所有权不随控制权改变 |
+| `core.board_card_transfer` | 移动企业合作板或科室板。企业板进入 `enterprises` 后加入场上企业，首次入场时各玩家的合作轨道为空。科室板进入 `departments` 后成为所属企业的可选科室，进入该企业空的 `active_department` 槽后成为当前科室 |
+| `core.department_board_transfer` | 移动科室板实例，当前科室和可选科室随所在区域更新 |
 | `core.reward_card_transfer` | 已存在奖励牌的合法移动；不等价生成／获得新奖励 |
 | `core.cube_storage` | 合法方块存取；需精确载体来源授权 |
 | `core.player_marker_storage` | 玩家标记存取／轨道移动；同步当前实际权限，遵守互斥 |
 | `core.token_storage` | 其他已登记 Token 的合法库存转移 |
-| `core.mobile_city_move` | `core.mobile_city` 城市实例的直接转移；遵守来源、目标、容量及载体规则，不执行城市移动行动。存在绑定该城市的活动影响力禁放标记时，跨区域直接转移拒绝；详见 8.1.1 |
+| `core.mobile_city_move` | 直接转移城市实例，详见 8.1.1 |
 
 企业同一实例中，同一玩家跨合作等级／子区最多一枚标记；第一条宣告与其 usage 区共享互斥域。允许零枚；企业无合作标记时等级状态是 `-1`，没有升级／特效资格。直接移动不补发到达奖励、不自动宣告计分，也不清除本回合已有的使用收据；仅把标记挪回可用格，不保证已用行动可以再次发动。供应区仍检查原所有者／原供应资格。
 
 结果含 `outcome/changed/movedCount/movedItemIds/receiptId/reasonCode`。必要时通过 `SourceData.GetTransferReceiptPage` 读完整收据；不要把简要列表当作可写状态。目标过期时失败，不重新补选；多个独立单枚步骤不会自动合并成一笔原子移动。
+
+观察其他能力的移动完成时，可逐枚读取 `ctx.payload.movedItemOrigins`。对于牌上的标记，`Global.Content.FindZones({id=row.fromZoneId})[1]` 返回移动前的区域；区域的 `parentKind == 'Item'` 时，`parentId` 就是原载体的实例 ID。同一次批量移动中的标记可以来自不同的牌。每行只提供当前玩家可见的来源，详见《DIY内容开发-Event》第 5.2 节。
 
 ### 8.1.1 城市物品：离图、回图与直接转移
 
@@ -647,13 +712,13 @@ Effect.MoveItem({
 
 执行不弹选择页，也不会自动支付城市移动费用、消费主行动、清理影响力、在原位放置影响力、发动入场效果或发布 `BeforeCityMove/CityMoveCompleted`。城市离图后地图不再显示该棋子，`PlayerData.GetCityLocation` 返回 `""`；个人城市面板及其中设施不会随棋子转移。城市回到地图停靠区后，地点查询与地图显示按实际新位置更新。
 
-若存在 `Active=true` 且绑定该城市实例的影响力禁放标记（`InfluenceLock`），跨区域转移失败，原因 `city_bound_marker_requires_city_move`，不会擅自移动或解绑标记。需要标记跟随的正式城市移动使用 `MoveCity`；同一区域不变更位置的请求不因这项跨区保护被拒绝。
+直接转移城市时，禁放标记留在原处。淬羽赫默的跟随效果监听正式移城的 `CityMoveCompleted`。若有效标记在所属玩家本次移动的起点，Lua 使用 `Effect.MoveItem` 将它移到终点。单独挪动标记后，禁放范围随标记所在地区更新。
 
 ### 8.2 批量及专门共同操作
 
 | `operation` | 允许字段和含义 | UI／执行边界 |
 | --- | --- | --- |
-| `transfer_batch` | 顶层仅 `apiVersion=4,player,operation,transfers,expectedOrders`。`transfers` 非空，每项为上一节单组的 `selector/destination/insertion/operationProfileId/requiredCount/carrierPolicy?`；只允许 explicit，同一批 profile 一致，所有实例全局无重复且合计最多 99 | 无页面；按整个计划预检、提交，不等价多个独立根效果 |
+| `transfer_batch` | 顶层仅 `apiVersion=4,player,operation,transfers,expectedOrders`。`transfers` 非空，每项为上一节单组的 `selector/destination/insertion/operationProfileId?/requiredCount/carrierPolicy?`；只允许 explicit，同一批 profile 一致，所有实例全局无重复且合计最多 99 | 无页面；按整个计划预检、提交，不等价多个独立根效果 |
 | `move_map_token` | `apiVersion=4,player,operation,selector,destinationLocationId,operationProfileId`；selector 为单枚 explicit，profile 只能 `core.adjacent_location_token_move` | 无页面；按正式地图邻接移动规则处理 |
 | `return_city_style_marker` | `apiVersion=4,player,operation,selector`；selector 为单枚 explicit | 无页面；返还本人符合条件的二级样式标记至真实原供应，不能自定 destination |
 | `cover_character` | `apiVersion=4,player,operation,selector,cover`；selector 为单枚 explicit；cover 见下一段 | 无页面；实际盖放及生命周期，不提供任意免费主链盖牌能力 |
@@ -668,6 +733,7 @@ Effect.MoveItem({
 | --- | --- | --- |
 | `Effect.MoveFacilityCard` 普通转移 | `apiVersion=2,player,itemRefs,expectedSource,destination,insertion,operationProfileId='core.facility_card_transfer'`；`requiredCount?` 非负整数、`carrierPolicy?='preserve'`。itemRefs 每项 `{itemId=真实ID}`；源 `{zoneId,slotId?}`；目的 `{zoneId}`；insertion 同前 | 无选择页；复验后移动 |
 | `Effect.MoveFacilityCard` 回底补槽 | `apiVersion=4,player,operation='cycle_supply',selector={mode='explicit',itemIds={单枚ID},expectedSource={zoneId,slotId?}}` | 无选择页；供应顶牌回底 → 仅原槽实际为空时补牌；下层仍在不补 |
+| `Effect.ProtectFromEntranceDiscard` | `itemIds` 为当前玩家的手牌实例 ID 数组，多个响应的保护名单取并集 | 用于 `PostEntranceHandRetentionStarting`。受保护牌保留在手中，达到五张时自动移出其余手牌 |
 | `Effect.MoveCharacterCard` | `apiVersion=2,player,itemRefs,expectedSource,destination,insertion={kind='unordered'},operationProfileId='core.character_card_transfer'`；`requiredCount?`、`carrierPolicy?='preserve'`、`reveal?=false`。引用结构同上 | 无选牌／选玩家页；等待真实在途角色与载物退出 → 转移 → 必要交接／展示响应 |
 | `Effect.ReturnCityStyleMarker` | `apiVersion=2,player,selector={mode='explicit',itemIds={单枚真实标记ID},expectedSource={zoneId,slotId?}}` | 无选择页；明确返还；结果 `changed/markerItemId` |
 | `Effect.OperatePlayerMarker` | `apiVersion=1,player,operation='transfer',selector,destination,insertion,requiredCount`；selector 仅 explicit；其他结构同 v4 单组，`carrierPolicy?='preserve'`；包装固定玩家标记 profile | 无选择页；明确移动并同步当前资格；结果 `changed/movedCount/movedItemIds` |
@@ -707,7 +773,7 @@ Effect.MoveItem({
 | API | 字段：取值及作用 | 预期 UI 操作页面顺序 |
 | --- | --- | --- |
 | `Effect.CoverCharacterCard` | 必填 `apiVersion=3,player,cardInstanceId,coverMode='additional',blockedActionRoundSequence,acceptedTypeId,reusable`；后三项含义同 MoveItem.cover，真实来源绑定 | 无选牌页；明确角色附加盖放，返回 `coveredItemId/coverSlotId` |
-| `Effect.SetCharacterDoubleUseRule` 当前使用 | `apiVersion=1,player,scope='current_use',useId,sourceItemId`；useId 和 sourceItemId 必须为真实使用窗口和来源；不填过期序号 | 无页面；登记本次使用规则，后续方式／顺序 UI 属于主流程 |
+| `Effect.SetCharacterDoubleUseRule` 当前使用 | `apiVersion=1,player,scope='current_use',enabled?`。默认授予双发，`enabled=false` 取消。省略 `useId` 时使用包含该响应的最近角色使用节点 | 在选择策略／计谋前生效，仅影响这次使用 |
 | `Effect.SetCharacterDoubleUseRule` 行动轮 | `apiVersion=1,player,scope='action_round',expiresActionRoundSequence`；序号必须是当前真实正整数行动轮序列；不填 useId/sourceItemId | 无页面；登记本行动轮期限规则 |
 | `Effect.ConsumeCharacterDoubleUseSource` | 必填 `apiVersion=1,player,useId,sourceItemId`，均为真实消费证明对应身份 | 无页面；消费明确来源及等待载物退出；不自行授予双用资格 |
 | `Effect.RecycleCharacterCover` | 必填 `apiVersion=1,player,coveredItemIds,sourceItemId`；ID 数组最多 16、无重复 | 无选牌页；回收指定盖牌及等待必要依赖 |
@@ -783,7 +849,7 @@ Effect.InvokeAction({
 | API | 字段：取值及作用 | 预期 UI 操作页面顺序 |
 | --- | --- | --- |
 | `Flow.DispatchOperator` | 必填 `apiVersion=2,player,deckZoneId`；`deckZoneId` 为实际干员牌堆区域 ID；`excludedReturnItemIds?` 为不能用于返还的卡牌实例 ID 数组。基础抽牌数读取本局最终配方 `operatorDrawCount`，不接受 drawCount 参数 | 前置事件收集纯数量补丁 → 从指定牌堆抽候选 → 干员卡牌页选择／放弃 → 接受时获得、其余回原堆洗牌 → 合法手牌／弃牌页选一张移至退役区；放弃时候选全回原堆洗牌并得 1 分。牌堆为空时直接得 1 分，无选择页 |
-| `Flow.ReplaceHandWithOperator` | 无其他字段 | 干员卡牌候选 → 选一张 → 本人手牌候选 → 选被替换牌 → 提交交换；空池／空手结束 |
+| `Flow.ReplaceHandWithOperator` | `allowDeclineForScore` 可选，默认 `false` | 从干员牌堆自选一张，与本人手牌或弃牌区的一张角色牌交换。设为 `true` 时可在选择干员时放弃并获得 1 分。没有可交换的牌时直接结束。 |
 | `Flow.AcquireReward` | 必填 `poolRole='awards'` 或 `'contracts'` | awards：正式奖励卡页 → 选卡确认 → 取得及响应；contracts：自动取合法合同 Token，无卡牌选择；上限／池空时结束 |
 | `Flow.ExchangeResource` | 必填 `targetPlayer` 实际兑换者、`resourceType` 支出资源、`receiveResourceType` 获得资源（两种须不同）、`amount='all'`、`rate` 1～100；`reasonId?` 原因字符串 | 自身无选择页；执行到目标玩家时读取实际可用库存，按真实付款 → 获得资源逐批执行；付款前响应可展开页面 |
 
@@ -900,7 +966,7 @@ Effect.WithPresentation(
 
 `Candidate.Add({ids,reasonCode})`、`Candidate.Remove({ids,reasonCode})`、`Candidate.Intersect({ids,reasonCode})` 返回候选补丁。`ids` 为该次候选协议中的真实 ID 数组；`reasonCode` 为可诊断原因字符串。返回补丁数组，不返回 Effect。分别表示添加允许候选、去除候选、与声明集合取交集；添加仍受宿主原始池及授权限制。
 
-只在宿主登记的候选补丁入口中可用：持续角色的 `CandidateSetBuilding` 用于正式设施建设候选；DIY 模式／扩展的同名 `ruleBindings` 目前支持 `city_destination` 和 `facility.build.card`。通用来源的 `queryKinds={'city_destination.v1'}` 则只允许 `Candidate.Remove` 作硬排除。这些入口都不打开选择页，页面仍由原业务创建；城市候选补丁不能越过相邻候选池或复活硬排除点。订阅和 payload 见 [Event 候选集入口](DIY内容开发-Event.md#7-候选集入口)。
+只在宿主登记的候选补丁入口中可用：持续角色和 DIY 模式／扩展可用 `CandidateSetBuilding` 修改设施建设、放置／移除／移动／替换影响力、企业升级与企业特效的候选。模式／扩展另可修改 `city_destination`。指定目标和玩家选择都受最终候选集约束。通用来源的 `queryKinds={'city_destination.v1'}` 则只允许 `Candidate.Remove` 作硬排除。这些入口都不打开选择页，页面仍由原业务创建；城市候选补丁不能越过相邻候选池或复活硬排除点。订阅和 payload 见 [Event 候选集入口](DIY内容开发-Event.md#7-候选集入口)。
 
 ### 12.2 纯规则查询和影响力附着
 

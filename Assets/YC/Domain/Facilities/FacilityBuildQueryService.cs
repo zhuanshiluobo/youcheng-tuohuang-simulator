@@ -201,6 +201,17 @@ namespace YC.Domain.Facilities
             if (authorized == null) throw new InvalidOperationException("invalid_build_source");
             return authorized;
         }
+        public bool CanPayBuildCost(GameState state, EffectNodeRuntimeState build, string itemId, ResourceSet cost, string paymentMode = "resources")
+        {
+            var paymentRegistry = registry ?? ResourcePaymentSourceService.CostQueryRegistry(state);
+            if (paymentRegistry == null || !paymentRegistry.HasAbilityCatalog && !FacilityBuildContract.HasPaymentOptions(build))
+                return ResourceEffectExecutor.CanPayWithStoredMarkers(state, build.PlayerId, cost);
+            var preview = new EffectNodeRuntimeState { EffectId = StableIdFactory.Create("build-payment-preview", build.EffectId, itemId),
+                ParentEffectId = build.EffectId, EffectTypeId = FacilityBuildEffectExecutor.PaymentTypeId, PlayerId = build.PlayerId,
+                NormalizedArguments = Object("previewItemId", NormalizedValue.CreateString(itemId), "paymentMode", NormalizedValue.CreateString(paymentMode)) };
+            return ResourcePaymentCostPreview.CanPay(state, paymentRegistry, preview, cost);
+        }
+
         public bool IsBuildable(GameState state, int player, string itemId, string sourceKind, string paymentMode, string request = "", string sourceKey = "")
         {
             AuthorizeSource(state, player, itemId, sourceKind, request, sourceKey);
@@ -210,6 +221,11 @@ namespace YC.Domain.Facilities
                 ResolveSlots(state, player, itemId, request).Count == 0) return false;
             if (paymentMode == "free" || sourceKind == "reserve") return true;
             var cost = new FacilityBuildCostService().GetEffectiveResourceCostForInstances(state, state.FindPlayer(player), definition, built.ItemIds);
+            var build = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == request && n.EffectTypeId == FacilityEntryEffectTypeIds.Build);
+            FacilityBuildContract.ApplyDiscount(cost, build);
+            if (FacilityBuildContract.HasPaymentOptions(build) &&
+                (paymentMode != "gold" && CanPayBuildCost(state, build, itemId, cost) ||
+                 paymentMode != "resources" && CanPayBuildCost(state, build, itemId, new ResourceSet { GoldVoucher = definition.GoldVoucherCost }, "gold"))) return true;
             return BuildFacilityService.ResolvePaymentMode(state, state.FindPlayer(player), definition, cost, paymentMode).Length > 0;
         }
         public IReadOnlyList<FacilityBlueprintPair> ResolveBlueprintPairs(GameState state, int player, IEnumerable<string> authorizedBlueprintIds)

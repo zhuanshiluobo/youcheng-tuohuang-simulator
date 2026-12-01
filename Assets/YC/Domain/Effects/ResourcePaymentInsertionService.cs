@@ -70,6 +70,13 @@ namespace YC.Domain.Effects
             }
             return used;
         }
+        internal static bool HasPaidBuildCost(GameState state, EffectNodeRuntimeState owner, PaymentSourceRule rule)
+        {
+            return rule.RuleId != FacilityBuildContract.AlternativePaymentRule ||
+                owner.SettlementWindow?.Entries.Any(e => e.PaymentInsertion?.Rule.RuleId == rule.RuleId &&
+                    e.SourceItemId == rule.SourceRef.ItemId && ConfiguredUseCount(state, e) == 1) == true;
+        }
+
         public static bool HasConfiguration(GameState state, SettlementEntryRuntimeState entry)
         {
             if (entry?.PaymentInsertion?.Rule == null || entry.Effects?.Count != 1) return false;
@@ -82,6 +89,7 @@ namespace YC.Domain.Effects
         public static bool CanStartConfiguration(GameState state, SettlementEntryRuntimeState entry)
         {
             if (entry.PaymentInsertion == null || entry.AcceptedUseCount == int.MaxValue || !ConfigurationBudgetAllows(state, entry)) return false;
+            if (entry.PaymentInsertion.Rule.RuleId == FacilityBuildContract.AlternativePaymentRule && ConfiguredUseCount(state, entry) >= 1) return false;
             if (entry.SettlementState == "available") return true;
             // 兼容旧v1已取消而被标resolved的来源；不改写受理历史或旧收据。
             return entry.SettlementState == "resolved" && state.EffectRuntime.EffectNodes.Any(n => n.EffectId == entry.TargetEffectId && n.Status == EffectNodeStatus.Completed);
@@ -195,6 +203,8 @@ namespace YC.Domain.Effects
                 CharacterLifecycleService.ParsePlayer(Text(args, "player")) != owner.PlayerId || Text(args, "sourceKey") != rule.SourceRef.SourceKey || Text(args, "ruleId") != rule.RuleId ||
                 Number(args, "paymentGeneration") != owner.Payment.PaymentGeneration || Number(args, "draftRevision") != (Draft(owner.Payment, rule)?.DraftRevision ?? 0))
                 return EffectStepResult.Failed("payment_insertion_context_invalid");
+            if (rule.RuleId == FacilityBuildContract.AlternativePaymentRule)
+                return ExecuteBuildPayment(c, owner, rule);
             var previous = Draft(owner.Payment, rule);
             bool replace = c.Node.FlowStage == "" ? HasConfiguration(c.State, entry) &&
                 (ConfiguredUseCount(c.State, entry) >= entry.MaxUses || Maximum(c.State, c.Registry, owner, rule, out _, out _) == 0) :
@@ -276,6 +286,34 @@ namespace YC.Domain.Effects
                 "configurationOutcome", NormalizedValue.CreateString(replace ? "reconfigured" : "configured")));
         }
 
+        private static EffectStepResult ExecuteBuildPayment(EffectExecutionContext c, EffectNodeRuntimeState owner, PaymentSourceRule rule)
+        {
+            var build = c.State.EffectRuntime.EffectNodes.Single(n => n.EffectId == owner.ParentEffectId);
+            var costs = build.BuildPaymentEffects;
+            var children = SelectionChildren(c.State, c.Node);
+            if (children.Count > 0)
+            {
+                var last = children.Last();
+                if (last.Status == EffectNodeStatus.Failed || last.Status == EffectNodeStatus.Faulted) return EffectStepResult.Completed();
+                if (last.Status != EffectNodeStatus.Completed) return EffectStepResult.NoProgress("等待替代支付效果完成。");
+                var choice = Value(last.NormalizedResult, "value") ?? last.NormalizedResult;
+                if (last.EffectTypeId == LuaDomainEffectTypeIds.Choice && choice?.Kind == NormalizedValueKind.Null ||
+                    Flag(last.NormalizedResult, "declined") || Text(last.NormalizedResult, "outcome") == "player_declined" ||
+                    Value(last.NormalizedResult, "conditionMet")?.BooleanValue == false)
+                    return EffectStepResult.Completed();
+            }
+            if (children.Count < costs.Count)
+                return EffectStepResult.Continue("paying_alternative").AddChild(EffectRegistry.FromRuntimeSpec(costs[children.Count]));
+            Maximum(c.State, c.Registry, owner, rule, out var rows, out _);
+            var allocation = new ResourceSet();
+            foreach (var type in rule.AllowedResourceTypes) allocation.Set(type, rows[type.ToString()]);
+            if (!ResourcePaymentDraftService.TrySetSourceDraft(c.State, c.Registry, owner, rule.SourceRef.SourceKey, rule.RuleId,
+                owner.Payment.PaymentGeneration, 0, allocation, Array.Empty<string>(), "", out string reason))
+                return EffectStepResult.Failed(reason);
+            return EffectStepResult.Completed(Object("paymentId", NormalizedValue.CreateString(owner.EffectId),
+                "configurationOutcome", NormalizedValue.CreateString("configured")));
+        }
+
         public static bool ValidateEntry(GameState state, SettlementWindowRuntimeState w, SettlementEntryRuntimeState e, EffectRegistry registry)
         {
             var saved = e.PaymentInsertion; var r = saved?.Rule; var owner = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == w.Context.OwnerEffectId);
@@ -289,7 +327,7 @@ namespace YC.Domain.Effects
                 !new[] { "available", "executing", "resolved" }.Contains(e.SettlementState) ||
                 JsonConvert.SerializeObject(e.Presentation) != JsonConvert.SerializeObject(r.Insertion.Presentation) ||
                 e.Effects?.Count != 1 || !ValidBody(owner, r, e.Effects[0])) return false;
-            if (registry != null && (r.VersionRef.ContentPackHash != registry.ContentPackHash || !registry.ContainsAbilityDeclaration(d => d.DefinitionId == r.SourceRef.DefinitionId && d.AbilityId == r.SourceRef.AbilityId &&
+            if (registry != null && !FacilityBuildContract.HasPaymentOption(state, owner, r) && (r.VersionRef.ContentPackHash != registry.ContentPackHash || !registry.ContainsAbilityDeclaration(d => d.DefinitionId == r.SourceRef.DefinitionId && d.AbilityId == r.SourceRef.AbilityId &&
                 d.Kind == "ruleQuery" && d.QueryKinds.Contains(ResourcePaymentSourceService.QueryKind) && d.DeclarationVersion == r.VersionRef.DefinitionVersion && registry.GetAbilityHandlerHash(d.HandlerRef) == r.VersionRef.HandlerHash))) return false;
             foreach (var i in saved.Invocations)
             {

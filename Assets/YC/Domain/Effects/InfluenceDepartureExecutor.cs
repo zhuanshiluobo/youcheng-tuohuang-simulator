@@ -103,7 +103,7 @@ namespace YC.Domain.Effects
                     if (node.FlowStage == "awaiting_target") target = ReadAnswer(context.GetLatestInteractionAnswer());
                     if (target.Length == 0 || !candidates.Contains(target)) return EffectStepResult.Continue("awaiting_target").AddInteraction(PrepareInteraction(context, CreateRemovalInteraction(context, candidates)));
                 }
-                if (!candidates.Contains(target)) return EffectStepResult.Failed("invalid_influence_target");
+                if (!candidates.Contains(target)) return FixedSubjectFailure(context, target, replace ? OperationCandidateQuery.Replace : OperationCandidateQuery.Remove);
                 targets.Add(target);
             }
             // 同一个工作副本提交所有地图变更；先在独立预演副本验证完整集合。

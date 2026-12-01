@@ -184,7 +184,7 @@ namespace YC.Tests.EditMode
                         CheckpointId = notice.CheckpointId, ConfirmedGlobalSequence = notice.ConfirmedGlobalSequence,
                         MetadataDigest = notice.MetadataDigest, ResumeAllowed = notice.ResumeAllowed, CheckpointFlowVersion = notice.CheckpointFlowVersion,
                         CheckpointReceivedBytes = received, Phase = phase };
-                    var parts = (IEnumerable)Call(transport, "ProtocolParts", "confirmed-recovery", payload, "recovery-peer-token");
+                    var parts = (IEnumerable)Call(transport, "ProtocolParts", "confirmed-recovery", payload, "recovery-peer-token", 0);
                     foreach (var part in parts) Call(transport, "ReceiveRecoveryClientControl", connection, part);
                 }
                 var prepared = (HashSet<int>)Get(transport, "recoveryPrepared");

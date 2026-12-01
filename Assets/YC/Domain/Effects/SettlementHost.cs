@@ -146,7 +146,9 @@ namespace YC.Domain.Effects
                             ItemTransferEffectExecutor.Text(unifiedTarget.NormalizedArguments, "triggerEventId"))) &&
                         (registry?.AbilityDeclarations ?? state.ContentDefinitions?.AbilitySources)?.Any(d => d.DefinitionId == item.DefinitionId && d.AbilityId == entry.AbilityId && d.Kind == "cleanup" &&
                             d.DeclarationVersion == ItemTransferEffectExecutor.Text(unifiedTarget.NormalizedArguments, "declarationVersion")) == true;
-                    if (!activation && !award && !unified) return false;
+                    bool fromPersistentZone = source.EffectId == context.OwnerEffectId &&
+                        YC.Domain.Cards.CharacterLifecycleService.PersistentModes(state, item).Any(m => m.AbilityId == entry.AbilityId);
+                    if (!fromPersistentZone && !activation && !award && !unified) return false;
                     if (entry.EntryKind != SettlementEntryService.CleanupOrder) continue;
                     var target = runtime.EffectNodes.Find(n => n.EffectId == entry.TargetEffectId);
                     var declaration = target?.Settlement;
@@ -321,6 +323,7 @@ namespace YC.Domain.Effects
                 throw new KernelException(EffectFaultCodes.InvalidEffectSpec, "settlement_cleanup_event_context_mismatch");
             foreach (var target in targets)
             {
+                using var attachment = EffectStepTiming.Measure(target, "settlement.attach");
                 var declaration = target.Settlement;
                 if (declaration.EntryKind != SettlementEntryService.CleanupOrder || target.PlayerId != owner.PlayerId ||
                     !registry.TryGetSettlementSourceContract(declaration.AbilityId, out var contract) || contract.EntryKind != declaration.EntryKind ||
@@ -380,6 +383,7 @@ namespace YC.Domain.Effects
                 work.EffectRuntime.ActiveSettlementWindowId = SettlementHostProtocol.FindAncestorWindowId(work.EffectRuntime, owner.ParentEffectId);
                 foreach (var target in targets)
                 {
+                    using var closure = EffectStepTiming.Measure(target, "settlement.close");
                     target.PendingOutcome = EffectPendingOutcome.Failed; target.FailureReason = "whole_effect_declined"; target.Status = EffectNodeStatus.Blocked;
                     entries.Add(new RuleJournalEntry { Kind = RuleJournalEntryKind.EffectNode, EntityId = target.EffectId, Detail = "whole_effect_declined" });
                     TryCompleteNodeOnWorking(work, target, entries);

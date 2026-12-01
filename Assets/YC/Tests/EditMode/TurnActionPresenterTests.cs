@@ -6,6 +6,7 @@ using YC.Application.Gameplay;
 using YC.Domain.Cards;
 using YC.Domain.CityStyles;
 using YC.Domain.Commands;
+using YC.Domain.Effects;
 using YC.Domain.Events;
 using YC.Domain.Exploration;
 using YC.Domain.Facilities;
@@ -206,6 +207,38 @@ namespace YC.Tests.EditMode
             Assert.That(panel.CanMoveCity, Is.EqualTo(actionType == "move_city"));
             Assert.That(panel.CanBuild, Is.EqualTo(actionType == "build"));
             Assert.That(panel.CanUseSpecialAction, Is.EqualTo(actionType == "special"));
+        }
+
+        [Test]
+        public void GrantedNonSpecialAndStandardActionsKeepMainAndQuickEntriesAvailable()
+        {
+            var fixture = CreateFixture();
+            var state = fixture.Context.State;
+            var registry = new EffectRegistry();
+            GenericLuaEffectExecutor.Register(registry);
+            var engine = new EffectTreeExecutor(state, registry);
+            NormalizedValue Arguments(params string[] allowed) => ItemTransferEffectExecutor.Object(
+                "player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
+                "allowedActionTypes", ItemTransferEffectExecutor.Strings(allowed));
+            engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
+                Arguments("deploy", "dispatch", "explore", "move_city", "build"), 1));
+            engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
+                Arguments("deploy", "dispatch", "explore", "move_city", "build", "special"), 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(3));
+            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.HasOpenActionableInteraction(), Is.False);
+            fixture.Presenter.ActionPanelPresenter.HasUsableSpecialAction = () => true;
+            var panel = fixture.Presenter.BuildActionPanelViewModel();
+            Assert.That(panel.CanDeploy && panel.CanDispatch && panel.CanExplore && panel.CanMoveCity && panel.CanBuild, Is.True);
+            Assert.That(panel.CanUseSpecialAction, Is.True);
+            Assert.That(fixture.Presenter.ActionPanelPresenter.CanStartQuickAction(), Is.True);
+
+            new MainActionBudgetService().SpendCompletedMainAction(state, 1, MainActionBudgetService.Deploy);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2));
+            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
+            Assert.That(fixture.Presenter.BuildActionPanelViewModel().CanUseSpecialAction, Is.True);
+            Assert.That(fixture.Presenter.ActionPanelPresenter.CanStartQuickAction(), Is.True);
         }
 
         [Test]

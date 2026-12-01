@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using YC.Application.Sessions;
+using YC.Domain.Effects;
 using YC.Domain.Rules;
 using YC.Domain.State;
 using YC.Infrastructure.Multiplayer;
@@ -47,7 +48,8 @@ namespace YC.Tests.EditMode
         public static MatchSaveData FromCheckpoint(SimulationRecoveryCheckpointDto checkpoint, int playerId)
         {
             var data = FromArchive(checkpoint.Archive, checkpoint.Continuation, LaunchMode.Host, playerId);
-            data.SimulationCheckpointJson = SimulationConfirmedRecoveryInstaller.SerializeCheckpoint(checkpoint);
+            data.SimulationBaselineJson = SimulationConfirmedRecoveryInstaller.SerializeBaseline(checkpoint.Baseline);
+            data.SimulationCheckpointJson = null;
             data.Validate(); return data;
         }
         private static MatchSaveData FromArchive(HostSessionArchiveDto archive, GameSessionLogContinuationDto continuation, LaunchMode mode, int local)
@@ -57,6 +59,7 @@ namespace YC.Tests.EditMode
                 HostSteamId = (ulong)(100 + local), MapId = state.MapId, GameId = state.GameId, Round = state.Round,
                 ContentHash = state.ContentPackHash, ArchiveJson = HostRecoveryService.SerializeArchive(archive),
                 ContinuationJson = SimulationConfirmedRecoveryInstaller.SerializeContinuation(continuation),
+                Preview = MatchSaveData.CreatePreviewFromState(state),
                 Seats = state.Players.Select(p => new MatchSaveSeat { PlayerId = p.PlayerId, Color = p.Color,
                     PlayerName = p.Name, SteamId = (ulong)(100 + p.PlayerId), OperatorId = "operator-" + p.PlayerId }).ToList() };
         }
@@ -88,7 +91,8 @@ namespace YC.Tests.EditMode
                     PlayerName = "玩家" + id, Color = RoomConfigurationService.GetSeatColor(id - 1) }).ToList();
                 var order = new[] { firstPlayer }.Concat(Enumerable.Range(1, 3).Where(id => id != firstPlayer)).ToList();
                 var configuration = new GameRuleConfiguration { MapId = YC.Domain.Maps.StaticMapDefinitions.ThreePlayerMapId,
-                    PlayerCount = 3, EnabledExpansionIds = new List<string> { "core" } };
+                    PlayerCount = 3, OfficialPreparationContract = GameRuleConfiguration.OfficialPreparationVersion,
+                    EnabledExpansionIds = new List<string> { "core" } };
                 contextType.GetMethod("ConfigureNewLocal").Invoke(context,
                     new object[] { 1, "local-save-regression", seats, configuration, 42, order });
                 var built = bootstrapper.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
@@ -122,7 +126,7 @@ namespace YC.Tests.EditMode
                 setter.Invoke(null, new[] { previous });
             }
         }
-        private static MatchSaveData Save(int localPlayer = 3)
+        internal static MatchSaveData Save(int localPlayer = 3)
         {
             var sessions = DeterministicSimulationCoordinatorTests.CreateFormalSessions(out _, true);
             var host = new DeterministicSimulationCoordinator(sessions[0],
@@ -131,14 +135,23 @@ namespace YC.Tests.EditMode
             Assert.That(host.TryCreateSaveCheckpoint(out var checkpoint, out var result), Is.True, result.Reason);
             return FromCheckpoint(checkpoint, localPlayer);
         }
-        [Test]
-        public void LocalResumeReturnsOriginalSeatAndAssignsSubstituteOnlyToAbsentSeat()
+        [TestCase(1)]
+        [TestCase(3)]
+        public void LocalResumeReturnsOriginalSeatAndAssignsSubstituteOnlyToAbsentSeat(int hostPlayerId)
         {
             var save = Save(1);
             foreach (var seat in save.Seats) seat.SteamId = LocalMirrorIdentity.ForPlayer(seat.PlayerId);
             save.HostSteamId = LocalMirrorIdentity.ForPlayer(1); save.LocalTestNetwork = true;
             using var service = new NetworkRoomService(false, new Capabilities(save.ContentHash));
-            service.CreateRoom("房主", 3, ResumeRoomOptions.FromSave(save), "operator-1");
+            var resume = ResumeRoomOptions.FromSave(save).ForHost(s => s.OperatorId == "operator-" + hostPlayerId);
+            var room = service.CreateRoom("房主", 3, resume, resume.HostSeat.OperatorId);
+            Assert.That(room.HostPlayerId, Is.EqualTo(hostPlayerId));
+            Assert.That(room.Seats.Single(s => s.LobbyMemberPresent).PlayerId, Is.EqualTo(hostPlayerId));
+            if (hostPlayerId != 1)
+            {
+                var formerHost = new NetworkRoomService.ClientConnection(new StringReader(""), new StringWriter()) { OperatorId = "operator-1" };
+                Assert.That(service.AssignSeat("原房主", formerHost), Is.EqualTo(1));
+            }
             var original = new NetworkRoomService.ClientConnection(new StringReader(""), new StringWriter())
             { OperatorId = "operator-2", PlayerName = "原玩家" };
             Assert.That(service.AssignSeat(original.PlayerName, original), Is.EqualTo(2));
@@ -160,10 +173,112 @@ namespace YC.Tests.EditMode
             Assert.That(service.TryResolveIdentityTicket(substitute.IdentityTicket, out int playerId), Is.True);
             Assert.That(playerId, Is.EqualTo(2));
         }
+#if UNITY_EDITOR_WIN
+        [TestCase("eos:substitute", "eos:original-1", 0u)]
+        [TestCase("steam:76561198000000001", "eos:other-device", 303u)]
+        [TestCase("eos:substitute", "eos:original-3", 0u)]
+        public void EosResumeWaitsForHostAssignmentThenLaunchesWithSavedSeat(string memberId, string eosIdentity, uint steamAccount)
+        {
+            var save = Save(1);
+            var savedRoom = ResumeRoomOptions.FromSave(save);
+            foreach (var saved in savedRoom.Seats)
+                saved.OperatorId = steamAccount != 0 && saved.PlayerId == 3 ? "steam:303" : "eos:original-" + saved.PlayerId;
+            var caps = new Capabilities(save.ContentHash);
+            var room = new RoomState { RoomId = "resume-room" };
+            var serviceType = Type.GetType("YC.Infrastructure.Multiplayer.EosRoomService, Assembly-CSharp", true);
+            Assert.Throws<InvalidOperationException>(() => EosSeatAdmission.SelectResumeHost(savedRoom, "eos:unknown", 400UL));
+            var resume = EosSeatAdmission.SelectResumeHost(savedRoom, eosIdentity, steamAccount);
+            if (steamAccount != 0)
+                Assert.That(EosSeatAdmission.SelectResumeHost(savedRoom, "eos:original-1", steamAccount).HostPlayerId, Is.EqualTo(1));
+            int hostId = eosIdentity == "eos:original-1" ? 1 : 3;
+            Assert.That(resume.HostPlayerId, Is.EqualTo(hostId));
+            Assert.That(savedRoom.HostPlayerId, Is.EqualTo(1));
+            resume.ApplyTo(room, resume.HostSeat.ToSeat(), caps);
+            Assert.That(EosSeatAdmission.ResumePeerIdentity(room, "steam:unknown", "eos:original-1"), Is.EqualTo("eos:original-1"));
+            var runtimeType = Type.GetType("YC.Infrastructure.Multiplayer.MirrorNetworkRuntime, Assembly-CSharp", true);
+            const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+            var root = new UnityEngine.GameObject();
+            root.SetActive(false);
+            try
+            {
+                var runtime = root.AddComponent(runtimeType);
+                IResumableOnlineRoomService Service(bool host, string identity)
+                {
+                    var service = (IResumableOnlineRoomService)Activator.CreateInstance(serviceType, fields, null, new object[] { caps }, null);
+                    serviceType.GetField("host", fields).SetValue(service, host);
+                    serviceType.GetField("runtime", fields).SetValue(service, runtime);
+                    serviceType.GetField("localIdentity", fields).SetValue(service, identity);
+                    serviceType.GetField("expectedRoomId", fields).SetValue(service, room.RoomId);
+                    if (host) serviceType.GetField("room", fields).SetValue(service, room);
+                    return service;
+                }
+                var host = Service(true, resume.HostSeat.OperatorId);
+                var guest = Service(false, memberId);
+                void Connect(int id, string identity) => serviceType.GetMethod("AcceptVerifiedConnection", fields)
+                    .Invoke(host, new object[] { id, identity, null });
+                void Disconnect(int id) => serviceType.GetMethod("OnDisconnected", fields).Invoke(host, new object[] { id });
+                void ReceiveSnapshot() => serviceType.GetMethod("OnSnapshot", fields).Invoke(guest, new object[] { room.Clone() });
+                Connect(0, resume.HostSeat.OperatorId);
+                Connect(2, "eos:original-2");
+                int otherId = hostId == 1 ? 3 : 1;
+                Connect(3, "eos:original-" + otherId);
+                Assert.That(room.HostPlayerId, Is.EqualTo(hostId));
+                Assert.That(room.Seats.Single(s => s.PlayerId == otherId).NetworkClientId, Is.EqualTo(3UL));
+                var admission = new EosSeatAdmission();
+                admission.Request();
+                Assert.That(admission.Decide(EosSeatAdmission.Availability(room, memberId, _ => true)), Is.EqualTo(EosSeatSignal.Offer));
+                admission.Claim();
+                Assert.That(admission.Decide(EosSeatAdmission.Availability(room, memberId, _ => true)), Is.EqualTo(EosSeatSignal.Granted));
+                Connect(7, memberId);
+                ReceiveSnapshot();
+                Assert.That(guest.GetCurrentRoom().LocalPlayerId, Is.Zero);
+                Assert.That(room.WaitingMembers.Single().MemberId, Is.EqualTo(memberId));
+                Assert.That(EosSeatAdmission.Availability(room, memberId, _ => true), Is.EqualTo(EosSeatSignal.Duplicate));
+                Assert.Throws<InvalidOperationException>(() => host.AssignResumeSeat(memberId, 1));
+                Assert.Throws<InvalidOperationException>(() => host.AssignResumeSeat(memberId, 2));
+                Disconnect(7);
+                Assert.That(room.WaitingMembers, Is.Empty);
+                Disconnect(2);
+                Assert.Throws<InvalidOperationException>(() => host.AssignResumeSeat(memberId, 2));
+                Connect(8, memberId);
+                Assert.Throws<InvalidOperationException>(() => guest.AssignResumeSeat(memberId, 2));
+                host.AssignResumeSeat(memberId, 2);
+                ReceiveSnapshot();
+                Assert.That(guest.GetCurrentRoom().LocalPlayerId, Is.EqualTo(2));
+                var slot = RoomConfigurationService.FindSlot(room, 2);
+                Assert.That(slot.Occupant.OperatorId, Is.EqualTo(memberId));
+                Assert.That(slot.Occupant.NetworkClientId, Is.EqualTo(8));
+                Assert.That(slot.Occupant.SteamId, Is.EqualTo(resume.Seats.Single(s => s.PlayerId == 2).SteamId));
+                Assert.That(slot.IsUserReady, Is.False);
+                Assert.That(room.WaitingMembers, Is.Empty);
+                var rules = new RoomConfigurationService(caps);
+                foreach (var player in room.Seats.Where(s => s.PlayerId != room.HostPlayerId))
+                {
+                    var ready = new SetRoomReadyRequest { CommandId = "ready-" + player.PlayerId, RoomId = room.RoomId,
+                        RequestingPlayerId = player.PlayerId, ExpectedConfigurationRevision = room.Configuration.ConfigurationRevision, IsUserReady = true };
+                    Assert.That(RoomConfigurationMessage.Create(ready, caps, room.Configuration).Execute(room, player.PlayerId, rules).Success, Is.True);
+                }
+                var start = new StartConfiguredGameRequest { CommandId = "start", RoomId = room.RoomId,
+                    RequestingPlayerId = room.HostPlayerId, ExpectedConfigurationRevision = room.Configuration.ConfigurationRevision };
+                Assert.That(rules.TryFreezeForLaunch(room, start, out _, out var reason), Is.True, reason);
+                Assert.That(room.GameId, Is.EqualTo(save.GameId));
+                Assert.That(room.LaunchPlayerOrder, Is.EqualTo(resume.LaunchPlayerOrder));
+                Assert.That(EosSeatAdmission.Availability(room, "eos:original-2", _ => true), Is.EqualTo(EosSeatSignal.Started));
+                Assert.That(RoomReadinessPolicy.TryResolveExpectedBinding(room.Seats, 8, slot.Occupant.SteamId, out var playerId), Is.True);
+                Assert.That(playerId, Is.EqualTo(2));
+                Disconnect(8);
+                Assert.That(EosSeatAdmission.Availability(room, memberId, _ => true), Is.EqualTo(EosSeatSignal.Granted));
+                Connect(9, memberId);
+                Assert.That(RoomReadinessPolicy.TryResolveExpectedBinding(room.Seats, 9, slot.Occupant.SteamId, out playerId), Is.True);
+                Assert.That(playerId, Is.EqualTo(2));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(root); }
+        }
+#endif
         [Test]
         public void ResumeRoomLocksConfigurationAndPreservesStartFactsAndPrivateBoundary()
         {
-            var save = Save(); var resume = ResumeRoomOptions.FromSave(save);
+            var save = Save(1); var resume = ResumeRoomOptions.FromSave(save).ForHost(s => s.SteamId == 103);
             var room = new RoomState { RoomId = "saved-room" };
             var caps = new Capabilities(save.ContentHash);
             resume.ApplyTo(room, new PlayerSeat { PlayerId = 3, SteamId = 103, PlayerName = "房主", LobbyMemberPresent = true,
@@ -173,28 +288,63 @@ namespace YC.Tests.EditMode
             var change = policy.ChangeConfiguration(room, new ChangeRoomConfigurationRequest { CommandId = "change", RoomId = room.RoomId,
                 RequestingPlayerId = 3, ExpectedConfigurationRevision = room.Configuration.ConfigurationRevision, MapId = room.Configuration.MapId });
             Assert.That(change.Success, Is.False); Assert.That(change.ReasonCode, Is.EqualTo("resume_configuration_locked"));
-            foreach (var slot in room.SeatSlots.Where(s => s.Occupant != null))
-            { slot.Occupant.LobbyMemberPresent = slot.Occupant.TransportConnected = slot.Occupant.IdentityVerified = slot.Occupant.IsReady = true;
-                slot.Occupant.NetworkClientId = slot.Occupant.PlayerId == room.HostPlayerId ? 0 : (ulong)slot.Occupant.PlayerId;
-                slot.IsUserReady = true; slot.ReadyConfigurationRevision = room.Configuration.ConfigurationRevision; }
-            Assert.That(policy.TryFreezeForLaunch(room, new StartConfiguredGameRequest { CommandId = "resume-start", RoomId = room.RoomId, RequestingPlayerId = 3, ExpectedConfigurationRevision = room.Configuration.ConfigurationRevision }, out _, out var reason), Is.True, reason);
+            StartResumeRoom(room, policy);
             Assert.That(room.GameId, Is.EqualTo(save.GameId));
             Assert.That(room.LaunchPlayerOrder, Is.EqualTo(save.LaunchPlayerOrder));
+            var restored = RestoreStartedHost(room, save, out _);
+            Assert.That(restored.View.ViewerPlayerId, Is.EqualTo(3));
+            Assert.That(RuleStateDigestService.Compute(restored.State),
+                Is.EqualTo(save.ReadRecoveryBaseline().RuleStateDigest));
+            Assert.That(save.LocalPlayerId, Is.EqualTo(1));
             Assert.That(JsonConvert.SerializeObject(room.RandomRuntime), Is.EqualTo(JsonConvert.SerializeObject(save.RandomState)));
             var json = RoomStateSerializer.Serialize(room);
             Assert.That(json, Does.Not.Contain("ArchiveJson")); Assert.That(json, Does.Not.Contain("ContinuationJson"));
             Assert.That(json, Does.Not.Contain("SimulationCheckpointJson"));
+            Assert.That(json, Does.Not.Contain("SimulationBaselineJson"));
             Assert.That(RoomStateSerializer.TryDeserialize(json, out _, out _), Is.True);
             var broken = JObject.Parse(json); broken.Remove("Resume");
             Assert.That(RoomStateSerializer.TryDeserialize(broken.ToString(), out _, out _), Is.False);
+        }
+        internal static void StartResumeRoom(RoomState room, RoomConfigurationService policy)
+        {
+            foreach (var slot in room.SeatSlots.Where(s => s.Occupant != null))
+            {
+                var seat = slot.Occupant;
+                seat.LobbyMemberPresent = seat.TransportConnected = seat.IdentityVerified = seat.IsReady = true;
+                seat.NetworkClientId = seat.PlayerId == room.HostPlayerId ? 0 : (ulong)seat.PlayerId;
+                slot.IsUserReady = true;
+                slot.ReadyConfigurationRevision = room.Configuration.ConfigurationRevision;
+            }
+            var start = new StartConfiguredGameRequest { CommandId = "resume-start", RoomId = room.RoomId,
+                RequestingPlayerId = room.HostPlayerId, ExpectedConfigurationRevision = room.Configuration.ConfigurationRevision };
+            Assert.That(policy.TryFreezeForLaunch(room, start, out _, out var reason), Is.True, reason);
+        }
+        internal static GameSession RestoreStartedHost(RoomState room, MatchSaveData save, out EffectRegistry registry)
+        {
+            var type = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
+            var bootstrap = Type.GetType("YC.Presentation.GameSessionBootstrapper, Assembly-CSharp", true);
+            var root = new UnityEngine.GameObject("续局建房席位夹具");
+            root.SetActive(false);
+            try
+            {
+                var context = root.AddComponent(type);
+                type.GetMethod("ConfigureSavedRoom").Invoke(context, new object[] { LaunchMode.Host, room.HostPlayerId, room, save });
+                var result = bootstrap.GetMethod("Build", BindingFlags.Public | BindingFlags.Static)
+                    .Invoke(null, new object[] { context, false, false });
+                Assert.That(result.GetType().GetField("LocalPlayerId").GetValue(result), Is.EqualTo(room.HostPlayerId));
+                registry = (EffectRegistry)result.GetType().GetField("EffectRegistry").GetValue(result);
+                return (GameSession)result.GetType().GetField("Session").GetValue(result);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(root); }
         }
         [Test]
         public void OldOrMixedSaveIsRejectedBeforeRestoringState()
         {
             var save = Save(); save.Version = 1; Assert.Throws<InvalidOperationException>(save.Validate);
-            save.Version = 2; save.Seats[0].Color = save.Seats[1].Color; Assert.Throws<InvalidOperationException>(save.Validate);
-            save = Save(); var json = JObject.Parse(save.ContinuationJson); json["Message"] = "混合保存点";
-            save.ContinuationJson = json.ToString(); Assert.Throws<InvalidOperationException>(save.Validate);
+            save.Version = 2; Assert.Throws<InvalidOperationException>(save.Validate);
+            save.Version = MatchSaveData.CurrentVersion; save.Seats[0].Color = save.Seats[1].Color; Assert.Throws<InvalidOperationException>(save.Validate);
+            save = Save(); var baselineJson = JObject.Parse(save.SimulationBaselineJson); baselineJson["ContentPackHash"] = "混合保存点";
+            save.SimulationBaselineJson = baselineJson.ToString(); Assert.Throws<InvalidOperationException>(save.Validate);
         }
         private sealed class ValidationTrace : IMatchSaveTrace
         {
@@ -211,7 +361,7 @@ namespace YC.Tests.EditMode
             scope.Validate(save); scope.Validate(save);
             Assert.That(trace.Reused, Is.EqualTo(1));
             var oldVersion = save.Version; var oldRound = save.Round; var oldGame = save.GameId;
-            var oldArchive = save.ArchiveJson; var oldContinuation = save.ContinuationJson; var oldCheckpoint = save.SimulationCheckpointJson;
+            var oldArchive = save.ArchiveJson; var oldContinuation = save.ContinuationJson; var oldBaseline = save.SimulationBaselineJson;
             var oldSteam = save.Seats[0].SteamId; var oldColor = save.Seats[0].Color; var oldName = save.Seats[0].PlayerName;
             void Invalid(Action change, Action undo)
             {
@@ -224,7 +374,7 @@ namespace YC.Tests.EditMode
             Invalid(() => save.GameId = "changed", () => save.GameId = oldGame);
             Invalid(() => save.ArchiveJson = "{}", () => save.ArchiveJson = oldArchive);
             Invalid(() => save.ContinuationJson = "{}", () => save.ContinuationJson = oldContinuation);
-            Invalid(() => save.SimulationCheckpointJson = "{}", () => save.SimulationCheckpointJson = oldCheckpoint);
+            Invalid(() => save.SimulationBaselineJson = "{}", () => save.SimulationBaselineJson = oldBaseline);
             Invalid(() => save.Seats[0].SteamId = 0, () => save.Seats[0].SteamId = oldSteam);
             Invalid(() => save.Seats[0].Color = save.Seats[1].Color, () => save.Seats[0].Color = oldColor);
             int beforeName = trace.Reused; save.Seats[0].PlayerName = oldName + "新"; scope.Validate(save);
@@ -289,7 +439,9 @@ namespace YC.Tests.EditMode
             var store = Activator.CreateInstance(type, path);
             ((Task)type.GetMethod("SaveAsync").Invoke(store, new object[] { save, 0 })).GetAwaiter().GetResult();
             var actual = (MatchSaveData)type.GetMethod("Read").Invoke(store, new object[] { 0 });
-            Assert.That(actual.SimulationCheckpointJson, Is.EqualTo(save.SimulationCheckpointJson));
+            Assert.That(actual.SimulationCheckpointJson, Is.Null);
+            Assert.That(actual.SimulationBaselineJson, Is.EqualTo(save.SimulationBaselineJson));
+            Assert.That(actual.GetOrBuildSimulationCheckpointJson(), Is.EqualTo(save.GetOrBuildSimulationCheckpointJson()));
             Assert.That(RuleStateDigestService.Compute(Restore(actual).State), Is.EqualTo(RuleStateDigestService.Compute(Restore(save).State)));
             var file = Directory.GetFiles(path, "*.json").Single();
             var text = File.ReadAllText(file); File.WriteAllText(file, text.Replace(save.GameId, "invalid-match"));
@@ -297,7 +449,7 @@ namespace YC.Tests.EditMode
             // 产品 Delete API 仅清理本夹具明确创建的槽位。
             ((Task)type.GetMethod("DeleteAsync").Invoke(store, new object[] { 0 })).GetAwaiter().GetResult();
         }
-        private sealed class Capabilities : IRoomContentCapabilityProvider
+        internal sealed class Capabilities : IRoomContentCapabilityProvider
         {
             private readonly string hash;
             public Capabilities(string value) { hash = value; }

@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-01",
+  "date": "2026-11-22",
   "rule": "仅按 uses 所列用途选用。存在于本库不代表允许跨用途替代。；2026-10-20 E02/E03/E04登记企业家49完整正面、追加塔facility_045新用途及U05未抉择A面预览，正式游戏绑定未完成。",
   "assets": [
     {
@@ -146252,6 +146252,261 @@
         "M05"
       ],
       "actualUsage": "参数/项目实际用法/地图嘉维尔指示物.json"
+    },
+    {
+      "path": "资产/企业家头像/A01-艾格尼丝·史密斯.png",
+      "sha256": "d6a1c928a9c3b1510febac711b327aeb8398bb705cd52c5628f6d4f58c2ddcc8",
+      "bytes": 241450,
+      "format": ".png",
+      "image": {
+        "width": 512,
+        "height": 512
+      },
+      "uses": [
+        {
+          "purpose": "艾格尼丝·史密斯的身份头像",
+          "scope": "缺省 Steam 头像时，按该玩家已选企业家显示。关闭企业家时同时用作红色玩家头像。",
+          "evidence": [
+            "2026-11-22 用户指定卫戍协议头像生成器制作五位企业家头像",
+            "2026-11-22 用户要求优先使用 Steam 头像，已启用企业家时显示该玩家正式选定的企业家，关闭时前四张依次对应红绿蓝黄。"
+          ],
+          "documents": [
+            "文档/当前用途标准与实际参数.md"
+          ],
+          "parameters": [
+            {
+              "parameter": "参数/项目实际用法/企业家头像.json",
+              "spec": {
+                "sourceId": "A01",
+                "preserveAspect": true
+              }
+            }
+          ],
+          "pages": [
+            "房间席位",
+            "局内对手栏",
+            "玩家选择页"
+          ]
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "A01",
+          "catalogSource": "资产/企业家卡图/现行49图/A01.jpg",
+          "sourceSha256": "bd87abf97aeb37682a9d4eb03d1f4fd9986e81d32c6a9782ed64165cd8afc67f",
+          "generator": "https://github.com/KurumiWWW/stronghold-protocol-avatar",
+          "commit": "e084961e1b7e4b7a5523626e9d2fa27e91fc7854"
+        }
+      ],
+      "currentUsageStandards": [
+        "E06"
+      ],
+      "actualUsage": "参数/项目实际用法/企业家头像.json",
+      "bindingStatus": "已接入 SteamAvatarView 的游戏头像回退"
+    },
+    {
+      "path": "资产/企业家头像/D09-蒂亚戈·H·罗德里格斯.png",
+      "sha256": "88082b538684ed54fca3250b07bb0ea63ee9d9026e57d628b8fd4d6709a98667",
+      "bytes": 227214,
+      "format": ".png",
+      "image": {
+        "width": 512,
+        "height": 512
+      },
+      "uses": [
+        {
+          "purpose": "蒂亚戈·H·罗德里格斯的身份头像",
+          "scope": "缺省 Steam 头像时，按该玩家已选企业家显示。关闭企业家时同时用作绿色玩家头像。",
+          "evidence": [
+            "2026-11-22 用户指定卫戍协议头像生成器制作五位企业家头像",
+            "2026-11-22 用户要求优先使用 Steam 头像，已启用企业家时显示该玩家正式选定的企业家，关闭时前四张依次对应红绿蓝黄。"
+          ],
+          "documents": [
+            "文档/当前用途标准与实际参数.md"
+          ],
+          "parameters": [
+            {
+              "parameter": "参数/项目实际用法/企业家头像.json",
+              "spec": {
+                "sourceId": "D09",
+                "preserveAspect": true
+              }
+            }
+          ],
+          "pages": [
+            "房间席位",
+            "局内对手栏",
+            "玩家选择页"
+          ]
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "D09",
+          "catalogSource": "资产/企业家卡图/现行49图/D09.jpg",
+          "sourceSha256": "49d9eb43a29d85b41cd4cf133bf9a10c345ba47357f9e3af4e467ef46c4cdb00",
+          "generator": "https://github.com/KurumiWWW/stronghold-protocol-avatar",
+          "commit": "e084961e1b7e4b7a5523626e9d2fa27e91fc7854"
+        }
+      ],
+      "currentUsageStandards": [
+        "E06"
+      ],
+      "actualUsage": "参数/项目实际用法/企业家头像.json",
+      "bindingStatus": "已接入 SteamAvatarView 的游戏头像回退"
+    },
+    {
+      "path": "资产/企业家头像/P09-保罗·蒂尔曼.png",
+      "sha256": "c8d12a6bb34ab4c19fdc03557dd86dd7b142e8a3024ca31896f7e95e0c558b73",
+      "bytes": 226172,
+      "format": ".png",
+      "image": {
+        "width": 512,
+        "height": 512
+      },
+      "uses": [
+        {
+          "purpose": "保罗·蒂尔曼的身份头像",
+          "scope": "缺省 Steam 头像时，按该玩家已选企业家显示。关闭企业家时同时用作蓝色玩家头像。",
+          "evidence": [
+            "2026-11-22 用户指定卫戍协议头像生成器制作五位企业家头像",
+            "2026-11-22 用户要求优先使用 Steam 头像，已启用企业家时显示该玩家正式选定的企业家，关闭时前四张依次对应红绿蓝黄。"
+          ],
+          "documents": [
+            "文档/当前用途标准与实际参数.md"
+          ],
+          "parameters": [
+            {
+              "parameter": "参数/项目实际用法/企业家头像.json",
+              "spec": {
+                "sourceId": "P09",
+                "preserveAspect": true
+              }
+            }
+          ],
+          "pages": [
+            "房间席位",
+            "局内对手栏",
+            "玩家选择页"
+          ]
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "P09",
+          "catalogSource": "资产/企业家卡图/现行49图/P09.jpg",
+          "sourceSha256": "624e51aa5016d679754f7546c21f8cd0cdb7f0d18705cffdc0e72dd26a5f75f0",
+          "generator": "https://github.com/KurumiWWW/stronghold-protocol-avatar",
+          "commit": "e084961e1b7e4b7a5523626e9d2fa27e91fc7854"
+        }
+      ],
+      "currentUsageStandards": [
+        "E06"
+      ],
+      "actualUsage": "参数/项目实际用法/企业家头像.json",
+      "bindingStatus": "已接入 SteamAvatarView 的游戏头像回退"
+    },
+    {
+      "path": "资产/企业家头像/M13-马丁·费舍尔.png",
+      "sha256": "0b8f3872eec1ee716205144ee7d76091d661d49ef34f0a2258dfe67beba3fae5",
+      "bytes": 231919,
+      "format": ".png",
+      "image": {
+        "width": 512,
+        "height": 512
+      },
+      "uses": [
+        {
+          "purpose": "马丁·费舍尔的身份头像",
+          "scope": "缺省 Steam 头像时，按该玩家已选企业家显示。关闭企业家时同时用作黄色玩家头像。",
+          "evidence": [
+            "2026-11-22 用户指定卫戍协议头像生成器制作五位企业家头像",
+            "2026-11-22 用户要求优先使用 Steam 头像，已启用企业家时显示该玩家正式选定的企业家，关闭时前四张依次对应红绿蓝黄。"
+          ],
+          "documents": [
+            "文档/当前用途标准与实际参数.md"
+          ],
+          "parameters": [
+            {
+              "parameter": "参数/项目实际用法/企业家头像.json",
+              "spec": {
+                "sourceId": "M13",
+                "preserveAspect": true
+              }
+            }
+          ],
+          "pages": [
+            "房间席位",
+            "局内对手栏",
+            "玩家选择页"
+          ]
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "M13",
+          "catalogSource": "资产/企业家卡图/现行49图/M13.jpg",
+          "sourceSha256": "a3466b5f3db77199e7d14a5e24b2e33906472728e4a4f2017fd5dda926e78707",
+          "generator": "https://github.com/KurumiWWW/stronghold-protocol-avatar",
+          "commit": "e084961e1b7e4b7a5523626e9d2fa27e91fc7854"
+        }
+      ],
+      "currentUsageStandards": [
+        "E06"
+      ],
+      "actualUsage": "参数/项目实际用法/企业家头像.json",
+      "bindingStatus": "已接入 SteamAvatarView 的游戏头像回退"
+    },
+    {
+      "path": "资产/企业家头像/T09-第五号企业家.png",
+      "sha256": "fa76c52475997569a096fe376bdc434ab9373aa156cb2e1246a7ddce7f88b9f1",
+      "bytes": 97645,
+      "format": ".png",
+      "image": {
+        "width": 512,
+        "height": 512
+      },
+      "uses": [
+        {
+          "purpose": "第五号企业家的身份头像",
+          "scope": "缺省 Steam 头像时，按该玩家已选企业家显示。",
+          "evidence": [
+            "2026-11-22 用户指定卫戍协议头像生成器制作五位企业家头像",
+            "2026-11-22 用户要求优先使用 Steam 头像，已启用企业家时显示该玩家正式选定的企业家，关闭时前四张依次对应红绿蓝黄。"
+          ],
+          "documents": [
+            "文档/当前用途标准与实际参数.md"
+          ],
+          "parameters": [
+            {
+              "parameter": "参数/项目实际用法/企业家头像.json",
+              "spec": {
+                "sourceId": "T09",
+                "preserveAspect": true
+              }
+            }
+          ],
+          "pages": [
+            "房间席位",
+            "局内对手栏",
+            "玩家选择页"
+          ]
+        }
+      ],
+      "sources": [
+        {
+          "sourceId": "T09",
+          "catalogSource": "资产/企业家卡图/现行49图/T09.jpg",
+          "sourceSha256": "81bc83928af9c4174c29ad55ee4f661eadd6d9579e4faca2f031ae82e6d29bf1",
+          "generator": "https://github.com/KurumiWWW/stronghold-protocol-avatar",
+          "commit": "e084961e1b7e4b7a5523626e9d2fa27e91fc7854"
+        }
+      ],
+      "currentUsageStandards": [
+        "E06"
+      ],
+      "actualUsage": "参数/项目实际用法/企业家头像.json",
+      "bindingStatus": "已接入 SteamAvatarView 的游戏头像回退"
     }
   ]
 }

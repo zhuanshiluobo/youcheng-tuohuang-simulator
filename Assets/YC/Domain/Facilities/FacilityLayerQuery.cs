@@ -60,11 +60,47 @@ namespace YC.Domain.Facilities
         }
         public static FacilityCellLayerSnapshot ResolveCell(GameState state, int playerId, int slotIndex)
         {
-            var cell = state.ItemZones.Zones.SingleOrDefault(z => z.TemplateId == CellTemplate && z.OwnerPlayerId == playerId && z.LocalZoneId == "city_cell_" + slotIndex);
+            var result = ReadCellLayers(state, playerId, slotIndex);
+            result.OrderDigest = Digest(state, result.CellZoneId) + ":" +
+                (result.CoveredZoneId.Length == 0 ? "legacy" : Digest(state, result.CoveredZoneId));
+            return result;
+        }
+
+        // ItemZoneQuery 已逐区验证成员、顺序、顺序版本与唯一性。完整设施校验仍在此执行。
+        internal sealed class ValidationIndex
+        {
+            internal readonly ILookup<(int owner, string local), ZoneInstanceState> Cells;
+            internal readonly ILookup<string, ZoneInstanceState> Covered;
+            internal readonly Dictionary<string, ZoneOrderState> Orders;
+            internal readonly Dictionary<string, List<ItemInstanceState>> Members;
+
+            internal ValidationIndex(GameState state, Dictionary<string, List<ItemInstanceState>> members)
+            {
+                Cells = state.ItemZones.Zones.Where(z => z.TemplateId == CellTemplate)
+                    .ToLookup(z => (z.OwnerPlayerId, z.LocalZoneId));
+                Covered = state.ItemZones.Zones.Where(z => z.TemplateId == CoveredTemplate && z.ParentKind == ZoneParentKind.Zone)
+                    .ToLookup(z => z.ParentId, StringComparer.Ordinal);
+                Orders = state.ItemZones.Orders.ToDictionary(o => o.ZoneId, StringComparer.Ordinal);
+                Members = members;
+            }
+        }
+
+        internal static void ValidateCellAfterOrders(GameState state, ZoneInstanceState cell, ValidationIndex index)
+            => ReadCellLayers(state, cell.OwnerPlayerId, Slot(cell), index);
+
+        private static FacilityCellLayerSnapshot ReadCellLayers(GameState state, int playerId, int slotIndex, ValidationIndex index = null)
+        {
+            string localId = "city_cell_" + slotIndex;
+            var cell = index == null
+                ? state.ItemZones.Zones.SingleOrDefault(z => z.TemplateId == CellTemplate && z.OwnerPlayerId == playerId && z.LocalZoneId == localId)
+                : index.Cells[(playerId, localId)].SingleOrDefault();
             if (cell == null || !TryGetCityCell(state, cell.ZoneId, out _)) throw new InvalidOperationException("facility_cell_identity_invalid");
-            var top = state.ItemZones.Items.Where(i => i.ZoneId == cell.ZoneId).ToList();
+            IReadOnlyList<ItemInstanceState> top = index == null ? state.ItemZones.Items.Where(i => i.ZoneId == cell.ZoneId).ToList()
+                : index.Members.TryGetValue(cell.ZoneId, out var members) ? members : Array.Empty<ItemInstanceState>();
             if (top.Count > 1 || top.Any(i => !IsFacility(i))) throw new InvalidOperationException("facility_cell_members_invalid");
-            var lower = state.ItemZones.Zones.Where(z => z.TemplateId == CoveredTemplate && z.ParentKind == ZoneParentKind.Zone && z.ParentId == cell.ZoneId).ToList();
+            var lower = index == null
+                ? state.ItemZones.Zones.Where(z => z.TemplateId == CoveredTemplate && z.ParentKind == ZoneParentKind.Zone && z.ParentId == cell.ZoneId).ToList()
+                : index.Covered[cell.ZoneId].ToList();
             if (lower.Count > 1) throw new InvalidOperationException("facility_covered_zone_duplicate");
             var result = new FacilityCellLayerSnapshot { PlayerId = playerId, SlotIndex = slotIndex, CellZoneId = cell.ZoneId, TopItemId = top.FirstOrDefault()?.ItemId ?? "" };
             if (lower.Count == 1)
@@ -72,14 +108,25 @@ namespace YC.Domain.Facilities
                 if (lower[0].OwnerPlayerId != playerId || lower[0].VisibilityPolicyId != cell.VisibilityPolicyId)
                     throw new InvalidOperationException("facility_covered_owner_invalid");
                 result.CoveredZoneId = lower[0].ZoneId;
-                result.CoveredItemIds = Ordered(state, lower[0].ZoneId);
-                result.OrderRevision = state.ItemZones.Orders.Single(o => o.ZoneId == lower[0].ZoneId).OrderRevision;
+                if (index == null)
+                {
+                    result.CoveredItemIds = Ordered(state, result.CoveredZoneId);
+                    result.OrderRevision = state.ItemZones.Orders.Single(o => o.ZoneId == result.CoveredZoneId).OrderRevision;
+                }
+                else
+                {
+                    // 当前校验已逐区验证该顺序的版本、唯一性和完整成员集。
+                    if (!index.Orders.TryGetValue(result.CoveredZoneId, out var order))
+                        throw new InvalidOperationException("facility_order_invalid");
+                    result.CoveredItemIds = new List<string>(order.ItemIds);
+                    result.OrderRevision = order.OrderRevision;
+                }
             }
             if (result.TopItemId.Length == 0 && result.CoveredItemIds.Count != 0) throw new InvalidOperationException("facility_covered_without_top");
             if (result.TopItemId.Length > 0) result.AllItemIds.Add(result.TopItemId);
             result.AllItemIds.AddRange(result.CoveredItemIds);
             if (result.AllItemIds.Any(id => !IsInCity(state, id, playerId))) throw new InvalidOperationException("facility_city_controller_invalid");
-            result.OrderDigest = Digest(state, cell.ZoneId) + ":" + (result.CoveredZoneId.Length == 0 ? "legacy" : Digest(state, result.CoveredZoneId));
+
             return result;
         }
         public static IReadOnlyList<FacilityCellLayerSnapshot> ResolveCity(GameState state, int playerId) =>
@@ -184,8 +231,12 @@ namespace YC.Domain.Facilities
             }
             return result.AsReadOnly();
         }
+        public static bool IsRotated(ItemInstanceState item) =>
+            YC.Domain.Effects.ItemTransferEffectExecutor.Number(item?.LocalState, "orientation") == 90;
+
         public static HashSet<string> DeclaredItemIds(GameState state, int playerId) => new HashSet<string>(
-            state.FindPlayer(playerId).DeclaredCityStyles.SelectMany(d => d.UsedFacilityIds), StringComparer.Ordinal);
+            state.FindPlayer(playerId).DeclaredCityStyles.SelectMany(d => d.UsedFacilityIds)
+                .Concat(state.ItemZones.Items.Where(i => i.ControllerSubject.PlayerId == playerId && IsRotated(i) && IsInCity(state, i.ItemId, playerId)).Select(i => i.ItemId)), StringComparer.Ordinal);
         public static IReadOnlyList<int> CurrentDeclaredTopSlots(GameState state, int playerId)
         {
             var used = DeclaredItemIds(state, playerId);

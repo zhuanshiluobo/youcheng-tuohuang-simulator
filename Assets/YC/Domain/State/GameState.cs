@@ -26,9 +26,6 @@ namespace YC.Domain.State
         public GameSetupRecipe SetupRecipe;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public PreparationRuntimeState PreparationRuntime;
-        // 仅房主权威联机使用；客户端玩家视图不包含该账本。旧档不包含此字段。
-        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
-        public PrivateCommandLedger PrivateCommandLedger;
         public EntrepreneurSetupState EntrepreneurSetup;
         public GameContentDefinitions ContentDefinitions;
         public GamePhase Phase = GamePhase.Setup;

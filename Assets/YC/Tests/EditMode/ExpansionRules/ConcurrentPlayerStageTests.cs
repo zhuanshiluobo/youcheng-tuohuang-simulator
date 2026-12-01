@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using YC.Application.Interactions;
 using YC.Application.Sessions;
@@ -536,6 +537,40 @@ namespace YC.Tests.EditMode.ExpansionRules
             var recovery = HostRecoveryService.RecoverJson(HostRecoveryService.SerializeArchive(archive), fixture.Registry);
             Assert.That(recovery.Succeeded, Is.False);
             Assert.That(recovery.Diagnostic, Does.Contain("content_snapshot_mismatch"));
+        }
+
+        [Test]
+        public void LegacyCharacterModesRestoreFromMatchingFrozenCatalogAndKeepExistingFieldsStrict()
+        {
+            var fixture = Create();
+            var archive = HostRecoveryService.CreateArchive(fixture.State);
+            var raw = JObject.Parse(HostRecoveryService.SerializeArchive(archive));
+            var cards = (JArray)raw["Snapshot"]["State"]["ContentDefinitions"]["Characters"];
+            foreach (JObject card in cards)
+                card.Remove("PersistentModes");
+
+            var restored = HostRecoveryService.RecoverJson(raw.ToString(), fixture.Registry);
+            Assert.That(restored.Succeeded, Is.True, restored.Diagnostic);
+            var expected = fixture.Registry.ContentDefinitions.Characters.First(c => c.PersistentModes != null);
+            var actual = restored.State.ContentDefinitions.Characters.Single(c => c.CardId == expected.CardId);
+            Assert.That(JsonConvert.SerializeObject(actual.PersistentModes), Is.EqualTo(JsonConvert.SerializeObject(expected.PersistentModes)));
+            Assert.That(actual.PersistentModes, Is.Not.SameAs(expected.PersistentModes));
+
+            var selected = cards.OfType<JObject>().Single(c => (string)c["CardId"] == expected.CardId);
+            foreach (var invalid in new JToken[] {
+                JValue.CreateNull(),
+                new JArray(new JObject { ["AbilityId"] = "test.unregistered" }) })
+            {
+                selected["PersistentModes"] = invalid;
+                var rejected = HostRecoveryService.RecoverJson(raw.ToString(), fixture.Registry);
+                Assert.That(rejected.Succeeded, Is.False);
+                Assert.That(rejected.Diagnostic, Does.Contain("content_snapshot_mismatch"));
+            }
+            selected.Remove("PersistentModes");
+            selected["Name"] = "名字与冻结目录不符";
+            var otherField = HostRecoveryService.RecoverJson(raw.ToString(), fixture.Registry);
+            Assert.That(otherField.Succeeded, Is.False);
+            Assert.That(otherField.Diagnostic, Does.Contain("content_snapshot_mismatch"));
         }
 
         [Test]

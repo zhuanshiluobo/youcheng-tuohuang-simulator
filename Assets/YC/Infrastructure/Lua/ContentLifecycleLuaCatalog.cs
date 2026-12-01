@@ -55,18 +55,24 @@ namespace YC.Infrastructure.Lua
                     definitionVersion: ability.Version, contentHash: LuaContentHasher.ComputeSha256(source), contentId: content.DefinitionId));
             }
             const string cleanupId = "content.reward.player_cleanup";
-            if (!registry.HasEventHandler(cleanupId)) registry.RegisterEventHandler(new EffectEventHandlerRegistration(cleanupId, "PlayerCleanupStarted", "", cleanupId,
-                context => context.State.ItemZones.Items.Where(i => ContentLifecycleEffectExecutor.IsHeld(context.State, i, context.Event.PlayerId) &&
-                    context.State.ContentDefinitions.Awards.Any(d => d.DefinitionId == i.DefinitionId && d.Lifecycle == "persistent") &&
-                    !(registry.HasAbilityCatalog && pack.ActiveDefinitions.Any(d => d.DefinitionId == i.DefinitionId && d.AbilitySources.Any(s => s.Kind == "cleanup"))))
-                    .OrderBy(i => i.ItemId, StringComparer.Ordinal).Select(i =>
-                    {
-                        var root = ContentLifecycleEffectExecutor.AwardSpec(context.Event.PlayerId, i.ItemId, true);
-                        var ability = pack.ActiveDefinitions.Single(d => d.DefinitionId == i.DefinitionId).Abilities
-                            .SingleOrDefault(a => a.Mode == "cleanup" && a.Settlement?.EntryKind == SettlementEntryService.CleanupOrder);
-                        return ability == null ? root : settlements.DecorateCleanupRoot(root, ability.AbilityId, i.ItemId,
-                            ContentLifecycleEffectExecutor.Acquisition(context.State, i.ItemId)?.EffectId ?? "");
-                    }).ToList(), EffectHandlerRole.Observer));
+            if (!registry.HasEventHandler(cleanupId))
+            {
+                var cleanupReg = new EffectEventHandlerRegistration(cleanupId, "PlayerCleanupStarted", "", cleanupId,
+                    context => context.State.ItemZones.Items.Where(i => ContentLifecycleEffectExecutor.IsHeld(context.State, i, context.Event.PlayerId) &&
+                        context.State.ContentDefinitions.Awards.Any(d => d.DefinitionId == i.DefinitionId && d.Lifecycle == "persistent") &&
+                        !(registry.HasAbilityCatalog && pack.ActiveDefinitions.Any(d => d.DefinitionId == i.DefinitionId && d.AbilitySources.Any(s => s.Kind == "cleanup"))))
+                        .OrderBy(i => i.ItemId, StringComparer.Ordinal).Select(i =>
+                        {
+                            var root = ContentLifecycleEffectExecutor.AwardSpec(context.Event.PlayerId, i.ItemId, true);
+                            var ability = pack.ActiveDefinitions.Single(d => d.DefinitionId == i.DefinitionId).Abilities
+                                .SingleOrDefault(a => a.Mode == "cleanup" && a.Settlement?.EntryKind == SettlementEntryService.CleanupOrder);
+                            return ability == null ? root : settlements.DecorateCleanupRoot(root, ability.AbilityId, i.ItemId,
+                                ContentLifecycleEffectExecutor.Acquisition(context.State, i.ItemId)?.EffectId ?? "");
+                        }).ToList(), EffectHandlerRole.Observer)
+                    .WithNonRetainedStateContract(() => true);
+                cleanupReg.HandlerPreservesUniqueReferences = true;
+                registry.RegisterEventHandler(cleanupReg);
+            }
         }
     }
 }

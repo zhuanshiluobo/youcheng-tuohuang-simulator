@@ -24,6 +24,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             { "core.cube_storage", ItemPhysicalKind.Cube }, { "core.player_marker_storage", ItemPhysicalKind.Cube },
             { "core.influence_cube", ItemPhysicalKind.Cube }, { "core.facility_card_transfer", ItemPhysicalKind.Card },
             { "core.character_card_transfer", ItemPhysicalKind.Card }, { "core.character_card_use", ItemPhysicalKind.Card },
+            { "core.board_card_transfer", ItemPhysicalKind.Card }, { "core.department_board_transfer", ItemPhysicalKind.Card },
             { "core.reward_card_transfer", ItemPhysicalKind.Card }, { "core.deck_shuffle", ItemPhysicalKind.Card }, { "core.mobile_city_move", ItemPhysicalKind.MobileCity },
             { "core.adjacent_location_token_move", ItemPhysicalKind.Token }, { "core.token_storage", ItemPhysicalKind.Token },
             { RewardTokenAcquisitionProfileId, ItemPhysicalKind.Token }
@@ -51,6 +52,7 @@ namespace YC.Tests.EditMode.ExpansionRules
                     (profile == "core.player_marker_storage" && definition.TypeId != "core.player_marker" && !IsAssignableTo(definition.BaseTypeId, "core.player_marker")) ||
                     (profile == "core.entrepreneur_card_transfer" && definition.TypeId != "entrepreneur.ability_card" && definition.TypeId != "entrepreneur.round_card" && !IsAssignableTo(definition.BaseTypeId, "entrepreneur.ability_card") && !IsAssignableTo(definition.BaseTypeId, "entrepreneur.round_card")) ||
                     (profile.StartsWith("core.character_card_", StringComparison.Ordinal) && definition.TypeId != "core.character_card" && !IsAssignableTo(definition.BaseTypeId, "core.character_card")) ||
+                    (profile == "core.board_card_transfer" && definition.TypeId != "core.board_card" && !IsAssignableTo(definition.BaseTypeId, "core.board_card")) ||
                     (profile == "core.reward_card_transfer" && definition.TypeId != "core.award_card" && definition.TypeId != "core.contract_card" && !IsAssignableTo(definition.BaseTypeId, "core.award_card") && !IsAssignableTo(definition.BaseTypeId, "core.contract_card")) ||
                     (profile == RewardTokenAcquisitionProfileId && definition.TypeId != ContractTokenTypeId && !IsAssignableTo(definition.BaseTypeId, ContractTokenTypeId)) ||
                     (profile == "core.facility_card_transfer" && definition.TypeId != "core.facility_card" && !IsAssignableTo(definition.BaseTypeId, "core.facility_card")))
@@ -100,7 +102,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             registry.Add("core.facility_card", "core.card", ItemPhysicalKind.Card, "core.facility_card_transfer");
             registry.Add("core.character_card", "core.card", ItemPhysicalKind.Card, "core.character_card_transfer", "core.character_card_use");
             foreach (string type in new[] { "core.basic_character_card", "core.operator_card", "core.generated_character_card" }) registry.Add(type, "core.character_card", ItemPhysicalKind.Card);
-            foreach (string type in new[] { "core.event_card", "core.board_card" }) registry.Add(type, "core.card", ItemPhysicalKind.Card);
+            registry.Add("core.event_card", "core.card", ItemPhysicalKind.Card);
+            registry.Add("core.board_card", "core.card", ItemPhysicalKind.Card, "core.board_card_transfer", "core.department_board_transfer");
             foreach (string type in new[] { "core.award_card", "core.contract_card" }) registry.Add(type, "core.card", ItemPhysicalKind.Card, "core.reward_card_transfer");
             registry.Add("core.mobile_city", "", ItemPhysicalKind.MobileCity, "core.mobile_city_move");
             registry.Add("core.token", "", ItemPhysicalKind.Token, "core.token_storage");

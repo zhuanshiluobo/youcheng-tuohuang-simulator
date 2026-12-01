@@ -32,9 +32,10 @@ namespace YC.Tests.EditMode.ExpansionRules
                 new LuaEffectCompilationContext { PlayerId = 1, SourceId = "api11.isolated" }, out var specs, out var fault), Is.True, fault?.Diagnostic);
             return specs.Single();
         }
-        private string SupplyCard(GameState state, int index = 0)
+        private string SupplyCard(GameState state, int index = 0, bool paid = false)
         {
-            string definition = Definition(state, f => !f.HasEntryEffect && f.Color != "rainbow");
+            string definition = Definition(state, f => !f.HasEntryEffect && f.Color != "rainbow" &&
+                (!paid || f.GoldVoucherCost > 0 && PaymentResources.Total(f.ResourceCost) > 0));
             string id = Card(state, definition, index).ItemId;
             var slot = state.ItemZones.Zones.Where(z => z.TemplateId == FacilityLayerQuery.SupplyTemplate).ElementAt(index);
             Transfer(state, Leg(state, id, slot.ZoneId, "top")); return id;
@@ -91,6 +92,144 @@ namespace YC.Tests.EditMode.ExpansionRules
             broken["Snapshot"]["State"]["EffectRuntime"]["EffectNodes"].Single(n => (string)n["EffectId"] == root)["Status"] = (int)EffectNodeStatus.Ready;
             Assert.That(HostRecoveryService.RecoverJson(broken.ToString(), Registry).Succeeded, Is.False);
         }
+        [TestCase(1)][TestCase(2)] public void RotationAndDeclarationQueryUseTheActualCityCard(int cityOwner)
+        {
+            var state = State(); string item = SupplyCard(state); Put(state, item, 0, cityOwner);
+            string code = "return function(ctx) if Global.Facilities.IsDeclared('" + item + "') then return {} end " +
+                "return {Effect.RotateFacilityCard({player=ctx.playerId,itemId='" + item + "'})} end";
+            var script = new LuaScriptDefinition(Pack.PackId, "rotate", "rotate", "1", code, LuaContentHasher.ComputeSha256(code));
+            LuaInvocationResult Inspect() => new MoonSharpLuaRuntimeHost().Invoke(script, new LuaInvocationContext("rotate", "fixture", "p1", 0, "1", 2, 0, 0,
+                new LuaFacadeSnapshot { GlobalFacilities = FacilityLayerLuaCatalog.CreateProjection(state) }));
+            var first = Inspect();
+            Assert.That(first.IsSuccess, Is.True, first.Diagnostic);
+            Assert.That(new LuaEffectSpecCompiler(presentationPack: Pack).TryCompile(first,
+                new LuaEffectCompilationContext { PlayerId = 1, SourceId = "fixture" }, out var effects, out var fault), Is.True, fault?.Diagnostic);
+            Assert.That(Run(state, effects.Single()).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            state = Recover(state, "设施直接旋转"); Assert.That(FacilityLayerQuery.CurrentDeclaredTopSlots(state, cityOwner), Does.Contain(0));
+            var after = Inspect(); Assert.That(after.IsSuccess, Is.True, after.Diagnostic); Assert.That(after.Effects, Is.Empty);
+        }
+
+        [Test] public void BuildPriceAdjustmentSurvivesPreparationAndDoesNotChargeFullPrice()
+        {
+            var state = State(); string item = SupplyCard(state, paid: true);
+            string root = Run(state, Compile(Base.Replace("paymentMode='free'", "paymentMode='resources'") +
+                ",resourceDiscount={Iron=99,Originium=99,OriginiumShard=99,GoldVoucher=99,PureOriginium=99}")).EffectId;
+            Prepare(state, root, item, "resources");
+            var payment = state.EffectRuntime.EffectNodes.Single(n => n.Payment?.Preparation?.SelectionOwnerEffectId == root);
+            Assert.That(PaymentResources.Total(payment.Payment.PaymentCost), Is.Zero);
+            state = Recover(state, "指定资源减免准备付款"); Answer(state, "pay");
+            Answer(state, "0"); Assert.That(Cell(state, 0).TopItemId, Is.EqualTo(item));
+        }
+
+        [Test] public void UnfundedExplicitBuildCanPayWithItsOwnTotalDiscount()
+        {
+            var state = State(); string item = SupplyCard(state, paid: true);
+            state.FindPlayer(1).Resources = new ResourceSet();
+            var fields = Base.Replace("targetMode='select'", "targetMode='explicit'").Replace("paymentMode='free'", "paymentMode='resources'");
+            string root = Run(state, Compile(fields + ",facilityId='" + item + "',resourceDiscount=99")).EffectId;
+            var owner = state.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == root && n.Payment != null);
+            var engine = new EffectTreeExecutor(state, Registry);
+            var entry = owner.SettlementWindow.Entries.Single(e => e.PaymentInsertion?.Rule.RuleId == "core.build.total_discount");
+            Assert.That(engine.TryInvokeCharacterSettlementOption(1, entry.OptionId, "", state.EffectRuntime.StateRevision, out _, out string reason), Is.True, reason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
+            string allocation = string.Join(",", PaymentResources.Types.Where(t => owner.Payment.PaymentCost.Get(t) > 0).Select(t => t + "=" + owner.Payment.PaymentCost.Get(t)));
+            Answer(state, allocation); Answer(state, "pay"); Answer(state, "0");
+            Assert.That(Cell(state, 0).TopItemId, Is.EqualTo(item));
+        }
+
+        [Test] public void TotalBuildDiscountOpensAnOptionalAllocationOnTheResourcePayment()
+        {
+            var state = State(); string item = SupplyCard(state, paid: true);
+            string root = Run(state, Compile(Base.Replace("paymentMode='free'", "paymentMode='resources'") + ",resourceDiscount=2")).EffectId;
+            Prepare(state, root, item, "resources");
+            var owner = state.EffectRuntime.EffectNodes.Single(n => n.Payment?.Preparation?.SelectionOwnerEffectId == root);
+            var entry = owner.SettlementWindow.Entries.Single(e => e.PaymentInsertion?.Rule.RuleId == "core.build.total_discount");
+            var type = PaymentResources.Types.First(t => owner.Payment.PaymentCost.Get(t) > 0);
+            var engine = new EffectTreeExecutor(state, Registry);
+            Assert.That(engine.TryInvokeCharacterSettlementOption(1, entry.OptionId, "", state.EffectRuntime.StateRevision, out _, out string reason), Is.True, reason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+            Answer(state, type + "=1"); state = Recover(state, "合计减免已选资源");
+            int previous = state.FindPlayer(1).Resources.Get(type);
+            Answer(state, "pay"); Assert.That(state.FindPlayer(1).Resources.Get(type), Is.EqualTo(previous - owner.Payment.PaymentCost.Get(type) + 1));
+        }
+
+        [TestCase(true)][TestCase(false)]
+        public void BuildPaymentOptionCanBeAppliedOrSkipped(bool applyOption)
+        {
+            var state = State();
+            string item = SupplyCard(state, paid: true);
+            string option = ",paymentOptions={{ruleId='fixture.discount',allowedResourceTypes={'GoldVoucher'},maxUnits=1," +
+                "unitResourceCost={Iron=1},insertion={apiVersion=1,maxUses=1," +
+                "presentation={label=Text.Ref('core:entrepreneur.M.M01.name'),description=Text.Ref('core:entrepreneur.M.M01.description'),ariaLabel=Text.Ref('core:entrepreneur.M.M01.name')}}}}";
+            string root = Run(state, Compile(Base.Replace("paymentMode='free'", "paymentMode='gold'") + option)).EffectId;
+            Prepare(state, root, item);
+            var payment = state.EffectRuntime.EffectNodes.Single(n => n.Payment?.Preparation?.SelectionOwnerEffectId == root);
+            Assert.That(ResourcePaymentSourceService.Query(state, Registry, payment, payment.Payment.PaymentCost).Any(r => r.RuleId == "fixture.discount"), Is.True);
+            state = Recover(state, "本次建设可选替代"); int gold = state.FindPlayer(1).Resources.GoldVoucher, iron = state.FindPlayer(1).Resources.Iron;
+            if (applyOption)
+            {
+                var owner = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == payment.EffectId);
+                var optionId = owner.SettlementWindow.Entries.Single(e => e.PaymentInsertion?.Rule.RuleId == "fixture.discount").OptionId;
+                var engine = new EffectTreeExecutor(state, Registry);
+                Assert.That(engine.TryInvokeCharacterSettlementOption(1, optionId, "", state.EffectRuntime.StateRevision, out _, out string reason), Is.True, reason);
+                Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+                Answer(state, "GoldVoucher=1"); state = Recover(state, "本次建设已配置替代");
+            }
+            Answer(state, "pay"); Answer(state, "0");
+            state = Recover(state, "本次建设付款完成");
+            Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold - payment.Payment.PaymentCost.GoldVoucher + (applyOption ? 1 : 0)));
+            Assert.That(state.FindPlayer(1).Resources.Iron, Is.EqualTo(iron - (applyOption ? 1 : 0)));
+        }
+
+        [TestCase("discard")][TestCase("fail")][TestCase("skip")][TestCase("decline")][TestCase("choose")]
+        public void OptionalBuildCostExecutesTheLuaCardMoveOnlyWhenChosen(string path)
+        {
+            var state = State();
+            string item = SupplyCard(state, paid: true);
+            var operatorCard = state.ItemZones.Items.Single(i => i.DefinitionId == "operator.closure" && i.OwnerSubject.PlayerId == 1);
+            string hand = operatorCard.ZoneId, card = operatorCard.ItemId;
+            string discard = state.ItemZones.Zones.Single(z => z.LocalZoneId == "discard" && z.OwnerPlayerId == 1).ZoneId;
+            string source = path == "fail" ? discard : hand;
+            string cost = "Effect.MoveItem({apiVersion=4,operation='transfer',player=ctx.playerId," +
+                "selector={mode='explicit',itemIds={'" + card + "'},expectedSource={zoneId='" + source + "'}}," +
+                "destination={zoneId='" + discard + "'},insertion={kind='unordered'},operationProfileId='core.character_card_transfer',requiredCount=1})";
+            bool choose = path == "choose" || path == "decline";
+            if (choose) cost = "Effect.Choice({player=ctx.playerId,branches={{id='discard',effects={" + cost +
+                "}}},minSelections=0,maxSelections=1,interactionType='effect.choice.execute'})";
+            string option = ",alternativePayment={effects={" + cost + "}}";
+            bool paid = path == "discard" || path == "choose";
+            if (paid) state.FindPlayer(1).Resources = new ResourceSet();
+            string root = Run(state, Compile(Base.Replace("paymentMode='free'", "paymentMode='gold'") + option)).EffectId;
+            Prepare(state, root, item);
+            state = Recover(state, "可选支付尚未执行");
+            var owner = state.EffectRuntime.EffectNodes.Single(n => n.Payment?.Preparation?.SelectionOwnerEffectId == root);
+            int gold = state.FindPlayer(1).Resources.GoldVoucher, price = owner.Payment.PaymentCost.GoldVoucher;
+            var entry = owner.SettlementWindow.Entries.Single(e => e.PaymentInsertion?.Rule.RuleId == FacilityBuildContract.AlternativePaymentRule);
+            if (path != "skip")
+            {
+                var engine = new EffectTreeExecutor(state, Registry);
+                Assert.That(engine.TryInvokeCharacterSettlementOption(1, entry.OptionId, "", state.EffectRuntime.StateRevision, out _, out string reason), Is.True, reason);
+                Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+                if (choose)
+                {
+                    state = Recover(state, "替代支付选牌待答");
+                    if (path == "choose") Answer(state, "discard");
+                    else
+                    {
+                        var q = Open(state);
+                        var resumed = new EffectTreeExecutor(state, Registry);
+                        Assert.That(resumed.TrySubmitInteraction(q.GetStableInteractionId(), 1, q.StateRevision, NormalizedValue.CreateBoolean(false), out reason), Is.True, reason);
+                        Assert.That(resumed.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+                    }
+                }
+                state = Recover(state, "替代支付执行后");
+            }
+            Assert.That(state.ItemZones.Items.Single(i => i.ItemId == card).ZoneId, Is.EqualTo(paid ? discard : hand));
+            Answer(state, "pay"); Answer(state, "0"); state = Recover(state, "替代支付建设完成");
+            Assert.That(Cell(state, 0).TopItemId, Is.EqualTo(item));
+            Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(paid ? gold : gold - price));
+        }
+
         [Test] public void PaidSelectionHasOnePreparationAndNeverChargesAgainAfterRecovery()
         {
             var state = State(); string item = SupplyCard(state); int gold = state.FindPlayer(1).Resources.GoldVoucher;

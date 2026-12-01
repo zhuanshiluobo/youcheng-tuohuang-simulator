@@ -568,8 +568,9 @@ namespace YC.Presentation
             var state = getState();
             var requestGameId = state?.GameId;
             var optionalExecution = IsOptionalExecutionChoice(projection);
-            var playerSelection = PlayerSelectionRequestAdapter.Build(projection, state, getLocalPlayerId(), selectedCandidates);
+            bool canDeclineOperator = projection.InteractionTypeId == "operator.replace.choose" && projection.AllowDecline;
             var visible = GetVisibleState?.Invoke() ?? ExpansionUi?.VisibleView();
+            var playerSelection = PlayerSelectionRequestAdapter.Build(projection, state, getLocalPlayerId(), selectedCandidates, visible);
             bool Current() => optionalExecution || EffectDialogSelectionSpec.IsExecutionChoice(projection)
                 ? requestGameId == getState()?.GameId && projection.StateRevision == renderedRevision &&
                   TryGetRequest(out var current) && IsCurrentPresentedRequest(current) &&
@@ -643,7 +644,8 @@ namespace YC.Presentation
                     if (selected.Count == 0 && projection.AllowDecline) SubmitDecline(projection);
                     else SubmitCandidates(projection, selected);
                 },
-                Cancel = optionalExecution && playerSelection != null && projection.AllowDecline
+                CancelLabel = canDeclineOperator ? ExpansionUi?.Copy.OperatorDeclineScoreLabel : null,
+                Cancel = canDeclineOperator || (optionalExecution && playerSelection != null && projection.AllowDecline)
                     ? (Action)(() => { if (Current()) SubmitDecline(projection); }) : null
             };
             if (specification.Players == null && ExpansionUi != null)

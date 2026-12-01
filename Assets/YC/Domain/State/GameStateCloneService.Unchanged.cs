@@ -7,6 +7,7 @@ namespace YC.Domain.State
     public static partial class GameStateCloneService
     {
         [ThreadStatic] private static bool disableUnchangedCopy;
+        internal static bool IsFullHistoricalCopyRequested => disableUnchangedCopy;
         public static IDisposable UseFullHistoricalCopyForDiagnostics() => new FullHistoricalCopyScope();
         private sealed class FullHistoricalCopyScope : IDisposable
         {
@@ -35,6 +36,7 @@ namespace YC.Domain.State
         private static bool HasIdenticalCopyValue(object left, object right, Type declaredType)
         {
             if (left == null || right == null) return ReferenceEquals(left, right);
+            if (left is CommittedRuleJournal) return ReferenceEquals(left, right);
             var type = left.GetType();
             if (type != declaredType || right.GetType() != type) return false;
             if (type == typeof(string)) return ReferenceEquals(left, right);
@@ -45,19 +47,12 @@ namespace YC.Domain.State
                 var a = decimal.GetBits((decimal)left); var b = decimal.GetBits((decimal)right);
                 return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
             }
-            if (type == typeof(NormalizedValue) && NormalizedShape.Value)
-            {
-                var a = (NormalizedValue)left; var b = (NormalizedValue)right;
-                return a.BooleanValue == b.BooleanValue && a.IntegerValue == b.IntegerValue && a.Kind == b.Kind &&
-                    ReferenceEquals(a.StringValue, b.StringValue) && ReferenceEquals(a.ReferenceType, b.ReferenceType) && ReferenceEquals(a.ReferenceId, b.ReferenceId) &&
-                    HasIdenticalCopyValue(a.Items, b.Items, typeof(List<NormalizedValue>)) &&
-                    HasIdenticalCopyValue(a.Properties, b.Properties, typeof(List<NormalizedValueEntry>));
-            }
-            if (type == typeof(NormalizedValueEntry) && NormalizedShape.Value)
-            {
-                var a = (NormalizedValueEntry)left; var b = (NormalizedValueEntry)right;
-                return ReferenceEquals(a.Name, b.Name) && HasIdenticalCopyValue(a.Value, b.Value, typeof(NormalizedValue));
-            }
+            if (type == typeof(RuleJournalEntry) && JournalEntryShape.Value)
+                return HasIdenticalJournalEntry((RuleJournalEntry)left, (RuleJournalEntry)right);
+            if (type == typeof(NormalizedValue) && UseTypedNormalizedComparison)
+                return IdenticalNormalizedValue((NormalizedValue)left, (NormalizedValue)right, false);
+            if (type == typeof(NormalizedValueEntry) && UseTypedNormalizedComparison)
+                return IdenticalNormalizedEntry((NormalizedValueEntry)left, (NormalizedValueEntry)right, false);
             // 精确类型的归一化列表占历史图的大多数引用；不反复查元数据或经IList索引。
             // 前面的声明类型/运行时类型核验仍拒绝派生容器；空列表与原完整比较同义。
             if (type == typeof(List<NormalizedValue>))

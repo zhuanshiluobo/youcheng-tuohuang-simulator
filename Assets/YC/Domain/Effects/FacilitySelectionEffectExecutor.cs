@@ -234,11 +234,10 @@ namespace YC.Domain.Effects
                 slots.Count == 0 || slot >= 0 && !slots.Any(s => s.SlotIndex == slot)) return "invalid_build_slot";
             if (slot >= 0) Set(c.Node, "explicitSlotObservation", FacilityBuildJournal.EncodeSlot(slots.Single(s => s.SlotIndex == slot)));
             var cost = new FacilityBuildCostService().GetEffectiveResourceCostForInstances(c.State, c.State.FindPlayer(c.Node.PlayerId), definition, built.ItemIds);
-            var preview = new EffectNodeRuntimeState { EffectId = StableIdFactory.Create("build-payment-preview", c.Node.EffectId),
-                ParentEffectId = c.Node.EffectId, EffectTypeId = FacilityBuildEffectExecutor.PaymentTypeId, PlayerId = c.Node.PlayerId };
-            bool resources = c.Registry.HasAbilityCatalog ? ResourcePaymentCostPreview.CanPay(c.State, c.Registry, preview, cost) :
-                ResourceEffectExecutor.CanPayWithStoredMarkers(c.State, c.Node.PlayerId, cost);
-            if (!resources && c.State.FindPlayer(c.Node.PlayerId).Resources.GoldVoucher < definition.GoldVoucherCost) return "insufficient_resources";
+            FacilityBuildContract.ApplyDiscount(cost, c.Node);
+            var queries = c.Registry.FacilityBuildQueries;
+            if (!queries.CanPayBuildCost(c.State, c.Node, item.ItemId, cost) &&
+                !queries.CanPayBuildCost(c.State, c.Node, item.ItemId, new ResourceSet { GoldVoucher = definition.GoldVoucherCost }, "gold")) return "insufficient_resources";
             var ids = new List<string> { item.ItemId };
             var draft = new CandidateSetDraft { CandidateSetId = StableIdFactory.Create("explicit-build-payment", c.State.GameId,
                 c.Node.EffectId, c.State.EffectRuntime.StateRevision.ToString(CultureInfo.InvariantCulture)), Version = 1,
@@ -375,6 +374,7 @@ namespace YC.Domain.Effects
         {
             if (mode != "free" && mode != "resources" && mode != "gold") return EffectStepResult.Failed("invalid_build_payment");
             var spec = FacilityBuildEffectSpecFactory.Build(c.Node.PlayerId, itemId, -1, mode, reserve, c.Node.SourceId, Flag(c.Node.NormalizedArguments,"consumeMainAction"), Text(c.Node.ContinuationData, "selectedSourceZoneId"), FacilityBuildContract.SourceKind(c.Node), Text(c.Node.NormalizedArguments, "sourceKey"));
+            FacilityBuildContract.CopyPaymentOptions(c.Node, spec);
             var bound = Value(c.Node.NormalizedArguments, "maxGoldVoucherCost");
             if (bound != null) { spec.NormalizedArguments.Properties.Add(new NormalizedValueEntry { Name = "maxGoldVoucherCost", Value = bound.Clone() }); spec.NormalizedArguments.Properties.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name)); }
             return EffectStepResult.Continue("built").AddChild(spec);

@@ -142,8 +142,6 @@ namespace YC.Tests.PlayMode.ExpansionRules
             var settings = (RectTransform)GameplayPageAcceptanceFixture.Read(body, "settingsPanel");
             var scroll = body.GetComponentInParent<ScrollRect>();
             Assert.That(scroll, Is.Not.Null, "检查实际房间主体滚动范围");
-            var settingsSize = settings.rect.size;
-            var settingsScale = settings.localScale;
             var managementNames = new[] { "InviteButton", "CloseButton", "HotSeatButton", "BotButton" };
             var allNames = managementNames.Concat(new[] { "SwapButton", "RemoveButton", "OpenButton" }).ToArray();
             float narrowWidth = 0;
@@ -154,8 +152,11 @@ namespace YC.Tests.PlayMode.ExpansionRules
                 Assert.That(scroll.horizontal, Is.False);
                 Assert.That(scroll.horizontalScrollbar == null || !scroll.horizontalScrollbar.gameObject.activeInHierarchy, Is.True);
                 Assert.That(scroll.content.rect.width, Is.EqualTo(scroll.viewport.rect.width).Within(1f), "内容宽度必须跟随视口，不能只隐藏横条");
-                Assert.That(Vector2.Distance(settings.rect.size, settingsSize), Is.LessThan(.1f), "设置面板保持资产逻辑尺寸");
-                Assert.That(settings.localScale, Is.EqualTo(settingsScale));
+                var settingsBounds = GameplayPageAcceptanceFixture.ScreenRect(settings);
+                var viewportBounds = GameplayPageAcceptanceFixture.ScreenRect(scroll.viewport);
+                Assert.That(settingsBounds.xMin, Is.GreaterThanOrEqualTo(viewportBounds.xMin - 1f));
+                Assert.That(settingsBounds.xMax, Is.LessThanOrEqualTo(viewportBounds.xMax + 1f), "设置面板须完整落在主体的可用宽度内");
+                Assert.That(settings.localScale, Is.EqualTo(members.localScale), "席位区与对局设置应同比缩放");
                 var viewport = GameplayPageAcceptanceFixture.ScreenRect(scroll.viewport);
                 var memberBounds = GameplayPageAcceptanceFixture.ScreenRect(members);
                 Assert.That(memberBounds.xMin, Is.GreaterThanOrEqualTo(viewport.xMin - 1f));
@@ -186,10 +187,11 @@ namespace YC.Tests.PlayMode.ExpansionRules
                     viewport = GameplayPageAcceptanceFixture.Geometry(scroll.viewport), players = Property<RoomState>(panel, "DisplayedRoom").PlayerCount });
             }
 
-            foreach (var size in new[] { new Vector2Int(1280, 720), new Vector2Int(1920, 1080), new Vector2Int(3840, 1080), new Vector2Int(1280, 720) })
+            foreach (var size in new[] { new Vector2Int(1280, 720), new Vector2Int(810, 1080), new Vector2Int(1920, 1080), new Vector2Int(3840, 1080), new Vector2Int(1280, 720) })
             {
                 yield return evidence.Resolution(size);
                 yield return Observe("窗口" + size, size.x == 3840);
+                if (size.y > size.x) Assert.That(members.localScale.x, Is.LessThan(1f), "竖屏覆盖两块面板一起缩小");
                 if (size.x == 1280 && narrowWidth == 0) narrowWidth = members.rect.width;
                 if (size.x == 3840) Assert.That(members.rect.width, Is.GreaterThan(narrowWidth + 1f));
                 if (size.x == 1280) Assert.That(members.rect.width, Is.EqualTo(narrowWidth).Within(.1f), "窄宽往返不能留下旧宽度");

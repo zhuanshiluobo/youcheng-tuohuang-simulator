@@ -20,7 +20,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             var item=state.ItemZones.Items.Single(i=>i.ItemId==card);var args=Object("apiVersion",NormalizedValue.CreateInteger(4),"player",NormalizedValue.CreateString("1"),"operation",NormalizedValue.CreateString("transfer"),
                 "selector",Object("mode",NormalizedValue.CreateString("explicit"),"itemIds",Strings(new[]{card}),"expectedSource",Object("zoneId",NormalizedValue.CreateString(item.ZoneId))),"destination",Object("zoneId",NormalizedValue.CreateString(FindZone(state,"hand",2).ZoneId)),"insertion",Object("kind",NormalizedValue.CreateString("unordered")),"operationProfileId",NormalizedValue.CreateString("core.character_card_transfer"),"requiredCount",NormalizedValue.CreateInteger(1));
             var node=Run(state,registry,EffectSpec.Create(TypeId,args,1));Assert.That(Ids(state,"hand",2),Does.Contain(card));Assert.That(new ItemZoneQuery().GetItemIds(state,storage),Is.Empty);Assert.That(node.CommonItemMovementV4.Receipt.LifecycleItems.Select(f=>f.ItemId),Is.EquivalentTo(contents));Assert.That(Number(node.NormalizedResult,"movedCount"),Is.EqualTo(1));Assert.That(node.PositionChanges.Count,Is.EqualTo(contents.Length+1));
-            state=Restore(state,registry);Assert.That(state.CharacterUses.Single().Modes.All(m=>!m.SubscriptionActive),Is.True);Assert.That(state.EffectRuntime.RuleEvents.Count(e=>e.EventType=="character.transferred"),Is.EqualTo(1));
+            state=Restore(state,registry);Assert.That(state.CharacterUses.Single().Modes.All(m => !CharacterLifecycleService.IsSubscriptionActive(state, card, m.AbilityId)),Is.True);Assert.That(state.EffectRuntime.RuleEvents.Count(e=>e.EventType=="character.transferred"),Is.EqualTo(1));
         }
     }
 }

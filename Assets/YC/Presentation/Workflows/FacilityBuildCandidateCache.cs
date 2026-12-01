@@ -76,13 +76,6 @@ namespace YC.Presentation.Workflows
                 Add(item.ControllerSubject.Kind.ToString()); Add(item.ControllerSubject.PlayerId.ToString());
                 Add(item.ControllerSubject.CompanyId);
             }
-            foreach (var use in state.CharacterUses)
-            foreach (var mode in use.Modes)
-            {
-                if (mode.SkillType != "persistent" || !mode.Activated || !mode.SubscriptionActive) continue;
-                Add(use.CardInstanceId); Add(mode.AbilityId);
-                Add(mode.Activated.ToString()); Add(mode.SubscriptionActive.ToString());
-            }
             return key.ToString();
         }
     }

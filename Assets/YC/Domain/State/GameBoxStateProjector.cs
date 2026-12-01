@@ -23,10 +23,11 @@ namespace YC.Domain.State
             foreach (var item in visibleItems.Items)
             {
                 if (item.PhysicalKind != ItemPhysicalKind.Card || !items.TryGetValue(item.ItemId, out var actual) ||
-                    !TryGetBoxContext(actual, zones, items, out int privateForPlayer)) continue;
+                    !TryGetBoxContext(actual, zones, items, out int privateForPlayer, out bool returned)) continue;
                 GameBoxCardKind kind;
                 if (types.IsAssignableTo(item.TypeId, "core.character_card")) kind = GameBoxCardKind.Character;
                 else if (types.IsAssignableTo(item.TypeId, "core.event_card")) kind = GameBoxCardKind.Event;
+                else if (returned && types.IsAssignableTo(item.TypeId, "core.facility_card")) kind = GameBoxCardKind.Facility;
                 else if (item.TypeId == "core.board_card" && enterpriseDefinitions.Contains(item.DefinitionId))
                     kind = GameBoxCardKind.EnterpriseCooperation;
                 else continue;
@@ -94,13 +95,15 @@ namespace YC.Domain.State
         }
 
         private static bool TryGetBoxContext(ItemInstanceState item, IDictionary<string, ZoneInstanceState> zones,
-            IDictionary<string, ItemInstanceState> items, out int privateForPlayer)
+            IDictionary<string, ItemInstanceState> items, out int privateForPlayer, out bool returned)
         {
             privateForPlayer = -1;
+            returned = false;
             string zoneId = item.ZoneId;
             var visited = new HashSet<string>(StringComparer.Ordinal);
             while (!string.IsNullOrEmpty(zoneId) && visited.Add(zoneId) && zones.TryGetValue(zoneId, out var zone))
             {
+                returned |= zone.TemplateId == "core.zone.box_retired" || zone.TemplateId == "core.zone.box_secret_retired";
                 if (zone.VisibilityPolicyId == ItemZoneVisibility.SecretRetired)
                     privateForPlayer = item.ControllerSubject.Kind == ItemSubjectKind.Player && item.ControllerSubject.PlayerId > 0
                         ? item.ControllerSubject.PlayerId : 0;

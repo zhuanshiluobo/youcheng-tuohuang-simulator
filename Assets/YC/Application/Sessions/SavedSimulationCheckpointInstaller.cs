@@ -30,7 +30,7 @@ namespace YC.Application.Sessions
         }
         public bool TryInstall(string checkpointId, string json, out InitialSimulationCheckpointInstallResult result)
         {
-            if (string.IsNullOrEmpty(json) || json.Length > 64 * 1024 * 1024 || installedDigest == null && !InitialSimulationCheckpointInstaller.IsInitialSkeleton(session.State))
+            if (!SimulationRecoveryCheckpointDto.FitsUtf8Limit(json) || installedDigest == null && !InitialSimulationCheckpointInstaller.IsInitialSkeleton(session.State))
             { result = new InitialSimulationCheckpointInstallResult(false, false, checkpointId, "", "saved_checkpoint_requires_cold_client", "只允许在续局冷启动时安装存档。"); return false; }
             string digest;
             using (var sha = SHA256.Create()) digest = BitConverter.ToString(sha.ComputeHash(new UTF8Encoding(false, true).GetBytes(json))).Replace("-", "").ToLowerInvariant();

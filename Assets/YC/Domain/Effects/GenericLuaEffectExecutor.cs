@@ -55,7 +55,7 @@ namespace YC.Domain.Effects
             hasExecutableBranches && (string.IsNullOrEmpty(requested) || requested == "lua.choice")
                 ? LuaDomainEffectTypeIds.ChoiceExecutionInteraction
                 : string.IsNullOrEmpty(requested) ? "lua.choice" : requested;
-        public const string ImmediateMainActionVersion = "1.2.0";
+        public const string ImmediateMainActionVersion = "2.0.0";
         public static string ValidateSavedMainActionVersion(string version, bool runtimeNode = false) =>
             version == ImmediateMainActionVersion || !runtimeNode && string.IsNullOrEmpty(version) ? "" : "immediate_main_action_version_unsupported";
         private readonly string effectTypeId;
@@ -112,7 +112,7 @@ namespace YC.Domain.Effects
                 registry.Register(new EffectRegistration(
                     effectTypeIds[i],
                     executor.Execute,
-                    effectTypeIds[i] == LuaDomainEffectTypeIds.Choice || effectTypeIds[i] == LuaDomainEffectTypeIds.ExecuteMainAction
+                    effectTypeIds[i] == LuaDomainEffectTypeIds.Choice
                         ? EffectExecutorKind.IntrinsicFlow : EffectExecutorKind.Atomic,
                     effectTypeIds[i] == LuaDomainEffectTypeIds.ExecuteMainAction ? ImmediateMainActionVersion : effectTypeIds[i]==LuaDomainEffectTypeIds.Choice ? ChoiceDefinitionVersion : "1.0.0")
                 {
@@ -130,6 +130,21 @@ namespace YC.Domain.Effects
             if (effectTypeId == LuaDomainEffectTypeIds.Choice)
             {
                 return ExecuteChoice(context);
+            }
+
+            if (effectTypeId == LuaDomainEffectTypeIds.RotateFacilityCard)
+            {
+                string id = ItemTransferEffectExecutor.Text(context.Node.NormalizedArguments, "itemId");
+                var item = context.State.ItemZones.Items.Find(i => i.ItemId == id);
+                if (item == null || !YC.Domain.Facilities.FacilityLayerQuery.IsInCity(context.State, id, item.ControllerSubject.PlayerId))
+                    return EffectStepResult.Failed("facility_not_in_city");
+                if (!YC.Domain.Facilities.FacilityLayerQuery.DeclaredItemIds(context.State, item.ControllerSubject.PlayerId).Contains(id))
+                {
+                    item.LocalState.Properties.RemoveAll(e => e.Name == "orientation");
+                    item.LocalState.Properties.Add(new NormalizedValueEntry { Name = "orientation", Value = NormalizedValue.CreateInteger(90) });
+                    item.LocalState = NormalizedValue.CreateObject(item.LocalState.Properties);
+                }
+                return EffectStepResult.Completed();
             }
 
             if (effectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction)
@@ -348,104 +363,21 @@ namespace YC.Domain.Effects
             }
             string error = ValidateMainActionArguments(context.Node.NormalizedArguments);
             if (error.Length > 0) return EffectStepResult.Failed(error);
+            int playerId = ReadPlayerId(context.Node.NormalizedArguments, context.Node.PlayerId);
+            if (playerId != context.Node.PlayerId || context.State.FindPlayer(playerId) == null)
+                return EffectStepResult.Failed("invalid_player");
 
-            string executionMode = ReadString(context.Node.NormalizedArguments, "executionMode", string.Empty);
-            if (executionMode == "immediate")
-            {
-                int playerId = ReadPlayerId(context.Node.NormalizedArguments, context.Node.PlayerId);
-                var allowed = ReadStringArray(context.Node.NormalizedArguments, "allowedActionTypes");
-                if (playerId != context.Node.PlayerId || context.State.FindPlayer(playerId) == null ||
-                    allowed.Count == 0 || allowed.Distinct().Count() != allowed.Count ||
-                    allowed.Any(action => !new[] { "build", "explore", "move_city", "deploy", "dispatch", "special" }.Contains(action)))
-                    return EffectStepResult.Failed("main_action_restriction_invalid");
-                if (context.Node.FlowStage == "executing" && context.ChildNodes.Any(child => child.Status != EffectNodeStatus.Completed && child.Status != EffectNodeStatus.Failed && child.Status != EffectNodeStatus.Faulted))
-                    return EffectStepResult.NoProgress("等待即时主要行动结算完成。");
-                if (context.Node.FlowStage == "executing") return CompleteImmediateMainAction(context);
-                if (!string.IsNullOrEmpty(context.Node.FlowStage)) return EffectStepResult.Failed("immediate_main_action_stage_invalid");
-                var choice = BuildImmediateActionChoice(context.Node);
-                choice.StableKey = "immediate-action";
-                return EffectStepResult.Continue("executing").AddChild(choice);
-            }
-            return EffectStepResult.Failed("lua_main_action_mode_not_implemented");
-        }
-
-        private static List<EffectNodeRuntimeState> OwnImmediateChildren(GameState state, EffectNodeRuntimeState node) => node.ChildEffectIds
-            .Where(id => !state.EffectRuntime.DispatchReceipts.Any(r => r.Succeeded && r.AttachedEffectIds.Contains(id)))
-            .Select(id => state.EffectRuntime.EffectNodes.Single(n => n.EffectId == id)).ToList();
-
-        private static EffectSpec ImmediateAction(EffectNodeRuntimeState node, string action)
-        {
-            int player = node.PlayerId;
-            if (action == "move_city") return CityMoveEffectSpecFactory.Move(player, "", false, false, node.SourceId);
-            if (action == "build") return FacilityBuildContract.Select(player, "supply", "auto", false, false);
-            if (action == "explore") return ExplorationContract.Select(player, false, sourceId: node.SourceId);
-            if (action == "deploy") return InfluenceEffectSpecFactory.PlaceInfluence(player, "", node.SourceId);
-            if (action == "special") return EffectSpec.Create(ImmediateSpecialActionFlow.TypeId, playerId: player);
-            return EffectSpec.Create(InfluenceEffectTypeIds.MoveInfluence, ItemTransferEffectExecutor.Object("apiVersion", NormalizedValue.CreateInteger(3), "targetMode", NormalizedValue.CreateString("select"),
-                "executingPlayer", NormalizedValue.CreateStableReference("player", player.ToString(CultureInfo.InvariantCulture)), "subjectFilter", NormalizedValue.CreateString("self"),
-                "count", NormalizedValue.CreateInteger(2), "interactionType", NormalizedValue.CreateString("character.ability.choice.move"), "promptKey", NormalizedValue.CreateString("effect.influence.move.choose_target")), player);
-        }
-
-        private static EffectSpec BuildImmediateActionChoice(EffectNodeRuntimeState node)
-        {
-            var allowed = ReadStringArray(node.NormalizedArguments, "allowedActionTypes");
-            var choice = EffectSpec.Create(LuaDomainEffectTypeIds.Choice, ItemTransferEffectExecutor.Object("player", NormalizedValue.CreateString(node.PlayerId.ToString(CultureInfo.InvariantCulture)),
-                "options", ItemTransferEffectExecutor.Strings(allowed), "minSelections", NormalizedValue.CreateInteger(1), "maxSelections", NormalizedValue.CreateInteger(1),
-                "interactionType", NormalizedValue.CreateString("effect.choice.execute")), node.PlayerId);
-            choice.DecisionPlayerId = node.PlayerId;
-            choice.NestedEffectGroups = allowed.Select(action => new List<EffectSpec> { ImmediateAction(node, action) }).ToList();
-            choice.Presentation = new EffectPresentationDefinition { Interaction = new GameplayInteractionPresentation {
-                Prompt = new GameplayTextRef("core:interaction.main_action.choose"), Options = allowed.Select(action => new GameplayOptionPresentation {
-                    CandidateId = action, Label = new GameplayTextRef("core:interaction.main_action." + action) }).ToList() } };
-            return choice;
-        }
-
-        public static bool ValidateSavedImmediateMainAction(GameState state, EffectNodeRuntimeState node)
-        {
-            if (node.EffectTypeId != LuaDomainEffectTypeIds.ExecuteMainAction) return true;
-            if (node.DefinitionVersion != ImmediateMainActionVersion || ValidateMainActionArguments(node.NormalizedArguments).Length > 0 ||
-                ReadPlayerId(node.NormalizedArguments, -1) != node.PlayerId || state.EffectRuntime.InteractionRequests.Any(r => r.OwnerEffectId == node.EffectId)) return false;
-            var children = OwnImmediateChildren(state, node);
-            if (node.FlowStage == "") return children.Count == 0;
-            if (node.FlowStage != "executing" || children.Count != 1) return false;
-            var expected = BuildImmediateActionChoice(node).ToPersistentDefinition(); var child = children[0];
-            return child.PlayerId == node.PlayerId && child.EffectTypeId == expected.EffectTypeId &&
-                YC.Domain.Items.ItemTransferService.MovementV4Digest(new { expected.NormalizedArguments, expected.NestedGroupSizes, expected.NestedEffects, expected.Presentation }) ==
-                YC.Domain.Items.ItemTransferService.MovementV4Digest(new { child.NormalizedArguments, child.NestedGroupSizes, child.NestedEffects, child.Presentation });
-        }
-
-        private static EffectStepResult CompleteImmediateMainAction(EffectExecutionContext context)
-        {
-            var roots = OwnImmediateChildren(context.State, context.Node);
-            if (roots.Count != 1 || roots[0].EffectTypeId != LuaDomainEffectTypeIds.Choice || roots[0].NormalizedResult?.Kind != NormalizedValueKind.String)
-                return EffectStepResult.Failed("immediate_main_action_choice_invalid");
-            string action = roots[0].NormalizedResult.StringValue;
-            var children = OwnImmediateChildren(context.State, roots[0]);
-            string expectedType = action == "build" ? FacilityEntryEffectTypeIds.Build : action == "explore" ? ExplorationEffectTypeIds.Explore :
-                action == "dispatch" ? InfluenceEffectTypeIds.MoveInfluence : action == "deploy" ? InfluenceEffectTypeIds.PlaceInfluence :
-                action == "move_city" ? CityMoveEffectTypeIds.Move : action == "special" ? YC.Domain.Cards.CharacterContentEffectExecutor.Prefix + "immediate_special" : "";
-            if (expectedType.Length == 0 || children.Count != 1 || children[0].EffectTypeId != expectedType || children[0].PlayerId != context.Node.PlayerId)
-                return EffectStepResult.Failed("immediate_main_action_child_invalid");
-            var child = children[0];
-            string outcome = "failed";
-            if (child.Status == EffectNodeStatus.Completed)
-            {
-                string actual = ReadString(child.NormalizedResult, "outcome", "");
-                if (action == "build") outcome = actual == "built" ? "completed" : actual;
-                else if (action == "explore" || action == "move_city") outcome = actual;
-                else if (action == "dispatch") outcome = ReadInteger(child.NormalizedResult, "completedCount", 0) > 0 ? "completed" : "no_legal_target";
-                else if (action == "deploy") outcome = ItemTransferEffectExecutor.Value(child.NormalizedResult, "changed")?.BooleanValue == true ? "completed" : "no_legal_target";
-                else if (action == "special")
-                {
-                    outcome = ReadString(child.NormalizedResult, "outcome", "failed");
-                }
-                if (action == "move_city" && ReadString(child.NormalizedResult, "postMoveContinuationOutcome", "") == "failed") outcome = "failed";
-            }
-            if (roots[0].Status != EffectNodeStatus.Completed || outcome != "completed" && outcome != "cancelled" && outcome != "no_legal_target") outcome = "failed";
-            var result = ItemTransferEffectExecutor.Object("outcome", NormalizedValue.CreateString(outcome),
-                "executed", NormalizedValue.CreateBoolean(outcome == "completed"), "actionType", NormalizedValue.CreateString(action),
-                "actionEffectId", NormalizedValue.CreateString(child.EffectId), "actionResult", child.NormalizedResult?.Clone() ?? NormalizedValue.CreateNull());
-            return outcome == "failed" ? EffectStepResult.Failed("immediate_main_action_failed", result) : EffectStepResult.Completed(result);
+            var allowed = ReadStringArray(context.Node.NormalizedArguments, "allowedActionTypes");
+            // 包含全部六种行动时就是标准额度；否则保留实际允许的类型。
+            var restriction = allowed.Count == 6 ? Array.Empty<string>() : allowed.ToArray();
+            new MainActionBudgetService().GrantAdditionalMainActions(context.State, playerId, 1, restriction);
+            // 保留结果字段，但不能把授予额度冒充已经执行了主要行动。
+            return EffectStepResult.Completed(ItemTransferEffectExecutor.Object(
+                "outcome", NormalizedValue.CreateString("completed"),
+                "executed", NormalizedValue.CreateBoolean(false),
+                "actionType", NormalizedValue.CreateString(string.Empty),
+                "actionEffectId", NormalizedValue.CreateString(string.Empty),
+                "actionResult", NormalizedValue.CreateNull()));
         }
 
         public static string ValidateMainActionArguments(NormalizedValue args)

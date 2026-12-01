@@ -13,6 +13,69 @@ namespace YC.Tests.EditMode.ExpansionRules
 {
     public sealed class SourceFactsContractTests
     {
+        [Test]
+        public void FrozenDeparturePreviewReadsTheSameFactsWithoutCloningHistory()
+        {
+            using var f = new PaulContentTestFixture();
+            f.Choose(1, "P01");
+            f.Choose(3, "P03");
+            f.DockCity(f.Location);
+            string gang = f.Place(f.OtherLocation, 0, type: "entrepreneur.gang_marker");
+            var detached = GameStateCloneService.DeepClone(f.State);
+            var liveSnapshot = GameStateCloneService.DeepClone(f.State);
+            int detachedBaselines = 0;
+            int snapshots = 0;
+            int snapshotBaselines = 0;
+
+            void Remove(GameState state)
+            {
+                var executor = f.Rounds.CreateCommandExecutor(state);
+                executor.CreateRoot(InfluenceEffectSpecFactory.RemoveInfluence(2, gang));
+                Assert.That(executor.RunUntilQuiescent().Faulted, Is.False, executor.LastDiagnostic);
+            }
+
+            using (EffectRegistry.UseDetachedResponsePreviewForDiagnostics())
+            using (GameStateCloneService.BeginTimingScope((phase, _) =>
+            {
+                if (phase == "handler.readonly_baseline") detachedBaselines++;
+            })) Remove(detached);
+            using (GameStateCloneService.BeginTimingScope((phase, _) =>
+            {
+                if (phase == "response.preview.lua_snapshot") snapshots++;
+                if (phase == "handler.readonly_baseline") snapshotBaselines++;
+            })) Remove(liveSnapshot);
+
+            Assert.That(detachedBaselines, Is.Positive);
+            Assert.That(snapshots, Is.Positive);
+            Assert.That(snapshotBaselines, Is.LessThan(detachedBaselines));
+            Assert.That(GameStateCloneService.AreEquivalent(detached, liveSnapshot), Is.True);
+            string digest = RuleStateDigestService.Compute(liveSnapshot);
+            Assert.That(digest, Is.EqualTo(RuleStateDigestService.Compute(detached)));
+
+            var declaration = f.Registry.AbilityDeclarations.Single(d => d.AbilityId == "entrepreneur.P09.departure");
+            var external = new EffectRegistry { ContentPackHash = liveSnapshot.ContentPackHash };
+            string handlerHash = f.Registry.GetAbilityHandlerHash(declaration.HandlerRef);
+            external.RegisterNonRetainedSourceHandler(declaration.HandlerRef, handlerHash, call =>
+            {
+                call.State.Round++;
+                return new List<EffectSpec>();
+            }, f.Registry.GetAbilityHandlerVersion(declaration.HandlerRef));
+            external.FreezeAbilityCatalog(new[] { declaration });
+            var trigger = liveSnapshot.EffectRuntime.RuleEvents.Last(e => e.EventType == InfluenceEventTypeIds.InfluenceRemoved);
+            var owner = liveSnapshot.EffectRuntime.EffectNodes.Single(n => n.EffectId == trigger.OwnerNodeId);
+            var observer = new EffectEventHandlerRegistration("test.detached.departure", trigger.EventType, trigger.RouteKey, declaration.HandlerRef,
+                _ => Array.Empty<EffectSpec>(), EffectHandlerRole.Observer, contentInstanceId: declaration.DefinitionId,
+                abilityId: declaration.AbilityId, definitionVersion: declaration.DeclarationVersion, contentHash: handlerHash,
+                contentId: declaration.DefinitionId);
+            external.RegisterEventHandler(observer);
+            var source = external.QuerySources(liveSnapshot, 1).Single(s => s.AbilityId == declaration.AbilityId);
+            var spec = AbilitySourceEffectExecutor.Create(source, trigger, declaration.HandlerRef, false, liveSnapshot.Round);
+            Assert.That(Assert.Throws<InvalidOperationException>(() => external.HasEventResponseBody(
+                new EffectEventHandlerContext(liveSnapshot, trigger, owner, observer), spec, source)).Message,
+                Is.EqualTo("response_preview_mutated_state"));
+            Assert.That(RuleStateDigestService.Compute(liveSnapshot), Is.EqualTo(digest));
+        }
+
         [TestCase("valid")][TestCase("wrong_handler")][TestCase("forged_source")][TestCase("copied_owner")][TestCase("copied_event")]
         public void RealDeparturePreflightIsReadOnlyAndRejectsUnboundContexts(string damage)
         {

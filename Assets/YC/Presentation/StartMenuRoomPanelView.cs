@@ -16,6 +16,46 @@ namespace YC.Presentation
         [SerializeField] private Button copyButton;
         [SerializeField] private Text validationText;
         [SerializeField] private RoomBodyResponsiveLayout responsiveLayout;
+        [SerializeField] private RectTransform settingsGear, topbar;
+        [SerializeField] private float gearRightInset, minimumTopbarWidth;
+        private Vector2 menuGearPosition, topbarSize;
+        private Vector3 topbarScale;
+
+        private void OnEnable()
+        {
+            if (topbar == null) return;
+            topbarSize = topbar.sizeDelta;
+            topbarScale = topbar.localScale;
+            if (settingsGear != null) menuGearPosition = settingsGear.anchoredPosition;
+            AlignRoomTopbar();
+        }
+
+        private void LateUpdate() => AlignRoomTopbar();
+
+        private void AlignRoomTopbar()
+        {
+            if (topbar == null) return;
+            var width = ((RectTransform)topbar.parent).rect.width;
+            if (width <= 0f) return;
+            var scale = Mathf.Min(1f, width / Mathf.Max(1f, minimumTopbarWidth));
+            var size = new Vector2((width + topbarSize.x) / scale - width, topbarSize.y / scale);
+            if (topbar.sizeDelta != size) topbar.sizeDelta = size;
+            var localScale = new Vector3(topbarScale.x * scale, topbarScale.y * scale, topbarScale.z);
+            if (topbar.localScale != localScale) topbar.localScale = localScale;
+            if (settingsGear == null) return;
+            // 两个面板使用各自的 Overlay Canvas，窗口变化后按顶栏的实际位置对齐。
+            var bounds = topbar.rect;
+            var target = topbar.TransformPoint(new Vector3(bounds.xMax - gearRightInset, bounds.center.y, 0f));
+            if ((settingsGear.position - target).sqrMagnitude > .001f) settingsGear.position = target;
+        }
+
+        private void OnDisable()
+        {
+            if (settingsGear != null) settingsGear.anchoredPosition = menuGearPosition;
+            if (topbar == null) return;
+            topbar.sizeDelta = topbarSize;
+            topbar.localScale = topbarScale;
+        }
         [SerializeField] private RectTransform seatListRoot;
         [SerializeField] private Text seatTemplate;
         [SerializeField] private Text statusText;
@@ -52,6 +92,7 @@ namespace YC.Presentation
         [SerializeField] private RectTransform ruleModeContent;
         [SerializeField] private ReasonCaption[] reasons;
         [SerializeField] private Text primaryCaption, permissionsText, mapHintText, swapPromptText;
+        [SerializeField] private Text helpExpansionDetails;
         [SerializeField] private Button passwordButton, helpButton, helpCloseButton, swapAcceptButton, swapDeclineButton;
         [SerializeField] private GameObject helpPanel, swapPanel;
         [SerializeField] private Button[] swapTargets;
@@ -325,6 +366,7 @@ namespace YC.Presentation
                 option.Button.interactable = CanConfigure && !required.Contains(option.Id) && applicable;
                 option.Selection.gameObject.SetActive(room.Configuration.EnabledExpansionIds.Contains(option.Id));
             }
+            RefreshExpansionDetails();
             passwordButton.gameObject.SetActive(host);
             passwordButton.interactable = false;
             inviteButton.gameObject.SetActive(host && canToggleNetworking && room.Resume == null);
@@ -334,11 +376,15 @@ namespace YC.Presentation
                 resumeSeatsButton.interactable = !requestPending && !room.HasStarted;
             }
             inviteButton.interactable = CanConfigure && canToggleNetworking && (online || room.PlayerCount == 1);
+            var activeModes = room.Configuration.ActiveRuleModeIds;
+            bool usesEntrepreneurs = activeModes.Contains("entrepreneur") || gameplayOptions?.Modes.Any(mode =>
+                activeModes.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")) == true;
             for (var i = 0; i < seats.Length; i++)
             {
                 var slot = room.SeatSlots[i];
                 var occupant = slot.Occupant;
-                seats[i].Avatar?.Bind(online ? occupant?.SteamId ?? 0 : 0);
+                var portrait = occupant != null && !usesEntrepreneurs ? EntrepreneurPortraits.ForColor(occupant.Color) : null;
+                seats[i].Avatar?.BindSeat(online ? occupant : null, portrait);
                 var self = occupant != null && occupant.PlayerId == viewerId;
                 var label = occupant == null ? (slot.Status == "closed" ? closedCaption : emptyCaption) : occupant.PlayerName;
                 seats[i].NameText.text = string.Format(seatNameFormat, i + 1, label, self ? selfCaption : string.Empty);
@@ -390,6 +436,18 @@ namespace YC.Presentation
         private static void ShowButton(Button button, bool visible, bool enabled)
         { button.gameObject.SetActive(visible); button.interactable = visible && enabled; }
         private static string FindName(ContentOption[] options, string id) => Array.Find(options, o => o.Id == id)?.DisplayName ?? id;
+        private void RefreshExpansionDetails()
+        {
+            if (helpExpansionDetails == null) return;
+            var descriptions = expansions
+                .Where(option => dynamicExpansionIds.Contains(option.Id) && option.Button.gameObject.activeSelf)
+                .Select(option => gameplayOptions?.Expansions.FirstOrDefault(item => item.Id == option.Id))
+                .Where(declaration => declaration != null && !string.IsNullOrWhiteSpace(declaration.Details))
+                .Select(declaration => declaration.DisplayName + "\n" + declaration.Details)
+                .ToArray();
+            helpExpansionDetails.text = string.Join("\n\n", descriptions);
+            helpExpansionDetails.gameObject.SetActive(descriptions.Length > 0);
+        }
         private string ExpansionNames(List<string> ids)
         {
             var labels = new List<string>();
@@ -442,7 +500,7 @@ namespace YC.Presentation
                 seatListRoot == null || seatTemplate == null || statusText == null ||
                 inviteButton == null || networkingCaption == null || startButton == null || backButton == null ||
                 seats == null || seats.Length != 4 || maps == null || maps.Length != 2 || ruleModes == null || ruleModeContent == null || expansions == null ||
-                primaryCaption == null || permissionsText == null || mapHintText == null || swapPromptText == null ||
+                primaryCaption == null || permissionsText == null || mapHintText == null || swapPromptText == null || helpExpansionDetails == null ||
                 passwordButton == null || helpButton == null || helpCloseButton == null || helpPanel == null || swapPanel == null ||
                 swapAcceptButton == null || swapDeclineButton == null || swapCloseButton == null || swapTargets == null || swapTargets.Length != 4 || reasons == null)
             {

@@ -214,13 +214,28 @@ namespace YC.Infrastructure.Lua
         public IReadOnlyList<DiyRecipeReference> SetupRecipeRefs { get; private set; }
         public IReadOnlyList<DiyRuleBinding> RuleBindings { get; private set; }
         public DiyPreparationDeclaration Preparation { get; private set; }
+        internal static IEnumerable<YC.Domain.Rules.PreparationEnterpriseChange> ReadEnterpriseChanges(JObject mode, string source)
+        {
+            return DiyPackManifest.Objects(mode, "enterpriseChanges", source).Select((change, index) => {
+                string at = source + ":enterpriseChanges[" + index + "]";
+                string op = DiyPackManifest.Text(change, "operation", at);
+                DiyPackManifest.Fields(change, at, op == "replace" ? new[] { "operation", "definitionId", "replacementId" } :
+                    new[] { "operation", "definitionId" });
+                var result = new YC.Domain.Rules.PreparationEnterpriseChange { Operation = op,
+                    DefinitionId = DiyPackManifest.Text(change, "definitionId", at),
+                    ReplacementId = op == "replace" ? DiyPackManifest.Text(change, "replacementId", at) : null };
+                if (!result.IsValid()) throw DiyPackManifest.Error(at, "企业增减或替换声明无效");
+                return result;
+            }).ToArray();
+        }
         internal static DiyRuleMode Parse(JObject value, string owner, string source)
         {
-            DiyPackManifest.Fields(value, source, "modeId", "displayName", "description", "requires", "conflicts", "preparationOrder", "requiredCapabilities", "applicableMapIds", "mechanisms", "setupRecipeRefs", "ruleBindings", "preparation");
+            DiyPackManifest.Fields(value, source, "modeId", "displayName", "description", "requires", "conflicts", "preparationOrder", "requiredCapabilities", "applicableMapIds", "mechanisms", "setupRecipeRefs", "ruleBindings", "preparation", "enterpriseChanges");
             string id = DiyPackManifest.Text(value, "modeId", source); DiyIdentifiers.RequireOwned(id, owner, source + ":modeId");
             var conflicts = DiyPackManifest.Strings(value, "conflicts", source);
             if (conflicts.Contains(id) || conflicts.Any(item => !DiyIdentifiers.ValidIdentity(item)))
                 throw DiyPackManifest.Error(source + ":conflicts", "模式冲突身份无效或指向自身");
+            ReadEnterpriseChanges(value, source);
             DiyPreparationDeclaration preparation = null;
             if (value["preparation"] != null)
             {
@@ -249,6 +264,7 @@ namespace YC.Infrastructure.Lua
         public string ExpansionId { get; private set; }
         public string DisplayName { get; private set; }
         public string Description { get; private set; }
+        public string Details { get; private set; }
         public IReadOnlyList<string> ApplicableModes { get; private set; }
         public IReadOnlyList<string> Requires { get; private set; }
         public IReadOnlyList<string> Conflicts { get; private set; }
@@ -258,11 +274,13 @@ namespace YC.Infrastructure.Lua
         public IReadOnlyList<DiyRuleBinding> RuleBindings { get; private set; }
         internal static DiyExpansion Parse(JObject value, string owner, string source)
         {
-            DiyPackManifest.Fields(value, source, "expansionId", "displayName", "description", "applicableModes", "requires", "conflicts", "requiredCapabilities", "ruleBindings");
+            DiyPackManifest.Fields(value, source, "expansionId", "displayName", "description", "details", "applicableModes", "requires", "conflicts", "requiredCapabilities", "ruleBindings");
             string id = DiyPackManifest.Text(value, "expansionId", source); DiyIdentifiers.RequireOwned(id, owner, source + ":expansionId");
+            string description = DiyPackManifest.Text(value, "description", source);
+            string details = value["details"] == null ? description : DiyPackManifest.Text(value, "details", source);
             var needs = DiyPackManifest.Strings(value, "requires", source); var conflicts = DiyPackManifest.Strings(value, "conflicts", source);
             if (needs.Contains(id) || conflicts.Contains(id) || needs.Intersect(conflicts, StringComparer.Ordinal).Any()) throw DiyPackManifest.Error(source, "扩展不能依赖或排斥自身，也不能同时依赖并排斥同一扩展");
-            return new DiyExpansion { ExpansionId = id, DisplayName = DiyPackManifest.Text(value, "displayName", source), Description = DiyPackManifest.Text(value, "description", source),
+            return new DiyExpansion { ExpansionId = id, DisplayName = DiyPackManifest.Text(value, "displayName", source), Description = description, Details = details,
                 ApplicableModes = Array.AsReadOnly(DiyPackManifest.Strings(value, "applicableModes", source)), Requires = Array.AsReadOnly(needs), Conflicts = Array.AsReadOnly(conflicts),
                 RequiredCapabilities = Array.AsReadOnly(DiyPackManifest.Strings(value, "requiredCapabilities", source)),
                 RuleBindings = Array.AsReadOnly(DiyPackManifest.Objects(value, "ruleBindings", source).Select((entry, i) => DiyRuleBinding.Parse(entry, owner, source + ":ruleBindings[" + i + "]")).ToArray()) };
@@ -305,8 +323,7 @@ namespace YC.Infrastructure.Lua
             if (eventType == "CandidateSetBuilding")
             {
                 candidateKind = DiyPackManifest.Text(value, "candidateKind", source);
-                if (candidateKind != YC.Domain.Movement.CityDestinationQueryService.CandidateKind &&
-                    candidateKind != YC.Domain.Facilities.FacilityBuildCandidateQuery.CandidateKind)
+                if (!DiyRuleBindingCatalog.SupportsCandidateKind(candidateKind))
                     throw DiyPackManifest.Error(source + ":candidateKind", "不支持的候选类型");
                 if (value["completion"] != null) throw DiyPackManifest.Error(source + ":completion", "只读候选入口不支持完成处理器");
             }

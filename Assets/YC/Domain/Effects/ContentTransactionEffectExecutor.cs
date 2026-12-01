@@ -121,6 +121,9 @@ namespace YC.Domain.Effects
                 var card = Value(n.NormalizedArguments,"cardInstanceId");
                 string id = card?.Kind == NormalizedValueKind.StableReference ? card.ReferenceId : card?.StringValue;
                 if ((id == source || n.SourceId == "character-card:" + source || n.Settlement?.SourceItemId == source) && context.State.CharacterUses.Any(u => u.CardInstanceId == source && u.Modes.Any(m => m.AbilityId == root.ContinuationAbilityId && (m.Activated || n.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId && Text(n.NormalizedArguments,"abilityId") == root.ContinuationAbilityId)))) proven = true;
+                if (n.PersistentSourceFacts?.SourceRef?.ItemId == source && n.PersistentSourceFacts.SourceRef.AbilityId == root.ContinuationAbilityId) proven = true;
+                if (n.Settlement?.SourceItemId == source && n.Settlement.AbilityId == root.ContinuationAbilityId &&
+                    CharacterLifecycleService.IsSubscriptionActive(context.State, source, root.ContinuationAbilityId)) proven = true;
                 if (Text(n.ContinuationData,"selectedEnterpriseItemId") == source && Text(n.ContinuationData,"selectedSpecialId") == root.ContinuationAbilityId &&
                     n.FrozenEnterpriseSpecials.Any(f => f.Candidate.EnterpriseItemId == source && f.Candidate.SpecialId == root.ContinuationAbilityId)) proven = true;
             }

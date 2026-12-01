@@ -50,6 +50,33 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
         private static void Require(bool value, string why) { if (!value) throw new InvalidOperationException(why); }
 #if !YC_WINDOW_EXECUTION_OFFLINE
         [Test]
+        public void LocalAndReplayedWindowRulesRecordTheSameEffectNodesWhenTimingIsEnabled()
+        {
+            using var group = new NetworkGroup("window-node-timing", Payment, true);
+            var local = new System.Collections.Concurrent.ConcurrentQueue<DeterministicSimulationCoordinator.PerformanceReplaySample>();
+            var remote = new System.Collections.Concurrent.ConcurrentQueue<DeterministicSimulationCoordinator.PerformanceReplaySample>();
+            group.Actor.ConfigurePerformanceReplayCapture(s => { local.Enqueue(s); return true; }, -1);
+            group.Host.ConfigurePerformanceReplayCapture(s => { remote.Enqueue(s); return true; }, -1);
+            group.AnswerAll("timing.answer.");
+            long tail = group.Actor.LastAppliedSequence;
+            group.Exchange(() => group.Host.LastAppliedSequence == tail && group.Peer.LastAppliedSequence == tail);
+            var records = remote.Where(s => s.IsWindowRule).ToDictionary(s => s.Ordered.Command.CommandId);
+            var actions = local.Where(s => s.IsWindowRule).ToArray();
+            Assert.That(actions.Length, Is.GreaterThan(0));
+            Assert.That(actions.Any(s => s.EffectSteps.Any(node => node.Stage == "executor")), Is.True);
+            foreach (var action in actions)
+            {
+                var replay = records[action.Ordered.Command.CommandId];
+                Assert.That(action.OmittedEffectSteps + replay.OmittedEffectSteps, Is.Zero);
+                Assert.That(replay.EffectSteps.Select(n => (n.EffectId, n.ParentId, n.TypeId, n.Stage)),
+                    Is.EqualTo(action.EffectSteps.Select(n => (n.EffectId, n.ParentId, n.TypeId, n.Stage))));
+                Assert.That(action.EffectSteps.All(n => n.Start >= action.StartedTick && n.Start <= n.End && n.End <= action.EndedTick), Is.True);
+            }
+            group.CheckNoFault();
+        }
+#endif
+#if !YC_WINDOW_EXECUTION_OFFLINE
+        [Test]
 #endif
         public void BackgroundMainActionPaysThenChoosesBeforeAnyHostRoundTrip()
         {
@@ -98,6 +125,25 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
             var checkpoint = group.Host.CreateSaveCheckpointAsync().GetAwaiter().GetResult();
             Require(checkpoint.Baseline.ConfirmedGlobalSequence == tail && checkpoint.Archive.Snapshot.State.FindPlayer(1).Resources.PureOriginium == 1, "准确确认点不含真实收益");
             group.Write("checkpoint", checkpoint); group.CheckNoFault();
+        }
+#if !YC_WINDOW_EXECUTION_OFFLINE
+        [Test]
+#endif
+        public void ConfirmedReplicaProducesTheSameBoundaryWithoutHashingTheSameStateAgain()
+        {
+            using var group = new NetworkGroup("confirmed-replica-digest", Payment);
+            group.Invoke("digest.invoke");
+            group.AnswerAll("digest.answer.");
+            group.End("digest.end");
+            long tail = group.Actor.LastAppliedSequence;
+            group.EnableBoundaryTiming();
+            group.Exchange(() => group.AllConfirmed(tail) && group.Actor.ReadBoundary(tail) != null && group.Peer.ReadBoundary(tail) != null);
+            var boundary = group.Host.ReadBoundary(tail);
+            Require(boundary.FactDigest == group.Actor.ReadBoundary(tail).FactDigest &&
+                boundary.FactDigest == group.Peer.ReadBoundary(tail).FactDigest, "副本普通边界与房主不一致");
+            var calls = group.BoundaryDigestCalls();
+            Require(calls[0] > 0 && calls[1] == 0 && calls[2] == 0, "已校验的副本封口又计算了普通边界摘要");
+            group.CheckNoFault();
         }
 #if !YC_WINDOW_EXECUTION_OFFLINE
         [Test]
@@ -216,14 +262,16 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
 #if !YC_WINDOW_EXECUTION_OFFLINE
         [Test]
 #endif
-        public void BackgroundLogCapacityStopsWithoutClearingOrConfirmingTail()
+        public void BackgroundFullWindowBatchConfirmsAndContinuesWithoutRepeatingCommands()
         {
-            using var group=new NetworkGroup("production-capacity",maximumLogCommands:3);group.Invoke("capacity.first");group.AnswerAll("capacity.answer.");
-            Require(group.Actor.LastAppliedSequence==3,"容量夹具未产生3个真实依赖操作");
-            var command=CleanupSourceCommand.Create(1,"capacity.next",group.Option().CleanupRequest,group.View(1).StateRevision);
-            Require(group.Actor.TrySubmitWindowExecution(command,out var queued)&&queued.Succeeded,"容量耗尽操作未进入本地检查");group.Wait(()=>group.Actor.IsStopped);
-            Require(group.Actor.LastFault.FaultCode=="window_execution_log_capacity"&&group.Actor.ReadPendingTail().Count==3&&group.Actor.ValidatedThroughSequence==0,
-                "容量耗尽清空原件、越过确认点或没有明确停止");
+            using var group=new NetworkGroup("production-window-batch",maximumLogCommands:int.MaxValue,maximumWindowBatchCommands:2);
+            group.Invoke("batch.first"); group.Submit(group.Answer("batch.second"));
+            group.Exchange(()=>group.AllConfirmed(2)&&group.Actor.TryReadPublishedSnapshot(out var snapshot)&&
+                snapshot.WindowExecution?.IsActive==true&&!snapshot.WindowExecution.BlocksSubmission);
+            group.AnswerAll("batch.later.");
+            Require(group.Actor.LastAppliedSequence==3,"自动汇合换批后没有继续原有后继操作");
+            Require(group.ActorApplied.Count==3,"换批期间丢失或重复执行命令");
+            group.CheckNoFault();
         }
 #if !YC_WINDOW_EXECUTION_OFFLINE
         [Test]
@@ -317,6 +365,7 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
             internal DeterministicSimulationCoordinator Actor => nodes[actorIndex];
             internal DeterministicSimulationCoordinator Peer => nodes[actorIndex==0?1:2];
             internal NetworkGroup(string label, string body = null, bool mainAction = false, bool sameEffect = false, int maximumLogCommands = 4096,bool hostOwnsWindow=false, int windowVersion=WindowExecutionGrant.Version, bool concurrent=false,
+                int maximumWindowBatchCommands=4096,
                 SimulationRecoveryCheckpointDto restore=null, bool finalRound=false)
             {
                 this.label = label;
@@ -394,7 +443,8 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
                         new FinalScoringService(new MapQueryService(StaticMapDefinitions.Resolve(f.State.MapId))),f.Registry,f.Rounds));
                     if(restore!=null){Require(s.TryPrepareLocalRecoveryState(f.State,restore.Continuation,out var prepared,out var fault),fault);Require(s.TryCommitPreparedRecovery(prepared,out fault),fault);}return s; }).ToArray();
                 nodes = Enumerable.Range(0,3).Select(i=>{var options=restore==null?DeterministicSimulationSessionOptions.CreateInitial(i==0,playerIds[i],sessions[i],new[]{1,2,3}):MatchSaveData.OptionsFor(restore.Baseline,i==0,playerIds[i]);
-                    options.MaximumLogCommands=maximumLogCommands;return restore==null?new DeterministicSimulationCoordinator(sessions[i],options):DeterministicSimulationCoordinator.FromConfirmedRecovery(sessions[i],options,restore.Baseline,sessions[i].State);}).ToArray();
+                    options.MaximumLogCommands=maximumLogCommands; options.MaximumWindowBatchCommands=maximumWindowBatchCommands;
+                    return restore==null?new DeterministicSimulationCoordinator(sessions[i],options):DeterministicSimulationCoordinator.FromConfirmedRecovery(sessions[i],options,restore.Baseline,sessions[i].State);}).ToArray();
                 Host.AutomaticSavePointConfirmed+=AutomaticSavePoints.Add;
                 Host.BoundaryProduced += value => Broadcast("boundary",i=>nodes[i].ReceiveBoundary(value));
                 Host.OrderedCommandProduced += value => Broadcast("ordered",i=>nodes[i].ReceiveOrdered(value));
@@ -478,6 +528,11 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
                     requests=View(actorIndex).Interactions.Where(r=>r.Status=="open").Select(r=>new{r.InteractionId,r.OwnerEffectId,r.Kind,r.AnsweringPlayerId,r.StateRevision})});
             }
             internal bool AllConfirmed(long tail)=>nodes.All(n=>n.ValidatedThroughSequence==tail);
+            internal void EnableBoundaryTiming()
+            {
+                foreach (var session in sessions) session.ExecutionTimings.Enabled = true;
+            }
+            internal long[] BoundaryDigestCalls() => sessions.Select(s => s.ExecutionTimings.Snapshot()["boundary.digest.calls"]).ToArray();
             internal void EndOtherPlayer(int player, string id)
             {
                 int index=Array.IndexOf(playerIds,player);var node=nodes[index];

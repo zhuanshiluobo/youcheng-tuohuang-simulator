@@ -5,6 +5,12 @@ using NUnit.Framework;
 using YC.Application.Sessions;
 using YC.Domain.Effects;
 using YC.Domain.Influence;
+using YC.Domain.Items;
+using YC.Domain.Maps;
+using YC.Domain.Cards;
+using YC.Domain.Exploration;
+using YC.Domain.Movement;
+using YC.Domain.Travel;
 using YC.Domain.Rules;
 using YC.Domain.State;
 using static YC.Domain.Effects.ItemTransferEffectExecutor;
@@ -136,6 +142,140 @@ namespace YC.Tests.EditMode.ExpansionRules
             string paid = JsonConvert.SerializeObject(f.State.Players.Select(p => p.Resources).ToList()); f.Restore("分享收益已构造到账"); f.Pump();
             Assert.That(JsonConvert.SerializeObject(f.State.Players.Select(p => p.Resources).ToList()), Is.EqualTo(paid));
         }
+        [Test]
+        public void ForcedGangPlacementUsesLastMarkerThenCompletesEmptyWithOrdinaryMarkersStillAvailable()
+        {
+            f = new PaulContentTestFixture();
+            f.Choose(3, "P03");
+            ExhaustGangMarkers();
+            int previousCount = f.State.Map.Influences.Count;
+            int ordinary = f.State.FindPlayer(1).InfluenceSupply;
+            string empty = f.Run(InfluenceEffectSpecFactory.PlaceInfluence(1, ""));
+            f.Restore("强制帮派标记耗尽"); f.Pump();
+            var leaf = InfluencePlaceAttachment.ResultNode(f.State, empty);
+            Assert.That(leaf.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Text(leaf.NormalizedResult, "reasonCode"), Is.EqualTo("insufficient_supply"));
+            Assert.That(f.Open.Any(q => f.Within(q.OwnerEffectId, empty)), Is.False);
+            Assert.That(f.State.Map.Influences.Count, Is.EqualTo(previousCount));
+            Assert.That(f.State.FindPlayer(1).InfluenceSupply, Is.EqualTo(ordinary));
+        }
+
+        private void ExhaustGangMarkers(params string[] reservedRoutes)
+        {
+            var service = new InfluenceService(new MapQueryService(f.Map));
+            var player = ItemSubjectRef.Player(1);
+            string supply = FindZone(f.State, "supply", 1).ZoneId;
+            int stock = f.State.ItemZones.Items.Count(i => i.TypeId == "entrepreneur.gang_marker" && i.ZoneId == supply);
+            Assert.That(stock, Is.Positive);
+            int ordinary = f.State.FindPlayer(1).InfluenceSupply;
+            Assert.That(ordinary, Is.Positive);
+            for (int i = 0; i < stock; i++)
+            {
+                string slot = service.GetLegalPlacementSlotIds(f.State, player, "entrepreneur.gang_marker")
+                    .First(s => s.StartsWith("route:", System.StringComparison.Ordinal) &&
+                        !reservedRoutes.Any(id => s.StartsWith("route:" + id + ":", System.StringComparison.Ordinal)));
+                string root = f.Run(InfluenceEffectSpecFactory.PlaceInfluence(1, slot));
+                var placed = InfluencePlaceAttachment.ResultNode(f.State, root);
+                Assert.That(Value(placed.NormalizedResult, "changed").BooleanValue, Is.True);
+            }
+            Assert.That(f.State.ItemZones.Items.Any(i => i.TypeId == "entrepreneur.gang_marker" && i.ZoneId == supply), Is.False);
+        }
+
+        [TestCase("P03", 3, false)]
+        [TestCase("P03", 4, true)]
+        [TestCase("P04", 4, false)]
+        public void PaulExploresThenMovesCityWithExhaustedGangSupply(string face, int round, bool exhaustOrdinary)
+        {
+            const string origin = "A-01", target = "A-02";
+            string moveTarget = face == "P04" ? "B-01" : target;
+            f = new PaulContentTestFixture(setupOnly: true);
+            var map = new MapQueryService(f.Map);
+            var route = map.FindRoute(origin, target);
+            FinishEntrance(origin);
+            f.Choose(3, face);
+            ExhaustGangMarkers(route.RouteId, map.FindRoute(origin, moveTarget).RouteId);
+            if (exhaustOrdinary)
+            {
+                string supply = FindZone(f.State, "supply", 1).ZoneId;
+                var markers = f.State.ItemZones.Items.Where(i => i.ZoneId == supply && i.TypeId == "core.player_marker").Select(i => i.ItemId).ToArray();
+                string move = f.Run(ItemMovementV4.TransferSpec(1, markers, supply, FindZone(f.State, "retired").ZoneId,
+                    required: markers.Length, profile: ItemMovementV4.DirectTransferProfile));
+                Assert.That(f.Engine.GetNode(move).Status, Is.EqualTo(EffectNodeStatus.Completed), f.Engine.GetNode(move).FailureReason);
+                Assert.That(f.State.FindPlayer(1).InfluenceSupply, Is.Zero);
+            }
+            var influence = new InfluenceService(map);
+            var decks = new EventDeckService();
+            var tokens = new ResourceTokenService();
+            var travel = new TravelCostService(map);
+            EventCardEffectExecutor.Register(f.Registry, map, influence, decks, tokens);
+            ExplorationEffectExecutor.Register(f.Registry, map, new ExplorationService(map, influence, decks, tokens), decks, tokens);
+            ExplorationActionEffectExecutor.Register(f.Registry, map);
+            CityMoveEffectExecutor.Register(f.Registry, map, influence, new CityMovementService(map, influence, travel, decks, tokens), travel, tokens);
+            f.State.Round = round;
+            f.State.Phase = GamePhase.ActionRound1;
+            f.State.ActionRound = f.State.CurrentPlayerId = 1;
+            var budget = new MainActionBudgetService();
+            budget.ResetForNewActionTurn(f.State, 1);
+            budget.GrantAdditionalMainActions(f.State, 1, 1);
+            f.Run(ResourceEffectSpecFactory.Gain(1, ResourceType.GoldVoucher, 12, "fixture.travel"));
+            int ordinary = f.State.FindPlayer(1).InfluenceSupply;
+            f.Run(ResourceEffectSpecFactory.Gain(1, ResourceType.OriginiumShard, travel.GetCityMoveBaseCost().OriginiumShard, "fixture.travel"));
+            var view = GameStateViewFactory.Create(f.State, GameStateViewer.Player(1));
+            var preview = new RouteResourceSelectionService(map).TryCreateExplorationPreview(f.State, view, 1, out var session, out _, out _);
+            Assert.That(preview.IsValid, Is.True, preview.Reason);
+            Assert.That(session.SelectableLocationUpperBound, Does.Contain(target));
+            var explore = ExplorationActionEffectExecutor.Create(1, target, new[] { route.RouteId }, System.Array.Empty<RouteRecipientChoice>());
+            FinishTravel(explore);
+            Assert.That(f.State.Map.ResourceTokens.Any(t => t.LocationId == target), Is.True);
+            Assert.That(f.State.Map.ResourceTokens.Any(t => t.LocationId == moveTarget), Is.EqualTo(moveTarget == target));
+            FinishTravel(CityMoveEffectSpecFactory.Move(1, moveTarget));
+            Assert.That(f.State.FindPlayer(1).CityLocationId, Is.EqualTo(moveTarget));
+            Assert.That(f.State.Map.ResourceTokens.Any(t => t.LocationId == moveTarget), Is.True);
+            Assert.That(f.State.FindPlayer(1).InfluenceSupply, Is.EqualTo(ordinary));
+            Assert.That(f.State.FindPlayer(1).CompletedMainActionsThisTurn, Is.EqualTo(2));
+        }
+
+        private void FinishEntrance(string origin)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                var request = f.Open.FirstOrDefault(q => !q.IsInternalMainlineInteraction());
+                if (request == null) break;
+                if (request.InteractionTypeId == PlayerEntranceEffectExecutor.InteractionTypeId)
+                {
+                    f.Answer(request, request.AnsweringPlayerId == 1 ? origin : "C-01");
+                    continue;
+                }
+                var answer = FifthNumberContentTestFixture.AutomaticAnswer(request);
+                Assert.That(f.Engine.TrySubmitInteraction(request.GetStableInteractionId(), request.AnsweringPlayerId,
+                    request.StateRevision, answer, out string reason), Is.True, reason);
+                f.Pump();
+            }
+            Assert.That(f.State.HasPendingChoice(), Is.False);
+            Assert.That(f.State.FindPlayer(1).CityLocationId, Is.EqualTo(origin));
+        }
+
+        private void FinishTravel(EffectSpec spec)
+        {
+            string root = f.Run(spec);
+            for (int i = 0; i < 16; i++)
+            {
+                var request = f.Open.FirstOrDefault(q => f.Within(q.OwnerEffectId, root));
+                if (request == null) break;
+                Assert.That(request.InteractionTypeId, Is.Not.EqualTo("effect.influence.place.target"));
+                f.Answer(request, request.CandidateIds.First());
+            }
+            var action = f.Engine.GetNode(root);
+            Assert.That(action.Status, Is.EqualTo(EffectNodeStatus.Completed), action.FailureReason);
+            if (action.EffectTypeId == CityMoveEffectTypeIds.Move)
+                Assert.That(Text(action.NormalizedResult, "postMoveContinuationOutcome"), Is.EqualTo("completed"));
+            Assert.That(f.Open.Any(q => f.Within(q.OwnerEffectId, root)), Is.False);
+            Assert.That(f.State.EffectRuntime.EffectNodes.Where(n => f.Within(n.EffectId, root) && n.EffectTypeId == InfluenceEffectTypeIds.PlaceInfluence)
+                .Any(n => n.Status == EffectNodeStatus.Completed && Text(n.NormalizedArguments, "itemTypeId") == "entrepreneur.gang_marker" &&
+                    Text(n.NormalizedResult, "reasonCode") == "insufficient_supply"), Is.True);
+            f.Restore("缺帮派标记的行动完成");
+        }
+
         [TestCase("P03")][TestCase("P04")]
         public void SelectedGrantAndCompletedReplacementRestoreWithoutSecondPlacement(string face)
         {

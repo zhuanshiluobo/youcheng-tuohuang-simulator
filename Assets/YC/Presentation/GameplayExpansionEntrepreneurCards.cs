@@ -16,6 +16,7 @@ namespace YC.Presentation
         private object entrepreneurBinding;
         private string entrepreneurSnapshotKey;
         private Func<bool> entrepreneurCurrent;
+        private Func<bool> entrepreneurLiveGuard;
         private string previewDiagnosticScope;
         public Action<string> ReportEntrepreneurPreviewDiagnostic { private get; set; }
         public EntrepreneurUiCopy EntrepreneurCopy => entrepreneurUiCopy;
@@ -34,7 +35,7 @@ namespace YC.Presentation
 
         private void ClearEntrepreneurPresentation()
         {
-            entrepreneurBinding = null; entrepreneurCurrent = null; entrepreneurSnapshotKey = null;
+            entrepreneurBinding = null; entrepreneurCurrent = null; entrepreneurLiveGuard = null; entrepreneurSnapshotKey = null;
             entrepreneurViewedPlayerId = -1;
             entrepreneurBrowser?.Hide();
             if (entrepreneurViewer != null) entrepreneurViewer.Dismiss();
@@ -48,17 +49,38 @@ namespace YC.Presentation
             entrepreneurRegion.gameObject.SetActive(own != null);
             if (entrepreneurSlotRoots == null || entrepreneurSlotRoots.Length != 5) return;
             var target = entrepreneurViewedPlayerId;
-            var key = view.GameId + ":" + view.ViewerPlayerId + ":" + view.ContentPackHash + ":" + view.StateRevision + ":" + target;
-            if (key == entrepreneurSnapshotKey && entrepreneurCurrent?.Invoke() == true) return;
+            var slots = own == null ? Array.Empty<YC.Domain.Rules.EntrepreneurRoundSlotView>() : own.RoundSlots.OrderBy(s => s.RoundNumber).ToArray();
+            var slotKey = new System.Text.StringBuilder();
+            for (int i = 0; i < Math.Min(4, slots.Length); i++)
+            {
+                var s = slots[i];
+                slotKey.Append('|').Append(s.GroupId).Append(':').Append(s.DisplayCandidateId)
+                    .Append(':').Append(s.SelectedCandidateId).Append(':').Append(s.ActiveFaceId)
+                    .Append(':').Append(s.PreviewDiagnostic).Append(':').Append(s.Candidates.Count);
+            }
+            var key = view.GameId + ":" + view.ViewerPlayerId + ":" + view.ContentPackHash + ":" + target + ":" +
+                (own == null ? "none" : own.DefinitionId + ":" + own.AbilityItemId + slotKey.ToString());
+            if (key == entrepreneurSnapshotKey && entrepreneurBinding != null)
+            {
+                if ((entrepreneurBrowser?.IsShowing == true || entrepreneurViewer?.IsShowing == true) &&
+                    entrepreneurCurrent?.Invoke() != true)
+                {
+                    entrepreneurBrowser?.Hide();
+                    if (entrepreneurViewer != null) entrepreneurViewer.Dismiss();
+                }
+                entrepreneurLiveGuard = GuardSnapshot(view);
+                return;
+            }
             entrepreneurBrowser?.Hide();
             if (entrepreneurViewer != null) entrepreneurViewer.Dismiss();
             var binding = new object(); entrepreneurBinding = binding; entrepreneurSnapshotKey = key;
+            entrepreneurLiveGuard = GuardSnapshot(view);
             foreach (var root in entrepreneurSlotRoots) root.GetComponent<GameplayCardSlotView>().Bind(null, null);
             if (own == null) { entrepreneurBrowser?.Hide(); EntrepreneurPreviewDiagnostics = Array.Empty<string>(); previewDiagnosticScope = null; return; }
-            var snapshotCurrent = GuardSnapshot(view);
             bool Current()
             {
-                var valid = ReferenceEquals(binding, entrepreneurBinding) && entrepreneurViewedPlayerId == target && snapshotCurrent();
+                var valid = ReferenceEquals(binding, entrepreneurBinding) && entrepreneurViewedPlayerId == target &&
+                    (entrepreneurLiveGuard == null || entrepreneurLiveGuard());
                 if (!valid && Workflows.UiRegressionMetrics.Enabled)
                 {
                     var current = VisibleView();
@@ -107,7 +129,6 @@ namespace YC.Presentation
                 YC.PlayerJourney.PlayerAutomationId.Attach(entrepreneurSlotRoots[i].gameObject, "entrepreneur.slot." + i);
             entrepreneurSlotRoots[0].GetComponent<GameplayCardSlotView>().Bind(
                 ExternalContentRuntime.GetDeclaredCardArtwork(own.DefinitionId), () => Open(null));
-            var slots = own.RoundSlots.OrderBy(s => s.RoundNumber).ToArray();
             for (int i = 0; i < Math.Min(4, slots.Length); i++)
             {
                 var slot = slots[i];

@@ -15,6 +15,21 @@ namespace YC.Tests.EditMode.ExpansionRules
 {
     public sealed partial class CharacterLifecycleTests
     {
+        [TestCase(true)][TestCase(false)]
+        public void BeforeUseOverridesTheCurrentCharacterPermission(bool grant)
+        {
+            var state = State(); state.StartPlayerId = grant ? 2 : 1;
+            var registry = Registry();
+            registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.before_use", CharacterLifecycleService.UseStartingEvent,
+                "", "test.before_use", ctx => new[] { EffectSpec.Create(LuaDomainEffectTypeIds.SetCharacterDoubleUseRule,
+                    Object("apiVersion", NormalizedValue.CreateInteger(1), "player", NormalizedValue.CreateString("1"),
+                        "scope", NormalizedValue.CreateString("current_use"), "enabled", NormalizedValue.CreateBoolean(grant)), 1) }));
+            string card = Ids(state, "hand", 1)[0];
+            Cover(state, registry, card); Use(state, registry, card, "");
+            Assert.That(state.EffectRuntime.InteractionRequests.Last(q => q.Status == "open").CandidateIds.Contains("both"), Is.EqualTo(grant));
+            Assert.That(Restore(state, registry).CharacterUses.Last().DoubleUseGranted, Is.EqualTo(grant));
+        }
+
         private static GameState DoubleUseReady(out EffectRegistry registry)
         {
             var state=State();registry=Registry(tacticType:"persistent",settlementSource:true);var cards=Ids(state,"hand",1);

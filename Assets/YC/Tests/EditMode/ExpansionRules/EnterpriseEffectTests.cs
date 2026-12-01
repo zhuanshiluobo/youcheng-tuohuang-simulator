@@ -127,6 +127,72 @@ namespace YC.Tests.EditMode.ExpansionRules
         private static EffectSpec[] Effects(params EffectSpec[] effects) => effects;
 
 
+        [Test] public void CandidateLuaAppliesAnOrdinalExclusionOnceAcrossFrozenSpecials()
+        {
+            var state = State(3, 0); var registry = Registry();
+            var options = new EnterpriseStateQuery(registry.EnterpriseDefinitions).GetSpecialCandidates(state, 1, 1, 0, null);
+            string blocked = options.Single(c => c.SpecialId == Business + ".level_2.special").CandidateId;
+            // 总是剔除排序在同一端的一项。如果误把过滤结果再次当基础池，另一项也会被剔除。
+            bool first = blocked == options[0].CandidateId;
+            InfluenceOperationSelectionV3Tests.CandidateLua(registry, OperationCandidateQuery.Special,
+                "local ids=ctx.payload.currentIds return {Candidate.Remove({ids={ids[" + (first ? "1" : "#ids") + "]},reasonCode='fixture.order'})}");
+            Run(state, Spec(EnterpriseSpecialSelectionExecutor.ActivateAllTypeId, 1, "unlockedByPlayer", NormalizedValue.CreateString("1")), registry);
+            var activated = state.EffectRuntime.RuleEvents.Where(e => e.EventType == "EnterpriseSpecialEffectActivated");
+            Assert.That(activated.Select(e => Text(e.Payload, "specialId")), Is.EquivalentTo(new[] { Business + ".level_3.special" }));
+        }
+
+        [Test] public void CandidateLuaRequestsAChoiceWhenTheAnsweredEnterpriseBecomesProtected()
+        {
+            var state = State(1, 1); var registry = Registry();
+            string blocked = ItemId(state, Business), other = ItemId(state, Research);
+            InfluenceOperationSelectionV3Tests.CandidateLua(registry, OperationCandidateQuery.Upgrade,
+                "if PlayerData.GetScore(ctx.playerId)>0 then for _,id in ipairs(ctx.payload.currentIds) do if id=='" + blocked +
+                "' then return {Candidate.Remove({ids={id},reasonCode='fixture.protected'})} end end end return {}");
+            Run(state, Spec(LuaDomainEffectTypeIds.UpgradeEnterprise, 1, "enterpriseItemIds", Strings(new[] { blocked, other }),
+                "levels", NormalizedValue.CreateInteger(1)), registry);
+            Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { blocked, other }));
+            string originalRequest = Open(state).GetStableInteractionId();
+            registry.RegisterEventHandler(new EffectEventHandlerRegistration("fixture.protect_enterprise", "InteractionAnswered", "", "fixture.protect_enterprise",
+                ctx => Text(ctx.Event.Payload, "requestId") == originalRequest ? new List<EffectSpec> { ResourceEffectSpecFactory.GainScore(1, 1) } : new List<EffectSpec>()));
+            AnswerRequest(state, registry, blocked);
+            Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { other }));
+            Assert.That(Level(state, Business), Is.EqualTo(1)); Assert.That(Level(state, Research), Is.EqualTo(1));
+            AnswerRequest(state, registry, other);
+            Assert.That(Level(state, Research), Is.EqualTo(2));
+        }
+
+        [Test] public void CandidateLuaFiltersFixedAndSelectableEnterpriseUpgrades()
+        {
+            var state = State(1, 1); var registry = Registry();
+            string blocked = ItemId(state, Business), allowed = ItemId(state, Research);
+            InfluenceOperationSelectionV3Tests.ExcludeCandidate(registry, OperationCandidateQuery.Upgrade, blocked);
+            Assert.That(Run(state, EnterpriseEffectExecutor.UpgradeSpec(1, blocked, 1), registry).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            var direct = Spec(EnterpriseEffectExecutor.ChangeLevelTypeId, 1, "enterpriseItemId", NormalizedValue.CreateString(blocked),
+                "levelDelta", NormalizedValue.CreateInteger(1), "resolveArrivalReward", NormalizedValue.CreateBoolean(false));
+            Assert.That(Run(state, direct, registry).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            var node = Run(state, Spec(LuaDomainEffectTypeIds.UpgradeEnterprise, 1, "enterpriseItemIds", Strings(new[] { blocked, allowed }),
+                "levels", NormalizedValue.CreateInteger(1)), registry);
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Level(state, Business), Is.EqualTo(1)); Assert.That(Level(state, Research), Is.EqualTo(2));
+        }
+
+        [Test] public void CandidateLuaFiltersEnterpriseSpecialByAbilityBeforeChoiceAndFixedActivation()
+        {
+            var state = State(3, 0); var registry = Registry();
+            string special = Business + ".level_2.special";
+            InfluenceOperationSelectionV3Tests.CandidateLua(registry, OperationCandidateQuery.Special,
+                "for _,s in ipairs(ctx.payload.context.specials) do if s.specialId == '" + special +
+                "' then return {Candidate.Remove({ids={s.candidateId},reasonCode='fixture.special'})} end end return {}");
+            Assert.That(Run(state, Activate(state, specialId: special), registry).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            string root = Run(state, Activate(state), registry).EffectId;
+            state = Restore(state, registry);
+            var request = Open(state);
+            Assert.That(request.CandidateIds.Count, Is.EqualTo(1));
+            Assert.That(Value(request.PromptParameters, "candidateSpecialIds").Items.Single().StringValue, Is.EqualTo(Business + ".level_3.special"));
+            AnswerRequest(state, registry, request.CandidateIds.Single());
+            Assert.That(state.EffectRuntime.RuleEvents.Any(e => e.SourceEffectId == root && e.EventType == "EnterpriseSpecialEffectActivated"), Is.True);
+        }
+
         [TestCase(0)][TestCase(1)][TestCase(2)][TestCase(3)][TestCase(4)][TestCase(5)]
         public void LevelReadsActualCooperationSlotWithoutWritableCache(int level)
         {
@@ -168,6 +234,21 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(new EnterpriseStateQuery(registry.EnterpriseDefinitions).GetActiveDepartmentItemId(state, ItemId(state, Research)), Is.EqualTo(ItemId(state, "test.department.structural")));
             Assert.That(state.FindPlayer(1).Score, Is.Zero); Assert.That(state.FindPlayer(2).Score, Is.EqualTo(opponentScore)); Assert.That(state.EffectRuntime.RuleEvents.Count(value => value.EventType == EnterpriseEffectExecutor.DepartmentChangedEvent), Is.EqualTo(1));
         }
+        [Test] public void MovingTheActiveDepartmentToReserveEmptiesTheSlotAndRemovesItFromChoices()
+        {
+            var state = State(researchLevel: 1); var registry = Registry(); string company = ItemId(state, Research);
+            string item = ItemId(state, "test.department.structural");
+            Run(state, Spec(LuaDomainEffectTypeIds.SwitchDepartment, 1, "enterpriseItemId", NormalizedValue.CreateString(company),
+                "departmentItemId", NormalizedValue.CreateString(item)), registry);
+            string slot = state.ItemZones.Items.Single(i => i.ItemId == item).ZoneId;
+            string reserve = state.ItemZones.Zones.Single(z => z.LocalZoneId == "reserve").ZoneId;
+            var moved = Run(state, ItemMovementV4.TransferSpec(1, new[] { item }, slot, reserve, required: 1, profile: "core.department_board_transfer"), registry);
+            Assert.That(moved.Status, Is.EqualTo(EffectNodeStatus.Completed), moved.FailureReason);
+            var query = new EnterpriseStateQuery(registry.EnterpriseDefinitions);
+            Assert.That(query.GetActiveDepartmentItemId(state, company), Is.Empty);
+            Assert.That(query.GetDepartmentCandidates(state, company), Does.Not.Contain(item));
+        }
+
         [Test] public void DepartmentSwitchRewardsOnlyExecutingPlayersCurrentLevel()
         {
             var state = State(researchLevel: 4); var registry = Registry(); Run(state, Spec(LuaDomainEffectTypeIds.SwitchDepartment, 1, "enterpriseItemId", NormalizedValue.CreateString(ItemId(state, Research)), "departmentItemId", NormalizedValue.CreateString(ItemId(state, "test.department.structural"))), registry);

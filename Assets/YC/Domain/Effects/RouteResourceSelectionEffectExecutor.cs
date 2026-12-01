@@ -26,7 +26,7 @@ namespace YC.Domain.Effects
             if (registry == null) throw new ArgumentNullException(nameof(registry));
             // 保留首个注册环境；注入地图须早于公共/回合默认注册。
             if (!registry.TryGet(TypeId, out _)) registry.Register(new EffectRegistration(TypeId,
-                context => Execute(context, mapQuery), EffectExecutorKind.IntrinsicFlow, DefinitionVersion));
+                context => Execute(context, mapQuery), EffectExecutorKind.IntrinsicFlow, DefinitionVersion) { ExecutionDoesNotRetainState = true });
         }
 
         public static EffectSpec CreateExploration(int playerId, string sourceId = "", bool consumeMainAction = false, string targetLocationId = "")

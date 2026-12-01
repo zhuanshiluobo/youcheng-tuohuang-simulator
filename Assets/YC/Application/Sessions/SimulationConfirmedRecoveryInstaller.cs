@@ -69,10 +69,43 @@ namespace YC.Application.Sessions
         public static string SerializeCheckpoint(SimulationRecoveryCheckpointDto checkpoint)
         {
             if (checkpoint?.Baseline == null || checkpoint.Archive == null || checkpoint.Continuation == null) throw new ArgumentException("recovery_package_incomplete");
+            return SerializeCheckpoint(checkpoint.Baseline, HostRecoveryService.SerializeArchive(checkpoint.Archive), SerializeContinuation(checkpoint.Continuation));
+        }
+
+        public static string SerializeCheckpoint(SimulationRecoveryBaselineDto baseline, string archiveJson, string continuationJson)
+        {
+            if (baseline == null || string.IsNullOrEmpty(archiveJson) || string.IsNullOrEmpty(continuationJson))
+                throw new ArgumentException("recovery_package_incomplete");
             var serializer = JsonSerializer.Create(Settings);
-            return new JObject { ["Baseline"] = JToken.FromObject(checkpoint.Baseline, serializer),
-                ["Archive"] = JObject.Parse(HostRecoveryService.SerializeArchive(checkpoint.Archive)),
-                ["Continuation"] = JToken.FromObject(checkpoint.Continuation, serializer) }.ToString(Formatting.None);
+            using var text = new System.IO.StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            using (var writer = new JsonTextWriter(text) { Formatting = Formatting.None })
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("Baseline");
+                serializer.Serialize(writer, baseline);
+                writer.WritePropertyName("Archive");
+                writer.WriteRawValue(archiveJson);
+                writer.WritePropertyName("Continuation");
+                writer.WriteRawValue(continuationJson);
+                writer.WriteEndObject();
+            }
+            return text.ToString();
+        }
+
+        public static string SerializeBaseline(SimulationRecoveryBaselineDto baseline)
+        {
+            if (baseline == null) throw new ArgumentNullException(nameof(baseline));
+            return JsonConvert.SerializeObject(baseline, Settings);
+        }
+
+        public static SimulationRecoveryBaselineDto ReadBaselineFromJson(string baselineJson)
+        {
+            if (string.IsNullOrEmpty(baselineJson)) throw new ArgumentException("recovery_baseline_missing");
+            using var text = new System.IO.StringReader(baselineJson);
+            using var reader = new JsonTextReader(text);
+            var raw = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            while (reader.Read()) if (reader.TokenType != JsonToken.Comment) throw new JsonSerializationException("recovery_baseline_trailing_content");
+            return raw.ToObject<SimulationRecoveryBaselineDto>(JsonSerializer.Create(Settings));
         }
 
         public static string SerializeContinuation(GameSessionLogContinuationDto continuation)
@@ -127,7 +160,7 @@ namespace YC.Application.Sessions
                 if (expected == null || expected.Phase != SimulationRecoveryPhase.Prepare || expected.ProtocolVersion != OperationCommandProtocol.Version ||
                     expected.GameId != originalOptions.GameId || expected.MembershipVersion != originalOptions.MembershipVersion ||
                     expected.SourceSimulationEpoch <= 0 || expected.SourceSimulationEpoch >= long.MaxValue || expected.SimulationEpoch != expected.SourceSimulationEpoch + 1 ||
-                    string.IsNullOrEmpty(bundleJson) || new UTF8Encoding(false, true).GetByteCount(bundleJson) > 64 * 1024 * 1024)
+                    !SimulationRecoveryCheckpointDto.FitsUtf8Limit(bundleJson))
                     throw new ArgumentException("recovery_prepare_identity_invalid");
                 string digest;
                 using (var sha = System.Security.Cryptography.SHA256.Create())

@@ -19,6 +19,29 @@ namespace YC.Tests.EditMode
     public sealed class SteamReconnectLifecycleTests
     {
         [Test]
+        public void EosReconnectRetainsOriginalMembershipAndNeverFallsThroughToSteam()
+        {
+            using (var fixture = new Fixture())
+            {
+                var runtime = fixture.Runtime;
+                Call(runtime, "ClearSteamClientReconnect");
+                bool originalMembersPresent = true;
+                Func<bool> original = () => originalMembersPresent;
+                Call(runtime, "ConfigureEosClientReconnect", "原对局", "原房主", original);
+                Assert.That(Read(runtime, "ClientReconnectGameId"), Is.EqualTo("原对局"));
+                Assert.That(Read(runtime, "HasClientReconnectIdentity"), Is.True);
+                Assert.Throws<InvalidOperationException>(() =>
+                    Call(runtime, "ConfigureEosClientReconnect", "另一个对局", "原房主", original));
+                Assert.Throws<InvalidOperationException>(() =>
+                    Call(runtime, "ConfigureEosClientReconnect", "原对局", "另一个房主", original));
+                Call(runtime, "ConfigureEosClientReconnect", "原对局", "原房主", (Func<bool>)(() => true));
+                originalMembersPresent = false;
+                Assert.That(Read(runtime, "HasClientReconnectIdentity"), Is.False);
+                Assert.That(Call(runtime, "TryBeginClientReconnect"), Is.False);
+            }
+        }
+
+        [Test]
         public void ManualReconnectNeverDisconnectsHealthySessionAndRetriesOriginalSteamIdentity()
         {
             using (var fixture = new Fixture())

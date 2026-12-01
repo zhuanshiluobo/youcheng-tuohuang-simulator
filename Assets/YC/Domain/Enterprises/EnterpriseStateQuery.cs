@@ -95,16 +95,58 @@ namespace YC.Domain.Enterprises
             if (definition == null || !GetEnterpriseItemIds(state).Contains(enterpriseItemId)) throw new InvalidOperationException("enterprise_definition_missing");
             return definition;
         }
+        public const string DepartmentSlotTemplate = "core.zone.active_department";
+
+        internal static ZoneInstanceState DepartmentSlot(GameState state, string enterpriseId) =>
+            state.ItemZones.Zones.Find(z => z.ParentId == enterpriseId && z.TemplateId == DepartmentSlotTemplate && z.LocalZoneId == "active_department");
+
         public string GetActiveDepartmentItemId(GameState state, string enterpriseItemId)
         {
-            var definition = RequireDefinition(state, enterpriseItemId);
-            var relations = state.ItemZones.Relations.Where(relation => relation.RelationTypeId == ActiveDepartmentRelation && relation.SourceItemId == enterpriseItemId).ToList();
-            if (relations.Count != 1) throw new InvalidOperationException("enterprise_active_department_missing");
-            var item = state.ItemZones.Items.SingleOrDefault(value => value.ItemId == relations[0].TargetItemId);
-            var department = definitions.FindDepartment(item?.DefinitionId);
-            if (department?.EnterpriseRuntimeId != definition.RuntimeId || state.ItemZones.Zones.Find(zone => zone.ZoneId == item.ZoneId)?.TemplateId != "core.zone.department_display")
-                throw new InvalidOperationException("enterprise_active_department_invalid");
-            return item.ItemId;
+            var slot = DepartmentSlot(state, enterpriseItemId);
+            if (slot != null)
+                return state.ItemZones.Items.Find(i => i.ZoneId == slot.ZoneId)?.ItemId ?? "";
+            // 旧存档尚无科室槽，首次切换时迁入实体区域。
+            string old = state.ItemZones.Relations.Find(r => r.RelationTypeId == ActiveDepartmentRelation && r.SourceItemId == enterpriseItemId)?.TargetItemId;
+            var item = state.ItemZones.Items.Find(i => i.ItemId == old);
+            return item != null && state.ItemZones.Zones.Any(z => z.ZoneId == item.ZoneId && z.TemplateId == "core.zone.department_display") ? old : "";
+        }
+
+        internal static string EnsureCooperationTrack(GameState state, string id, int player)
+        {
+            var track = state.ItemZones.Zones.Find(z => z.ParentId == id && z.TemplateId == "core.zone.board_marker_track" && z.LocalZoneId == "cooperation_" + player);
+            if (track != null) return track.ZoneId;
+            var declaration = new CardZoneDefinition { LocalZoneId = "cooperation_" + player, ZoneTemplateId = "core.zone.board_marker_track",
+                AcceptedItemKinds = new List<ItemPhysicalKind> { ItemPhysicalKind.Cube }, AcceptedTypeIds = new List<string> { "core.player_marker" }, CapacityPolicy = "unbounded",
+                OrderingKind = ZoneOrderingKind.Track, VisibilityPolicyId = ItemZoneVisibility.Public, EntryPolicyId = "core.explicit_transfer",
+                ExitPolicyId = "core.explicit_transfer", CarrierExitPolicyId = "core.preserve_contents" };
+            if (!new ItemZoneStateFactory().TryCreateCardZone(state, id, declaration, out string zone, out string reason)) throw new InvalidOperationException(reason);
+            return zone;
+        }
+
+        internal static ZoneInstanceState EnsureDepartmentSlot(GameState state, string enterpriseId)
+        {
+            var slot = DepartmentSlot(state, enterpriseId);
+            if (slot == null)
+            {
+                var declaration = new CardZoneDefinition { LocalZoneId = "active_department", ZoneTemplateId = DepartmentSlotTemplate,
+                    AcceptedItemKinds = new List<ItemPhysicalKind> { ItemPhysicalKind.Card }, AcceptedTypeIds = new List<string> { "core.board_card" },
+                    CapacityPolicy = "bounded", Capacity = 1, OrderingKind = ZoneOrderingKind.Unordered,
+                    EntryPolicyId = "core.explicit_transfer", ExitPolicyId = "core.explicit_transfer",
+                    VisibilityPolicyId = ItemZoneVisibility.Public, CarrierExitPolicyId = "core.preserve_contents" };
+                if (!new ItemZoneStateFactory().TryCreateCardZone(state, enterpriseId, declaration, out _, out var reason))
+                    throw new InvalidOperationException(reason);
+                slot = DepartmentSlot(state, enterpriseId);
+            }
+            return slot;
+        }
+
+        internal static void InstallDepartment(GameState state, string enterpriseId, string selected)
+        {
+            var slot = EnsureDepartmentSlot(state, enterpriseId);
+            var previous = state.ItemZones.Items.Find(i => i.ZoneId == slot.ZoneId);
+            if (previous != null) ItemZoneStateMigrator.SetPosition(state, previous, state.ItemZones.Zones.Single(z => z.LocalZoneId == "departments").ZoneId);
+            ItemZoneStateMigrator.SetPosition(state, state.ItemZones.Items.Single(i => i.ItemId == selected), slot.ZoneId);
+            state.ItemZones.Relations.RemoveAll(r => r.RelationTypeId == ActiveDepartmentRelation && r.SourceItemId == enterpriseId);
         }
         public IReadOnlyList<string> GetDepartmentCandidates(GameState state, string enterpriseItemId)
         {
@@ -123,7 +165,7 @@ namespace YC.Domain.Enterprises
             if (entry.Kind != "department_reward") return "";
             string activeDepartmentItemId = GetActiveDepartmentItemId(state, enterpriseItemId);
             departmentItemId = activeDepartmentItemId;
-            return definitions.FindDepartment(state.ItemZones.Items.Single(item => item.ItemId == activeDepartmentItemId).DefinitionId).Rewards.Single(value => value.Level == level).AbilityId;
+            return definitions.FindDepartment(state.ItemZones.Items.Find(item => item.ItemId == activeDepartmentItemId)?.DefinitionId)?.Rewards.Find(value => value.Level == level)?.AbilityId ?? "";
         }
     }
 }

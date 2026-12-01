@@ -22,6 +22,11 @@ namespace YC.Tests.EditMode.ExpansionRules
 {
     public sealed class ScoringModifierContractTests
     {
+        [Serializable] private sealed class ExternalValues : List<NormalizedValue>
+        {
+            internal static Action Constructed;
+            public ExternalValues() { Constructed?.Invoke(); }
+        }
         private FinalScoringTestFixture fixture;
         [TearDown] public void FinishArtifacts()
         {
@@ -157,6 +162,242 @@ namespace YC.Tests.EditMode.ExpansionRules
             var script = FinalScoringTestFixture.ReturnItem("{kind='resource_profile',playerId=me,profileId='replace',entries={{resourceType='Iron',units=4,points=1}}}");
             fixture = new FinalScoringTestFixture(new[] { (script, new[] { "resource_profile" }), (script, new[] { "resource_profile" }) });
             Assert.Throws<InvalidOperationException>(() => fixture.Queries.QueryResourceProfile(fixture.State, "test", 1));
+        }
+
+        [Test] public void ControlQueryBatchKeepsTheIndependentResultWithOnePrivateBaseline()
+        {
+            fixture = QueryFixture();
+            string source = JsonConvert.SerializeObject(fixture.State), expected;
+            int independent = 0, shared = 0;
+            using (ScoringModifierQueryService.UseIndependentControlQueryBaselinesForDiagnostics())
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.readonly_baseline") independent++; }))
+                expected = JsonConvert.SerializeObject(fixture.Snapshot());
+            string actual;
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.readonly_baseline") shared++; }))
+                actual = JsonConvert.SerializeObject(fixture.Snapshot());
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+            Assert.That(independent, Is.GreaterThan(1));
+            Assert.That(shared, Is.EqualTo(1));
+        }
+
+        [Test] public void RetainedEarlierQueryWorkCannotChangeAnotherQueryOrLaterSnapshot()
+        {
+            fixture = QueryFixture();
+            string expected = JsonConvert.SerializeObject(fixture.Snapshot());
+            string source = JsonConvert.SerializeObject(fixture.State);
+            var handlers = QueryHandlers();
+            var original = handlers["qy011.query.0"];
+            var retained = new List<GameState>();
+            handlers["qy011.query.0"] = (context, query) => {
+                if (retained.Count > 0)
+                {
+                    retained[retained.Count - 1].Players[0].Score += 99;
+                    retained[retained.Count - 1].EffectRuntime.Journal.Add(new RuleJournalEntry { Detail = "回调保留图" });
+                }
+                Assert.That(retained.Any(state => ReferenceEquals(state, context.State)), Is.False);
+                retained.Add(context.State);
+                return original(context, query);
+            };
+            Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            Assert.That(retained.Count, Is.GreaterThan(1));
+            foreach (var work in retained) work.Logs.Add(new GameLogEntry { Message = "返回后改动私有图" });
+            Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+        }
+
+        [TestCase("score")] [TestCase("log")] [TestCase("inactive")]
+        public void SharedQueryBaselineStillRejectsEveryCallbackMutation(string mutation)
+        {
+            fixture = QueryFixture();
+            fixture.State.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = NormalizedValue.CreateString("持久参数") });
+            string source = JsonConvert.SerializeObject(fixture.State);
+            var handlers = QueryHandlers();
+            var original = handlers["qy011.query.0"];
+            handlers["qy011.query.0"] = (context, query) => {
+                switch (mutation)
+                {
+                    case "score": context.State.Players[0].Score++; break;
+                    case "log": context.State.Logs.Add(new GameLogEntry { Message = "非法变更" }); break;
+                    case "inactive": context.State.EffectRuntime.Journal.Last().Payload.Items.Add(NormalizedValue.CreateInteger(7)); break;
+                }
+                return original(context, query);
+            };
+            Assert.That(Assert.Throws<InvalidOperationException>(() => fixture.Snapshot()).Message, Is.EqualTo("scoring_query_mutated_state"));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+        }
+
+        [Test] public void NestedControlQueriesAndFailedCallbacksDoNotBorrowAnotherBatch()
+        {
+            fixture = QueryFixture();
+            string expected = JsonConvert.SerializeObject(fixture.Snapshot());
+            var other = GameStateCloneService.DeepClone(fixture.State);
+            other.GameId = "独立嵌套查询";
+            var handlers = QueryHandlers();
+            var original = handlers["qy011.query.0"];
+            bool nested = false, visited = false;
+            handlers["qy011.query.0"] = (context, query) => {
+                if (!nested && !visited)
+                {
+                    nested = true;
+                    try { Assert.That(fixture.Queries.BuildControlSnapshot(other, "nested").Regions, Is.Not.Empty); }
+                    finally { nested = false; }
+                    visited = true;
+                }
+                return original(context, query);
+            };
+            Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            Assert.That(visited, Is.True);
+            handlers["qy011.query.0"] = (context, query) => throw new InvalidOperationException("隔离回调失败");
+            Assert.That(Assert.Throws<InvalidOperationException>(() => fixture.Snapshot()).Message, Is.EqualTo("隔离回调失败"));
+            handlers["qy011.query.0"] = original;
+            Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+        }
+
+        private static FinalScoringTestFixture QueryFixture() => new FinalScoringTestFixture(new[] {
+            (FinalScoringTestFixture.ReturnItem("{kind='influence_delta',regionId=f.regionId,playerId=me,delta=1}"), new[] { "influence_delta" }) });
+        private Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>> QueryHandlers() =>
+            (Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>>)typeof(EffectRegistry)
+                .GetField("abilityPureHandlers", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(fixture.Registry);
+
+        [Test] public void ControlQueriesWithoutEligibleModifiersDoNotBuildAStateBaseline()
+        {
+            fixture = new FinalScoringTestFixture(new[] { (FinalScoringTestFixture.ReturnItem(
+                "{kind='resource_profile',playerId=me,profileId='fixture',entries={}}"), new[] { "resource_profile" }) });
+            int captures = 0;
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.readonly_baseline") captures++; }))
+                Assert.That(fixture.Snapshot().Regions, Is.Not.Empty);
+            Assert.That(captures, Is.Zero);
+        }
+
+        [Test] public void ExternalContainerConstructorsKeepTheIndependentQueryPath()
+        {
+            fixture = QueryFixture();
+            fixture.State.EffectRuntime.Journal.Add(new RuleJournalEntry {
+                Payload = new NormalizedValue { Items = new ExternalValues { NormalizedValue.CreateInteger(3) } } });
+            string source = JsonConvert.SerializeObject(fixture.State), expected;
+            int priorCopies = 0, currentCopies = 0, constructions = 0;
+            using (ScoringModifierQueryService.UseIndependentControlQueryBaselinesForDiagnostics())
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.readonly_baseline") priorCopies++; }))
+                expected = JsonConvert.SerializeObject(fixture.Snapshot());
+            ExternalValues.Constructed = () => constructions++;
+            try
+            {
+                using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.readonly_baseline") currentCopies++; }))
+                    Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            }
+            finally { ExternalValues.Constructed = null; }
+            Assert.That(currentCopies, Is.EqualTo(priorCopies).And.GreaterThan(1));
+            Assert.That(constructions, Is.GreaterThan(1));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+        }
+
+        [Test] public void SnapshotQueriesKeepTheFreshWorkResultWithOnePrivateWorkCopy()
+        {
+            fixture = QueryFixture();
+            string source = JsonConvert.SerializeObject(fixture.State), expected;
+            int freshCopies = 0, reusedCopies = 0;
+            using (ScoringModifierQueryService.UseFreshSnapshotQueryWorkForDiagnostics())
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.clone") freshCopies++; }))
+                expected = JsonConvert.SerializeObject(fixture.Snapshot());
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.clone") reusedCopies++; }))
+                Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            Assert.That(freshCopies, Is.GreaterThan(1));
+            Assert.That(reusedCopies, Is.EqualTo(1));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+        }
+
+        [Test] public void SharedSourceAliasesBecomeIndependentWorkBranchesAsBefore()
+        {
+            fixture = QueryFixture();
+            var payload = new NormalizedValue { Kind = NormalizedValueKind.Array,
+                Items = new List<NormalizedValue> { NormalizedValue.CreateInteger(3) } };
+            fixture.State.EffectRuntime.Journal.Add(new RuleJournalEntry { EntityId = "alias-a", Payload = payload });
+            fixture.State.EffectRuntime.Journal.Add(new RuleJournalEntry { EntityId = "alias-b", Payload = payload });
+            string source = JsonConvert.SerializeObject(fixture.State), expected;
+            var handlers = QueryHandlers(); var original = handlers["qy011.query.0"];
+            int callbacks = 0, captures = 0;
+            handlers["qy011.query.0"] = (context, query) => {
+                var branches = context.State.EffectRuntime.Journal.Where(e => e.EntityId.StartsWith("alias-", StringComparison.Ordinal)).ToArray();
+                Assert.That(branches.Length, Is.EqualTo(2));
+                Assert.That(branches[0].Payload, Is.Not.SameAs(branches[1].Payload));
+                Assert.That(branches[0].Payload.Items, Is.Not.SameAs(branches[1].Payload.Items));
+                callbacks++;
+                return original(context, query);
+            };
+            using (ScoringModifierQueryService.UseIndependentControlQueryBaselinesForDiagnostics())
+                expected = JsonConvert.SerializeObject(fixture.Snapshot());
+            using (GameStateCloneService.BeginTimingScope((phase, _) => { if (phase == "handler.readonly_baseline") captures++; }))
+                Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            Assert.That(callbacks, Is.GreaterThan(2));
+            Assert.That(captures, Is.EqualTo(1));
+            Assert.That(fixture.State.EffectRuntime.Journal.Last().Payload, Is.SameAs(payload));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+        }
+
+        // 隔离注入适配器故障时同步登记其委托身份；普通替换仍由上面的留存测试验证回退。
+        private Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>> SnapshotHandlers() =>
+            (Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>>)typeof(EffectRegistry)
+                .GetField("snapshotPureHandlers", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(fixture.Registry);
+
+        [Test] public void CyclicSourceKeepsTheOriginalCloneFailureAfterBoundedTypeInspection()
+        {
+            fixture = QueryFixture();
+            var cycle = new NormalizedValue { Kind = NormalizedValueKind.Array };
+            cycle.Items.Add(cycle);
+            fixture.State.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = cycle });
+            try
+            {
+                InvalidOperationException previous;
+                using (ScoringModifierQueryService.UseIndependentControlQueryBaselinesForDiagnostics())
+                    previous = Assert.Throws<InvalidOperationException>(() => fixture.Snapshot());
+                var current = Assert.Throws<InvalidOperationException>(() => fixture.Snapshot());
+                Assert.That(current.Message, Is.EqualTo(previous.Message).And.Contains("循环引用"));
+            }
+            finally { cycle.Items.Clear(); } // 隔离用例清理自环，允许失败现场被正常序列化。
+        }
+
+        [TestCase("score")] [TestCase("log")] [TestCase("inactive")]
+        public void SnapshotAdapterStillRejectsEveryPersistentMutation(string mutation)
+        {
+            fixture = QueryFixture();
+            fixture.State.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = NormalizedValue.CreateString("持久参数") });
+            string source = JsonConvert.SerializeObject(fixture.State);
+            var handlers = QueryHandlers(); var snapshots = SnapshotHandlers(); var original = handlers["qy011.query.0"];
+            Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue> faulty = (context, query) => {
+                switch (mutation)
+                {
+                    case "score": context.State.Players[0].Score++; break;
+                    case "log": context.State.Logs.Add(new GameLogEntry { Message = "非法变更" }); break;
+                    case "inactive": context.State.EffectRuntime.Journal.Last().Payload.Items.Add(NormalizedValue.CreateInteger(7)); break;
+                }
+                return original(context, query);
+            };
+            handlers["qy011.query.0"] = snapshots["qy011.query.0"] = faulty;
+            try
+            {
+                Assert.That(Assert.Throws<InvalidOperationException>(() => fixture.Snapshot()).Message, Is.EqualTo("scoring_query_mutated_state"));
+                Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
+            }
+            finally { handlers["qy011.query.0"] = snapshots["qy011.query.0"] = original; }
+        }
+
+        [Test] public void FailedSnapshotAdapterCannotRetainWorkIntoALaterControlSnapshot()
+        {
+            fixture = QueryFixture();
+            string expected = JsonConvert.SerializeObject(fixture.Snapshot()), source = JsonConvert.SerializeObject(fixture.State);
+            var handlers = QueryHandlers(); var snapshots = SnapshotHandlers(); var original = handlers["qy011.query.0"];
+            GameState escaped = null;
+            Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue> faulty = (context, query) => {
+                escaped = context.State; throw new InvalidOperationException("快照适配器隔离故障");
+            };
+            handlers["qy011.query.0"] = snapshots["qy011.query.0"] = faulty;
+            try { Assert.That(Assert.Throws<InvalidOperationException>(() => fixture.Snapshot()).Message, Is.EqualTo("快照适配器隔离故障")); }
+            finally { handlers["qy011.query.0"] = snapshots["qy011.query.0"] = original; }
+            Assert.That(escaped, Is.Not.Null);
+            escaped.Players[0].Score += 99;
+            Assert.That(JsonConvert.SerializeObject(fixture.Snapshot()), Is.EqualTo(expected));
+            Assert.That(JsonConvert.SerializeObject(fixture.State), Is.EqualTo(source));
         }
     }
 

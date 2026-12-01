@@ -18,7 +18,7 @@ namespace YC.Infrastructure.Multiplayer
         private bool clientStarted;
         private int eventGeneration;
         private readonly System.Threading.SynchronizationContext mainContext = System.Threading.SynchronizationContext.Current;
-        private static string OperatorIdentity(string name)
+        private static string OperatorIdentity(string name, bool create = true)
         {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             // 多进程验收显式指定一次性身份时，不读写用户的 PlayerPrefs。
@@ -27,7 +27,7 @@ namespace YC.Infrastructure.Multiplayer
 #endif
             var key = "YC.LocalTestIdentity." + name;
             var value = UnityEngine.PlayerPrefs.GetString(key, "");
-            if (string.IsNullOrEmpty(value)) { value = Guid.NewGuid().ToString("N"); UnityEngine.PlayerPrefs.SetString(key, value); UnityEngine.PlayerPrefs.Save(); }
+            if (create && string.IsNullOrEmpty(value)) { value = Guid.NewGuid().ToString("N"); UnityEngine.PlayerPrefs.SetString(key, value); UnityEngine.PlayerPrefs.Save(); }
             return value;
         }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -52,9 +52,9 @@ namespace YC.Infrastructure.Multiplayer
         public Task<RoomState> CreateResumeRoomAsync(ResumeRoomOptions options)
         {
             options.Validate();
-            var host = options.Seats.Find(s => s.PlayerId == options.HostPlayerId);
-            if (host.OperatorId != OperatorIdentity(host.PlayerName)) throw new InvalidOperationException("本地联机续局需使用原房主配置。");
-            return CreateLocalRoom(host.PlayerName, options.Seats.Count, options);
+            bool OwnsSeat(MatchSaveSeat s) => !string.IsNullOrEmpty(s.OperatorId) && s.OperatorId == OperatorIdentity(s.PlayerName, false);
+            var resume = OwnsSeat(options.HostSeat) ? options : options.ForHost(OwnsSeat);
+            return CreateLocalRoom(resume.HostSeat.PlayerName, resume.Seats.Count, resume);
         }
         public void AssignResumeSeat(string memberId, int playerId) => roomService.AssignResumeSeat(memberId, playerId);
 
@@ -248,14 +248,15 @@ namespace YC.Infrastructure.Multiplayer
                 subscribedRuntime?.RequestServerDisconnect(connection.ConnectionId);
                 return;
             }
-            SynchronizeAuthorityRoster(roomService.GetCurrentRoom());
+            var room = roomService.GetCurrentRoom();
+            SynchronizeAuthorityRoster(room);
             waitingRoomAuthority.ObserveTransportConnection(connection.ConnectionId);
             if (!connection.IsLocal) return;
             if (connection.ConnectionId != 0 ||
                 !waitingRoomAuthority.TryVerifyIdentity(
                     connection.ConnectionId,
-                    LocalMirrorIdentity.ForPlayer(1),
-                    1,
+                    LocalMirrorIdentity.ForPlayer(room.HostPlayerId),
+                    room.HostPlayerId,
                     out var playerId))
             {
                 RejectServerConnection(connection.ConnectionId);

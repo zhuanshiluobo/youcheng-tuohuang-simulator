@@ -30,7 +30,7 @@ namespace YC.Tests.EditMode.ExpansionRules
                 AllowedOperations = new List<string> { "reward.grant:" + Reward + ":core.award_card:1:other:core.zone.player_rewards" } }));
             ((JArray)token["abilityHandlers"]).Add(new JObject { ["handlerId"] = Grant, ["version"] = "1.0.0", ["script"] = "lua/qy007_real_source_grant.lua" });
             var reward = JObject.Parse(File.ReadAllText(Path.Combine(Pack.RootPath, "award/" + Reward + ".json")));
-            reward["applicableModes"] = new JArray("standard"); reward["requiredCapabilities"] = new JArray();
+            reward["requiredMechanisms"] = new JArray(); reward["requiredCapabilities"] = new JArray();
             string root = artifacts.CopyContent(Pack.RootPath, "真实来源指定发放私有输入", new Dictionary<string,string> {
                 ["component/" + Token + ".json"] = token.ToString(), ["award/" + Reward + ".json"] = reward.ToString(),
                 ["lua/qy007_real_source_grant.lua"] = "return function(ctx) if ctx.playerId~='p2' then return {} end; return {Effect.GrantReward({apiVersion=1,player=ctx.playerId,definitionId='" + Reward + "',typeId='core.award_card',count=1,recipientPlayer='p1',destination='core.zone.player_rewards',operationId='give-p1'})} end" });
@@ -72,7 +72,16 @@ namespace YC.Tests.EditMode.ExpansionRules
             var payment = Engine.GetNode(Open(state).OwnerEffectId);
             Assert.That(ResourcePaymentSourceService.BuildIdentity(state, payment), Is.EqualTo("build:" + build.EffectId));
             Assert.That(payment.Payment.SourceDrafts, Is.Empty);
-            Assert.That(payment.SettlementWindow == null || payment.SettlementWindow.Entries.All(e => e.AbilityId != "operator.passenger.tactic"), Is.True, "protocol2不能双注册旧替代入口");
+            var passengerOptions = payment.SettlementWindow.Entries.Where(e => e.SourceItemId == passenger).ToList();
+            var storage = state.ItemZones.Zones.Single(z => z.ParentId == passenger && z.LocalZoneId == "markers");
+            bool hasMarkers = state.ItemZones.Items.Any(i => i.ZoneId == storage.ZoneId);
+            Assert.That(passengerOptions.Count, Is.EqualTo(hasMarkers ? 1 : 0));
+            if (hasMarkers)
+            {
+                var option = passengerOptions.Single();
+                Assert.That(option.EntryKind, Is.EqualTo(SettlementEntryService.OptionalInsertion));
+                Assert.That(option.Effects.Single().EffectTypeId, Is.EqualTo(ResourcePaymentSubstitutionEffectExecutor.TypeId));
+            }
             return payment;
         }
         private static ResourceSet Take(ResourceSet remaining, int count)

@@ -332,6 +332,7 @@ namespace YC.Domain.Effects
             { reason = "invalid_build_slot"; return false; }
             cost = mode == "gold" ? new ResourceSet { GoldVoucher = definition.GoldVoucherCost } : new FacilityBuildCostService().GetEffectiveResourceCostForInstances(
                 state, player, definition, built.ItemIds);
+            if (mode == "resources") FacilityBuildContract.ApplyDiscount(cost, selection);
             reason = ""; return true;
         }
 
@@ -487,6 +488,7 @@ namespace YC.Domain.Effects
                     parent.SourceId, Flag(parent.NormalizedArguments,"consumeMainAction"), Text(p.ActionArguments, "expectedSourceZoneId"),
                     FacilityBuildContract.SourceKind(parent), Text(parent.NormalizedArguments,"sourceKey"));
                 FacilityBuildContract.ApplyExplicitSlot(parent, spec);
+                FacilityBuildContract.CopyPaymentOptions(parent, spec);
                 var maximum = Value(parent.NormalizedArguments, "maxGoldVoucherCost");
                 if (maximum != null) spec.NormalizedArguments.Properties.Add(new NormalizedValueEntry { Name = "maxGoldVoucherCost", Value = maximum.Clone() });
                 spec.NormalizedArguments.Properties.Add(new NormalizedValueEntry { Name = "preparedPaymentOwnerEffectId", Value = NormalizedValue.CreateString(owner.EffectId) });
@@ -587,6 +589,11 @@ namespace YC.Domain.Effects
 
         public bool TryCreatePreparedPlayerActionEffect(int playerId, string preparationOwnerEffectId, EffectSpec actionSpec,
             string roundId, string commandId, out string actionEffectId, out string diagnostic)
+            => TryCreatePreparedPlayerActionEffect(playerId, preparationOwnerEffectId, actionSpec, roundId,
+                commandId, out actionEffectId, out diagnostic, commandOwnsWork: false);
+
+        internal bool TryCreatePreparedPlayerActionEffect(int playerId, string preparationOwnerEffectId, EffectSpec actionSpec,
+            string roundId, string commandId, out string actionEffectId, out string diagnostic, bool commandOwnsWork)
         {
             actionEffectId = ""; diagnostic = "payment_preparation_context_invalid";
             var source = GetNode(preparationOwnerEffectId);
@@ -614,7 +621,10 @@ namespace YC.Domain.Effects
             }
             if (!ResourcePaymentPreparationService.TryQuote(state, playerId, kind, target, finalArguments, out var current, out diagnostic, registry) ||
                 !ResourcePaymentPreparationService.SameCost(current, source.Payment.PaymentCost)) { if (diagnostic.Length == 0) diagnostic = "payment_cost_changed"; return false; }
-            var work = GameStateCloneService.DeepClone(state);
+            bool useCommandWork = commandOwnsWork && CanAttachActionInCommandWork(GetNode(source.ParentEffectId), actionSpec);
+            using var commandWorkTiming = useCommandWork ? GameStateCloneService.MeasureDiagnostic("kernel.prepared_action_attach.command_work") : default;
+            var work = useCommandWork ? state : GameStateCloneService.DeepClone(state);
+            if (useCommandWork) ItemZoneLegacyProjection.Bind(work);
             var owner = work.EffectRuntime.EffectNodes.Find(node => node.EffectId == source.EffectId);
             var parent = work.EffectRuntime.EffectNodes.Find(node => node.EffectId == owner.ParentEffectId);
             var entries = new List<RuleJournalEntry>();
@@ -625,7 +635,9 @@ namespace YC.Domain.Effects
             actionEffectId = ids[0]; owner.Payment.Preparation.PromotedActionEffectId = actionEffectId;
             owner.Payment.Preparation.IsPromoted = true; owner.Payment.IsCommitRequested = true;
             ClosePreparedPaymentInput(work, owner); owner.Status = EffectNodeStatus.Ready;
-            CommitPreparedWork(work, commandId, entries, -1, -1, new[] { owner.EffectId, actionEffectId });
+            CommitPreparedWork(work, commandId, entries, -1, -1, new[] { owner.EffectId, actionEffectId },
+                alreadyInCommandWork: useCommandWork);
+            if (useCommandWork) ItemZoneLegacyProjection.Bind(work);
             diagnostic = ""; return true;
         }
 

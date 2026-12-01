@@ -24,11 +24,22 @@ namespace YC.Tests.EditMode.ExpansionRules
         [TestCase(1, "G-03", "G-02")]
         [TestCase(2, "D-02", "D-03")]
         [TestCase(3, "C-02", "C-03")]
-        public void ThreePlayersOnFourPlayerMapCanMoveAfterEightYellowEvents(int player, string source, string target)
+        [TestCase(1, "G-03", "G-02", true)]
+        public void ThreePlayersOnFourPlayerMapCanMoveAfterEightYellowEvents(int player, string source, string target, bool protect = false)
         {
             var f = Create(player);
             Assert.That(f.Decks.RemainingCount(f.State.Decks, EventColor.Yellow), Is.EqualTo(10));
             RetireYellow(f, 8);
+            Reveal(f, source);
+            var route = new MapQueryService(StaticMapDefinitions.Resolve(f.State.MapId)).FindRoute(source, target);
+            var routeZone = f.State.ItemZones.Zones.Single(z => z.TemplateId == "core.zone.map_route" && z.LocalZoneId == route.RouteId);
+            var slots = f.State.ItemZones.Zones.Single(z => z.ParentId == routeZone.ZoneId && z.TemplateId == "core.zone.influence_slots");
+            int opponent = player % 3 + 1;
+            var supply = f.State.ItemZones.Zones.Single(z => z.LocalZoneId == "supply" && z.OwnerPlayerId == opponent);
+            var marker = f.State.ItemZones.Items.First(i => i.DefinitionId == "core.player_marker" && i.ZoneId == supply.ZoneId);
+            SetPosition(f.State, marker, slots.ZoneId);
+            marker.SlotId = slots.LegalSlotIds.First();
+            if (protect) InfluenceOperationSelectionV3Tests.ExcludeCandidate(f.Registry, OperationCandidateQuery.Remove, marker.ItemId);
             var result = Move(f, target);
             Assert.That(result.Succeeded, Is.True, result.LogMessage);
             Assert.That(f.State.FindPlayer(player).CityLocationId, Is.EqualTo(target));
@@ -38,12 +49,19 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(move.Status, Is.EqualTo(EffectNodeStatus.Blocked));
             var commit = f.State.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == move.EffectId && n.EffectTypeId == CityMoveEffectTypeIds.CommitPosition);
             Assert.That(commit.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            var removal = f.State.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == move.EffectId && n.EffectTypeId == InfluenceEffectTypeIds.RemoveInfluence);
+            Assert.That(move.ChildEffectIds.IndexOf(commit.EffectId), Is.LessThan(move.ChildEffectIds.IndexOf(removal.EffectId)));
+            Assert.That(removal.Status, Is.EqualTo(protect ? EffectNodeStatus.Failed : EffectNodeStatus.Completed));
+            Assert.That(f.State.Map.Influences.Any(i => i.InfluenceId == marker.ItemId), Is.EqualTo(protect));
             Assert.That(commit.PositionChanges.Count, Is.EqualTo(1));
             Assert.That(commit.PositionChanges[0].ItemId, Is.EqualTo(City(f, player).ItemId));
             Assert.That(commit.PositionChanges[0].To.ZoneId, Is.EqualTo(City(f, player).ZoneId));
             Assert.That(ParentLocation(f, City(f, player)), Is.EqualTo(target));
             Assert.That(f.State.EffectRuntime.RuleEvents.Count(e => e.SourceEffectId == move.EffectId && e.EventType == CityMoveEventTypeIds.CityMoveCompleted), Is.EqualTo(1));
+            Assert.That(f.State.EffectRuntime.EffectNodes.Any(n => n.ParentEffectId == move.EffectId &&
+                n.EffectTypeId == InfluenceEffectTypeIds.PlaceInfluence), Is.False, "目的地事件待答时尚未在起点放置影响力");
             CompleteMoveResponses(f);
+            Assert.That(f.State.Map.Influences.Any(i => i.PlayerId == player && i.LocationId == source), Is.True);
             Assert.That(LastMove(f).Status, Is.EqualTo(EffectNodeStatus.Completed));
             Assert.That(f.State.FindPlayer(player).RemainingMainActionsThisTurn, Is.Zero);
             int shards = f.State.FindPlayer(player).Resources.OriginiumShard;

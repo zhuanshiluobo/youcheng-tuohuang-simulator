@@ -44,16 +44,11 @@ namespace YC.Presentation
             return weakObservation == null ? MatchSaveWeakSnapshot.Disabled(performance.Weak, performance.DisableAutomatic, queue) : weakObservation.ReadSnapshot(queue);
         }
         private SimulationPublishedSnapshot completedHostSnapshot;
-        private GameSessionRecoveryExport completedPrivateCapture;
-        private long completedPrivateEpoch;
-        private int completedPrivateMembership;
-        private bool completedPrivateAutomaticPending;
         private MatchSaveData completedHostHeader;
         private int completedHostSaveGeneration = -1;
         private MirrorCommandTransport saveTransport;
         private Action<SimulationCommandAppliedDto> networkApplied;
         private Action<SimulationWindowSavePoint> networkWindowSaved;
-        private Action<long> privateHostCommitted;
         private WindowAutoSaveQueue windowAutoSaves = new WindowAutoSaveQueue();
         private int hostMutationVersion, savedHostMutationVersion;
         private Action<DeterministicSimulationCoordinator> networkRecovered;
@@ -71,6 +66,10 @@ namespace YC.Presentation
         {
             if (Instance != null && Instance != this) { Destroy(gameObject); return; }
             var saveRoot = Path.Combine(UnityEngine.Application.persistentDataPath, "MatchSaves");
+#if YC_EOS_ACCEPTANCE
+            if (YC.PlayerJourney.EosAcceptanceRun.Root != null)
+                saveRoot = Path.Combine(YC.PlayerJourney.EosAcceptanceRun.Root, "saves");
+#endif
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             var arguments = Environment.GetCommandLineArgs();
             saveRoot = PerformanceSavePath.Select(saveRoot, arguments);
@@ -97,6 +96,39 @@ namespace YC.Presentation
         {
             if (validation == null) throw new ArgumentNullException(nameof(validation));
             return ReadCore(slot, validation);
+        }
+        public async Task<MatchSaveData> ReadForMenuLoadAsync(int slot, MatchSaveData.ValidationScope validation)
+        {
+            if (validation == null) throw new ArgumentNullException(nameof(validation));
+            ClearPreparedLocalRestore();
+            var (data, observation) = await Task.Run(() =>
+            {
+                var loaded = store.ReadForResume(slot, validation, out var obs);
+                store.EnsureResumeCapacityForRead(loaded.GameId, obs);
+                return (loaded, obs);
+            });
+            if (data.Mode == LaunchMode.Local)
+            {
+                var prepared = GameSessionBootstrapper.RestoreWithValidation(null, data, validation);
+                store.SetRestoreSource(slot, data.GameId);
+                preparedLocalSource = data; preparedLocalArchive = data.ArchiveJson;
+                preparedLocalContinuation = data.ContinuationJson;
+                preparedLocalContentHash = ExternalContentRuntime.Pack.ContentHash;
+                preparedLocalContentGeneration = ExternalContentRuntime.ContentGeneration;
+                preparedLocalResult = prepared;
+            }
+            else
+            {
+                if (data.LocalTestNetwork != LocalMirrorTestMode.IsEnabled)
+                    throw new InvalidOperationException("此存档的联机后端与当前模式不一致。");
+                var options = ResumeRoomOptions.FromSaveWithValidation(data, validation);
+                var content = OnlineRoomServiceProvider.ContentCapabilities;
+                if (content == null || !content.TryValidate(options.Configuration, out _) ||
+                    content.GetContentPackHash(options.Configuration) != data.ContentHash)
+                    throw new InvalidOperationException("存档的内容版本或扩展配置与本机不一致。");
+                store.SetRestoreSource(slot, data.GameId);
+            }
+            return data;
         }
         private MatchSaveData ReadCore(int slot, MatchSaveData.ValidationScope validation)
         {
@@ -156,17 +188,9 @@ namespace YC.Presentation
                     if (AutomaticSavingEnabled && !leaving && Current() && point.GameId == launch.GameId && point.LocalPlayerId == launch.LocalPlayerId && windowAutoSaves.Enqueue(point) && performance.Performance)
                         peakAutomaticWindowSaves = Math.Max(peakAutomaticWindowSaves, windowAutoSaves.Count);
                 };
-                if (saveTransport.UsesPrivateTransport)
-                {
-                    privateHostCommitted = _ => { if (Current()) { hostMutationVersion++; ClearCompletedHostSave(); } };
-                    saveTransport.PrivateHostCommitted += privateHostCommitted;
-                }
-                else
-                {
-                    saveTransport.SimulationCommandApplied += networkApplied;
-                    saveTransport.AutomaticSavePointConfirmed += networkWindowSaved;
-                    saveTransport.SimulationRecoveryCompleted += networkRecovered;
-                }
+                saveTransport.SimulationCommandApplied += networkApplied;
+                saveTransport.AutomaticSavePointConfirmed += networkWindowSaved;
+                saveTransport.SimulationRecoveryCompleted += networkRecovered;
             }
             store.BeginMatch(launch.Mode == LaunchMode.Local ? session.State.GameId : launch.GameId, launch.RestoreData == null);
             weakObservation?.Bind(launch.Mode == LaunchMode.Local ? session.State.GameId : launch.GameId);
@@ -176,8 +200,6 @@ namespace YC.Presentation
         private void ClearCompletedHostSave()
         {
             completedHostSnapshot = null; completedHostHeader = null; completedHostSaveGeneration = -1;
-            completedPrivateCapture = null; completedPrivateEpoch = 0; completedPrivateMembership = 0;
-            completedPrivateAutomaticPending = false;
         }
         public void Unbind()
         {
@@ -189,9 +211,8 @@ namespace YC.Presentation
                 saveTransport.SimulationCommandApplied -= networkApplied;
                 saveTransport.AutomaticSavePointConfirmed -= networkWindowSaved;
                 saveTransport.SimulationRecoveryCompleted -= networkRecovered;
-                saveTransport.PrivateHostCommitted -= privateHostCommitted;
             }
-            saveTransport = null; networkApplied = null; networkRecovered = null; networkWindowSaved = null; privateHostCommitted = null;
+            saveTransport = null; networkApplied = null; networkRecovered = null; networkWindowSaved = null;
             windowAutoSaves = new WindowAutoSaveQueue(); hostMutationVersion = savedHostMutationVersion = 0;
             generation++; session = null; context = null; dirty = saved = 0; saving = leaving = false;
             ClearCompletedHostSave(); lastFailure = null; retryAt = 0f; allowQuit = false; observationSaveId = 0;
@@ -204,21 +225,6 @@ namespace YC.Presentation
             {
                 if (!CanSave || context != launch || context.Mode != LaunchMode.Host || context.IsCompletedSessionDetached)
                     throw new InvalidOperationException("当前对局没有可保留的房主终局确认存档。");
-                if (saveTransport?.UsesPrivateTransport == true)
-                {
-                    if (!saveTransport.TryReadPrivateTerminalCapture(out var capture, out bool automaticPending))
-                        throw new InvalidOperationException("终局尚未由全部原席位确认。");
-                    var state = capture?.Archive?.Snapshot?.State;
-                    if (state?.FinalScoring?.IsResolved != true || state.GameId != context.GameId ||
-                        state.Phase != GamePhase.FinalScoring && state.Phase != GamePhase.GameOver)
-                        throw new InvalidOperationException("私密终局检查点不属于当前对局。");
-                    completedPrivateCapture = capture; completedPrivateEpoch = saveTransport.PrivateSessionEpoch;
-                    completedPrivateMembership = saveTransport.PrivateMembershipVersion;
-                    completedPrivateAutomaticPending = automaticPending;
-                    completedHostHeader = CreateHostSaveHeader(); completedHostHeader.ContentHash = state.ContentPackHash;
-                    completedHostSaveGeneration = generation;
-                    return true;
-                }
                 var snapshot = ReadHostSaveSnapshot();
                 if (!snapshot.IsCurrentBoundaryConfirmed) throw new InvalidOperationException("终局窗口尚未由规定副本完整确认。");
                 if (!snapshot.FinalScoringResolved || snapshot.Phase != GamePhase.FinalScoring && snapshot.Phase != GamePhase.GameOver)
@@ -260,17 +266,9 @@ namespace YC.Presentation
         private async void LateUpdate()
         {
             if (!AutomaticSavingEnabled || !CanSave || saving || leaving || Time.unscaledTime < retryAt) return;
-            if (context.IsCompletedSessionDetached && completedPrivateCapture != null)
-            {
-                if (!completedPrivateAutomaticPending) return;
-                int retainedEpoch = generation;
-                if (!await SaveCore(-1, true) && retainedEpoch == generation) retryAt = Time.unscaledTime + 2f;
-                return;
-            }
-            bool privateHost = context.Mode == LaunchMode.Host && saveTransport?.UsesPrivateTransport == true;
-            if (privateHost ? !saveTransport.PrivateAutomaticSaveReady : context.Mode == LaunchMode.Host ? windowAutoSaves.Count == 0 : dirty == saved) return;
+            if (context.Mode == LaunchMode.Host ? windowAutoSaves.Count == 0 : dirty == saved) return;
             int epoch = generation;
-            bool ok = context.Mode == LaunchMode.Host && !privateHost ? await SaveAutomaticWindow() : await SaveCore(-1, true);
+            bool ok = context.Mode == LaunchMode.Host ? await SaveAutomaticWindow() : await SaveCore(-1, true);
             if (!ok && epoch == generation) retryAt = Time.unscaledTime + 2f;
         }
         private async Task<bool> SaveAutomaticWindow()
@@ -332,8 +330,9 @@ namespace YC.Presentation
             var data = new MatchSaveData { SavedUtcTicks = DateTime.UtcNow.Ticks, Mode = context.Mode,
                 LocalPlayerId = context.LocalPlayerId, LocalTestNetwork = LocalMirrorTestMode.IsEnabled,
                 MapId = source.MapId, GameId = source.GameId, Round = source.Round,
-                ContentHash = source.ContentPackHash, ArchiveJson = archive, ContinuationJson = continuation,
-                SimulationCheckpointJson = null };
+                ContentHash = source.ContentPackHash, Preview = MatchSaveData.CreatePreviewFromState(source),
+                ArchiveJson = archive, ContinuationJson = continuation,
+                SimulationBaselineJson = null, SimulationCheckpointJson = null };
             foreach (var player in source.Players)
             {
                 var seat = context.Players.Find(s => s.PlayerId == player.PlayerId);
@@ -396,26 +395,7 @@ namespace YC.Presentation
             try
             {
                 Task write;
-                long privateSavedSequence = -1;
-                bool retainedPrivate = context?.Mode == LaunchMode.Host && context.IsCompletedSessionDetached &&
-                    completedPrivateCapture != null && completedHostHeader != null && completedHostSaveGeneration == generation;
-                if (context?.Mode == LaunchMode.Host && (retainedPrivate || saveTransport?.UsesPrivateTransport == true))
-                {
-                    GameSessionRecoveryExport capture;
-                    if (retainedPrivate) capture = completedPrivateCapture;
-                    else if (!saveTransport.TryCapturePrivateHostSave(out capture, out var reason))
-                        throw new InvalidOperationException("私密联机保存点尚未就绪：" + reason);
-                    var source = capture.Archive.Snapshot.State;
-                    var header = retainedPrivate ? GameStateCloneService.DeepClone(completedHostHeader) : CreateHostSaveHeader();
-                    header.SavedUtcTicks = DateTime.UtcNow.Ticks; header.ContentHash = source.ContentPackHash;
-                    privateSavedSequence = source.PrivateCommandLedger.CommittedSequence;
-                    long privateEpoch = retainedPrivate ? completedPrivateEpoch : saveTransport.PrivateSessionEpoch;
-                    int privateMembership = retainedPrivate ? completedPrivateMembership : saveTransport.PrivateMembershipVersion;
-                    using (NetworkExecutionObservation.Begin("save.enqueue_sync", observationContext))
-                        write = store.SavePreparedWithValidationAsync(validation => MatchSaveData.CreateFromPrivateCaptureAsync(header, capture,
-                            privateEpoch, privateMembership, validation), source.GameId, source.ContentPackHash, slot, saveLifetime.Token, operationTrace, weak);
-                }
-                else if (context?.Mode == LaunchMode.Host)
+                if (context?.Mode == LaunchMode.Host)
                 {
                     var snapshot = context.IsCompletedSessionDetached ? ReadRetainedHostSnapshot() : ReadHostSaveSnapshot();
                     var header = context.IsCompletedSessionDetached ? GameStateCloneService.DeepClone(completedHostHeader) : CreateHostSaveHeader();
@@ -446,9 +426,6 @@ namespace YC.Presentation
                 NetworkExecutionObservation.ObserveCompletion(write, observationContext);
                 using (NetworkExecutionObservation.Begin("save.await_resume", observationContext)) await write;
                 if (epoch != generation) return false;
-                if (automatic && privateSavedSequence >= 0) saveTransport?.ConfirmPrivateAutomaticSaveWritten(privateSavedSequence);
-                if (automatic && completedPrivateCapture?.Archive?.Snapshot?.State?.PrivateCommandLedger?.CommittedSequence == privateSavedSequence)
-                    completedPrivateAutomaticPending = false;
                 saved = version; savedHostMutationVersion = hostVersion; lastFailure = null;
                 weakSuccess = true;
                 MatchSaveTraceScope.Point(trace, "save.complete");
@@ -498,13 +475,6 @@ namespace YC.Presentation
             var epoch = generation; leaving = true;
             if (context.Mode == LaunchMode.Local) session.CommandsSuspended = true;
             // 终局已经由全体确认并保留时，先让已有自动写盘结束；尚未入队的终局点尝试写入一次。
-            if (context.IsCompletedSessionDetached && completedPrivateCapture != null && AutomaticSavingEnabled)
-            {
-                while (epoch == generation && saving) await Task.Yield();
-                if (epoch != generation) return;
-                if (completedPrivateAutomaticPending) await SaveCore(-1, true);
-                if (epoch != generation) return;
-            }
             // 普通离开不新增保存：取消队列中尚未开始的请求，已进入原子写盘的请求安全完成。
             // 此后到 Unbind 期间也不再接收窗口自动保存点。
             saveLifetime.Cancel();

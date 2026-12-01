@@ -40,16 +40,147 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(JsonConvert.SerializeObject(state.RandomRuntime), Is.EqualTo(random)); state = Restore(state, registry); new EffectTreeExecutor(state, registry).RunUntilQuiescent();
             Assert.That(Ids(state, "facility_deck"), Is.EqualTo(original.Skip(1))); Assert.That(JsonConvert.SerializeObject(state.RandomRuntime), Is.EqualTo(random));
         }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CommonV4FacilityPublicationMatchesFullTransactionIncludingCapacityRollback(bool exceedCapacity)
+        {
+            var state = State(2, validMapIdentity: true);
+            var destination = state.ItemZones.Zones.Single(zone => zone.LocalZoneId == "facility_supply_0");
+            destination.Configuration = new CardZoneDefinition
+            {
+                LocalZoneId = destination.LocalZoneId,
+                ZoneTemplateId = destination.TemplateId,
+                VisibilityPolicyId = destination.VisibilityPolicyId,
+                OrderingKind = ZoneOrderingKind.Deck,
+                AcceptedItemKinds = new List<ItemPhysicalKind> { ItemPhysicalKind.Card },
+                AcceptedTypeIds = new List<string> { "core.facility_card" },
+                EntryPolicyId = "core.explicit_transfer",
+                ExitPolicyId = "core.explicit_transfer",
+                CarrierExitPolicyId = "core.preserve_contents",
+                CapacityPolicy = "bounded",
+                Capacity = 1,
+            };
+            Valid(state);
+            var baseline = GameStateCloneService.DeepClone(state);
+            var registry = Registry();
+            var original = Ids(state, "facility_deck");
+            int count = exceedCapacity ? 2 : 1;
+            var spec = CommonV4(TopV4(state, count), destination.ZoneId, "top", count);
+            using (GameStateCloneService.UseFullItemWorldNodePreviewsForDiagnostics())
+                Run(baseline, spec, registry);
+
+            int previews = 0;
+            int publications = 0;
+            using (GameStateCloneService.VerifyItemWorldNodePreviewsForDiagnostics())
+            using (GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            {
+                if (phase == "transfer.node_preview") previews++;
+                if (phase == "transfer.common_item_world_publish") publications++;
+            }))
+            {
+                var node = Run(state, spec, registry);
+                Assert.That(node.Status, Is.EqualTo(exceedCapacity ? EffectNodeStatus.Failed : EffectNodeStatus.Completed));
+                Assert.That(node.PositionChanges.Count, Is.EqualTo(exceedCapacity ? 0 : 1));
+                if (exceedCapacity) Assert.That(node.FailureReason, Is.EqualTo("capacity_exceeded"));
+            }
+            Assert.That(previews, Is.EqualTo(1));
+            Assert.That(publications, Is.EqualTo(exceedCapacity ? 0 : 1));
+            Assert.That(Ids(state, "facility_deck"), Is.EqualTo(original.Skip(exceedCapacity ? 0 : 1)));
+            Assert.That(GameStateCloneService.AreEquivalent(state, baseline), Is.True);
+        }
+
         [TestCase("v4_bound")][TestCase("v4_committed")]
         public void CommonV4TopColdRestoresBoundAndCommittedWithoutDrawingAgain(string stage)
         {
-            var state = State(); var registry = Registry(); var ids = Ids(state, "facility_deck"); string slot = Zone(state, "facility_supply_0").ZoneId;
+            var state = State(validMapIdentity: true); var registry = Registry(); var ids = Ids(state, "facility_deck"); string slot = Zone(state, "facility_supply_0").ZoneId;
             var engine = new EffectTreeExecutor(state, registry); string root = engine.CreateRoot(CommonV4(TopV4(state), slot, "top"));
             for (int i=0;i<20 && engine.GetNode(root).FlowStage!=stage;i++) Assert.That(engine.Advance(), Is.True);
             Assert.That(engine.GetNode(root).FlowStage, Is.EqualTo(stage)); state = Restore(state, registry);
             Assert.That(new EffectTreeExecutor(state, registry).RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
             Assert.That(new ItemZoneQuery().GetItemIds(state, slot), Is.EqualTo(ids.Take(1))); Assert.That(state.EffectRuntime.EffectNodes.Single(n=>n.EffectId==root).PositionChanges.Count, Is.EqualTo(1)); Restore(state,registry);
         }
+        [TestCase("core.event_card", "event_green")]
+        [TestCase("core.card", "retired")]
+        [TestCase("core.board_card", "city_styles")]
+        [TestCase("entrepreneur.ability_card", "entrepreneur_active")]
+        [TestCase("entrepreneur.round_card", "entrepreneur_pending")]
+        [TestCase("core.resource_point_token", "resource_point_markers")]
+        [TestCase("core.start_player_token", "table")]
+        [TestCase("core.road_token", "road")]
+        [TestCase("core.die", "supply")]
+        [TestCase("core.contract_token", "rewards")]
+        public void DirectTransferMovesPhysicalTypesAndRestores(string type, string destination)
+        {
+            var items = new List<ItemRecipeEntry> { new ItemRecipeEntry { EntryId = "direct", DefinitionId = "direct.test",
+                TypeId = type, Quantity = 1, InitialZoneRole = "reserve" } };
+            if (destination == "supply") items.Add(new ItemRecipeEntry { EntryId = "personal_dice", DefinitionId = "personal.die",
+                TypeId = type, Quantity = 1, PerPlayer = true, InitialZoneRole = "supply" });
+            var state = State(validMapIdentity: true, extraItems: items);
+            var registry = Registry();
+            var item = state.ItemZones.Items.Single(i => i.DefinitionId == "direct.test");
+            var to = state.ItemZones.Zones.First(z => z.LocalZoneId == destination &&
+                (z.OwnerPlayerId == 2 || z.OwnerPlayerId < 0));
+            var spec = ItemMovementV4.TransferSpec(1, new[] { item.ItemId }, item.ZoneId, to.ZoneId,
+                destination == "event_green" ? "top" : "unordered", 1);
+            spec.NormalizedArguments.Properties.RemoveAll(p => p.Name == "operationProfileId");
+            var node = Run(state, spec, registry);
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed), node.FailureReason);
+            state = Restore(state, registry);
+            Assert.That(state.ItemZones.Items.Single(i => i.ItemId == item.ItemId).ZoneId, Is.EqualTo(to.ZoneId));
+            if (type == "core.road_token") Assert.That(state.Map.RoadRouteIds, Does.Contain("harbor-depot"));
+        }
+
+        [Test]
+        public void DirectTransferMovesScoreInfluenceAndSecretRetiredCharacters()
+        {
+            var state = State(validMapIdentity: true); var registry = Registry();
+            void Move(string id, ZoneInstanceState to, string slot = "")
+            {
+                var item = state.ItemZones.Items.Single(i => i.ItemId == id);
+                var spec = ItemMovementV4.TransferSpec(1, new[] { id }, item.ZoneId, to.ZoneId,
+                    slot.Length == 0 ? "unordered" : "slot", 1, ItemMovementV4.DirectTransferProfile);
+                if (slot.Length > 0) Value(spec.NormalizedArguments, "insertion").Properties.Add(new NormalizedValueEntry { Name = "slotId", Value = NormalizedValue.CreateString(slot) });
+                var node = Run(state, spec, registry);
+                Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed), node.FailureReason);
+            }
+            string marker = Ids(state, "supply", 2)[0];
+            var influence = state.ItemZones.Zones.First(z => z.TemplateId == "core.zone.influence_slots");
+            Move(marker, influence, influence.LegalSlotIds[0]);
+            Move(marker, Zone(state, "score_track"), "score_13");
+            Assert.That(state.FindPlayer(2).Score, Is.EqualTo(13));
+            Move(marker, Zone(state, "supply", 2));
+            string card = Ids(state, "hand", 2)[0];
+            Move(card, Zone(state, "secret_retired"));
+            Move(card, Zone(state, "covered", 1));
+            Assert.That(state.CharacterCoverSlots.Count(s => s.CardInstanceId == card), Is.EqualTo(1));
+            Move(card, Zone(state, "hand", 2));
+            state = Restore(state, registry);
+            Assert.That(Ids(state, "hand", 2), Does.Contain(card));
+            Assert.That(state.FindPlayer(2).Score, Is.EqualTo(13));
+        }
+
+        [Test]
+        public void DirectTransferCanCoverAndExposeExistingFacilities()
+        {
+            var state = State(validMapIdentity: true); var registry = Registry();
+            var cards = Ids(state, "facility_deck").Take(2).ToArray();
+            var cell = Zone(state, "city_cell_0", 1);
+            var lower = state.ItemZones.Zones.Single(z => z.ParentId == cell.ZoneId && z.TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CoveredTemplate);
+            void Move(string id, string to)
+            {
+                var node = Run(state, ItemMovementV4.TransferSpec(1, new[] { id }, state.ItemZones.Items.Single(i => i.ItemId == id).ZoneId, to,
+                    required: 1, profile: ItemMovementV4.DirectTransferProfile), registry);
+                Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed), node.FailureReason);
+            }
+            Move(cards[0], cell.ZoneId); Move(cards[1], cell.ZoneId);
+            state = Restore(state, registry);
+            Assert.That(new ItemZoneQuery().GetItemIds(state, lower.ZoneId), Is.EqualTo(new[] { cards[0] }));
+            Move(cards[1], Zone(state, "retired").ZoneId);
+            state = Restore(state, registry);
+            Assert.That(new ItemZoneQuery().GetItemIds(state, cell.ZoneId), Is.EqualTo(new[] { cards[0] }));
+        }
+
         [Test]
         public void CommonV4TopRevalidatesFrozenOrderInsteadOfDrawingNewTop()
         {
@@ -159,7 +290,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test]
         public void CommonV4WaitsForRealRequiredTransferResponseAndRestoresOnce()
         {
-            var state=State();var registry=Registry();string card=Ids(state,"hand",1)[0];
+            var state=State(validMapIdentity: true);var registry=Registry();string card=Ids(state,"hand",1)[0];
             registry.Register("api30.ack",c=>c.Node.FlowStage==""?EffectStepResult.Continue("answered").AddInteraction(new EffectInteractionSpec{InteractionTypeId="api30.ack",AnsweringPlayerId=2,Visibility="owner",AnswerSchema="candidate_id",MinSelections=1,MaxSelections=1,CandidateIds={"confirm"}}):EffectStepResult.Completed(),EffectExecutorKind.IntrinsicFlow);
             registry.RegisterEventHandler(new EffectEventHandlerRegistration("api30.ack","character.transferred","*","api30.ack",c=>new List<EffectSpec>{EffectSpec.Create("api30.ack",playerId:2)},role:EffectHandlerRole.Observer));
             var node=Run(state,CommonV4(ExplicitV4(Zone(state,"hand",1).ZoneId,card),Zone(state,"hand",2).ZoneId,"unordered",1,"core.character_card_transfer"),registry);
@@ -169,7 +300,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test]
         public void CommonV4ExplicitReturnsOtherOwnersLastMarkerAndWaitsForActualCarrierExit()
         {
-            var state=State();var registry=Registry();CharacterLifecycleService.Register(registry);string card=Ids(state,"hand",2)[0],marker=Ids(state,"supply",2)[0];string storage=MarkerStorageV4(state,card,true);
+            var state=State(validMapIdentity: true);var registry=Registry();CharacterLifecycleService.Register(registry);string card=Ids(state,"hand",2)[0],marker=Ids(state,"supply",2)[0];string storage=MarkerStorageV4(state,card,true);
             Run(state,MoveSpec(2,new[]{card},Zone(state,"hand",2).ZoneId,Zone(state,"persistent",2).ZoneId,"unordered",1,"core.character_card_transfer"),registry);
             Run(state,EnterpriseEffectTests.MarkerSpecV4(1,EnterpriseEffectTests.MarkerLegV4(marker,Zone(state,"supply",2).ZoneId,storage)),registry);
             var selector=ExplicitV4(storage,marker);var spec=CommonV4(selector,Zone(state,"supply",2).ZoneId,"unordered",1,"core.player_marker_storage");

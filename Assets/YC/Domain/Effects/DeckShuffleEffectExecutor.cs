@@ -17,8 +17,10 @@ namespace YC.Domain.Effects
         {
             if (registry.TryGet(TypeId, out _)) return;
             var hostNext = next;
-            registry.Register(new EffectRegistration(TypeId, context => Execute(context, hostNext)));
-            registry.Register(new EffectRegistration(LuaDomainEffectTypeIds.ShuffleFacilityDeck, context => Execute(context, hostNext)));
+            registry.Register(new EffectRegistration(TypeId, context => Execute(context, hostNext))
+                { ExecutionDoesNotRetainState = hostNext == null });
+            registry.Register(new EffectRegistration(LuaDomainEffectTypeIds.ShuffleFacilityDeck, context => Execute(context, hostNext))
+                { ExecutionDoesNotRetainState = hostNext == null });
         }
         public static string ValidateArguments(string typeId, NormalizedValue args)
         {
@@ -42,8 +44,8 @@ namespace YC.Domain.Effects
             var query = new ItemZoneQuery();
             if (!query.TryValidate(context.State, out reason)) throw new InvalidOperationException("item_state_invalid: " + reason);
             string zoneId = context.Node.EffectTypeId == LuaDomainEffectTypeIds.ShuffleFacilityDeck ? FindZone(context.State, "facility_deck").ZoneId : Text(Value(context.Node.NormalizedArguments, "deckZone"), "zoneId");
-            var zone = query.FindZone(context.State, zoneId);
-            if (zone == null || ZoneTemplateRegistry.CreateBuiltIn(ItemTypeRegistry.CreateBuiltIn()).Find(zone.TemplateId).OrderingKind != ZoneOrderingKind.Deck) return EffectStepResult.Failed("orderingKind_not_deck");
+            var zone = query.FindZoneReadOnly(context.State, zoneId);
+            if (zone == null || ItemZoneQuery.BuiltInTemplates.Find(zone.TemplateId).OrderingKind != ZoneOrderingKind.Deck) return EffectStepResult.Failed("orderingKind_not_deck");
             if (zone.OwnerPlayerId > 0 && zone.OwnerPlayerId != context.Node.PlayerId) throw new InvalidOperationException("shuffle_permission_denied");
             if (context.Node.EffectTypeId == LuaDomainEffectTypeIds.ShuffleFacilityDeck && Value(context.Node.NormalizedArguments, "deckZone") != null && Text(Value(context.Node.NormalizedArguments, "deckZone"), "zoneId") != zoneId) return EffectStepResult.Failed("unsupported_facility_deck");
             var order = context.State.ItemZones.Orders.Single(value => value.ZoneId == zoneId);

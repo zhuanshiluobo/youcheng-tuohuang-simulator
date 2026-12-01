@@ -41,7 +41,11 @@ namespace YC.Application.Interactions
         CommandResult IOrderedInteractionCommandHandler.HandleOrdered(GameState state, GameCommand command, string expectedRequestContractDigest)
             => HandleCore(state, command, expectedRequestContractDigest);
 
-        private CommandResult HandleCore(GameState state, GameCommand command, string expectedRequestContractDigest)
+        internal CommandResult HandleInCommandWork(GameState work, GameCommand command, string expectedRequestContractDigest)
+            => HandleCore(work, command, expectedRequestContractDigest, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, string expectedRequestContractDigest,
+            bool commandOwnsWork = false)
         {
             if (state == null || command == null)
             {
@@ -90,15 +94,13 @@ namespace YC.Application.Interactions
                 ? new EffectTreeExecutor(state, registry)
                 : roundExecutionService.CreateCommandExecutor(state);
             CommandErrorCode errorCode;
-            bool submitted = expectedRequestContractDigest == null
-                ? executor.TrySubmitInteraction(interactionId, command.PlayerId, expectedRevision, answer, out diagnostic, out errorCode)
-                : executor.TrySubmitInteractionAtRequestContract(command, answer, expectedRequestContractDigest, out diagnostic, out errorCode);
+            bool submitted = executor.TrySubmitAndAdvanceInteraction(command, interactionId, expectedRevision, answer,
+                expectedRequestContractDigest, out diagnostic, out errorCode, out EffectRunReport report, commandOwnsWork);
             if (!submitted)
             {
                 return Invalid(errorCode, diagnostic);
             }
 
-            EffectRunReport report = executor.RunUntilQuiescent();
             if (report.Faulted)
             {
                 if (AbilityActionCommand.IsNativeFault(state)) return AbilityActionCommand.Paused(state);
@@ -113,7 +115,9 @@ namespace YC.Application.Interactions
 
             if (roundExecutionService != null && !isCollectionTask)
             {
-                ValidationResult advance = roundExecutionService.Advance(state);
+                ValidationResult advance = commandOwnsWork
+                    ? roundExecutionService.AdvanceInCommandWork(state)
+                    : roundExecutionService.Advance(state);
                 if (!advance.IsValid)
                 {
                     return Invalid(

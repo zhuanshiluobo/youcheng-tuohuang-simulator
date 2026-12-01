@@ -102,11 +102,11 @@ namespace YC.Tests.EditMode.ExpansionRules
             explicitBack.LocalState.Properties.Add(new NormalizedValueEntry { Name = "backVisualKey", Value = NormalizedValue.CreateString("character_back_3") });
 
             var view = GameStateViewProjector.Project(state, GameStateViewer.Spectator);
-            var expected = new[] { "carried-character", "character-a", "character-z", "event", "nested-event", "board" };
+            var expected = new[] { "carried-character", "character-a", "character-z", "event", "nested-event", "board", "facility" };
             Assert.That(view.GameBox.Cards.Select(card => card.InstanceId), Is.EqualTo(expected));
             Assert.That(view.GameBox.Cards.Select(card => card.Kind), Is.EqualTo(new[] { GameBoxCardKind.Character,
                 GameBoxCardKind.Character, GameBoxCardKind.Character, GameBoxCardKind.Event,
-                GameBoxCardKind.Event, GameBoxCardKind.EnterpriseCooperation }));
+                GameBoxCardKind.Event, GameBoxCardKind.EnterpriseCooperation, GameBoxCardKind.Facility }));
             Assert.That(view.GameBox.Cards.Single(card => card.InstanceId == "character-a").FaceUp, Is.False);
             Assert.That(view.GameBox.Cards.Single(card => card.InstanceId == "character-a").BackColor, Is.EqualTo(PlayerColor.Red),
                 "基础角色牌背随原归属玩家，旧的 backColor 配置不能覆盖归属语义。");

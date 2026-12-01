@@ -106,6 +106,53 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(room.PlayerCount, Is.EqualTo(2), "旧列表增删不能写入权威座位");
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void EosLastSeatAllowsConcurrentOffersAndOnlyReportsFullAfterReceipt(bool fourthStays)
+        {
+            var room = Room(3);
+            var phone = new EosSeatAdmission();
+            var pc = new EosSeatAdmission();
+            bool Received(int id) => id < 3 || pc.Confirmed;
+            EosSeatSignal Availability() => EosSeatAdmission.Availability(room, "eos:new", Received);
+
+            // 手机先收到邀请，但它的回包晚到。电脑在同一个空席上仍能完成往返。
+            phone.Request();
+            pc.Request();
+            Assert.That(phone.Decide(Availability()), Is.EqualTo(EosSeatSignal.Offer));
+            Assert.That(pc.Decide(Availability()), Is.EqualTo(EosSeatSignal.Offer));
+            Assert.That(room.PlayerCount, Is.EqualTo(3));
+            pc.Claim();
+            Assert.That(pc.Decide(Availability()), Is.EqualTo(EosSeatSignal.Granted));
+            Assert.That(service.TryOccupySeat(room, Player(4), out _), Is.True);
+            phone.Claim();
+            Assert.That(phone.Decide(Availability()), Is.EqualTo(EosSeatSignal.Wait));
+            if (fourthStays)
+            {
+                pc.Confirm();
+                Assert.That(phone.Decide(Availability()), Is.EqualTo(EosSeatSignal.Full));
+            }
+            else
+            {
+                Assert.That(service.VacateSeat(room, 4), Is.True);
+                Assert.That(phone.Decide(Availability()), Is.EqualTo(EosSeatSignal.Granted));
+            }
+        }
+
+        [Test]
+        public void EosCannotClaimWithoutOfferOrReportClosedSeatAsFull()
+        {
+            var room = Room(3);
+            room.SeatSlots[3].Status = "closed";
+            var peer = new EosSeatAdmission();
+            peer.Claim();
+            peer.Confirm();
+            Assert.That(peer.Confirmed || peer.Pending, Is.False);
+            peer.Request();
+            var reason = EosSeatAdmission.Availability(room, "eos:new", _ => true);
+            Assert.That(peer.Decide(reason), Is.EqualTo(EosSeatSignal.NoOpenSeat));
+        }
+
         [Test]
         public void FourOccupantsCannotSelectThreePlayerMap()
         {

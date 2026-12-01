@@ -77,8 +77,8 @@ namespace YC.Domain.Cards
                 n.EffectTypeId == CleanupOfferTypeId && Text(n.NormalizedArguments,"windowEffectId") == windowId);
         private static string CleanupCard(GameState state,EffectNodeRuntimeState offer) => Text(offer.NormalizedArguments,"cardInstanceId");
         private static string CleanupAction(EffectNodeRuntimeState offer) => CleanupActionId;
-        private static CharacterModeContract CleanupMode(GameState state, EffectNodeRuntimeState offer, string card) =>
-            state.CharacterUses.Where(u => u.CardInstanceId == card).SelectMany(u => u.Modes).LastOrDefault(m =>
+        private static CharacterModeDefinition CleanupMode(GameState state, EffectNodeRuntimeState offer, string card) =>
+            CharacterLifecycleService.PersistentModes(state, state.ItemZones.Items.Find(i => i.ItemId == card)).FirstOrDefault(m =>
                 m.SettlementActionId == CleanupAction(offer) && (offer.EffectTypeId != CleanupOfferTypeId || m.AbilityId == Text(offer.NormalizedArguments, "abilityId")));
         public static bool HasPendingCleanupOffers(GameState state, EffectNodeRuntimeState window) =>
             CleanupOffers(state, window.EffectId).Any(offer => !CharacterSettlementOptionQuery.IsInvoked(window,

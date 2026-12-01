@@ -7,7 +7,7 @@ namespace YC.Presentation
 {
     /// <summary>主界面共用槽位；卡图完整适配，命中范围沿用旋转后的槽位矩形。</summary>
     public sealed class GameplayCardSlotView : MonoBehaviour,
-        IBeginDragHandler, IDragHandler
+        IBeginDragHandler, IDragHandler, IInitializePotentialDragHandler
     {
         [SerializeField] private RectTransform root;
         [SerializeField] private RawImage artwork;
@@ -48,6 +48,7 @@ namespace YC.Presentation
             Workflows.UiRegressionMetrics.Note("card_slot.click", name + ";bound=" + (clicked != null));
             clicked?.Invoke();
         }
+        public void OnInitializePotentialDrag(PointerEventData e) => GetComponentInParent<EntrepreneurCardStrip>()?.RouteDrag(e);
         public void OnBeginDrag(PointerEventData e)
         {
             Workflows.UiRegressionMetrics.Note("card_slot.begin_drag", name + ";eligible=" + e.eligibleForClick);

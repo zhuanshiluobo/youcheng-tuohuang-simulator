@@ -38,6 +38,7 @@ namespace YC.Domain.Effects
                 .WithNonRetainedStateContract(()=>true);
             registration.HandlerPreservesUniqueReferences=true;
             registration.HandlerPreservesJournalPrefix=true;
+            registration.HandlerPreservesRuleEventPrefix=true;
             registry.RegisterEventHandler(registration);return true;
         }
         public static bool MatchesCompletion(GameState state,RuleEvent ruleEvent,AbilitySourceDeclaration declaration)

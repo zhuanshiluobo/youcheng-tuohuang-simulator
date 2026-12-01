@@ -783,5 +783,9 @@
   {
     "path": "参考/NoMadCity-Unity-SelectionFX-v8/VALIDATION.txt",
     "sha256": "3e2b792c92aba700b74ea900a143e091c42c27edf2ed2daec951a9c80e0d47ae"
+  },
+  {
+    "path": "参数/项目实际用法/企业家头像.json",
+    "sha256": "5a89c67b47a178d606c6f6f8261839989dfeb20771705e70ed37dfcce4361b68"
   }
 ]

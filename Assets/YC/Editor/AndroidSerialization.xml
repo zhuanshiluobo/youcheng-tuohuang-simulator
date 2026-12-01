@@ -1,0 +1,9 @@
+<linker>
+    <!-- 存档、规则定义、网络消息和 Lua 绑定均通过反射访问。 -->
+    <assembly fullname="Assembly-CSharp" preserve="all" />
+    <assembly fullname="YC.Domain" preserve="all" />
+    <assembly fullname="YC.Application" preserve="all" />
+    <assembly fullname="YC.Multiplayer.Core" preserve="all" />
+    <assembly fullname="YC.Infrastructure.Lua" preserve="all" />
+    <assembly fullname="MoonSharp.Interpreter" preserve="all" />
+</linker>

@@ -118,15 +118,8 @@ namespace YC.Tests.EditMode
             Assert.That(uiState, Is.Not.Null);
             Assert.That(uiState.FindPlayer(1).DeclaredCityStyles.Single().GetCurrentMarkerItemId(), Is.EqualTo(replacement.ItemId));
             Assert.That(uiState.FindPlayer(1).DeclaredCityStyles.Single().MarkerArea, Is.EqualTo("used"));
-            var createPrivate = factory.GetMethod("CreateFromPrivateView", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            var privateState = (GameState)createPrivate.Invoke(null, new object[] { view, state.ContentDefinitions, 1, state.GameId, state.ContentPackHash });
-            Assert.That(privateState, Is.Not.Null);
-            Assert.That(privateState.FindPlayer(1).DeclaredCityStyles.Single().GetCurrentMarkerItemId(), Is.EqualTo(replacement.ItemId));
-            Assert.That(privateState.FindPlayer(1).DeclaredCityStyles.Single().MarkerArea, Is.EqualTo("used"));
-            Assert.That(privateState.EffectRuntime.EffectNodes, Is.Empty);
-            Assert.That(createPrivate.Invoke(null, new object[] { view, state.ContentDefinitions, 2, state.GameId, state.ContentPackHash }), Is.Null);
-            Assert.That(createPrivate.Invoke(null, new object[] { view, state.ContentDefinitions, 1, "其他对局", state.ContentPackHash }), Is.Null);
-            Assert.That(createPrivate.Invoke(null, new object[] { view, state.ContentDefinitions, 1, state.GameId, "其他内容" }), Is.Null);
+            Assert.That(uiState.EffectRuntime.EffectNodes, Is.Empty);
+            Assert.That(create.Invoke(null, new object[] { state, view, 2 }), Is.Null);
             client.ItemZones.Items.Single(item => item.ItemId == replacement.ItemId).ZoneId = elsewhere;
             Assert.That(projected.GetCurrentMarkerItemId(), Is.Empty);
             Assert.That(projected.MarkerArea, Is.Empty);

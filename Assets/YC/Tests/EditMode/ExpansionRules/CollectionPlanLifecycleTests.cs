@@ -100,7 +100,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         }
 
         [Test]
-        public void DirectCityTransferRejectsActiveBoundMarkerWithoutCorruptingRecovery()
+        public void DirectCityTransferLeavesInfluenceLockAtItsActualLocation()
         {
             using(var f=new CollectionPlanTestFixture())
             {
@@ -111,13 +111,37 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Assert.That(engine.GetNode(locked).Status,Is.EqualTo(EffectNodeStatus.Completed));
                 var city=f.State.ItemZones.Items.Single(i=>i.PhysicalKind==ItemPhysicalKind.MobileCity&&i.OwnerSubject.PlayerId==1);
                 string reserve=f.State.ItemZones.Zones.Single(z=>z.LocalZoneId=="city_reserve"&&z.OwnerPlayerId==1).ZoneId;
+                string mapDock = city.ZoneId;
+                string mapTokens = InfluenceLockRules.TokenZone(f.State, f.State.FindPlayer(1).CityLocationId);
                 string move=engine.CreateRoot(ItemMovementV4.TransferSpec(1,new[]{city.ItemId},city.ZoneId,reserve,required:1,profile:"core.mobile_city_move"));
                 Assert.That(engine.RunUntilQuiescent().Faulted,Is.False,f.State.EffectRuntime.LastFaultMessage);
-                Assert.That(engine.GetNode(move).Status,Is.EqualTo(EffectNodeStatus.Failed));
-                Assert.That(engine.GetNode(move).FailureReason,Is.EqualTo("city_bound_marker_requires_city_move"));
-                Assert.That(engine.GetNode(move).PositionChanges,Is.Empty);
-                Assert.That(InfluenceLockRules.Validate(f.State),Is.True);
-                f.Restore("绑定标记拒绝直接转移");
+                Assert.That(engine.GetNode(move).Status, Is.EqualTo(EffectNodeStatus.Completed), engine.GetNode(move).FailureReason);
+                string token = f.State.InfluenceLocks.Single().SourceItemId;
+                string box = f.State.ItemZones.Zones.Single(z => z.LocalZoneId == "reserve").ZoneId;
+                Assert.That(engine.GetNode(move).PositionChanges.Select(c => c.ItemId), Is.EqualTo(new[] { city.ItemId }));
+                Assert.That(f.State.EffectRuntime.RuleEvents.Any(e => e.SourceEffectId == move && e.EventType == CityMoveEventTypeIds.CityMoveCompleted), Is.False);
+                string Position(string id) => f.State.ItemZones.Items.Single(i => i.ItemId == id).ZoneId;
+                Assert.That(Position(token), Is.EqualTo(mapTokens), "直接换区只移动城市");
+                f.Restore("城市离图，标记留在原处");
+
+                void Move(string id, string to)
+                {
+                    var executor = new EffectTreeExecutor(f.State, f.Registry);
+                    string root = executor.CreateRoot(ItemMovementV4.TransferSpec(2, new[] { id }, Position(id), to, required: 1, profile: ItemMovementV4.DirectTransferProfile));
+                    Assert.That(executor.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+                    Assert.That(executor.GetNode(root).Status, Is.EqualTo(EffectNodeStatus.Completed), executor.GetNode(root).FailureReason);
+                }
+                Move(city.ItemId, mapDock);
+                Assert.That(Position(token), Is.EqualTo(mapTokens));
+                Move(token, box);
+                Assert.That(Position(city.ItemId), Is.EqualTo(mapDock));
+                Assert.That(f.State.InfluenceLocks.Single().Active, Is.True);
+                f.Restore("标记与城市在不同区域");
+                Move(city.ItemId, reserve);
+                Move(city.ItemId, mapDock);
+                Assert.That(Position(token), Is.EqualTo(box));
+                Assert.That(InfluenceLockRules.Validate(f.State), Is.True);
+                f.Restore("标记单独挪走后城市直接离图回图");
             }
         }
 

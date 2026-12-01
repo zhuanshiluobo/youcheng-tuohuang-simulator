@@ -339,8 +339,8 @@ namespace YC.Presentation
                 citySlots[i].onClick.RemoveAllListeners();
                 citySlots[i].onClick.AddListener(() => { if (Current()) selectSlot(index); });
                 YC.PlayerJourney.PlayerAutomationId.Attach(citySlots[i].gameObject, "build.slot." + i);
-                var id = placement?.FacilityCardId;
-                if (id == null && placing && model.CityBoardSlotIndex == i) id = model.Facility?.FacilityId;
+                var id = placing && legal && model.CityBoardSlotIndex == i
+                    ? model.Facility?.FacilityId : placement?.FacilityCardId;
                 var sprite = string.IsNullOrEmpty(id) ? null : catalog.GetFacility(id);
                 CardArtworkView.Set(cityCards[i], sprite);
                 cityCards[i].enabled = sprite != null;

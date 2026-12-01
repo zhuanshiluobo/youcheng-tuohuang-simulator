@@ -17,7 +17,7 @@ namespace YC.Tests.PlayMode
         [UnityTest]
         public IEnumerator LegacyBuildSupply_CanReceiveInputAboveNewSurfaceWithoutCoveringBars()
         {
-            yield return ClearLaunchContext();
+            yield return PrepareLaunchContext();
             yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
             yield return null;
             var hudType = Type.GetType("YC.Presentation.GameplayInteractionHudView, Assembly-CSharp", true);
@@ -82,7 +82,7 @@ namespace YC.Tests.PlayMode
         [UnityTest]
         public IEnumerator ActualEffectShell_SettingsThenLog_RestoresAfterClosingLogController()
         {
-            yield return ClearLaunchContext();
+            yield return PrepareLaunchContext();
             yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
             yield return null;
             var hudType = Type.GetType("YC.Presentation.GameplayInteractionHudView, Assembly-CSharp", true);
@@ -148,6 +148,7 @@ namespace YC.Tests.PlayMode
             Assert.That(Get<bool>(log, "IsOpen"), Is.True);
             frameType.GetMethod("SetRequest").Invoke(frame, new object[] { "hud-actual-effect", 11 });
             Assert.That(shell.gameObject.activeSelf, Is.False, "同一请求刷新后应保持收起");
+            Assert.That(fold.interactable, Is.True, "从日志可直接展开原结算页");
             fold.onClick.Invoke();
             Assert.That(Get<bool>(log, "IsOpen"), Is.False, "资料 B 控制器应真正关闭");
             Assert.That(shell.gameObject.activeSelf, Is.True, "当前 effect 页应恢复");
@@ -163,7 +164,7 @@ namespace YC.Tests.PlayMode
         [UnityTest]
         public IEnumerator EffectPage_CanSuspendBrowseTwoPagesAndRestoreOnlyCurrentRequest()
         {
-            yield return ClearLaunchContext();
+            yield return PrepareLaunchContext();
             yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
             yield return null;
             var hudType = Type.GetType("YC.Presentation.GameplayInteractionHudView, Assembly-CSharp", true);
@@ -179,9 +180,9 @@ namespace YC.Tests.PlayMode
             informationA.transform.SetParent(content, false);
             informationB.transform.SetParent(content, false);
             var foldButton = Get<Button>(frame, "FoldButton");
-            Assert.That(foldButton.interactable, Is.False, "没有 effect 页时不能收起主界面");
+            Assert.That(foldButton.interactable, Is.True, "没有前台页面时可收起主界面");
             type.GetMethod("SetRequest").Invoke(frame, new object[] { "hud-request", 7 });
-            Assert.That(foldButton.interactable, Is.False, "纯地图请求不能伪造可恢复页面");
+            Assert.That(foldButton.interactable, Is.True, "纯地图请求保留主页面的按钮操作");
             type.GetMethod("ShowPage").Invoke(frame, new object[] { effect, true });
             Assert.That(foldButton.interactable, Is.True);
             type.GetMethod("SuspendEffectForInformation").Invoke(frame, null);
@@ -193,16 +194,67 @@ namespace YC.Tests.PlayMode
             type.GetMethod("SetRequest").Invoke(frame, new object[] { "hud-request", 8 });
             Assert.That(effect.activeSelf, Is.False, "同一请求刷新不应自动弹回 effect 页");
             Assert.That(informationB.activeSelf, Is.True);
+            Assert.That(foldButton.interactable, Is.True);
             foldButton.onClick.Invoke();
             Assert.That(informationB.activeSelf, Is.False);
             Assert.That(effect.activeSelf, Is.True);
+            foldButton.onClick.Invoke();
+            type.GetMethod("ShowInformationPage").Invoke(frame, new object[] { informationB });
             type.GetMethod("SetRequest").Invoke(frame, new object[] { "hud-next", 9 });
             Assert.That(effect.activeSelf, Is.False, "旧请求页面应失效");
-            Assert.That(foldButton.interactable, Is.False, "新请求没有页面时不能恢复旧页");
+            Assert.That(foldButton.interactable, Is.False, "资料页不能恢复过期请求，也不能收起主页面");
+            foldButton.onClick.Invoke();
+            Assert.That(informationB.activeSelf, Is.True);
+            Assert.That(Get<bool>(frame, "MainRegionsFolded"), Is.False);
+            type.GetMethod("CloseInformationPage").Invoke(frame, new object[] { informationB });
+            Assert.That(foldButton.interactable, Is.True, "新请求无页面时，按钮交还主界面");
+            foldButton.onClick.Invoke();
+            Assert.That(Get<bool>(frame, "MainRegionsFolded"), Is.True);
+            Assert.That(effect.activeSelf, Is.False, "主页面操作不能恢复旧请求");
             type.GetMethod("ClearRequest").Invoke(frame, null);
             UnityEngine.Object.Destroy(effect);
             UnityEngine.Object.Destroy(informationA);
             UnityEngine.Object.Destroy(informationB);
+        }
+
+        [UnityTest]
+        public IEnumerator FoldableStageAndFreePageTakePriorityOverAnAlreadyFoldedMainLayout()
+        {
+            yield return PrepareLaunchContext();
+            yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
+            yield return null;
+            var type = Type.GetType("YC.Presentation.GameplayHudFrame, Assembly-CSharp", true);
+            var frame = UnityEngine.Object.FindObjectOfType(type) as Component;
+            var fold = Get<Button>(frame, "FoldButton");
+            fold.onClick.Invoke();
+            Assert.That(Get<bool>(frame, "MainRegionsFolded"), Is.True);
+            var stage = new GameObject("Stage", typeof(RectTransform));
+            var info = new GameObject("Information", typeof(RectTransform));
+            stage.transform.SetParent(Get<RectTransform>(frame, "ContentRect"), false);
+            info.transform.SetParent(stage.transform.parent, false);
+            type.GetMethod("ShowStagePage").Invoke(frame, new object[] { stage });
+            type.GetMethod("ConfigureStagePageFolding").Invoke(frame, new object[] { stage, true });
+            fold.onClick.Invoke();
+            Assert.That(stage.activeSelf, Is.False);
+            Assert.That(Get<bool>(frame, "MainRegionsFolded"), Is.True);
+            type.GetMethod("ShowInformationPage").Invoke(frame, new object[] { info });
+            Assert.That(fold.IsInteractable(), Is.True);
+            Assert.That(stage.activeSelf, Is.False);
+            var overlay = new GameObject("Independent inspection", typeof(RectTransform));
+            overlay.transform.SetParent(stage.transform.parent, false);
+            type.GetMethod("ShowInformationOverlay", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(frame, new object[] { overlay });
+            fold.onClick.Invoke();
+            Assert.That(info.activeInHierarchy, Is.False);
+            Assert.That(overlay.activeInHierarchy, Is.False);
+            Assert.That(stage.activeInHierarchy, Is.True);
+            Assert.That(Get<bool>(frame, "MainRegionsFolded"), Is.True);
+            type.GetMethod("ReleasePage").Invoke(frame, new object[] { stage });
+            fold.onClick.Invoke();
+            Assert.That(Get<bool>(frame, "MainRegionsFolded"), Is.False);
+            UnityEngine.Object.Destroy(info);
+            UnityEngine.Object.Destroy(overlay);
+            UnityEngine.Object.Destroy(stage);
         }
 
         [UnityTest]
@@ -216,7 +268,7 @@ namespace YC.Tests.PlayMode
 #endif
             foreach (var sceneName in new[] { "SampleScene", "ThreePlayerScene" })
             {
-                yield return ClearLaunchContext();
+                yield return PrepareLaunchContext(sceneName);
                 var load = SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Single);
                 Assert.That(load, Is.Not.Null);
                 yield return load;
@@ -334,14 +386,26 @@ namespace YC.Tests.PlayMode
             Assert.That(File.Exists(path), Is.True);
         }
 
-        private static IEnumerator ClearLaunchContext()
+        internal static IEnumerator PrepareLaunchContext(string scene = "SampleScene")
         {
+            var previous = SceneManager.GetActiveScene();
+            if (previous.name == "SampleScene" || previous.name == "ThreePlayerScene")
+            {
+                var empty = SceneManager.CreateScene("HudFixture_" + Guid.NewGuid().ToString("N"));
+                SceneManager.SetActiveScene(empty);
+                yield return SceneManager.UnloadSceneAsync(previous);
+            }
+            Type.GetType("YC.Presentation.ExternalContentRuntime, Assembly-CSharp", true)
+                .GetMethod("ReleaseUnloadedGameplayArtwork", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
             var contextType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
             var instance = contextType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)
                 .GetValue(null) as Component;
-            if (instance == null) yield break;
-            UnityEngine.Object.Destroy(instance.gameObject);
-            yield return null;
+            if (instance != null)
+            {
+                UnityEngine.Object.Destroy(instance.gameObject);
+                yield return null;
+            }
+            FacilityBuildPaymentPlayModeTests.ConfigureLaunch(scene);
         }
 
         private static GameObject FirstHitAt(RectTransform target)

@@ -67,6 +67,8 @@ namespace YC.Domain.Effects
             if (state?.FindPlayer(owner.PlayerId) == null || !PaymentResources.Valid(gross)) return false;
             if (state.FindPlayer(owner.PlayerId).Resources.CanPay(gross)) return true;
             var rules = owner.Payment?.AllowsSubstitution == false ? Array.Empty<PaymentSourceRule>() : ResourcePaymentSourceService.Query(state, registry, owner, gross);
+            // 任意 Lua 支付可能需要玩家选择，在真实付款窗口才执行。
+            if (rules.Any(r => r.RuleId == FacilityBuildContract.AlternativePaymentRule)) return true;
             var chosen = new List<PaymentSourceDraft>(); var used = new HashSet<string>(StringComparer.Ordinal);
             var allocated = new ResourceSet();
             bool Visit(int index)
@@ -112,7 +114,8 @@ namespace YC.Domain.Effects
                 if (Visit(index + 1)) return true;
                 var rule = rules[index];
                 int quota = rule.QuotaLimit - chosen.Where(d => d.Rule.QuotaGroupId == rule.QuotaGroupId && d.Rule.QuotaScope == rule.QuotaScope).Sum(d => PaymentResources.Total(d.Allocation));
-                int max = Math.Min(rule.MaxUnits, quota);
+                long remaining = rule.AllowedResourceTypes.Sum(t => (long)gross.Get(t) - allocated.Get(t));
+                int max = (int)Math.Min(remaining, Math.Min(rule.MaxUnits, quota));
                 for (int units = 1; units <= max; units++)
                 {
                     var demand = new ResourcePaymentDemandState { Mode = "total", AllowedResourceTypes = rule.AllowedResourceTypes.ToList(), TotalCount = units };

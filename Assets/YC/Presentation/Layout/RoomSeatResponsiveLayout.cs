@@ -30,7 +30,7 @@ namespace YC.Presentation
         [SerializeField, Min(1f)] private float maximumButtonScale = 1.25f;
         [SerializeField, Min(0f)] private float minimumSeatHeight = 202f;
 
-        private bool compact, textBelowAvatar;
+        private bool textBelowAvatar;
         private int columns;
         private float buttonScale, actionsWidth, actionsHeight, actionsX;
         private float headerHeight, nameHeight, bodyTop, informationHeight, stateHeight, invitationHeight;
@@ -44,7 +44,11 @@ namespace YC.Presentation
         public override void CalculateLayoutInputHorizontal()
         {
             base.CalculateLayoutInputHorizontal();
-            SetLayoutInputForAxis(0f, 0f, 1f, 0);
+            if (!HasReferences) return;
+            var pairWidth = managementButtonSize.x * 2f + buttonSpacing.x;
+            var minWidth = padding.horizontal + avatar.rect.width + avatarTextSpacing + minimumStateWidth +
+                actionSpacing + Mathf.Max(pairWidth, occupantButtonSize.x);
+            SetLayoutInputForAxis(0f, minWidth, 1f, 0);
         }
 
         public override void SetLayoutHorizontal()
@@ -55,19 +59,19 @@ namespace YC.Presentation
             var besideWidth = innerWidth - avatar.rect.width - avatarTextSpacing - minimumStateWidth - actionSpacing;
             var rowWidth = managementButtonSize.x * managementButtons.Length + buttonSpacing.x * (managementButtons.Length - 1);
             var pairWidth = managementButtonSize.x * 2f + buttonSpacing.x;
-            compact = besideWidth < pairWidth;
-            columns = besideWidth >= rowWidth ? managementButtons.Length : compact && innerWidth < pairWidth ? 1 : 2;
-            buttonScale = columns == managementButtons.Length && !compact
+            columns = besideWidth >= rowWidth ? managementButtons.Length : 2;
+            buttonScale = columns == managementButtons.Length
                 ? Mathf.Max(1f, Mathf.Min(maximumButtonScale, Mathf.Min(besideWidth / rowWidth,
-                    avatar.rect.height / Mathf.Max(managementButtonSize.y, occupantButtonSize.y)))) : 1f;
+                    avatar.rect.height / Mathf.Max(managementButtonSize.y, occupantButtonSize.y)))) :
+                Mathf.Clamp01((innerWidth - avatar.rect.width - actionSpacing) / Mathf.Max(pairWidth, occupantButtonSize.x));
             actionsWidth = Mathf.Max(columns * managementButtonSize.x + (columns - 1) * buttonSpacing.x,
                 occupantButtonSize.x) * buttonScale;
             var rows = Mathf.CeilToInt((float)managementButtons.Length / columns);
             actionsHeight = Mathf.Max(rows * managementButtonSize.y + (rows - 1) * buttonSpacing.y,
                 occupantButtonSize.y) * buttonScale;
-            actionsX = compact ? padding.left : width - padding.right - actionsWidth;
-            var informationWidth = compact ? innerWidth : actionsX - actionSpacing - padding.left;
-            textBelowAvatar = compact && informationWidth - avatar.rect.width - avatarTextSpacing < minimumStateWidth;
+            actionsX = width - padding.right - actionsWidth;
+            var informationWidth = actionsX - actionSpacing - padding.left;
+            textBelowAvatar = informationWidth - avatar.rect.width - avatarTextSpacing < minimumStateWidth - .1f;
             var textX = textBelowAvatar ? padding.left : padding.left + avatar.rect.width + avatarTextSpacing;
             var textWidth = Mathf.Max(1f, informationWidth - (textX - padding.left));
 
@@ -96,8 +100,7 @@ namespace YC.Presentation
                 (invitationHeight > 0f ? invitationSpacing + invitationHeight : 0f);
             informationHeight = textBelowAvatar ? avatar.rect.height + sectionSpacing + textHeight :
                 Mathf.Max(avatar.rect.height, textHeight);
-            var bodyHeight = compact ? informationHeight + sectionSpacing + actionsHeight :
-                Mathf.Max(informationHeight, actionsHeight);
+            var bodyHeight = Mathf.Max(informationHeight, actionsHeight);
             var height = Mathf.Max(minimumSeatHeight, bodyTop + bodyHeight + padding.bottom);
             SetLayoutInputForAxis(height, height, 0f, 1);
         }
@@ -113,8 +116,7 @@ namespace YC.Presentation
             var textY = bodyTop + stateTopInset + (textBelowAvatar ? avatar.rect.height + sectionSpacing : 0f);
             SetChildAlongAxis(stateText.rectTransform, 1, textY, stateHeight);
             SetChildAlongAxis(invitationText.rectTransform, 1, textY + stateHeight + invitationSpacing, invitationHeight);
-            var actionsY = compact ? bodyTop + informationHeight + sectionSpacing :
-                bodyTop + Mathf.Max(0f, (rectTransform.rect.height - bodyTop - padding.bottom - actionsHeight) * 0.5f);
+            var actionsY = bodyTop + Mathf.Max(0f, (avatar.rect.height - actionsHeight) * .5f);
             PlaceButtonsVertical(managementButtons, managementButtonSize, actionsY, true);
             PlaceButtonsVertical(occupantButtons, occupantButtonSize, actionsY, false);
         }

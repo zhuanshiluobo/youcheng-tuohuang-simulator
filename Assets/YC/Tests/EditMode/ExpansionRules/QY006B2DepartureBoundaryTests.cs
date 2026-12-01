@@ -160,8 +160,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             ((JArray)value["Properties"]).Single(p => (string)p["Name"] == key).Remove();
         private static void B2BatchAdd(JObject value, string key, NormalizedValue added)
         {
+            var settings = (JsonSerializerSettings)typeof(HostRecoveryService).GetField("ArchiveSettings", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
             var properties = (JArray)value["Properties"];
-            properties.Add(new JObject { ["Name"] = key, ["Value"] = JObject.FromObject(added) });
+            properties.Add(new JObject { ["Name"] = key, ["Value"] = JObject.FromObject(added, JsonSerializer.CreateDefault(settings)) });
             // 新增目标字段也保持归一化属性合法排序，不能借无关形状错误通过负例。
             value["Properties"] = new JArray(properties.OrderBy(p => (string)p["Name"], StringComparer.Ordinal));
         }

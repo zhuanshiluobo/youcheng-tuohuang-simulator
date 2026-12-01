@@ -52,6 +52,8 @@ namespace YC.Domain.State
             IsScalarElement = ElementType != null && IsScalarType(ElementType);
             Fields = IsScalar || IsList || type.IsArray || IsDictionary ? Array.Empty<StateCopyField>() : BuildFields(type);
             ReferenceFields = Array.FindAll(Fields, field => !field.IsScalar);
+            var native = GameStateCloneService.GetNativeStatePlan(type);
+            var nativeList = IsList ? GameStateCloneService.GetNativeListPlan(type) : null;
             // 唯一引用检查仍遍历每个持久引用，仅把反射取字段/非泛型枚举换成类型计划。
             // 动态代码不可用、派生容器等情形继续原递归路径；不保存任何对局值。
             try
@@ -59,7 +61,9 @@ namespace YC.Domain.State
                 var value = Expression.Parameter(typeof(object), "value");
                 var seen = Expression.Parameter(typeof(HashSet<object>), "seen");
                 const BindingFlags binding = BindingFlags.Static | BindingFlags.NonPublic;
-                if (IsList)
+                if (native != null) PublicationReferences = native.Visit;
+                else if (nativeList != null) PublicationList = nativeList.Visit;
+                else if (IsList)
                 {
                     var visitList = typeof(GameStateCloneService).GetMethod(
                         CanUseKnownDto(ElementType) ? "VisitKnownPublicationList" : "VisitPublicationList", binding).MakeGenericMethod(ElementType);
@@ -88,8 +92,8 @@ namespace YC.Domain.State
             }
             catch (Exception exception) when (exception is NotSupportedException || exception is MemberAccessException || exception is ArgumentException)
             { PublicationReferences = null; PublicationList = null; }
-            copyEquivalentFields = new Lazy<Func<object, object, bool>>(() => BuildCopyEquivalence(type));
-            readOnlyEquivalentFields = new Lazy<Func<object, object, bool>>(() => BuildReadOnlyEquivalence(type));
+            copyEquivalentFields = new Lazy<Func<object, object, bool>>(() => native?.Identical ?? BuildCopyEquivalence(type));
+            readOnlyEquivalentFields = new Lazy<Func<object, object, bool>>(() => native?.ReadOnlyIdentical ?? BuildReadOnlyEquivalence(type));
             CanCloneShell = type.IsSealed && typeof(IStateCloneShell).IsAssignableFrom(type) &&
                 HasOnlySerializedFields(type);
             if (!type.IsValueType && Fields.Length > 0 && !Array.Exists(Fields, field => field.IsScalar && field.Info.IsInitOnly))
@@ -109,9 +113,11 @@ namespace YC.Domain.State
                 catch (Exception exception) when (exception is NotSupportedException || exception is MemberAccessException || exception is ArgumentException) { }
             }
             // 容器不走 DTO 构造路径，避免为永不使用的默认构造再编译一份委托。
-            create = IsScalar || IsList || type.IsArray || IsDictionary ? null : BuildConstructor(type);
+            create = IsScalar || IsList || type.IsArray || IsDictionary ? null : native?.Create ?? BuildConstructor(type);
             // 与旧逐字段Equals保持相同顺序和标量语义；只缓存访问计划，不缓存对局值。
-            if (!type.IsValueType && Fields.Length > 0)
+            if (native != null)
+                EquivalentFields = native.Equivalent;
+            else if (!type.IsValueType && Fields.Length > 0)
             {
                 try
                 {
@@ -140,7 +146,12 @@ namespace YC.Domain.State
             }
             // 每种DTO编译一次完整字段访问计划。引用值仍调用原递归入口，不跳过隔离/类型/循环检查；
             // 新持久字段自动进入同一元数据计划，AOT/只读字段/值类型保留原实现。
-            if (!type.IsValueType && Fields.Length > 0 && !Array.Exists(Fields, field => field.Info.IsInitOnly))
+            if (native != null)
+            {
+                CloneFields = native.Clone;
+                CopyFields = native.Copy;
+            }
+            else if (!type.IsValueType && Fields.Length > 0 && !Array.Exists(Fields, field => field.Info.IsInitOnly))
             {
                 try
                 {
@@ -212,7 +223,19 @@ namespace YC.Domain.State
                 catch (Exception exception) when (exception is NotSupportedException || exception is MemberAccessException || exception is ArgumentException)
                 { CloneFields = null; CopyFields = null; }
             }
-            if (IsList)
+            // IL2CPP 对高频历史对象直接复制其可变引用。标量已由独立浅壳保留。
+#if ENABLE_IL2CPP || UNITY_EDITOR
+            if (CanCloneShell)
+                CloneFields = GameStateCloneService.GetHistoryShellClone(type, ReferenceFields) ?? CloneFields;
+#endif
+            if (nativeList != null)
+            {
+                createList = nativeList.Create;
+                reserveList = nativeList.Reserve;
+                cloneScalarList = nativeList.CloneScalars;
+                copyScalarList = nativeList.CopyScalars;
+            }
+            else if (IsList)
             {
                 // 动态代码不可用时保留原无参数构造路径，避免逐列表的反射参数数组及 binder 开销。
                 createList = count => Activator.CreateInstance(type);
@@ -256,7 +279,8 @@ namespace YC.Domain.State
             return true;
         }
         internal object Create() => create();
-        internal bool HasIdenticalCopyFields(object left, object right) => copyEquivalentFields.Value?.Invoke(left, right) == true;
+        internal Func<object, object, bool> IdenticalCopyFields => copyEquivalentFields.Value;
+        internal bool HasIdenticalCopyFields(object left, object right) => IdenticalCopyFields?.Invoke(left, right) == true;
         private Func<object, object, bool> BuildCopyEquivalence(Type type)
         {
             if (!type.IsSealed || type.IsValueType || !IsSerializable || Fields.Length == 0) return null;
@@ -359,7 +383,8 @@ namespace YC.Domain.State
         internal StateCopyField(FieldInfo field)
         {
             Info = field;
-            Name = field.Name; FieldType = field.FieldType;
+            Name = EffectRuntimeState.IsRuleJournalStorage(field) ? nameof(EffectRuntimeState.Journal) : field.Name;
+            FieldType = field.FieldType;
             // 仅按声明类型确认不可变标量；object/Nullable/包含引用的struct仍走完整递归。
             IsScalar = FieldType == typeof(string) || FieldType.IsPrimitive || FieldType.IsEnum || FieldType == typeof(decimal);
             get = field.GetValue; set = field.SetValue;

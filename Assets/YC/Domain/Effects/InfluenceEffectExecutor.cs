@@ -348,39 +348,44 @@ namespace YC.Domain.Effects
                 var supply = context.State.ItemZones.Zones.Find(zone => subject.Kind == ItemSubjectKind.Player
                     ? zone.TemplateId == "core.zone.player_supply" && zone.OwnerPlayerId == subject.PlayerId
                     : zone.TemplateId == "core.zone.reward_pool" && zone.LocalZoneId == "company_markers");
-                if (supply != null)
-                {
-                    string subjectKey = InfluenceSubjectQuery.GetSubjectKey(subject);
-                    var first = context.State.ItemZones.Items.Where(item => item.TypeId == itemType && item.ZoneId == supply.ZoneId && InfluenceSubjectQuery.GetSubjectKey(item.OwnerSubject) == subjectKey)
-                        .OrderBy(item => item.ItemId, StringComparer.Ordinal).FirstOrDefault();
-                    var pendingIds = context.State.EffectRuntime.DeferredResponses.Where(response => response.Status == DeferredResponseStatus.Pending && response.OriginalSupplyZoneId == supply.ZoneId)
-                        .Select(response => context.State.ItemZones.Items.Find(item => item.ItemId == response.ReservedItemId))
-                        .Where(item => item != null && item.TypeId == itemType && InfluenceSubjectQuery.GetSubjectKey(item.OwnerSubject) == subjectKey && (first == null || StringComparer.Ordinal.Compare(item.ItemId, first.ItemId) < 0))
-                        .Select(item => item.ItemId).ToList();
-                    if (pendingIds.Count > 0 && CharacterLifecycleService.TryAwaitDeferredDependencies(context, new DeferredDependencyQuery {
-                        DependencyKind = DeferredDependencyKind.SupplyRequirement, OriginalSupplyZoneId = supply.ZoneId, ItemIds = pendingIds, RequiredCount = 1 }))
-                        return CharacterLifecycleService.DeferredDependencyWait();
-                }
+                if (supply == null) return EmptyResult("insufficient_supply");
+                string subjectKey = InfluenceSubjectQuery.GetSubjectKey(subject);
+                var first = context.State.ItemZones.Items.Where(item => item.TypeId == itemType && item.ZoneId == supply.ZoneId && InfluenceSubjectQuery.GetSubjectKey(item.OwnerSubject) == subjectKey)
+                    .OrderBy(item => item.ItemId, StringComparer.Ordinal).FirstOrDefault();
+                var pendingIds = context.State.EffectRuntime.DeferredResponses.Where(response => response.Status == DeferredResponseStatus.Pending && response.OriginalSupplyZoneId == supply.ZoneId)
+                    .Select(response => context.State.ItemZones.Items.Find(item => item.ItemId == response.ReservedItemId))
+                    .Where(item => item != null && item.TypeId == itemType && InfluenceSubjectQuery.GetSubjectKey(item.OwnerSubject) == subjectKey && (first == null || StringComparer.Ordinal.Compare(item.ItemId, first.ItemId) < 0))
+                    .Select(item => item.ItemId).ToList();
+                if (pendingIds.Count > 0 && CharacterLifecycleService.TryAwaitDeferredDependencies(context, new DeferredDependencyQuery {
+                    DependencyKind = DeferredDependencyKind.SupplyRequirement, OriginalSupplyZoneId = supply.ZoneId, ItemIds = pendingIds, RequiredCount = 1 }))
+                    return CharacterLifecycleService.DeferredDependencyWait();
+                if (first == null) return EmptyResult("insufficient_supply");
             }
+            else if (context.State.FindPlayer(playerId).InfluenceSupply <= 0)
+                return EmptyResult("insufficient_supply");
 
+            IReadOnlyList<string> placementCandidates = null;
+            IReadOnlyList<string> PlacementCandidates() => placementCandidates ??= GetPlacementCandidates(context, playerId);
             string fixedLocation = ItemTransferEffectExecutor.Text(context.Node.NormalizedArguments, "targetLocationId");
             if (fixedLocation.Length > 0)
             {
                 if (slotId.Length > 0) return EffectStepResult.Failed("conflicting_placement_target");
-                var query = new YC.Domain.Maps.MapQueryService(YC.Domain.Maps.StaticMapDefinitions.Resolve(context.State.MapId));
-                slotId = GetPlacementCandidates(context, playerId).Where(id => InfluenceSlotReference.TryParse(query, id, out var slot, out _) && slot.Kind == InfluenceSlotKind.Location && slot.LocationId == fixedLocation).OrderBy(id => id, StringComparer.Ordinal).FirstOrDefault() ?? "";
+                var query = influenceService.MapQuery ?? new YC.Domain.Maps.MapQueryService(YC.Domain.Maps.StaticMapDefinitions.Resolve(context.State.MapId));
+                slotId = PlacementCandidates().Where(id => InfluenceSlotReference.TryParse(query, id, out var slot, out _) && slot.Kind == InfluenceSlotKind.Location && slot.LocationId == fixedLocation).OrderBy(id => id, StringComparer.Ordinal).FirstOrDefault() ?? "";
                 if (slotId.Length == 0) return EmptyResult();
             }
             if (string.IsNullOrEmpty(slotId))
             {
                 if (context.Node.FlowStage == "")
                 {
-                    var candidates = GetPlacementCandidates(context, playerId);
+                    var candidates = PlacementCandidates();
                     if (candidates.Count == 0)
                     {
                         return EmptyResult();
                     }
 
+                    if (PlacementParent(context)?.EffectTypeId == YC.Domain.Rules.ExpansionSetupFlow.InitialInfluenceTypeId)
+                        return YC.Domain.Rules.ExpansionSetupFlow.ChooseInitialInfluenceSlot(context, candidates);
                     return EffectStepResult.Continue("awaiting_target").AddInteraction(
                         CreatePlacementInteraction(context, candidates));
                 }
@@ -392,19 +397,21 @@ namespace YC.Domain.Effects
 
                 slotId = ReadAnswer(context.GetLatestInteractionAnswer());
                 var answer = context.GetLatestInteractionAnswer();
+                if (string.IsNullOrEmpty(slotId) && PlacementParent(context)?.EffectTypeId == YC.Domain.Rules.ExpansionSetupFlow.InitialInfluenceTypeId)
+                    return EmptyResult("declined");
                 if (CanCancelPlacement(context) && answer != null &&
                     answer.Kind == NormalizedValueKind.Boolean && !answer.BooleanValue)
                     return EffectStepResult.Failed("player_cancelled");
                 if (string.IsNullOrEmpty(slotId) ||
-                    !ContainsCandidate(GetPlacementCandidates(context, playerId), slotId))
+                    !ContainsCandidate(PlacementCandidates(), slotId))
                 {
                     return Failed(context, "invalid_placement_target", "影响力放置目标已经不再合法。", null);
                 }
             }
 
             NormalizedValue declaredScope;
-            if (TryGet(context.Node.NormalizedArguments, "candidateScope", out declaredScope) &&
-                !ContainsCandidate(GetPlacementCandidates(context, playerId), slotId))
+            if ((TryGet(context.Node.NormalizedArguments, "candidateScope", out declaredScope) || context.Registry.OperationCandidates.Has(OperationCandidateQuery.Place)) &&
+                !ContainsCandidate(PlacementCandidates(), slotId))
                 return Failed(context, "invalid_placement_target", "目标不在当前影响力候选范围内。", null);
 
             string influenceId = StableIdFactory.Create("influence", context.Node.EffectId, "place", slotId, source.SourceId);
@@ -428,15 +435,22 @@ namespace YC.Domain.Effects
 
         private IReadOnlyList<string> GetPlacementCandidates(EffectExecutionContext context, int playerId)
         {
-            var legal = influenceService.GetLegalPlacementSlotIds(context.State, playerId);
-            if (ItemZoneLegacyProjection.IsActive(context.State) && TryGet(context.Node.NormalizedArguments, "itemTypeId", out var type) && type.Kind == NormalizedValueKind.String &&
-                TryGet(context.Node.NormalizedArguments, "ownerSubject", out var typedOwner) && TrySubject(typedOwner, out var subject))
-                legal = influenceService.GetLegalPlacementSlotIds(context.State, ItemOwner(subject), type.StringValue);
-            if (ItemZoneLegacyProjection.IsActive(context.State) && TryGet(context.Node.NormalizedArguments, "ownerSubject", out var rawOwner) && TrySubject(rawOwner, out var owner) && owner.SubjectType == "company")
-                legal = context.State.ItemZones.Zones.Where(zone => zone.TemplateId == "core.zone.influence_slots").SelectMany(zone => zone.LegalSlotIds)
-                    .Where(slot => influenceService.ValidateItemPlacement(context.State, ItemOwner(owner), slot).Succeeded).ToList();
+            IReadOnlyList<string> legal;
+            var args = context.Node.NormalizedArguments;
+            if (ItemZoneLegacyProjection.IsActive(context.State) && TryGet(args, "ownerSubject", out var rawOwner) && TrySubject(rawOwner, out var owner))
+            {
+                var subject = ItemOwner(owner);
+                if (context.Registry.OperationCandidates.Has(OperationCandidateQuery.Place) || TryGet(args, "itemTypeId", out _) && owner.SubjectType != "company")
+                    legal = influenceService.GetLegalPlacementSlotIds(context.State, subject, ReadString(args, "itemTypeId", InfluenceService.DefaultSupplyType(subject)));
+                else if (owner.SubjectType == "company")
+                    legal = context.State.ItemZones.Zones.Where(zone => zone.TemplateId == "core.zone.influence_slots").SelectMany(zone => zone.LegalSlotIds)
+                        .Where(slot => influenceService.ValidateItemPlacement(context.State, subject, slot).Succeeded).ToList();
+                else legal = influenceService.GetLegalPlacementSlotIds(context.State, playerId);
+            }
+            else legal = influenceService.GetLegalPlacementSlotIds(context.State, playerId);
             NormalizedValue scope;
-            if (!TryGet(context.Node.NormalizedArguments, "candidateScope", out scope)) return legal;
+            if (!TryGet(context.Node.NormalizedArguments, "candidateScope", out scope))
+                return context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Place, legal);
             var result = new List<string>();
             if (scope == null || scope.Kind != NormalizedValueKind.Array) return result;
             foreach (var item in scope.Items)
@@ -444,14 +458,19 @@ namespace YC.Domain.Effects
                 string id = item.Kind == NormalizedValueKind.StableReference ? item.ReferenceId : item.StringValue;
                 if (ContainsCandidate(legal, id) && !result.Contains(id)) result.Add(id);
             }
-            return result;
+            return context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Place, result);
+        }
+
+        private static EffectNodeRuntimeState PlacementParent(EffectExecutionContext context)
+        {
+            var mapped = context.State.EffectRuntime.InfluencePlaceMappings.SingleOrDefault(m => InfluenceDepartureProtocol.IsWithin(context.State, context.Node.EffectId, m.ActualRootEffectId));
+            string parentId = mapped?.ParentEffectId ?? context.Node.ParentEffectId;
+            return context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == parentId);
         }
 
         private static bool CanCancelPlacement(EffectExecutionContext context)
         {
-            var mapped = context.State.EffectRuntime.InfluencePlaceMappings.SingleOrDefault(m => InfluenceDepartureProtocol.IsWithin(context.State, context.Node.EffectId, m.ActualRootEffectId));
-            string parentId = mapped?.ParentEffectId ?? context.Node.ParentEffectId;
-            var parent = context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == parentId);
+            var parent = PlacementParent(context);
             return parent != null && parent.EffectTypeId == MainActionEffectExecutor.TypeId &&
                    parent.ChildEffectIds.Count == 1 && context.Node.ChildEffectIds.Count == 0;
         }
@@ -559,7 +578,7 @@ namespace YC.Domain.Effects
 
             if (string.IsNullOrEmpty(influenceId))
             {
-                var candidates = GetExistingInfluenceCandidates(context.State, candidateScope);
+                var candidates = FilterSubjectCandidates(context, GetExistingInfluenceCandidates(context.State, candidateScope));
                 if (candidates.Count == 0)
                 {
                     return Failed(context, "no_legal_removal_target", "当前没有仍然存在的影响力移除目标。", null);
@@ -583,6 +602,11 @@ namespace YC.Domain.Effects
                 }
             }
 
+            if (context.Registry.OperationCandidates.Has(OperationCandidateQuery.Remove))
+            {
+                var legal = GetExistingInfluenceCandidates(context.State, candidateScope.Count > 0 ? candidateScope : null);
+                if (legal.Contains(influenceId) && !FilterSubjectCandidates(context, legal).Contains(influenceId)) return EffectStepResult.Failed(TargetExcluded);
+            }
             InfluenceOperationResult result = influenceService.Remove(context.State, influenceId);
             if (!result.Succeeded)
             {
@@ -640,6 +664,23 @@ namespace YC.Domain.Effects
                 requests.Add(new InfluenceMoveRequest(placement.SlotId, moves[i].TargetSlotId));
             }
 
+            var policies = context.Registry.OperationCandidates;
+            if (policies.Has(OperationCandidateQuery.MoveSource))
+            {
+                var sources = FilterSubjectCandidates(context, GetExistingInfluenceCandidates(context.State, null));
+                if (moves.Any(move => !sources.Contains(move.InfluenceId))) return EffectStepResult.Failed("invalid_influence_target");
+            }
+            if (policies.Has(OperationCandidateQuery.MoveDestination))
+            {
+                var preview = GameStateCloneService.DeepClone(context.State);
+                var previewContext = new EffectExecutionContext(preview, preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == context.Node.EffectId), context.Registry);
+                foreach (var move in moves)
+                {
+                    if (DestinationExcluded(previewContext, move.InfluenceId, move.TargetSlotId)) return EffectStepResult.Failed("invalid_movement_destination");
+                    var moved = influenceService.Move(preview, playerId, move.InfluenceId, move.TargetSlotId);
+                    if (!moved.Succeeded) return EffectStepResult.Failed(moved.StableFailureCode);
+                }
+            }
             InfluenceOperationResult result = moves.Count == 1
                 ? influenceService.Move(context.State, playerId, moves[0].InfluenceId, moves[0].TargetSlotId)
                 : influenceService.MoveAtomically(context.State, playerId, requests);
@@ -701,6 +742,8 @@ namespace YC.Domain.Effects
                     return Failed(context, missing.StableFailureCode, missing.Reason, Result(missing, "failed", missing.Reason));
                 }
 
+                if (context.Registry.OperationCandidates.Has(OperationCandidateQuery.Replace) &&
+                    !FilterSubjectCandidates(context, GetExistingInfluenceCandidates(context.State, null)).Contains(targetInfluenceId)) return EffectStepResult.Failed("invalid_influence_target");
                 return EffectStepResult.Continue("remove_started")
                     .AddChild(InfluenceEffectSpecFactory.RemoveInfluence(
                         playerId,
@@ -745,9 +788,9 @@ namespace YC.Domain.Effects
                 return EffectStepResult.Failed("place_failed", NormalizedValue.CreateNull());
             }
 
-            if (placementNode.Status == EffectNodeStatus.Failed)
+            if (placementNode.Status == EffectNodeStatus.Failed || ItemTransferEffectExecutor.Value(placementNode.NormalizedResult, "changed")?.BooleanValue != true)
             {
-                var placementReason = ReadString(placementNode.NormalizedResult, "reason", placementNode.FailureReason);
+                var placementReason = ReadString(placementNode.NormalizedResult, "reasonCode", ReadString(placementNode.NormalizedResult, "reason", placementNode.FailureReason));
                 return EffectStepResult.Completed(CreateReplaceResult(
                     "removed_only",
                     removalNode.NormalizedResult,
@@ -795,7 +838,11 @@ namespace YC.Domain.Effects
                 ? ItemSubjectRef.Company(string.IsNullOrEmpty(owner.DefinitionId) ? owner.InstanceId : owner.DefinitionId)
                 : throw new InvalidOperationException("unknown_subject");
 
-        internal static List<string> SubjectCandidates(EffectExecutionContext context)
+        internal const string TargetExcluded = "influence_target_excluded";
+        internal static List<string> SubjectCandidates(EffectExecutionContext context) =>
+            FilterSubjectCandidates(context, LegalSubjectCandidates(context));
+
+        private static List<string> LegalSubjectCandidates(EffectExecutionContext context)
         {
             using var diagnostic=GameStateCloneService.MeasureDiagnostic("influence.subject_candidates");
             var args = context.Node.NormalizedArguments;
@@ -806,6 +853,24 @@ namespace YC.Domain.Effects
             if (scope != null) candidates.RemoveAll(id => !scope.Items.Any(value => (value.Kind == NormalizedValueKind.StableReference ? value.ReferenceId : value.StringValue) == id));
             return InfluenceSelectionFlow.ApplyParentScope(context, candidates);
         }
+
+        private static EffectStepResult FixedSubjectFailure(EffectExecutionContext context, string id, string kind) =>
+            EffectStepResult.Failed(context.Registry.OperationCandidates.Has(kind) && LegalSubjectCandidates(context).Contains(id)
+                ? TargetExcluded : "invalid_influence_target");
+
+        internal static List<string> FilterSubjectCandidates(EffectExecutionContext context, IEnumerable<string> candidates)
+        {
+            string kind = context.Node.EffectTypeId == ReplaceEffectTypeId ? OperationCandidateQuery.Replace :
+                context.Node.EffectTypeId == MoveEffectTypeId ? OperationCandidateQuery.MoveSource : OperationCandidateQuery.Remove;
+            return context.Registry.OperationCandidates.Apply(context, kind, candidates);
+        }
+
+        private IReadOnlyList<string> MovementDestinations(EffectExecutionContext context, string itemId) =>
+            context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.MoveDestination,
+                influenceService.GetLegalMovementSlotIds(context.State, itemId), itemId);
+
+        private bool DestinationExcluded(EffectExecutionContext context, string itemId, string slotId) =>
+            context.Registry.OperationCandidates.Has(OperationCandidateQuery.MoveDestination) && !MovementDestinations(context, itemId).Contains(slotId);
 
         private EffectStepResult ExecuteItemDeparture(EffectExecutionContext context, bool replace)
         {
@@ -887,11 +952,11 @@ namespace YC.Domain.Effects
             string directId = ReadStableId(context.Node.NormalizedArguments, "targetInfluence", "influence");
             if (directId.Length > 0 && CharacterLifecycleService.TryAwaitDeferredDependencies(context, new DeferredDependencyQuery {
                 DependencyKind = DeferredDependencyKind.ExactItemUse, ItemIds = new List<string> { directId } })) return CharacterLifecycleService.DeferredDependencyWait();
-            if (directId.Length > 0 && !candidates.Contains(directId)) return EffectStepResult.Failed("invalid_influence_target");
+            if (directId.Length > 0 && !candidates.Contains(directId)) return FixedSubjectFailure(context, directId, OperationCandidateQuery.MoveSource);
             if (directId.Length > 0 && ReadStableId(context.Node.NormalizedArguments, "targetSlotId", "slot").Length == 0)
             {
                 if (context.Node.FlowStage != "" && context.Node.FlowStage != "awaiting_destination_slot") return EffectStepResult.Failed("invalid_flow_stage");
-                var destinations = influenceService.GetLegalMovementSlotIds(context.State, directId);
+                var destinations = MovementDestinations(context, directId);
                 if (destinations.Count == 0) return EffectStepResult.Failed("no_legal_movement_destination");
                 string chosen = context.Node.FlowStage == "awaiting_destination_slot" ? ReadAnswer(context.GetLatestInteractionAnswer()) : "";
                 if (!destinations.Contains(chosen)) return EffectStepResult.Continue("awaiting_destination_slot").AddInteraction(ItemTransferEffectExecutor.PrepareInteraction(context, CreatePlacementInteraction(context, destinations)));
@@ -912,10 +977,12 @@ namespace YC.Domain.Effects
                 var previewContext = new EffectExecutionContext(preview, preview.EffectRuntime.EffectNodes.Single(node => node.EffectId == context.Node.EffectId), context.Registry);
                 foreach (var move in moves)
                 {
+                    if (DestinationExcluded(previewContext, move.InfluenceId, move.TargetSlotId)) return EffectStepResult.Failed("invalid_movement_destination");
                     var result = influenceService.Move(previewContext, move.InfluenceId, move.TargetSlotId);
                     if (!result.Succeeded) return EffectStepResult.Failed(result.StableFailureCode);
                 }
             }
+            if (moves.Count == 1 && DestinationExcluded(context, moves[0].InfluenceId, moves[0].TargetSlotId)) return EffectStepResult.Failed("invalid_movement_destination");
             var subjects = new List<string>();
             foreach (var move in moves)
             {
@@ -973,6 +1040,9 @@ namespace YC.Domain.Effects
                 if (item?.OwnerSubject.Kind != ItemSubjectKind.Player || item.OwnerSubject.PlayerId != playerId)
                     return EffectStepResult.Failed("invalid_influence_target");
                 string target = ReadAnswer(answer);
+                if (context.Registry.OperationCandidates.Has(OperationCandidateQuery.MoveSource) && !SubjectCandidates(context).Contains(sourceId))
+                    return EffectStepResult.Failed("invalid_influence_target");
+                if (DestinationExcluded(context, sourceId, target)) return EffectStepResult.Failed("invalid_movement_destination");
                 var fact = influenceService.Move(context, sourceId, target);
                 if (!fact.Succeeded) return EffectStepResult.Failed(fact.StableFailureCode);
                 var result = Result(fact, "moved", string.Empty);
@@ -984,12 +1054,14 @@ namespace YC.Domain.Effects
             if (node.FlowStage == string.Empty)
             {
                 // 本次来源均属本人，目标资格只依赖同一主体；不展开来源与目标的笛卡尔积。
+                if (context.Registry.OperationCandidates.Has(OperationCandidateQuery.MoveDestination))
+                    sources.RemoveAll(id => MovementDestinations(context, id).Count == 0);
                 if (sources.Count == 0 || influenceService.GetLegalMovementSlotIds(context.State, sources[0]).Count == 0) return EmptyResult();
                 return EffectStepResult.Continue("awaiting_source").AddInteraction(CreateDispatchMoveInteraction(context, sources, true));
             }
             sourceId = ReadAnswer(answer);
             if (!sources.Contains(sourceId)) return EffectStepResult.Failed("invalid_influence_target");
-            var destinations = influenceService.GetLegalMovementSlotIds(context.State, sourceId);
+            var destinations = MovementDestinations(context, sourceId);
             if (destinations.Count == 0) return EffectStepResult.Failed("no_legal_movement_destination");
             ItemTransferEffectExecutor.Set(node, "selectedInfluenceId", InfluenceEffectSpecFactory.InfluenceReference(sourceId));
             return EffectStepResult.Continue("awaiting_destination_slot").AddInteraction(CreateDispatchMoveInteraction(context, destinations, false));
@@ -1022,7 +1094,7 @@ namespace YC.Domain.Effects
             return payload;
         }
 
-        internal static EffectStepResult EmptyResult() => EffectStepResult.Completed(ItemTransferEffectExecutor.Object("changed", NormalizedValue.CreateBoolean(false), "reasonCode", NormalizedValue.CreateString("no_candidates"), "affectedItemIds", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "originalSubjectKeys", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "removedItemIds", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "replacedItemIds", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "actualEventTypes", ItemTransferEffectExecutor.Strings(Array.Empty<string>())));
+        internal static EffectStepResult EmptyResult(string reasonCode = "no_candidates") => EffectStepResult.Completed(ItemTransferEffectExecutor.Object("changed", NormalizedValue.CreateBoolean(false), "reasonCode", NormalizedValue.CreateString(reasonCode), "affectedItemIds", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "originalSubjectKeys", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "removedItemIds", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "replacedItemIds", ItemTransferEffectExecutor.Strings(Array.Empty<string>()), "actualEventTypes", ItemTransferEffectExecutor.Strings(Array.Empty<string>())));
 
         private static bool MatchesSubjectArguments(EffectExecutionContext context, ItemSubjectRef owner)
         {
@@ -1445,13 +1517,14 @@ namespace YC.Domain.Effects
             IReadOnlyList<string> candidateScope)
         {
             var result = new List<string>();
-            if (state == null || candidateScope == null) return result;
+            if (state?.Map?.Influences == null) return result;
+            if (candidateScope == null) candidateScope = state.Map.Influences.Where(item => item != null).Select(item => InfluenceIdentity.GetStableId(state, item)).ToList();
             for (var i = 0; i < candidateScope.Count; i++)
             {
                 var influenceId = candidateScope[i];
                 if (string.IsNullOrEmpty(influenceId) || result.Contains(influenceId)) continue;
                 if (state.Map != null && state.Map.Influences != null &&
-                    state.Map.Influences.Exists(candidate => candidate != null && candidate.InfluenceId == influenceId))
+                    state.Map.Influences.Exists(candidate => candidate != null && InfluenceIdentity.GetStableId(state, candidate) == influenceId))
                 {
                     result.Add(influenceId);
                 }

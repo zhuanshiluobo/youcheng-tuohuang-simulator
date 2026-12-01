@@ -104,11 +104,6 @@ namespace YC.Tests.EditMode.ExpansionRules
                 if (category == "city_style") definition["abilities"] = new JArray();
                 string destination = Path.Combine(fixtureRoot, path); Directory.CreateDirectory(Path.GetDirectoryName(destination)); File.WriteAllText(destination, definition.ToString()); paths.Add(path);
             }
-            manifest["enabledExpansionIds"] = new JArray("core", "enterprise", "infected");
-            manifest["setupRecipes"] = new JArray("recipes/standard.json", "recipes/enterprise.json", "recipes/infected.json");
-            manifest["expansionDependencies"] = new JArray(
-                new JObject { ["expansionId"] = "enterprise", ["requires"] = new JArray("core"), ["requiredCapabilities"] = new JArray("enterprise_rules.v1") },
-                new JObject { ["expansionId"] = "infected", ["requires"] = new JArray("enterprise"), ["requiredCapabilities"] = new JArray("infected_rules.v1") });
             File.WriteAllText(Path.Combine(fixtureRoot, "pack.json"), manifest.ToString());
             pack = ExternalContentPack.Load(fixtureRoot);
         }
@@ -489,10 +484,40 @@ namespace YC.Tests.EditMode.ExpansionRules
             state = Restore(state); new EffectTreeExecutor(state, registry).RunUntilQuiescent();
             Assert.That(state.EffectRuntime.RuleEvents.Count(e => e.EventType == "character.cards.revealed"), Is.EqualTo(facts.Length));
             int count = In(state, "operator_deck").Count; Reward(state, Rhodes, 4); Assert.That(Open(state).CandidateIds.Count, Is.EqualTo(count));
-            Assert.That(Open(state).CandidateIds, Does.Not.Contain("decline")); string selected = Open(state).CandidateIds[0]; state = Restore(state); Answer(state, selected); Answer(state, recovered.ItemId);
+            Assert.That(Open(state).CandidateIds, Does.Not.Contain("decline")); string selected = Open(state).CandidateIds[0]; state = Restore(state); Answer(state, selected);
+            Assert.That(Open(state).AllowDecline, Is.False);
+            Answer(state, recovered.ItemId);
             Assert.That(In(state, "hand", 1), Is.EqualTo(new[] { selected })); Assert.That(In(state, "retired"), Does.Contain(recovered.ItemId));
             Assert.That(state.EffectRuntime.EffectNodes.Any(n => n.EffectTypeId == OperatorDispatchFlow.TypeId || n.EffectTypeId == DeckShuffleEffectExecutor.TypeId), Is.False);
             Assert.That(state.FindPlayer(1).Score, Is.Zero); Reward(state, Rhodes, 5); Assert.That(state.FindPlayer(1).Score, Is.EqualTo(2));
+        }
+        [Test]
+        public void RhodesLevelFourDeclineScoresOnceAndKeepsCardsInPlace()
+        {
+            var state = State();
+            var deck = In(state, "operator_deck").ToArray();
+            var hand = In(state, "hand", 1).ToArray();
+            var discard = In(state, "discard", 1).ToArray();
+            var retired = In(state, "retired").ToArray();
+            int score = state.FindPlayer(1).Score;
+            Reward(state, Rhodes, 4);
+            state = Restore(state);
+            var request = Open(state);
+            Assert.That(request.InteractionTypeId, Is.EqualTo("operator.replace.choose"));
+            Assert.That(request.AllowDecline, Is.True);
+            Assert.That(request.CandidateIds, Is.EquivalentTo(deck));
+            var engine = new EffectTreeExecutor(state, registry);
+            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), 1, request.StateRevision,
+                NormalizedValue.CreateBoolean(false), out var reason), Is.True, reason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+            state = Restore(state);
+            new EffectTreeExecutor(state, registry).RunUntilQuiescent();
+            Assert.That(Open(state), Is.Null);
+            Assert.That(state.FindPlayer(1).Score, Is.EqualTo(score + 1));
+            Assert.That(In(state, "operator_deck"), Is.EqualTo(deck));
+            Assert.That(In(state, "hand", 1), Is.EqualTo(hand));
+            Assert.That(In(state, "discard", 1), Is.EqualTo(discard));
+            Assert.That(In(state, "retired"), Is.EqualTo(retired));
         }
         [TestCase(2, 2)] [TestCase(3, 1)] [TestCase(4, 0)]
         public void SupplyRetirementUsesPlayerCountAndRefillsOriginalSlotBeforeCover(int players, int expected)
@@ -507,6 +532,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             }
             Assert.That(count, Is.EqualTo(expected));
         }
+
         [Test]
         public void RedOpeningUpgradesFinishBeforeThreePlayerSupplyRetirement()
         {

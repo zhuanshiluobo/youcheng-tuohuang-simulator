@@ -287,6 +287,12 @@ namespace YC.Domain.Rules
         }
 
         public ValidationResult Advance(GameState state)
+            => AdvanceCore(state, false);
+
+        internal ValidationResult AdvanceInCommandWork(GameState state)
+            => AdvanceCore(state, true);
+
+        private ValidationResult AdvanceCore(GameState state, bool commandOwnsWork)
         {
             if (state == null)
             {
@@ -311,7 +317,7 @@ namespace YC.Domain.Rules
                 return ValidationResult.Success;
             }
 
-            return RunActiveMainline(state);
+            return RunActiveMainline(state, commandOwnsWork: commandOwnsWork);
         }
 
         public ValidationResult CompleteCharacterCover(GameState state, int playerId)
@@ -518,6 +524,12 @@ namespace YC.Domain.Rules
         }
 
         public ValidationResult EndCurrentPlayerWindow(GameState state, int playerId)
+            => EndCurrentPlayerWindowCore(state, playerId, false);
+
+        internal ValidationResult EndCurrentPlayerWindowInCommandWork(GameState state, int playerId)
+            => EndCurrentPlayerWindowCore(state, playerId, true);
+
+        private ValidationResult EndCurrentPlayerWindowCore(GameState state, int playerId, bool commandOwnsWork)
         {
             if (state == null)
             {
@@ -538,12 +550,12 @@ namespace YC.Domain.Rules
 
             if (node.NodeTypeId == RoundMainlineNodeTypeIds.PlayerActionWindow)
             {
-                return EndActionWindow(state, node, playerId);
+                return EndActionWindow(state, node, playerId, commandOwnsWork);
             }
 
             if (node.NodeTypeId == RoundMainlineNodeTypeIds.PlayerCleanupWindow)
             {
-                return EndCleanupWindow(state, node, playerId);
+                return EndCleanupWindow(state, node, playerId, commandOwnsWork);
             }
 
             return ValidationResult.Failure(CommandErrorCode.WrongPhase, "当前主链节点不是玩家窗口。");
@@ -673,6 +685,7 @@ namespace YC.Domain.Rules
                 includeEntrance,
                 state.RuleConfiguration?.PlayerStageSchedulingMode ?? PlayerStageSchedulingMode.Concurrent);
 
+            int previousRoundNumber = state.EffectRuntime.CurrentRoundNumber;
             state.EffectRuntime.CurrentRoundExecutionId = chain.RoundExecutionId;
             state.EffectRuntime.CurrentRoundNumber = chain.RoundNumber;
             state.EffectRuntime.CurrentRoundStartPlayerId = chain.StartPlayerId;
@@ -685,8 +698,11 @@ namespace YC.Domain.Rules
             {
                 ImportLegacyPosition(state, chain.Nodes);
             }
-
             projector.Project(state);
+            if (!legacyImport && previousRoundNumber > 0 && roundNumber > previousRoundNumber)
+            {
+                EffectRuntimeCompactionService.CompactCompletedRounds(state, roundNumber - 1);
+            }
             return RunActiveMainline(state, importLegacyCollection);
         }
 
@@ -712,15 +728,15 @@ namespace YC.Domain.Rules
             return CreateAndRunRound(state, roundNumber, state.StartPlayerId, true);
         }
 
-        private ValidationResult RunActiveMainline(GameState state, bool importLegacyCollection = false)
+        private ValidationResult RunActiveMainline(GameState state, bool importLegacyCollection = false, bool commandOwnsWork = false)
         {
             using var diagnostic = GameStateCloneService.MeasureDiagnostic("round.advance");
-            var result = RunActiveMainlineCore(state, importLegacyCollection);
+            var result = RunActiveMainlineCore(state, importLegacyCollection, commandOwnsWork);
             if (result.IsValid) OperationWindowService.Synchronize(state);
             return result;
         }
 
-        private ValidationResult RunActiveMainlineCore(GameState state, bool importLegacyCollection)
+        private ValidationResult RunActiveMainlineCore(GameState state, bool importLegacyCollection, bool commandOwnsWork)
         {
             for (var guard = 0; guard < 1024; guard++)
             {
@@ -784,12 +800,16 @@ namespace YC.Domain.Rules
                 if (string.IsNullOrEmpty(mainNode.ExecutionEffectId))
                 {
                     var executor = CreateExecutor(state);
+                    // 原生主链创建只追加节点和提交记录。替换过执行器或验证器时沿用独立事务。
+                    bool canCreateInCommandWork = commandOwnsWork && effectRegistry.TryGet(MainlineEffectTypeId, out var registration) &&
+                        registration.Executor == (Func<EffectExecutionContext, EffectStepResult>)ExecuteMainlineStage &&
+                        registration.Validator == null;
                     string effectId;
-                    if (!executor.TryCreateRoot(
+                    if (!executor.TryCreateMainlineRoot(
                             CreateMainlineEffectSpec(state, mainNode, importLegacyCollection && mainNode.NodeTypeId == RoundMainlineNodeTypeIds.Collection),
                             mainNode.RoundNumber.ToString(CultureInfo.InvariantCulture),
                             mainNode.NodeId,
-                            out effectId))
+                            canCreateInCommandWork, out effectId))
                     {
                         return ValidationResult.Failure(CommandErrorCode.WrongPhase, executor.LastDiagnostic);
                     }
@@ -799,7 +819,7 @@ namespace YC.Domain.Rules
                 }
 
                 var runExecutor = CreateExecutor(state);
-                var report = runExecutor.RunUntilQuiescent();
+                var report = commandOwnsWork ? runExecutor.RunInCommandWorkUntilQuiescent() : runExecutor.RunUntilQuiescent();
                 RefreshConcurrentInteractionRevisions(state);
                 if (report.Faulted)
                 {
@@ -844,7 +864,8 @@ namespace YC.Domain.Rules
         private ValidationResult EndActionWindow(
             GameState state,
             MainlineNodeRuntimeState node,
-            int playerId)
+            int playerId,
+            bool commandOwnsWork)
         {
             if (node.PlayerId != playerId)
             {
@@ -869,13 +890,14 @@ namespace YC.Domain.Rules
 
             mainActionBudgetService.EndActionTurn(state, playerId);
             node.CompletionRequested = true;
-            return ResolveManualCompletion(state, node);
+            return ResolveManualCompletion(state, node, commandOwnsWork);
         }
 
         private ValidationResult EndCleanupWindow(
             GameState state,
             MainlineNodeRuntimeState node,
-            int playerId)
+            int playerId,
+            bool commandOwnsWork)
         {
             if (node.PlayerId != playerId)
             {
@@ -889,7 +911,7 @@ namespace YC.Domain.Rules
             // 收尾内容只允许从当前 player_cleanup_window 的生命周期 Event 挂载。
             // EndCleanupWindow 不再创建第二棵清理树，也不负责回合级复位；空收尾会
             // 在主链执行器下一次推进时自动完成。
-            return Advance(state);
+            return AdvanceCore(state, commandOwnsWork);
         }
 
         private void ResetRoundScopedState(GameState state)
@@ -924,13 +946,13 @@ namespace YC.Domain.Rules
             }
         }
 
-        private ValidationResult ResolveManualCompletion(GameState state, MainlineNodeRuntimeState node)
+        private ValidationResult ResolveManualCompletion(GameState state, MainlineNodeRuntimeState node, bool commandOwnsWork = false)
         {
             projector.Project(state);
             var executionEffect = FindEffectNode(state, node.ExecutionEffectId);
             if (executionEffect == null)
             {
-                return RunActiveMainline(state);
+                return RunActiveMainline(state, commandOwnsWork: commandOwnsWork);
             }
 
             var request = node.CompletionRequested
@@ -944,17 +966,18 @@ namespace YC.Domain.Rules
                 request.StateRevision = state.EffectRuntime.StateRevision;
                 string diagnostic;
                 var executor = CreateExecutor(state);
-                if (!executor.TrySubmitInteraction(
-                        request.RequestId,
-                        request.AnsweringPlayerId >= 0 ? request.AnsweringPlayerId : ResolveAnsweringPlayer(node),
-                        NormalizedValue.CreateBoolean(true),
-                        out diagnostic))
+                int answeringPlayer = request.AnsweringPlayerId >= 0 ? request.AnsweringPlayerId : ResolveAnsweringPlayer(node);
+                var answer = NormalizedValue.CreateBoolean(true);
+                bool submitted = commandOwnsWork
+                    ? executor.TrySubmitInteractionInCommandWork(request.RequestId, answeringPlayer, answer, out diagnostic)
+                    : executor.TrySubmitInteraction(request.RequestId, answeringPlayer, answer, out diagnostic);
+                if (!submitted)
                 {
                     return ValidationResult.Failure(CommandErrorCode.WrongPhase, diagnostic);
                 }
             }
 
-            return RunActiveMainline(state);
+            return RunActiveMainline(state, commandOwnsWork: commandOwnsWork);
         }
 
         private static bool HasPendingChoiceOutsideMainlineCompletion(
@@ -1857,6 +1880,10 @@ namespace YC.Domain.Rules
             state.EffectRuntime.PendingNextRoundStartPlayerId = -1;
             state.EffectRuntime.MainNodes.AddRange(chain.Nodes);
             projector.Project(state);
+            if (roundNumber > 1)
+            {
+                EffectRuntimeCompactionService.CompactCompletedRounds(state, roundNumber - 1);
+            }
         }
 
         private static bool IsTerminalEffectNode(EffectNodeStatus status)

@@ -6,6 +6,7 @@
     "YC.Application",
     "YC.Infrastructure.Lua",
     "YC.Multiplayer.Core",
+    "kcp2k",
     "YC.Presentation.Workflows",
     "YC.Presentation.Maps",
     "UnityEngine.TestRunner",

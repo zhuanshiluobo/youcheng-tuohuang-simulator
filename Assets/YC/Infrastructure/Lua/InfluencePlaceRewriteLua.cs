@@ -33,8 +33,8 @@ namespace YC.Infrastructure.Lua
     {
         internal InfluencePlaceRewrite InvokePlaceRewrite(LuaHandlerDefinition definition, EffectEventHandlerContext handlerContext)
         {
-            var context = CreateInvocationContext(definition, handlerContext); context.ResponseKind = "influencePlaceAttaching";
-            var result = host.Invoke(definition.Script, context);
+            var context = CreateInvocationContextCore(definition, handlerContext, true); context.ResponseKind = "influencePlaceAttaching";
+            var result = InvokeScript(definition.Script, context);
             if (!result.IsSuccess) throw new InvalidOperationException("influence_place_lua_invalid:" + result.Diagnostic);
             if (result.RewriteOperation == "keep") return new InfluencePlaceRewrite();
             var compile = new LuaEffectCompilationContext { PlayerId = handlerContext.Event.PlayerId, SourceId = definition.Script.ContentId,

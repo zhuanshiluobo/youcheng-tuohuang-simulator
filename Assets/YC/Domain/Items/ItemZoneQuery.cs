@@ -56,6 +56,8 @@ namespace YC.Domain.Items
         }
         public ItemInstanceState FindItem(GameState state, string itemId) => GameStateCloneService.DeepClone(state?.ItemZones?.Items?.Find(item => item != null && item.ItemId == itemId));
         public ZoneInstanceState FindZone(GameState state, string zoneId) => GameStateCloneService.DeepClone(state?.ItemZones?.Zones?.Find(zone => zone != null && zone.ZoneId == zoneId));
+        internal ItemInstanceState FindItemReadOnly(GameState state, string itemId) => state?.ItemZones?.Items?.Find(item => item != null && item.ItemId == itemId);
+        internal ZoneInstanceState FindZoneReadOnly(GameState state, string zoneId) => state?.ItemZones?.Zones?.Find(zone => zone != null && zone.ZoneId == zoneId);
         public IReadOnlyList<string> GetItemIds(GameState state, string zoneId)
         {
             if (state?.ItemZones?.Zones?.Find(zone => zone != null && zone.ZoneId == zoneId) == null) throw new InvalidOperationException("unknown_zone: ZoneId");
@@ -84,6 +86,13 @@ namespace YC.Domain.Items
                 zone.LegalSlotIds.Contains(item.SlotId);
         }
 
+        internal bool TryValidateReadOnlyPreview(GameState state, out string reasonCode)
+        {
+            using var diagnostic = GameStateCloneService.MeasureDiagnostic("entity.validate");
+            using var sample = new ValidationSample(ValidationTimingSample);
+            return TryValidateCore(state, out reasonCode);
+        }
+
         public bool TryValidate(GameState state, out string reasonCode)
         {
             using var diagnostic = GameStateCloneService.MeasureDiagnostic("entity.validate");
@@ -98,6 +107,28 @@ namespace YC.Domain.Items
             if(valid && usesBuiltInValidation)EntityValidationSnapshot.Remember(state);
             return valid;
         }
+        private static readonly HashSet<string> ValidLocalFields = new HashSet<string>(new[]
+        {
+            "faceUp", "orientation", "resourceType", "amount", "backColor", "backVisualKey",
+            "activeFaceId", "activationAuthorizationRef", "sourceSelectionReceipt", "grantingSourceRefs", "lastCleanupByAbility"
+        }, StringComparer.Ordinal);
+        private static readonly HashSet<string> ValidSupplyTemplateIds = new HashSet<string>(new[]
+        {
+            "core.zone.player_supply", "core.zone.reward_pool", "core.zone.box_reserve"
+        }, StringComparer.Ordinal);
+        private static readonly HashSet<string> ValidEntryPolicies = new HashSet<string>(new[]
+        {
+            "core.explicit_transfer", "core.owned_player_marker", "core.removed_owned_influence"
+        }, StringComparer.Ordinal);
+        private static readonly HashSet<string> ValidExitPolicies = new HashSet<string>(new[]
+        {
+            "core.explicit_transfer", "core.card_payment"
+        }, StringComparer.Ordinal);
+        private static readonly HashSet<string> ValidCarrierExitPolicies = new HashSet<string>(new[]
+        {
+            "core.preserve_contents", "core.return_contents_before_exit"
+        }, StringComparer.Ordinal);
+
         private bool TryValidateCore(GameState state,out string reasonCode)
         {
             reasonCode = string.Empty;
@@ -106,56 +137,70 @@ namespace YC.Domain.Items
             if (runtime.NamingVersion != PlayerAreaPolicy.NamingVersion) return Reject("item_zone_naming_version_unsupported", out reasonCode);
             if (!PlayerAreaPolicy.Validate(state, out reasonCode)) return false;
             if (runtime.Items == null || runtime.Zones == null || runtime.Orders == null || runtime.Relations == null) return Reject("ItemZones_required", out reasonCode);
-            // 仅限这一次完整校验。下一次调用重建，工作副本即使revision尚未提交也不会读旧位置。
-            var templateDefinitions = new Dictionary<string, ZoneTemplateRules>(StringComparer.Ordinal);
-            var typeDefinitions = new Dictionary<string, ItemPhysicalKind?>(StringComparer.Ordinal);
+            Dictionary<string, ZoneTemplateRules> templateDefinitions = usesBuiltInValidation ? null : new Dictionary<string, ZoneTemplateRules>(StringComparer.Ordinal);
+            Dictionary<string, ItemPhysicalKind?> typeDefinitions = usesBuiltInValidation ? null : new Dictionary<string, ItemPhysicalKind?>(StringComparer.Ordinal);
             ZoneTemplateRules Template(string id)
             {
                 if (id == null) return null;
+                if (templateDefinitions == null) return templates.FindRules(id);
                 if (!templateDefinitions.TryGetValue(id, out var definition)) templateDefinitions.Add(id, definition = templates.FindRules(id));
                 return definition;
             }
             ItemPhysicalKind? Type(string id)
             {
                 if (id == null) return null;
+                if (typeDefinitions == null) return types.FindPhysicalKind(id);
                 if (!typeDefinitions.TryGetValue(id, out var definition)) typeDefinitions.Add(id, definition = types.FindPhysicalKind(id));
                 return definition;
             }
-            if (runtime.Zones.Count > 0 && (state.Players.Any(player => player.HandCardIds.Values.Count > 0 || player.DiscardCardIds.Values.Count > 0 || player.BuiltFacilityIds.Values.Count > 0 ||
-                player.LegacyInfluenceSupply != 0 || player.LegacyHasScoreTrackMarker || !string.IsNullOrEmpty(player.LegacyCityLocationId) || !string.IsNullOrEmpty(player.LegacyCoveredCharacterCardId)) ||
-                new[] { state.Decks.CharacterDeck, state.Decks.CharacterDiscard, state.Decks.FacilityDeck, state.Decks.FacilitySupply, state.Decks.CityStyleSupply, state.Decks.EventDeckGreen, state.Decks.EventDeckYellow, state.Decks.EventDeckRed, state.Map.RoadRouteIds, state.Map.RemovedFromGameCardIds }.Any(list => list.Values.Count > 0) ||
-                state.Decks.CardPools.Any(pool => pool.RemainingCardIds.Values.Count > 0) || state.Map.Influences.Values.Count > 0 || state.Map.Facilities.Values.Count > 0 || state.Map.ResourceTokens.Values.Count > 0 ||
-                state.GameBox.Cards.Count > 0 || state.GameBox.Markers.Count > 0 || state.GameBox.Tokens.Count > 0 || state.GameBox.Enterprises.Count > 0)) return Reject("legacy_position_write_rejected", out reasonCode);
-            var items = new Dictionary<string, ItemInstanceState>(StringComparer.Ordinal);
-            var zones = new Dictionary<string, ZoneInstanceState>(StringComparer.Ordinal);
-            foreach (var item in runtime.Items)
-                if (item == null || string.IsNullOrWhiteSpace(item.ItemId) || items.ContainsKey(item.ItemId)) return Reject("duplicate_item_id", out reasonCode);
-                else items.Add(item.ItemId, item);
-            foreach (var zone in runtime.Zones)
-                if (zone == null || string.IsNullOrWhiteSpace(zone.ZoneId) || zones.ContainsKey(zone.ZoneId)) return Reject("duplicate_zone_id", out reasonCode);
-                else zones.Add(zone.ZoneId, zone);
-            var membersByZone = new Dictionary<string, List<ItemInstanceState>>(StringComparer.Ordinal);
-            foreach (var item in items.Values)
+            if (runtime.Zones.Count > 0 && HasLegacyPositionWrites(state)) return Reject("legacy_position_write_rejected", out reasonCode);
+            var items = new Dictionary<string, ItemInstanceState>(runtime.Items.Count, StringComparer.Ordinal);
+            var zones = new Dictionary<string, ZoneInstanceState>(runtime.Zones.Count, StringComparer.Ordinal);
+            for (int i = 0; i < runtime.Items.Count; i++)
             {
+                var item = runtime.Items[i];
+                if (item == null || string.IsNullOrWhiteSpace(item.ItemId) || items.ContainsKey(item.ItemId)) return Reject("duplicate_item_id", out reasonCode);
+                items.Add(item.ItemId, item);
+            }
+            for (int i = 0; i < runtime.Zones.Count; i++)
+            {
+                var zone = runtime.Zones[i];
+                if (zone == null || string.IsNullOrWhiteSpace(zone.ZoneId) || zones.ContainsKey(zone.ZoneId)) return Reject("duplicate_zone_id", out reasonCode);
+                zones.Add(zone.ZoneId, zone);
+            }
+            var membersByZone = new Dictionary<string, List<ItemInstanceState>>(runtime.Zones.Count, StringComparer.Ordinal);
+            for (int i = 0; i < runtime.Items.Count; i++)
+            {
+                var item = runtime.Items[i];
                 if (item.ZoneId == null) return Reject("ZoneId_unknown", out reasonCode);
                 if (!membersByZone.TryGetValue(item.ZoneId, out var members)) membersByZone.Add(item.ZoneId, members = new List<ItemInstanceState>());
                 members.Add(item);
             }
             var roots = new HashSet<string>(StringComparer.Ordinal);
-            var anchorNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var zone in zones.Values)
+            var anchorNames = new HashSet<(ZoneParentKind kind, string parentId, string localId, string ownerId)>();
+            var scratchIds = new HashSet<string>(StringComparer.Ordinal);
+            var effectNodes = state.EffectRuntime?.EffectNodes;
+            for (int zi = 0; zi < runtime.Zones.Count; zi++)
             {
+                var zone = runtime.Zones[zi];
                 var template = Template(zone.TemplateId);
                 if (template == null) return Reject("TemplateId_unknown", out reasonCode);
-                if (string.IsNullOrWhiteSpace(zone.LocalZoneId) || !anchorNames.Add(zone.ParentKind + ":" + zone.ParentId + ":" + zone.LocalZoneId + ":" + zone.OwnerEffectId)) return Reject("LocalZoneId_duplicate", out reasonCode);
+                if (string.IsNullOrWhiteSpace(zone.LocalZoneId) || !anchorNames.Add((zone.ParentKind, zone.ParentId ?? string.Empty, zone.LocalZoneId, zone.OwnerEffectId ?? string.Empty)))
+                    return Reject("LocalZoneId_duplicate", out reasonCode);
                 if (!ItemZoneVisibility.IsKnown(zone.VisibilityPolicyId)) return Reject("VisibilityPolicyId_rejected", out reasonCode);
                 if (zone.TemplateId == "core.zone.box_secret_retired" && zone.VisibilityPolicyId != ItemZoneVisibility.SecretRetired) return Reject("VisibilityPolicyId_secret_retired", out reasonCode);
                 if (zone.TemplateId == "core.zone.card_deck" && zone.VisibilityPolicyId != ItemZoneVisibility.Hidden) return Reject("VisibilityPolicyId_deck", out reasonCode);
                 if ((zone.TemplateId == "core.zone.card_deck" || zone.TemplateId == "core.zone.reward_pool" || zone.TemplateId == "core.zone.effect_staging") && zone.Configuration == null) return Reject("Configuration_required", out reasonCode);
                 if (zone.ParentKind == ZoneParentKind.Root && zone.VisibilityPolicyId != ItemZoneVisibility.Public) return Reject("VisibilityPolicyId_root", out reasonCode);
-                if (zone.TemplateId == "core.zone.effect_staging" && (string.IsNullOrWhiteSpace(zone.OwnerEffectId) ||
-                    state.EffectRuntime == null || !state.EffectRuntime.EffectNodes.Exists(node => node.EffectId == zone.OwnerEffectId))) return Reject("OwnerEffectId_required", out reasonCode);
-                if (zone.TemplateId != "core.zone.effect_staging" && !string.IsNullOrEmpty(zone.OwnerEffectId)) return Reject("OwnerEffectId_rejected", out reasonCode);
+                if (zone.TemplateId == "core.zone.effect_staging")
+                {
+                    if (string.IsNullOrWhiteSpace(zone.OwnerEffectId) || effectNodes == null) return Reject("OwnerEffectId_required", out reasonCode);
+                    bool foundOwner = false;
+                    for (int ni = 0; ni < effectNodes.Count; ni++)
+                        if (effectNodes[ni].EffectId == zone.OwnerEffectId) { foundOwner = true; break; }
+                    if (!foundOwner) return Reject("OwnerEffectId_required", out reasonCode);
+                }
+                else if (!string.IsNullOrEmpty(zone.OwnerEffectId)) return Reject("OwnerEffectId_rejected", out reasonCode);
                 if (zone.Configuration != null && (zone.Configuration.ZoneTemplateId != zone.TemplateId || zone.Configuration.LocalZoneId != zone.LocalZoneId || zone.Configuration.VisibilityPolicyId != zone.VisibilityPolicyId)) return Reject("Configuration_zone_mismatch", out reasonCode);
                 switch (zone.ParentKind)
                 {
@@ -164,25 +209,44 @@ namespace YC.Domain.Items
                         if (zone.LocalZoneId != zone.TemplateId.Substring("core.zone.".Length)) return Reject("LocalZoneId_root_invalid", out reasonCode);
                         break;
                     case ZoneParentKind.Zone:
-                        if (!zones.TryGetValue(zone.ParentId, out var parent) || !template.AllowedParentTemplateIds.Contains(parent.TemplateId) ||
-                            !Template(parent.TemplateId).AllowedChildTemplateIds.Contains(zone.TemplateId)) return Reject("ParentId_rejected", out reasonCode);
+                        if (!zones.TryGetValue(zone.ParentId, out var parent) || !ContainsOrdinal(template.AllowedParentTemplateIds, parent.TemplateId) ||
+                            !ContainsOrdinal(Template(parent.TemplateId).AllowedChildTemplateIds, zone.TemplateId)) return Reject("ParentId_rejected", out reasonCode);
                         if (zone.Configuration != null && !ValidateHostConfiguration(template, zone.Configuration, Type, out reasonCode)) return false;
                         break;
                     case ZoneParentKind.Item:
-                        if (!items.TryGetValue(zone.ParentId, out var carrier) || !template.AllowedCarrierTypeIds.Any(id => types.IsAssignableTo(carrier.TypeId, id))) return Reject("ParentId_carrier_rejected", out reasonCode);
+                        if (!items.TryGetValue(zone.ParentId, out var carrier)) return Reject("ParentId_carrier_rejected", out reasonCode);
+                        bool allowedCarrier = false;
+                        for (int ci = 0; ci < template.AllowedCarrierTypeIds.Count; ci++)
+                            if (types.IsAssignableTo(carrier.TypeId, template.AllowedCarrierTypeIds[ci])) { allowedCarrier = true; break; }
+                        if (!allowedCarrier) return Reject("ParentId_carrier_rejected", out reasonCode);
                         if (zone.Configuration == null) return Reject("Configuration_required", out reasonCode);
                         if (!templates.ValidateCardZoneDeclaration(carrier.TypeId, zone.Configuration, out reasonCode)) return false;
                         break;
                     default: return Reject("ParentKind_rejected", out reasonCode);
                 }
-                if (zone.LegalSlotIds == null || zone.LegalSlotIds.Count != zone.LegalSlotIds.Distinct(StringComparer.Ordinal).Count()) return Reject("LegalSlotIds_invalid", out reasonCode);
+                if (zone.LegalSlotIds == null) return Reject("LegalSlotIds_invalid", out reasonCode);
+                if (zone.LegalSlotIds.Count == 2 && string.Equals(zone.LegalSlotIds[0], zone.LegalSlotIds[1], StringComparison.Ordinal))
+                    return Reject("LegalSlotIds_invalid", out reasonCode);
+                if (zone.LegalSlotIds.Count > 2)
+                {
+                    scratchIds.Clear();
+                    for (int si = 0; si < zone.LegalSlotIds.Count; si++)
+                        if (!scratchIds.Add(zone.LegalSlotIds[si])) return Reject("LegalSlotIds_invalid", out reasonCode);
+                }
             }
             if (roots.Count != 4) return Reject("root_zones_required", out reasonCode);
-            var occupiedSlots = new HashSet<string>(StringComparer.Ordinal);
-            var localFields = new HashSet<string>(new[] { "faceUp", "orientation", "resourceType", "amount", "backColor", "backVisualKey",
-                "activeFaceId", "activationAuthorizationRef", "sourceSelectionReceipt", "grantingSourceRefs" }, StringComparer.Ordinal);
-            foreach (var item in items.Values)
+            HashSet<string> nonRandomAwardIds = null;
+            var awards = state.ContentDefinitions?.Awards;
+            if (awards != null)
             {
+                for (int ai = 0; ai < awards.Count; ai++)
+                    if (!awards[ai].RandomAwardPool)
+                        (nonRandomAwardIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(awards[ai].DefinitionId);
+            }
+            var occupiedSlots = new HashSet<(string zoneId, string slotId)>();
+            for (int ii = 0; ii < runtime.Items.Count; ii++)
+            {
+                var item = runtime.Items[ii];
                 if (item.DefinitionId == YC.Domain.Influence.CompanyInfluenceRules.ContractDefinitionId && item.TypeId != ItemTypeRegistry.ContractTokenTypeId)
                     return Reject("legacy_lifetime_security_card_requires_original_version", out reasonCode);
                 var type = Type(item.TypeId);
@@ -194,14 +258,17 @@ namespace YC.Domain.Items
                 if (types.IsAssignableTo(item.TypeId, "infected.company_marker") && (item.OwnerSubject.Kind != ItemSubjectKind.Company || item.OwnerSubject.CompanyId != "stonehoove_security")) return Reject("OwnerSubject_company_required", out reasonCode);
                 if (types.IsAssignableTo(item.TypeId, "entrepreneur.gang_marker") && item.OwnerSubject.Kind != ItemSubjectKind.Player) return Reject("OwnerSubject_gang_player_required", out reasonCode);
                 if (item.LocalState == null || item.LocalState.Kind != NormalizedValueKind.Object || !item.LocalState.IsValid()) return Reject("LocalState_invalid", out reasonCode);
-                if (item.LocalState.Properties.Any(field => !localFields.Contains(field.Name))) return Reject("LocalState_field_rejected", out reasonCode);
+                var localProps = item.LocalState.Properties;
+                for (int pi = 0; pi < localProps.Count; pi++)
+                    if (!ValidLocalFields.Contains(localProps[pi].Name)) return Reject("LocalState_field_rejected", out reasonCode);
                 if (!YC.Domain.Effects.AbilitySourceSelection.ValidateLocalState(state, item, out reasonCode)) return false;
-                if (!Accepts(zone, item, Template(zone.TemplateId))) return Reject("acceptedItemKinds_acceptedTypeIds_rejected", out reasonCode);
-                if (zone.TemplateId == "core.zone.reward_pool" && state.ContentDefinitions?.Awards.Any(a => a.DefinitionId == item.DefinitionId && !a.RandomAwardPool) == true)
+                var template = Template(zone.TemplateId);
+                if (!Accepts(zone, item, template)) return Reject("acceptedItemKinds_acceptedTypeIds_rejected", out reasonCode);
+                if (zone.TemplateId == "core.zone.reward_pool" && nonRandomAwardIds != null && nonRandomAwardIds.Contains(item.DefinitionId))
                     return Reject("content_granted_award_not_random_pool", out reasonCode);
                 if (item.OriginalSupplyZoneId == null) return Reject("OriginalSupplyZoneId_invalid", out reasonCode);
                 if (item.OriginalSupplyZoneId.Length > 0 && ((!ItemTransferService.IsTokenKind(item.PhysicalKind) && !types.IsAssignableTo(item.TypeId, "core.facility_card")) || !zones.TryGetValue(item.OriginalSupplyZoneId, out var supply) ||
-                    !new[] { "core.zone.player_supply", "core.zone.reward_pool", "core.zone.box_reserve" }.Contains(supply.TemplateId) || !Accepts(supply, item, Template(supply.TemplateId)) ||
+                    !ValidSupplyTemplateIds.Contains(supply.TemplateId) || !Accepts(supply, item, Template(supply.TemplateId)) ||
                     item.PhysicalKind == ItemPhysicalKind.Token && supply.TemplateId != "core.zone.box_reserve" &&
                         !(types.IsAssignableTo(item.TypeId, ItemTypeRegistry.ContractTokenTypeId) && supply.TemplateId == "core.zone.reward_pool" && supply.LocalZoneId == "contracts") ||
                     supply.TemplateId == "core.zone.player_supply" && item.OwnerSubject.PlayerId != supply.OwnerPlayerId)) return Reject("OriginalSupplyZoneId_invalid", out reasonCode);
@@ -210,7 +277,6 @@ namespace YC.Domain.Items
                      contractPool.TemplateId != "core.zone.box_reserve" && (contractPool.TemplateId != "core.zone.reward_pool" || contractPool.LocalZoneId != "contracts") ||
                      zone.TemplateId == "core.zone.player_rewards" && (item.ControllerSubject.Kind != ItemSubjectKind.Player || item.ControllerSubject.PlayerId != zone.OwnerPlayerId)))
                     return Reject("contract_token_origin_or_holder_invalid", out reasonCode);
-                var template = Template(zone.TemplateId);
                 if (template.OrderingKind == ZoneOrderingKind.FixedSlots || template.OrderingKind == ZoneOrderingKind.Track)
                 {
                     if (zone.TemplateId == "core.zone.score_track")
@@ -218,20 +284,29 @@ namespace YC.Domain.Items
                         var player = state.FindPlayer(item.OwnerSubject.PlayerId);
                         if (player == null || item.SlotId != "score_" + player.Score.ToString(CultureInfo.InvariantCulture)) return Reject("SlotId_score_not_derived", out reasonCode);
                     }
-                    else if (!zone.LegalSlotIds.Contains(item.SlotId) || !occupiedSlots.Add(item.ZoneId + ":" + item.SlotId)) return Reject("SlotId_rejected_or_occupied", out reasonCode);
+                    else if (!ContainsOrdinal(zone.LegalSlotIds, item.SlotId) || !occupiedSlots.Add((item.ZoneId, item.SlotId ?? string.Empty))) return Reject("SlotId_rejected_or_occupied", out reasonCode);
                 }
-                else if (!string.IsNullOrEmpty(item.SlotId) && !zone.LegalSlotIds.Contains(item.SlotId)) return Reject("SlotId_rejected", out reasonCode);
+                else if (!string.IsNullOrEmpty(item.SlotId) && !ContainsOrdinal(zone.LegalSlotIds, item.SlotId)) return Reject("SlotId_rejected", out reasonCode);
                 if (zone.TemplateId == "core.zone.influence_slots" && !types.HasOperationProfile(item.TypeId, "core.influence_cube")) return Reject("operation_profile_rejected", out reasonCode);
-                if (zone.TemplateId == "core.zone.player_supply" && (item.OwnerSubject.Kind != ItemSubjectKind.Player || item.OwnerSubject.PlayerId != zone.OwnerPlayerId)) return Reject("OwnerSubject_supply_mismatch", out reasonCode);
+                if (zone.TemplateId == "core.zone.player_supply" && (item.OwnerSubject.Kind != ItemSubjectKind.Player || item.OwnerSubject.PlayerId != zone.OwnerPlayerId) &&
+                    !(item.PhysicalKind == ItemPhysicalKind.Token && item.ControllerSubject.Kind == ItemSubjectKind.Player && item.ControllerSubject.PlayerId == zone.OwnerPlayerId)) return Reject("OwnerSubject_supply_mismatch", out reasonCode);
                 if (zone.TemplateId.StartsWith("core.zone.character_", StringComparison.Ordinal) && (item.ControllerSubject.Kind != ItemSubjectKind.Player || item.ControllerSubject.PlayerId != zone.OwnerPlayerId)) return Reject("ControllerSubject_zone_mismatch", out reasonCode);
                 if (zone.TemplateId == "core.zone.board_marker_track" && zone.OwnerPlayerId > 0 && item.OwnerSubject.PlayerId != zone.OwnerPlayerId) return Reject("OwnerSubject_track_mismatch", out reasonCode);
             }
             if (!PlayerMarkerTrackPolicy.TryValidate(state, types, out reasonCode)) return false;
-            foreach (var zone in zones.Values)
+            var visited = scratchIds;
+            for (int zi = 0; zi < runtime.Zones.Count; zi++)
             {
+                var zone = runtime.Zones[zi];
                 membersByZone.TryGetValue(zone.ZoneId, out var members);
-                if (zone.TemplateId == "core.zone.player_rewards" && members != null && members.Count(item => types.IsAssignableTo(item.TypeId, ItemTypeRegistry.ContractTokenTypeId)) > 1) return Reject("contract_limit_reached", out reasonCode);
-                var visited = new HashSet<string>(StringComparer.Ordinal);
+                if (zone.TemplateId == "core.zone.player_rewards" && members != null)
+                {
+                    int contractCount = 0;
+                    for (int mi = 0; mi < members.Count; mi++)
+                        if (types.IsAssignableTo(members[mi].TypeId, ItemTypeRegistry.ContractTokenTypeId) && ++contractCount > 1)
+                            return Reject("contract_limit_reached", out reasonCode);
+                }
+                visited.Clear();
                 var current = zone;
                 while (current.ParentKind != ZoneParentKind.Root)
                 {
@@ -243,37 +318,97 @@ namespace YC.Domain.Items
                 if (capacity >= 0 && (members?.Count ?? 0) > capacity) return Reject("capacity_exceeded", out reasonCode);
                 if (zone.TemplateId == "core.zone.effect_staging" && members?.Count > 0)
                 {
-                    var node = state.EffectRuntime.EffectNodes.Find(value => value.EffectId == zone.OwnerEffectId);
+                    EffectNodeRuntimeState node = null;
+                    for (int ni = 0; ni < effectNodes.Count; ni++)
+                        if (effectNodes[ni].EffectId == zone.OwnerEffectId) { node = effectNodes[ni]; break; }
                     if (node.Status == EffectNodeStatus.Completed || node.Status == EffectNodeStatus.Failed || node.Status == EffectNodeStatus.Faulted) return Reject("staging_not_cleared", out reasonCode);
                 }
             }
-            var ordered = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var order in runtime.Orders)
+            var ordered = new HashSet<string>(runtime.Orders.Count, StringComparer.Ordinal);
+            var orderMembers = scratchIds;
+            for (int oi = 0; oi < runtime.Orders.Count; oi++)
             {
+                var order = runtime.Orders[oi];
                 if (order == null || !zones.ContainsKey(order.ZoneId) || !ordered.Add(order.ZoneId) || order.ItemIds == null || order.OrderRevision < 0) return Reject("Orders_invalid", out reasonCode);
                 if (Template(zones[order.ZoneId].TemplateId).OrderingKind == ZoneOrderingKind.Unordered) return Reject("Orders_unordered_zone", out reasonCode);
                 membersByZone.TryGetValue(order.ZoneId, out var orderedMembers);
-                var members = new HashSet<string>(orderedMembers == null ? Enumerable.Empty<string>() : orderedMembers.Select(item => item.ItemId), StringComparer.Ordinal);
-                if (order.ItemIds.Count != members.Count || !members.SetEquals(order.ItemIds) || order.ItemIds.Distinct(StringComparer.Ordinal).Count() != order.ItemIds.Count) return Reject("Orders_membership_mismatch", out reasonCode);
+                orderMembers.Clear();
+                if (orderedMembers != null)
+                    for (int mi = 0; mi < orderedMembers.Count; mi++) orderMembers.Add(orderedMembers[mi].ItemId);
+                if (order.ItemIds.Count != orderMembers.Count || !orderMembers.SetEquals(order.ItemIds)) return Reject("Orders_membership_mismatch", out reasonCode);
             }
-            foreach (var zone in zones.Values)
-                if (Template(zone.TemplateId).OrderingKind != ZoneOrderingKind.Unordered && !ordered.Contains(zone.ZoneId)) return Reject("Orders_required", out reasonCode);
-            foreach (var cityCell in runtime.Zones.Where(z => z.TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CellTemplate))
+            for (int zi = 0; zi < runtime.Zones.Count; zi++)
             {
-                try { YC.Domain.Facilities.FacilityLayerQuery.ResolveCell(state, cityCell.OwnerPlayerId, YC.Domain.Facilities.FacilityLayerQuery.Slot(cityCell)); }
+                var zone = runtime.Zones[zi];
+                if (Template(zone.TemplateId).OrderingKind != ZoneOrderingKind.Unordered && !ordered.Contains(zone.ZoneId)) return Reject("Orders_required", out reasonCode);
+            }
+            YC.Domain.Facilities.FacilityLayerQuery.ValidationIndex cellIndex = null;
+            for (int zi = 0; zi < runtime.Zones.Count; zi++)
+            {
+                var cityCell = runtime.Zones[zi];
+                if (cityCell.TemplateId != YC.Domain.Facilities.FacilityLayerQuery.CellTemplate) continue;
+                try
+                {
+                    cellIndex ??= new YC.Domain.Facilities.FacilityLayerQuery.ValidationIndex(state, membersByZone);
+                    YC.Domain.Facilities.FacilityLayerQuery.ValidateCellAfterOrders(state, cityCell, cellIndex);
+                }
                 catch (InvalidOperationException) { return Reject("facility_layer_structure_invalid", out reasonCode); }
             }
-            var facilityIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var facility in state.Map.FacilityInstances)
+            var facilityIds = scratchIds;
+            facilityIds.Clear();
+            var facilityInstances = state.Map.FacilityInstances;
+            for (int fi = 0; fi < facilityInstances.Count; fi++)
+            {
+                var facility = facilityInstances[fi];
                 if (facility == null || !facilityIds.Add(facility.ContentInstanceId) || !items.TryGetValue(facility.ContentInstanceId, out var facilityItem) ||
                     !types.IsAssignableTo(facilityItem.TypeId, "core.facility_card") || facility.FacilityCardId != facilityItem.DefinitionId)
                     return Reject("FacilityInstances_item_mismatch", out reasonCode);
-                else if (facility.LegacyOwnerPlayerId != -1 || facility.LegacyCityBoardSlotIndex != -1) return Reject("legacy_position_write_rejected", out reasonCode);
-            var relationIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var relation in runtime.Relations)
+                if (facility.LegacyOwnerPlayerId != -1 || facility.LegacyCityBoardSlotIndex != -1) return Reject("legacy_position_write_rejected", out reasonCode);
+            }
+            var relationIds = scratchIds;
+            relationIds.Clear();
+            for (int ri = 0; ri < runtime.Relations.Count; ri++)
+            {
+                var relation = runtime.Relations[ri];
                 if (relation == null || string.IsNullOrWhiteSpace(relation.RelationId) || string.IsNullOrWhiteSpace(relation.RelationTypeId) || !relationIds.Add(relation.RelationId) ||
                     !items.ContainsKey(relation.SourceItemId) || !items.ContainsKey(relation.TargetItemId)) return Reject("Relations_invalid", out reasonCode);
+            }
             return true;
+        }
+
+        private static bool HasLegacyPositionWrites(GameState state)
+        {
+            for (int i = 0; i < state.Players.Count; i++)
+            {
+                var player = state.Players[i];
+                if (player.HandCardIds.Values.Count > 0 || player.DiscardCardIds.Values.Count > 0 || player.BuiltFacilityIds.Values.Count > 0 ||
+                    player.LegacyInfluenceSupply != 0 || player.LegacyHasScoreTrackMarker || !string.IsNullOrEmpty(player.LegacyCityLocationId) || !string.IsNullOrEmpty(player.LegacyCoveredCharacterCardId))
+                    return true;
+            }
+            var decks = state.Decks;
+            if (decks.CharacterDeck.Values.Count > 0 || decks.CharacterDiscard.Values.Count > 0 || decks.FacilityDeck.Values.Count > 0 ||
+                decks.FacilitySupply.Values.Count > 0 || decks.CityStyleSupply.Values.Count > 0 || decks.EventDeckGreen.Values.Count > 0 ||
+                decks.EventDeckYellow.Values.Count > 0 || decks.EventDeckRed.Values.Count > 0 ||
+                state.Map.RoadRouteIds.Values.Count > 0 || state.Map.RemovedFromGameCardIds.Values.Count > 0)
+                return true;
+            for (int i = 0; i < decks.CardPools.Count; i++)
+                if (decks.CardPools[i].RemainingCardIds.Values.Count > 0) return true;
+            return state.Map.Influences.Values.Count > 0 || state.Map.Facilities.Values.Count > 0 || state.Map.ResourceTokens.Values.Count > 0 ||
+                state.GameBox.Cards.Count > 0 || state.GameBox.Markers.Count > 0 || state.GameBox.Tokens.Count > 0 || state.GameBox.Enterprises.Count > 0;
+        }
+
+        private static bool ContainsOrdinal(IList<string> list, string value)
+        {
+            for (int i = 0; i < list.Count; i++)
+                if (string.Equals(list[i], value, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        private static bool ContainsKind(IList<ItemPhysicalKind> list, ItemPhysicalKind value)
+        {
+            for (int i = 0; i < list.Count; i++)
+                if (list[i] == value) return true;
+            return false;
         }
 
         public bool Accepts(ZoneInstanceState zone, ItemInstanceState item)
@@ -282,10 +417,21 @@ namespace YC.Domain.Items
         }
         private bool Accepts(ZoneInstanceState zone, ItemInstanceState item, ZoneTemplateRules template)
         {
-            if (template == null || !template.AcceptedItemKinds.Contains(item.PhysicalKind) ||
-                (template.AcceptedTypeIds.Count > 0 && !template.AcceptedTypeIds.Any(id => types.IsAssignableTo(item.TypeId, id)))) return false;
+            if (template == null || !ContainsKind(template.AcceptedItemKinds, item.PhysicalKind)) return false;
+            if (template.AcceptedTypeIds.Count > 0)
+            {
+                bool matched = false;
+                for (int i = 0; i < template.AcceptedTypeIds.Count; i++)
+                    if (types.IsAssignableTo(item.TypeId, template.AcceptedTypeIds[i])) { matched = true; break; }
+                if (!matched) return false;
+            }
             var config = zone.Configuration;
-            return config == null || (config.AcceptedItemKinds.Contains(item.PhysicalKind) && (config.AcceptedTypeIds.Count == 0 || config.AcceptedTypeIds.Exists(id => types.IsAssignableTo(item.TypeId, id))));
+            if (config == null) return true;
+            if (!ContainsKind(config.AcceptedItemKinds, item.PhysicalKind)) return false;
+            if (config.AcceptedTypeIds.Count == 0) return true;
+            for (int i = 0; i < config.AcceptedTypeIds.Count; i++)
+                if (types.IsAssignableTo(item.TypeId, config.AcceptedTypeIds[i])) return true;
+            return false;
         }
 
         public ItemZoneStateView Project(GameState state, GameStateViewer viewer)
@@ -381,7 +527,18 @@ namespace YC.Domain.Items
             foreach (var order in state.ItemZones.Orders)
                 if (visibleZones.Contains(order.ZoneId) && order.ItemIds.All(visibleItems.Contains) && CanSeeZone(order.ZoneId, new HashSet<string>(StringComparer.Ordinal))) result.Orders.Add(GameStateCloneService.DeepClone(order));
             foreach (var relation in state.ItemZones.Relations)
-                if (visibleItems.Contains(relation.SourceItemId) && visibleItems.Contains(relation.TargetItemId)) result.Relations.Add(GameStateCloneService.DeepClone(relation));
+                if (visibleItems.Contains(relation.SourceItemId) && visibleItems.Contains(relation.TargetItemId) &&
+                    (relation.RelationTypeId != YC.Domain.Enterprises.EnterpriseStateQuery.ActiveDepartmentRelation ||
+                     YC.Domain.Enterprises.EnterpriseStateQuery.DepartmentSlot(state, relation.SourceItemId) == null &&
+                     result.Items.Any(i => i.ItemId == relation.TargetItemId && result.Zones.Any(z => z.Zone.ZoneId == i.ZoneId && z.Zone.TemplateId == "core.zone.department_display"))))
+                    result.Relations.Add(GameStateCloneService.DeepClone(relation));
+            foreach (var carrier in result.Zones.Where(z => z.Zone.TemplateId == YC.Domain.Enterprises.EnterpriseStateQuery.DepartmentSlotTemplate))
+            {
+                var current = result.Items.Find(i => i.ZoneId == carrier.Zone.ZoneId);
+                if (current != null) result.Relations.Add(new ItemRelationState {
+                    RelationId = StableIdFactory.Create("relation", carrier.Zone.ParentId, YC.Domain.Enterprises.EnterpriseStateQuery.ActiveDepartmentRelation),
+                    RelationTypeId = YC.Domain.Enterprises.EnterpriseStateQuery.ActiveDepartmentRelation, SourceItemId = carrier.Zone.ParentId, TargetItemId = current.ItemId });
+            }
             return result;
         }
         private string ResolveCharacterBackVisualKey(ItemInstanceState item, IDictionary<int, string> ownerBacks,
@@ -438,9 +595,9 @@ namespace YC.Domain.Items
             if (config.CapacityPolicy != "bounded" && config.CapacityPolicy != "unbounded" ||
                 config.CapacityPolicy == "bounded" && (!config.Capacity.HasValue || config.Capacity < 0) || config.CapacityPolicy == "unbounded" && config.Capacity.HasValue ||
                 template.Capacity >= 0 && (config.CapacityPolicy == "unbounded" || config.Capacity > template.Capacity)) return Reject("Configuration_capacity_rejected", out reason);
-            if (!new[] { "core.explicit_transfer", "core.owned_player_marker", "core.removed_owned_influence" }.Contains(config.EntryPolicyId)) return Reject("entryPolicyId_rejected", out reason);
-            if (!new[] { "core.explicit_transfer", "core.card_payment" }.Contains(config.ExitPolicyId)) return Reject("exitPolicyId_rejected", out reason);
-            if (!new[] { "core.preserve_contents", "core.return_contents_before_exit" }.Contains(config.CarrierExitPolicyId)) return Reject("carrierExitPolicyId_rejected", out reason);
+            if (!ValidEntryPolicies.Contains(config.EntryPolicyId)) return Reject("entryPolicyId_rejected", out reason);
+            if (!ValidExitPolicies.Contains(config.ExitPolicyId)) return Reject("exitPolicyId_rejected", out reason);
+            if (!ValidCarrierExitPolicies.Contains(config.CarrierExitPolicyId)) return Reject("carrierExitPolicyId_rejected", out reason);
             return ZoneTemplateRegistry.ValidateCarrierPolicies(config, out reason);
         }
         private static bool ValidSubject(ItemSubjectRef value) => value != null && (value.Kind == ItemSubjectKind.None && value.PlayerId == -1 && string.IsNullOrEmpty(value.CompanyId) || value.Kind == ItemSubjectKind.Player && value.PlayerId > 0 && string.IsNullOrEmpty(value.CompanyId) || value.Kind == ItemSubjectKind.Company && value.PlayerId == -1 && !string.IsNullOrWhiteSpace(value.CompanyId));

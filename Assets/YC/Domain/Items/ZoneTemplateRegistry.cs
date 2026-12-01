@@ -206,6 +206,7 @@ registry.Add("city_facility_cell", "city_panel", new[] { ItemPhysicalKind.Card }
             foreach (string box in new[] { "box_reserve", "box_retired", "box_secret_retired" }) registry.Add(box, "game_box", new[] { ItemPhysicalKind.Cube, ItemPhysicalKind.Card, ItemPhysicalKind.MobileCity, ItemPhysicalKind.Token });
             registry.Add("effect_staging", "table", new[] { ItemPhysicalKind.Cube, ItemPhysicalKind.Card, ItemPhysicalKind.MobileCity, ItemPhysicalKind.Token });
             registry.Add("card_cube_storage", "", new[] { ItemPhysicalKind.Cube }, ZoneOrderingKind.Unordered, -1, null, new[] { "core.card" }, true);
+            registry.Add("active_department", "", new[] { ItemPhysicalKind.Card }, ZoneOrderingKind.Unordered, 1, new[] { "core.board_card" }, new[] { "core.board_card" }, true);
             registry.Add("card_facility_storage", "", new[] { ItemPhysicalKind.Card }, ZoneOrderingKind.Unordered, -1, new[] { "core.facility_card" }, new[] { "core.card" }, true);
             registry.Add("board_marker_track", "", new[] { ItemPhysicalKind.Cube }, ZoneOrderingKind.Track, -1, new[] { "core.player_marker" }, new[] { "core.card" }, true);
             // 根允许同时包含物品与子区；公开指示物有明确物理资格。

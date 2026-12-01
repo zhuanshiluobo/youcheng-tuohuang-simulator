@@ -53,7 +53,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         private static GameRuleConfiguration Configuration(int players = 3, params string[] expansions) => new GameRuleConfiguration {
             MapId = StaticMapDefinitions.FourPlayerMapId, PlayerCount = players,
             EnabledExpansionIds = expansions.Length == 0 ? new List<string> { "core" } : expansions.ToList() };
-        private static GameState State(int players, out EffectRegistry registry, int basics = 5, bool enterprise = false, bool allCityStyles = false)
+        private static GameState State(int players, out EffectRegistry registry, int basics = 5, bool enterprise = false, bool allCityStyles = false, int handOperators = 0, bool extraDepartment = false)
         {
             var config = Configuration(players); var catalog = ActiveContentCatalogBuilder.Build(Installed(), config); config.ContentPackHash = catalog.ContentPackHash;
             var recipe = catalog.SetupRecipe; var definitions = catalog.ContentDefinitions;
@@ -61,6 +61,16 @@ namespace YC.Tests.EditMode.ExpansionRules
             {
                 recipe.Add(id, id, "core.basic_character_card", "hand", true);
                 var definition = GameStateCloneService.DeepClone(definitions.Characters[0]); definition.CardId = id; definition.TemplateId = id; definitions.Characters.Add(definition);
+            }
+            foreach (var excess in recipe.Entries.Where(e => e.InitialZoneRole == "hand").Skip(basics).ToList())
+                recipe.Entries.Remove(excess);
+            for (int i = 0; i < handOperators; i++)
+            {
+                string id = "test.hand_operator_" + i;
+                recipe.Add(id, id, "core.operator_card", "hand", true);
+                var card = GameStateCloneService.DeepClone(definitions.Characters[0]);
+                card.CardId = card.TemplateId = id;
+                definitions.Characters.Add(card);
             }
             recipe.InitialBasicCharacterCount = basics;
             if (allCityStyles)
@@ -81,7 +91,9 @@ namespace YC.Tests.EditMode.ExpansionRules
                     boards.Register(board);
                     foreach (int level in Enumerable.Range(1, 5)) boards.BindAbility(id + ".reward." + level, context => new[] { ResourceEffectSpecFactory.GainScore(context.Event.PlayerId, 1) });
                 }
-                foreach (string id in new[] { "test.structural", "test.energy", "test.engineering" })
+                var departmentIds = new List<string> { "test.structural", "test.energy", "test.engineering" };
+                if (extraDepartment) departmentIds.Add("test.diy_department");
+                foreach (string id in departmentIds)
                 {
                     recipe.Entries.Add(new SetupRecipeEntry { EntryId = id, DefinitionId = id, TypeId = "core.board_card", InitialZoneRole = "departments", Quantity = 1, Condition = new SetupRecipeCondition { Kind = "enterprise_selected", RuntimeId = "test.rhine" } });
                     boards.Register(new DepartmentDefinition { DefinitionId = id, EnterpriseRuntimeId = "test.rhine", Rewards = Enumerable.Range(2, 4).Select(level => new DepartmentRewardDefinition { Level = level, AbilityId = id + ".reward." + level }).ToList() });
@@ -273,19 +285,80 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             var state = State(2, out var registry);
             state.Round = 1; state.ActionRound = 1; state.Phase = GamePhase.ActionRound1; state.CurrentPlayerId = 1;
-            var bindings = new YC.Infrastructure.Multiplayer.SteamIdentityBindingRegistry();
-            bindings.ReplaceLobbySeats(new[] { new KeyValuePair<int, ulong>(1, 111), new KeyValuePair<int, ulong>(2, 222) });
-            Assert.That(bindings.TryBindConnection(11, 111, out _), Is.True);
-            var publisher = new YC.Infrastructure.Multiplayer.PrivatePlayerViewPublisher(new GameSession(state), registry, bindings, 1);
-            Assert.That(publisher.TryBind(11, "区控连接"), Is.True);
+            var session = new GameSession(state);
             string before = JsonConvert.SerializeObject(state);
             int revision = state.EffectRuntime.StateRevision;
-            Assert.That(publisher.TryQueryRegionPreview(11, "区控连接", revision, out var preview), Is.True);
+            var preview = session.QueryRegionControlPreview(1, state.GameId, state.ContentPackHash, revision, registry);
+            Assert.That(preview, Is.Not.Null);
             Assert.That(preview.Regions.Count, Is.EqualTo(StaticMapDefinitions.Resolve(state.MapId).Regions.Count));
-            Assert.That(publisher.TryQueryRegionPreview(11, "错误连接", revision, out _), Is.False);
-            Assert.That(publisher.TryQueryRegionPreview(11, "区控连接", revision + 1, out _), Is.False);
+            Assert.That(session.QueryRegionControlPreview(99, state.GameId, state.ContentPackHash, revision, registry), Is.Null);
+            Assert.That(session.QueryRegionControlPreview(1, state.GameId, state.ContentPackHash, revision + 1, registry), Is.Null);
             Assert.That(JsonConvert.SerializeObject(state), Is.EqualTo(before), "查看区控不能修改房主状态。");
         }
+        [TestCase(2)]
+        [TestCase(5)]
+        [TestCase(6)]
+        [TestCase(7)]
+        public void LuaProtectedCardsSurviveEntranceDiscardAndRestore(int protectedCount)
+        {
+            var state = State(3, out var registry, 7);
+            var hand = In(state, "hand", 1);
+            string source = @"return function(ctx)
+                if ctx.payload.keepCount ~= 5 then error('unexpected_keep_count') end
+                local ids = {}
+                for index,id in ipairs(ctx.payload.handItemIds) do
+                    if index <= " + protectedCount + @" and Global.Content.GetInstance(id).definitionId then ids[#ids+1] = id end
+                end
+                return {Effect.ProtectFromEntranceDiscard({itemIds=ids})}
+            end";
+            var script = new LuaScriptDefinition("test.retention", "test.retention", "test.retention", "1.0.0",
+                source, LuaContentHasher.ComputeSha256(source));
+            new LuaEffectEventDispatcher(registry).Register(new LuaHandlerDefinition("test.retention",
+                ExpansionSetupFlow.RetentionStartingEvent, "", script, EffectHandlerRole.Observer));
+            Run(state, registry, ExpansionSetupFlow.RetentionSpec(1));
+            state = Restore(state, registry);
+            var request = Open(state);
+            var protectedIds = hand.OrderBy(id => id, StringComparer.Ordinal).Take(protectedCount).ToArray();
+            if (protectedCount < 5)
+            {
+                Assert.That(request.CandidateIds, Is.EquivalentTo(hand.Except(protectedIds)));
+                Assert.That(request.MinSelections, Is.EqualTo(2));
+                Assert.That(Session(state, registry).Submit(AnswerCommand(request, protectedIds)).Succeeded, Is.False);
+                Answer(state, registry, request.CandidateIds.Take(2).ToArray());
+            }
+            else Assert.That(request, Is.Null);
+            Assert.That(In(state, "hand", 1), Is.SupersetOf(protectedIds));
+            Assert.That(In(state, "hand", 1), Has.Count.EqualTo(Math.Max(5, protectedCount)));
+            Assert.That(In(state, "secret_retired"), Has.Count.EqualTo(7 - Math.Max(5, protectedCount)));
+            Assert.That(state.EffectRuntime.RuleEvents.Count(e => e.EventType == ExpansionSetupFlow.RetentionStartingEvent), Is.EqualTo(1));
+        }
+
+        [TestCase(3, 1)]
+        [TestCase(4, 1)]
+        [TestCase(4, 2)]
+        public void PostEntranceRetiresOnlyExcessFromActualMixedHand(int basics, int operators)
+        {
+            var state = State(3, out var registry, basics, handOperators: operators);
+            var node = Run(state, registry, ExpansionSetupFlow.RetentionSpec(1));
+            var hand = In(state, "hand", 1);
+            if (hand.Count > 5)
+            {
+                var request = Open(state);
+                Assert.That(request.MinSelections, Is.EqualTo(hand.Count - 5));
+                Assert.That(request.CandidateIds, Is.EquivalentTo(hand));
+                string chosen = state.ItemZones.Items.First(item => hand.Contains(item.ItemId) && item.TypeId == "core.operator_card").ItemId;
+                Answer(state, registry, chosen);
+                Assert.That(In(state, "secret_retired"), Is.EquivalentTo(new[] { chosen }));
+            }
+            else
+            {
+                Assert.That(Open(state), Is.Null);
+                Assert.That(In(state, "secret_retired"), Is.Empty);
+            }
+            Assert.That(state.EffectRuntime.EffectNodes.Single(n => n.EffectId == node.EffectId).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(In(state, "hand", 1).Count, Is.EqualTo(Math.Min(5, basics + operators)));
+        }
+
         [TestCase(5, false)] [TestCase(7, false)] [TestCase(8, false)] [TestCase(8, true)]
         public void InitialDiscardKeepsUnselectedFiveAndRecoveryDoesNotRepeatRetirement(int basics, bool retireAmiya)
         {
@@ -512,10 +585,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             Valid(state);
         }
 
-        [TestCase(2)] [TestCase(3)] [TestCase(4)]
-        public void EnterpriseEntrancePublishesFourBoardsAndRealCooperationMarkers(int players)
+        [TestCase(2, false)] [TestCase(3, false)] [TestCase(4, false)] [TestCase(2, true)]
+        public void EnterpriseEntrancePublishesFourBoardsAndRealCooperationMarkers(int players, bool extraDepartment)
         {
-            var state = State(players, out var registry, 7, true);
+            var state = State(players, out var registry, 7, true, extraDepartment: extraDepartment);
             string preparationId = StartPreparation(state, registry, out var mainline).EffectId;
             var preparation = state.EffectRuntime.EffectNodes.Single(node => node.EffectId == preparationId);
             var group = preparation.ChildSchedulingGroups.Single(item => item.StableGroupKey == "initial_enterprise_selections");
@@ -536,7 +609,7 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Assert.That(mainline.Advance(state).IsValid, Is.True);
                 request = state.EffectRuntime.InteractionRequests.Single(item => item.Status == "open" && item.GetStableInteractionId() == interactionId);
                 Assert.That(request.CandidateIds, Is.EqualTo(candidates));
-                var selected = request.CandidateIds.OrderByDescending(id => state.ItemZones.Items.Any(i => i.ItemId == id && new[] { "test.rhine", "test.rhodes" }.Contains(i.DefinitionId))).Take(request.MinSelections).ToArray();
+                var selected = request.CandidateIds.OrderByDescending(id => state.ItemZones.Items.Any(i => i.ItemId == id && new[] { "test.rhine", "test.rhodes", "test.diy_department" }.Contains(i.DefinitionId))).Take(request.MinSelections).ToArray();
                 AnswerCurrentRequest(state, registry, mainline, request, selected); selections++;
                 var remainingTasks = group.ChildEffectIds.Select(id => state.EffectRuntime.EffectNodes.Single(node => node.EffectId == id)).ToArray();
                 if (remainingTasks.Any(task => task.Status != EffectNodeStatus.Completed)) Assert.That(In(state, "enterprises"), Is.Empty);
@@ -559,13 +632,84 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(state.ItemZones.Items.Count(i => i.TypeId == "core.player_marker" && state.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.TemplateId == "core.zone.board_marker_track")), Is.EqualTo(players * 4));
             var boardDefinitions = boards.Select(id => state.ItemZones.Items.Single(i => i.ItemId == id).DefinitionId).ToList();
             Assert.That(In(state, "operator_deck").Count, Is.EqualTo(boardDefinitions.Contains("test.rhodes") ? 8 : 0));
-            Assert.That(In(state, "departments").Count, Is.EqualTo(boardDefinitions.Contains("test.rhine") ? 3 : 0));
-            Assert.That(state.ItemZones.Relations.Count(r => r.RelationTypeId == EnterpriseStateQuery.ActiveDepartmentRelation), Is.EqualTo(boardDefinitions.Contains("test.rhine") ? 1 : 0));
+            Assert.That(In(state, "departments").Count, Is.EqualTo(boardDefinitions.Contains("test.rhine") ? (extraDepartment ? 3 : 2) : 0));
+            if (extraDepartment)
+            {
+                var company = state.ItemZones.Items.Single(i => i.DefinitionId == "test.rhine");
+                Assert.That(query.GetActiveDepartmentItemId(state, company.ItemId), Is.EqualTo(state.ItemZones.Items.Single(i => i.DefinitionId == "test.diy_department").ItemId));
+            }
+            Assert.That(state.ItemZones.Items.Count(i => state.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.TemplateId == EnterpriseStateQuery.DepartmentSlotTemplate)), Is.EqualTo(boardDefinitions.Contains("test.rhine") ? 1 : 0));
             if (players == 3)
             {
                 var distribution = state.PreparationRuntime.Distribution;
                 Assert.That(distribution.Assignments.SelectMany(item => item.CandidateItemIds), Does.Not.Contain(distribution.ExtraItemIds.Single()));
             }
+        }
+
+        [TestCase(2)]
+        [TestCase(3)]
+        public void LuaMovesUnselectedBoardsAfterPreparation(int players)
+        {
+            var state = State(players, out var registry, enterprise: true);
+            string preparation = StartPreparation(state, registry, out var mainline).EffectId;
+            string reserve = FindZone(state, "reserve").ZoneId;
+            string secret = FindZone(state, "secret_retired").ZoneId;
+            var rhine = state.ItemZones.Items.Single(i => i.DefinitionId == "test.rhine");
+            var before = LuaInvocationSnapshotTests.Context(state, registry: registry).FacadeSnapshot.GlobalContent;
+            Assert.That(before.Get("instances").Items.Any(i => i.Get("id").StringValue == rhine.ItemId), Is.False);
+            while (state.EffectRuntime.EffectNodes.Single(n => n.EffectId == preparation).Status != EffectNodeStatus.Completed)
+            {
+                var request = Open(state);
+                var selected = request.CandidateIds.OrderBy(id => id == rhine.ItemId).Take(request.MinSelections).ToArray();
+                AnswerCurrentRequest(state, registry, mainline, request, selected);
+            }
+
+            void MoveFromLua(int player, string kind, string definition, string from, string to)
+            {
+                string source = @"return function(ctx)
+                    local from = Global.Content.FindZones({localZoneId='" + from + @"'})[1]
+                    local item = Global.Content.FindInstances({zoneId=from.id, contentType='" + kind + @"', definitionId='" + definition + @"'})[1]
+                    local dest = Global.Content.FindZones({localZoneId='" + to + @"'})[1]
+                    return {Effect.MoveItem({apiVersion=4, player=ctx.playerId, operation='transfer',
+                        selector={mode='explicit', itemIds={item.id}, expectedSource={zoneId=item.zoneId}},
+                        destination={zoneId=dest.id}, insertion={kind='unordered'}, requiredCount=1,
+                        operationProfileId='core.board_card_transfer'})} end";
+                var script = new LuaScriptDefinition("test.board", "test.board", "test.board", "1.0.0", source, LuaContentHasher.ComputeSha256(source));
+                var context = LuaInvocationSnapshotTests.Context(state, player, source: source, registry: registry);
+                var lua = new MoonSharpLuaRuntimeHost().Invoke(script, context);
+                Assert.That(lua.IsSuccess, Is.True, lua.Diagnostic);
+                Assert.That(new LuaEffectSpecCompiler().TryCompile(lua, new LuaEffectCompilationContext { PlayerId = player }, out var specs, out var fault), Is.True, fault?.Diagnostic);
+                var node = Run(state, registry, specs.Single());
+                Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed), node.FailureReason);
+            }
+
+            var query = new EnterpriseStateQuery(registry.EnterpriseDefinitions);
+            if (players == 3)
+            {
+                var board = state.ItemZones.Items.First(i => i.ZoneId == reserve && registry.EnterpriseDefinitions.FindEnterprise(i.DefinitionId) != null);
+                MoveFromLua(1, "enterprise", board.DefinitionId, "reserve", "enterprises");
+                Assert.That(query.GetEnterpriseItemIds(Restore(state, registry)), Does.Contain(board.ItemId));
+                return;
+            }
+            rhine = state.ItemZones.Items.Single(i => i.ItemId == rhine.ItemId);
+            Assert.That(rhine.ZoneId, Is.EqualTo(secret));
+            int owner = rhine.ControllerSubject.PlayerId, other = 3 - owner;
+            var opponent = LuaInvocationSnapshotTests.Context(state, other, registry: registry).FacadeSnapshot.GlobalContent;
+            Assert.That(opponent.Get("instances").Items.Any(i => i.Get("id").StringValue == rhine.ItemId), Is.False);
+            var denied = Run(state, registry, ItemMovementV4.TransferSpec(other, new[] { rhine.ItemId }, secret, FindZone(state, "enterprises").ZoneId,
+                required: 1, profile: ItemTypeRegistry.BoardTransferProfile));
+            Assert.That(denied.FailureReason, Is.EqualTo("transfer_permission_denied"));
+            MoveFromLua(owner, "enterprise", rhine.DefinitionId, "secret_retired", "enterprises");
+            Assert.That(query.GetEnterpriseItemIds(state), Does.Contain(rhine.ItemId));
+            Assert.That(query.GetLevel(state, other, rhine.ItemId), Is.EqualTo(EnterpriseStateQuery.MissingCooperationLevel));
+            const string definition = "test.structural";
+            string department = state.ItemZones.Items.Single(i => i.DefinitionId == definition).ItemId;
+            MoveFromLua(other, "department", definition, "reserve", "departments");
+            Assert.That(query.GetDepartmentCandidates(state, rhine.ItemId), Does.Contain(department));
+            MoveFromLua(other, "department", definition, "departments", "active_department");
+            state = Restore(state, registry);
+            Assert.That(query.GetActiveDepartmentItemId(state, rhine.ItemId), Is.EqualTo(department));
+            Assert.That(query.GetDepartmentCandidates(state, rhine.ItemId), Does.Not.Contain(department));
         }
 
         [Test]
@@ -598,6 +742,8 @@ namespace YC.Tests.EditMode.ExpansionRules
         [TestCase(2)] [TestCase(3)] [TestCase(4)]
         public void RedZonePreparationResumesUpgradeBeforeSupplyRetirement(int players)
         {
+            using var verifyWrites = EffectTreeExecutor.VerifyIndependentExecutionWritesForDiagnostics();
+            using var verifyPublication = GameStateCloneService.VerifySchedulingPublicationCopies();
             var state = State(players, out var registry, 7, true); SeedEnterpriseBoardsForRoundRule(state);
             state.Round = players == 4 ? 4 : players == 3 ? 5 : 6;
             var before = state.Players.ToDictionary(p => p.PlayerId, p => In(state, "enterprises").Sum(id => new EnterpriseStateQuery(registry.EnterpriseDefinitions).GetLevel(state, p.PlayerId, id)));
@@ -631,6 +777,48 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(state.EffectRuntime.RuleEvents.Count(e => e.EventType == "RoundStarted"), Is.EqualTo(1));
             foreach (var p in state.Players) Assert.That(In(state, "enterprises").Sum(id => new EnterpriseStateQuery(registry.EnterpriseDefinitions).GetLevel(state, p.PlayerId, id)), Is.EqualTo(before[p.PlayerId] + 1));
         }
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SupplyRetirementUsesLayerTopAndKeepsUncoveredStock(bool restoreOldOffer)
+        {
+            using var verifyWrites = EffectTreeExecutor.VerifyIndependentExecutionWritesForDiagnostics();
+            using var verifyPublication = GameStateCloneService.VerifySchedulingPublicationCopies();
+            var state = State(2, out var registry);
+            Mainline(state, registry);
+            state.Round = 4;
+            var slots = FacilityLayerQuery.Supply(state).Where(slot => slot.ItemIds.Count == 1).Take(2).ToArray();
+            Assert.That(slots.Length, Is.EqualTo(2));
+            string zone = slots[0].SlotZoneId, topId = slots[0].TopItemId, lowerId = slots[1].TopItemId;
+
+            if (restoreOldOffer)
+            {
+                Run(state, registry, ExpansionSetupFlow.RoundPreparationSpec(1));
+                Assert.That(Open(state).CandidateIds, Does.Contain(lowerId));
+            }
+            MoveFixtureItem(state, state.ItemZones.Items.Single(item => item.ItemId == lowerId), zone, "");
+            Assert.That(FacilityLayerQuery.ResolveSupply(state, zone).ItemIds, Is.EqualTo(new[] { topId, lowerId }));
+            if (restoreOldOffer)
+            {
+                state = Restore(state, registry);
+                string oldRequest = Open(state).GetStableInteractionId();
+                Answer(state, registry, lowerId);
+                Assert.That(Open(state).GetStableInteractionId(), Is.Not.EqualTo(oldRequest));
+            }
+            else
+            {
+                Run(state, registry, ExpansionSetupFlow.RoundPreparationSpec(1));
+            }
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(ExpansionSetupFlow.SupplyRetirementInteraction));
+            Assert.That(Open(state).CandidateIds, Does.Contain(topId));
+            Assert.That(Open(state).CandidateIds, Does.Not.Contain(lowerId));
+            int deckCount = In(state, "facility_deck").Count;
+            Answer(state, registry, topId);
+            Assert.That(In(state, "retired"), Does.Contain(topId));
+            Assert.That(FacilityLayerQuery.ResolveSupply(state, zone).ItemIds, Is.EqualTo(new[] { lowerId }));
+            Assert.That(In(state, "facility_deck").Count, Is.EqualTo(deckCount));
+            Assert.That(Open(state).AnsweringPlayerId, Is.EqualTo(2));
+        }
+
         [TestCase(2)] [TestCase(3)] [TestCase(4)]
         public void OfficialEntrepreneurPreparationReachesCoverAndRestores(int players)
         {

@@ -20,7 +20,7 @@ namespace YC.Editor
             var outputDirectory = Path.GetDirectoryName(report.summary.outputPath);
             if (!File.Exists(source) || string.IsNullOrEmpty(outputDirectory))
             {
-                Debug.LogError("未找到 AppID 480 的 steam_appid.txt，无法复制到本地构建目录。");
+                Debug.LogError("未找到 steam_appid.txt 或构建目录，无法复制 Steam AppID。");
                 return;
             }
 

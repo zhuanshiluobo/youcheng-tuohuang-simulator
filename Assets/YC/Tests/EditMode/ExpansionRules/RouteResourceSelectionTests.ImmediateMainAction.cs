@@ -9,38 +9,40 @@ namespace YC.Tests.EditMode.ExpansionRules
     public sealed partial class RouteResourceSelectionTests
     {
         [Test]
-        public void ImmediateExploreCancellationIsReportedWithoutClaimingAnExecutedAction()
+        public void GrantedExploreCancellationKeepsTheActionBudget()
         {
             Production(out var state, out var registry, out _);
             var engine = new EffectTreeExecutor(state, registry);
-            string root = engine.CreateRoot(CompileLua("Effect.ExecuteMainAction({player=ctx.playerId,executionMode='immediate',allowedActionTypes={'explore'}})"));
+            string grant = engine.CreateRoot(CompileLua("Effect.ExecuteMainAction({player=ctx.playerId,executionMode='immediate',allowedActionTypes={'explore'}})"));
             Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
-            Submit(state, registry, state.EffectRuntime.InteractionRequests.Single(q => q.Status == "open"), new[] { "explore" });
+            Assert.That(ExploreRoot(state, grant).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            string root = engine.CreateRoot(ExplorationContract.Select(1, true));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
             var request = Selection(state);
             Submit(state, registry, request, new[] { request.CandidateIds.Single(id => id.EndsWith(".cancel", System.StringComparison.Ordinal)) });
             var result = ExploreRoot(state, root);
             Assert.That(YC.Domain.Effects.ItemTransferEffectExecutor.Text(result.NormalizedResult, "outcome"), Is.EqualTo("cancelled"));
-            Assert.That(YC.Domain.Effects.ItemTransferEffectExecutor.Value(result.NormalizedResult, "executed").BooleanValue, Is.False);
             Assert.That(RouteTollEscrowService.QueryBalance(state, 1).Reserved, Is.Zero);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
-            ExploreRecover(state, registry, "即时探索取消结果冷恢复");
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2));
+            ExploreRecover(state, registry, "授予额度后取消探索冷恢复");
         }
         [TestCase(false)][TestCase(true)]
-        public void ImmediateExploreWaitsForActualResponsesAndKeepsFailureAcrossRecovery(bool fault)
+        public void GrantedExploreUsesNormalActionAndWaitsForResponsesAcrossRecovery(bool fault)
         {
             Production(out var state, out var registry, out _);
             if (fault) registry.RegisterEventHandler(new EffectEventHandlerRegistration("api18.event_fault", EventCardEffectEventTypeIds.Revealed, "*", "api18.event_fault",
                 c => { throw new KernelException("api18.event_fault", "API-18 隔离必要响应故障。"); }, role: EffectHandlerRole.Observer));
-            string root = new EffectTreeExecutor(state, registry).CreateRoot(CompileLua("Effect.ExecuteMainAction({player=ctx.playerId,executionMode='immediate',allowedActionTypes={'explore'}})"));
-            Assert.That(new EffectTreeExecutor(state, registry).RunUntilQuiescent().Faulted, Is.False);
-            var choice = state.EffectRuntime.InteractionRequests.Single(q => q.Status == "open"); Submit(state, registry, choice, new[] { "explore" });
-            // 按刚回答的行动选择定位探索效果，不假定它直接挂在最外层效果下。
-            var selection = state.EffectRuntime.EffectNodes.Single(n =>
-                n.ParentEffectId == choice.OwnerEffectId && n.EffectTypeId == ExplorationEffectTypeIds.Explore);
-            Assert.That(YC.Domain.Effects.ItemTransferEffectExecutor.Number(selection.NormalizedArguments, "apiVersion"), Is.EqualTo(3));
-            Assert.That(YC.Domain.Effects.ItemTransferEffectExecutor.Value(selection.NormalizedArguments, "consumeMainAction").BooleanValue, Is.False);
-            state = ExploreRecover(state, registry, "即时探索共用地图待答"); var q = Selection(state);
             var engine = new EffectTreeExecutor(state, registry);
+            string grant = engine.CreateRoot(CompileLua("Effect.ExecuteMainAction({player=ctx.playerId,executionMode='immediate',allowedActionTypes={'explore'}})"));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
+            Assert.That(ExploreRoot(state, grant).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            string root = engine.CreateRoot(ExplorationContract.Select(1, true));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
+            var selection = ExploreRoot(state, root);
+            Assert.That(YC.Domain.Effects.ItemTransferEffectExecutor.Number(selection.NormalizedArguments, "apiVersion"), Is.EqualTo(3));
+            Assert.That(YC.Domain.Effects.ItemTransferEffectExecutor.Value(selection.NormalizedArguments, "consumeMainAction").BooleanValue, Is.True);
+            state = ExploreRecover(state, registry, "授予额度后探索共用地图待答"); var q = Selection(state);
+            engine = new EffectTreeExecutor(state, registry);
             Assert.That(engine.TrySubmitInteraction(q.GetStableInteractionId(), 1, q.StateRevision,
                 NormalizedValue.CreateArray(SelectionAnswer(q, "A-01", "A1", "A2").Select(NormalizedValue.CreateString).ToList()), out string reason), Is.True, reason);
             Assert.That(engine.RunUntilQuiescent().Faulted, Is.EqualTo(fault), state.EffectRuntime.LastFaultMessage);
@@ -64,7 +66,8 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Assert.That(new EffectTreeExecutor(state, registry).RunUntilQuiescent().Completed, Is.True);
                 Assert.That(state.EffectRuntime.RuleEvents.Count(e => e.EventType == "EffectCompleted" && e.SourceEffectId == root), Is.EqualTo(1));
             }
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1)); Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(fault ? 2 : 1));
+            Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.EqualTo(fault ? 0 : 1));
             Assert.That(state.EffectRuntime.EffectNodes.Any(n => n.EffectTypeId == ContentPrimitiveEffectExecutor.RetiredExplorationSelectionTypeId), Is.False);
         }
     }

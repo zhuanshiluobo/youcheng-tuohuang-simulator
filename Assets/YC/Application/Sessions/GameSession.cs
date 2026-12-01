@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using YC.Application.Gameplay;
+using YC.Application.Interactions;
 using YC.Domain.Cards;
 using YC.Domain.CityStyles;
 using YC.Domain.Commands;
@@ -41,12 +42,13 @@ namespace YC.Application.Sessions
             int stateRevision, EffectRegistry registry)
         {
             EnsureExecutionOwner();
-            if (playerId <= 0 || State.FindPlayer(playerId) == null || registry == null ||
-                State.GameId != gameId || State.ContentPackHash != contentHash || registry.ContentPackHash != contentHash ||
-                State.EffectRuntime == null || State.EffectRuntime.StateRevision != stateRevision) return null;
-            var map = new MapQueryService(StaticMapDefinitions.Resolve(State.MapId));
-            var preview = RegionInformationQuery.CreatePreview(State, map, registry);
-            return State.EffectRuntime.StateRevision == stateRevision ? preview : null;
+            var state = RuleState;
+            if (playerId <= 0 || state.FindPlayer(playerId) == null || registry == null ||
+                state.GameId != gameId || state.ContentPackHash != contentHash || registry.ContentPackHash != contentHash ||
+                state.EffectRuntime == null || state.EffectRuntime.StateRevision != stateRevision) return null;
+            var map = new MapQueryService(StaticMapDefinitions.Resolve(state.MapId));
+            var preview = RegionInformationQuery.CreatePreview(PrepareQueryInput(state), map, registry);
+            return RuleState.EffectRuntime.StateRevision == stateRevision ? preview : null;
         }
 
         public GameStateView ProjectFor(GameStateViewer viewer)
@@ -57,31 +59,48 @@ namespace YC.Application.Sessions
                     throw new InvalidOperationException("published_view_not_ready_or_wrong_viewer");
                 return GameStateCloneService.DeepClone(View);
             }
+            return Project(State, viewer);
+        }
+
+        internal GameStateView ProjectForPublication(GameStateViewer viewer, GameState detachedUiState)
+        {
+            if (detachedUiState == null) return Project(State, viewer);
+            // 非内置投影提供者可以保留传入对象，单独隔离，不把它的输入交给展示端口。
+            var projectionInput = settlementProjectionProvider != null &&
+                !(settlementProjectionProvider is YC.Application.Interactions.InvokeSettlementOptionCommandHandler)
+                ? GameStateCloneService.DeepClone(detachedUiState) : detachedUiState;
+            return Project(projectionInput, viewer);
+        }
+
+        private GameStateView Project(GameState input, GameStateViewer viewer)
+        {
             // 本次同步只读投影内的多个来源查询共享公共Lua事实；退出即释放，
             // 不跨命令、帧或工作副本缓存规则响应和可变状态。
-            using var queryScope = ReadOnlyStateQueryScope.Begin(State);
-            return GameStateViewProjector.Project(State, viewer, settlementProjectionProvider?.GetSettlementOptions(State, viewer), settlementProjectionProvider?.GetAbilityActions(State, viewer), PaymentProjectionRegistry);
+            using var queryScope = ReadOnlyStateQueryScope.Begin(input);
+            return GameStateViewProjector.Project(input, viewer, settlementProjectionProvider?.GetSettlementOptions(input, viewer),
+                settlementProjectionProvider?.GetAbilityActions(input, viewer), PaymentProjectionRegistry);
         }
 
         /// <summary>为私密传输构造单个玩家视图；传输层仍须认证连接和席位。</summary>
         public GameStateView ProjectForPlayerWithContent(int playerId, EffectRegistry registry)
         {
             EnsureExecutionOwner();
-            if (playerId <= 0 || State.FindPlayer(playerId) == null || registry == null ||
-                string.IsNullOrEmpty(State.ContentPackHash) || registry.ContentPackHash != State.ContentPackHash)
+            var state = State;
+            if (playerId <= 0 || state.FindPlayer(playerId) == null || registry == null ||
+                string.IsNullOrEmpty(state.ContentPackHash) || registry.ContentPackHash != state.ContentPackHash)
                 throw new InvalidOperationException("private_view_content_or_player_invalid");
-            if (State.SetupRecipe?.Preparation?.Enterprise != null)
+            if (state.SetupRecipe?.Preparation?.Enterprise != null)
             {
-                var ids = State.ContentDefinitions?.EnterpriseDefinitionIds;
+                var ids = state.ContentDefinitions?.EnterpriseDefinitionIds;
                 if (ids == null || ids.Count == 0 || ids.Any(id => {
                     var definition = registry.EnterpriseDefinitions?.FindEnterprise(id);
                     return definition == null || string.IsNullOrWhiteSpace(definition.DisplayNameKey);
                 })) throw new InvalidOperationException("private_view_enterprise_catalog_incomplete");
             }
             var viewer = GameStateViewer.Player(playerId);
-            using var queryScope = ReadOnlyStateQueryScope.Begin(State);
-            return GameStateViewProjector.Project(State, viewer, settlementProjectionProvider?.GetSettlementOptions(State, viewer),
-                settlementProjectionProvider?.GetAbilityActions(State, viewer), registry);
+            using var queryScope = ReadOnlyStateQueryScope.Begin(state);
+            return GameStateViewProjector.Project(state, viewer, settlementProjectionProvider?.GetSettlementOptions(state, viewer),
+                settlementProjectionProvider?.GetAbilityActions(state, viewer), registry);
         }
 
         /// <summary>完整模拟状态的展示入口；只更新观察者投影，不提交规则或裁剪 State。</summary>
@@ -94,9 +113,16 @@ namespace YC.Application.Sessions
         }
 
         private GameState activeState;
+        // 仅供会话内部和模拟协议的同步只读检查。可写处理器总是取得命令工作副本。
+        internal GameState RuleState => IsBackgroundReader ? State : activeState;
         public GameState State
         {
-            get => IsBackgroundReader ? Volatile.Read(ref backgroundReadState) ?? throw new InvalidOperationException("simulation_snapshot_not_ready") : activeState;
+            get
+            {
+                if (IsBackgroundReader)
+                    return Volatile.Read(ref backgroundReadState) ?? throw new InvalidOperationException("simulation_snapshot_not_ready");
+                return OwnsCurrentBackgroundCommit ? GameStateCloneService.DeepClone(activeState) : activeState;
+            }
             private set => activeState = value;
         }
         public event Action StateCommitted;
@@ -146,6 +172,7 @@ namespace YC.Application.Sessions
         public void ReplaceState(GameState state)
         {
             EnsureExecutionOwner();
+            if (HasBackgroundExecutionOwner) EnsureSaveCaptureOutsideExecution();
             if (state == null)
             {
                 throw new ArgumentNullException(nameof(state));
@@ -155,9 +182,10 @@ namespace YC.Application.Sessions
             // 直接挂到权威会话上。就地同步同时保留旧调用方持有的根/嵌套引用。
             if (state.RandomRuntime != null && !YC.Domain.Rules.GameplayRandomRuntime.TryValidate(
                 state.RandomRuntime, state.GameId, state.EventDeckSeed, out var reason)) throw new InvalidOperationException(reason);
-            if (State.GameId == state.GameId && State.RandomRuntime != null &&
-                (state.RandomRuntime == null || State.EventDeckSeed != state.EventDeckSeed))
+            if (RuleState.GameId == state.GameId && RuleState.RandomRuntime != null &&
+                (state.RandomRuntime == null || RuleState.EventDeckSeed != state.EventDeckSeed))
                 throw new InvalidOperationException("random_initialization_conflict");
+            UseMutableBackgroundState();
             GameStateCloneService.CopyTo(State, state);
             View = null;
             pendingActionLog = null;
@@ -169,7 +197,7 @@ namespace YC.Application.Sessions
         {
             EnsureSaveCaptureOutsideExecution();
             EnsureExecutionOwner();
-            return HostRecoveryService.CreateArchive(State, contentHash);
+            return HostRecoveryService.CreateArchive(RuleState, contentHash);
         }
 
         public HostRecoveryResult RecoverHost(
@@ -177,9 +205,11 @@ namespace YC.Application.Sessions
             YC.Domain.Effects.EffectRegistry registry = null)
         {
             EnsureExecutionOwner();
+            if (HasBackgroundExecutionOwner) EnsureSaveCaptureOutsideExecution();
             HostRecoveryResult result = HostRecoveryService.Recover(archive, registry);
             if (result.Succeeded && result.State != null)
             {
+                UseMutableBackgroundState();
                 GameStateCloneService.CopyTo(State, result.State);
                 View = null;
                 pendingActionLog = null;
@@ -217,19 +247,19 @@ namespace YC.Application.Sessions
             var command = ordered.Command.ToCommand();
             if (!InteractionRequestValidity.TryReadMarker(command, out bool present, out string digest, out var validation) || !present)
                 return CommandResult.Invalid(validation.IsValid ? ValidationResult.Failure(CommandErrorCode.InvalidTarget, "原有序命令缺少请求合同。") : validation);
-            if (!InteractionRequestValidity.TryReadRequestAuthority(State, command, out var authority, out validation))
+            if (!InteractionRequestValidity.TryReadRequestAuthority(RuleState, command, out var authority, out validation))
                 return CommandResult.Invalid(validation);
             if (authority.OperationWindowId != ordered.OperationWindowId || authority.WindowGeneration != ordered.WindowGeneration)
                 return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, "原有序命令窗口与真实请求不一致。"));
             return SubmitCore(command, digest);
         }
 
-        private CommandResult SubmitCore(GameCommand command, string verifiedOrderedRequestDigest, Action<GameState> privateCommit = null)
+        private CommandResult SubmitCore(GameCommand command, string verifiedOrderedRequestDigest)
         {
             EnsureExecutionOwner();
+            if (HasBackgroundExecutionOwner && Volatile.Read(ref saveCriticalDepth) != 0)
+                return CreateTransactionFailure("后台命令执行期间不能发起另一次会话提交。");
             using var saveCritical = new SaveCriticalScope(this);
-            if ((State.PrivateCommandLedger != null || State.RandomRuntime?.AlgorithmVersion == GameplayRandomRuntime.PrivateAlgorithmVersion) && privateCommit == null)
-                return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidPlayer, "私密联机命令必须经过房主认证与防重入口。"));
             if (CommandsSuspended) return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.UnknownCommand, "正在保存对局，请稍候。"));
             using var submitSample = new ExecutionSample(ExecutionTimings, "submit.total");
             using var allocationSample = ExecutionTimings.MeasureSubmitAllocation(command?.CommandId);
@@ -240,15 +270,15 @@ namespace YC.Application.Sessions
 
             if (HasBlockingPendingChoice(command) &&
                 !IsPendingChoiceResolutionCommand(command) &&
-                !IsEntranceLocationAnswer(State, command) &&
-                !IsConfirmedSecondCharacterEffectCommand(State, command) &&
-                !IsCharacterModeStopCommand(State, command) &&
-                !IsLocalCharacterCoverCommand(State, command) &&
-                !IsLegalSettlementInvocation(State, command) &&
+                !IsEntranceLocationAnswer(RuleState, command) &&
+                !IsConfirmedSecondCharacterEffectCommand(RuleState, command) &&
+                !IsCharacterModeStopCommand(RuleState, command) &&
+                !IsLocalCharacterCoverCommand(RuleState, command) &&
+                !IsLegalSettlementInvocation(RuleState, command) &&
                 !commandHandlers.Exists(handler => handler.CanHandle(command) && handler is IPreparedActionConfirmationProvider provider &&
-                    provider.IsPreparedActionConfirmation(State, command)) &&
+                    provider.IsPreparedActionConfirmation(PrepareQueryInput(RuleState), command)) &&
                 command.Kind != GameCommandKind.PreparePaymentDraft &&
-                !(command.Kind == GameCommandKind.EndAction && !string.IsNullOrEmpty(State.EffectRuntime?.ActiveSettlementWindowId)))
+                !(command.Kind == GameCommandKind.EndAction && !string.IsNullOrEmpty(RuleState.EffectRuntime?.ActiveSettlementWindowId)))
             {
                 return CommandResult.Invalid(ValidationResult.Failure(
                     Domain.Rules.CommandErrorCode.PendingChoiceRequired,
@@ -258,26 +288,38 @@ namespace YC.Application.Sessions
             CommandResult deferredPendingChoiceResult = null;
             for (var i = 0; i < commandHandlers.Count; i++)
             {
-                if (!commandHandlers[i].CanHandle(command))
+                var handler = commandHandlers[i];
+                if (!handler.CanHandle(command))
                 {
                     continue;
                 }
 
-                var beforeRevision = GetStateRevision(State);
+                var beforeRevision = GetStateRevision(RuleState);
                 GameState workState;
                 try
                 {
                     using (new ExecutionSample(ExecutionTimings, "submit.clone"))
-                        workState = GameStateCloneService.DeepClone(State);
+                        workState = GameStateCloneService.DeepClone(RuleState);
                 }
                 catch (Exception ex)
                 {
                     return CreateTransactionFailure("无法创建命令工作副本，事务已回滚：" + ex.Message);
                 }
 
+                // 只对使用完整命令事务的原生入口跟踪所有权。若外部规则查询或回调接触到这张图，
+                // 恢复点仍单独复制。内层工作图由逐效果提交按原合同隔离。
+                bool mayTransferWork = useOwnedBackgroundCommits && confirmedRecoveryCaptureEnabled &&
+                    !ExecutionWorkRetentionScope.RecyclingDisabled &&
+                    workState.EffectRuntime?.SchemaVersion == EffectRuntimeState.CurrentSchemaVersion &&
+                    (handler is MoveCityCommandHandler move && move.UsesEffectBasedMove(command) ||
+                     handler is BuildFacilityCommandHandler build && build.UsesEffectBasedBuild ||
+                     handler is AnswerInteractionCommandHandler || handler is EndActionCommandHandler);
+                ExecutionWorkRetentionScope recoveryWork = null;
                 var before = PublicActionStateSnapshot.Capture(workState);
-                CommandResult result;
+                CommandResult result = null;
                 OperationCommandContext resolvedCommandContext = null;
+                bool usedCommandWork = false;
+                bool wasAlreadyFaulted = RuleState.EffectRuntime?.Status == EffectRuntimeStatus.PausedFault;
                 try
                 {
                     if (workState.EffectRuntime != null && (workState.EffectRuntime.MainNodes.Count > 0 ||
@@ -291,17 +333,79 @@ namespace YC.Application.Sessions
                         var operationSource = workState.EffectRuntime.EffectNodes.Find(n => n.EffectId == operationContext.SourceEffectId);
                         if (operationSource != null) operationSource.ContinuationOperationContext = operationContext.Clone();
                     }
+                    recoveryWork = mayTransferWork ? new ExecutionWorkRetentionScope(workState) : null;
                     using (new ExecutionSample(ExecutionTimings, "submit.handler"))
+                    using (GameStateCloneService.BeginUniqueCopyTargetScope(workState))
                     using (ExecutionTimings.Enabled ? GameStateCloneService.BeginTimingScope(
                         handlerTimingRecorder ?? (handlerTimingRecorder = ExecutionTimings.AddSample)) : null)
-                        result = verifiedOrderedRequestDigest != null && commandHandlers[i] is IOrderedInteractionCommandHandler orderedHandler
-                            ? orderedHandler.HandleOrdered(workState, command, verifiedOrderedRequestDigest)
-                            : commandHandlers[i].Handle(workState, command);
+                    {
+                        if (useOwnedBackgroundCommits && handler is AnswerInteractionCommandHandler answerHandler)
+                        { usedCommandWork = true; result = answerHandler.HandleInCommandWork(workState, command, verifiedOrderedRequestDigest); }
+                        else if (useOwnedBackgroundCommits && handler is EndActionCommandHandler endActionHandler)
+                        { usedCommandWork = true; result = endActionHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is MoveCityCommandHandler moveCityHandler)
+                        { usedCommandWork = true; result = moveCityHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is BuildFacilityCommandHandler buildFacilityHandler)
+                        { usedCommandWork = true; result = buildFacilityHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is CoverCharacterCardCommandHandler coverHandler)
+                        { usedCommandWork = true; result = coverHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is InvokeSettlementOptionCommandHandler settlementHandler)
+                        { usedCommandWork = true; result = settlementHandler.HandleInCommandWork(workState, command); }
+                        else
+                            result = verifiedOrderedRequestDigest != null && handler is IOrderedInteractionCommandHandler orderedHandler
+                                ? orderedHandler.HandleOrdered(workState, command, verifiedOrderedRequestDigest)
+                                : handler.Handle(workState, command);
+                    }
                 }
                 catch (Exception ex)
                 {
-                    return CreateTransactionFailure("命令处理失败，事务已回滚：" + ex.Message);
+                    if (!usedCommandWork)
+                    {
+                        recoveryWork?.Dispose();
+                        return CreateTransactionFailure("命令处理失败，事务已回滚：" + ex.Message);
+                    }
+                    result = null;
                 }
+
+                // 若原地执行期间触发故障或未捕获异常，丢弃原地副本并按双缓冲回滚协议从原 RuleState 重放一次。
+                if (usedCommandWork && (result == null || (!wasAlreadyFaulted && workState.EffectRuntime?.Status == EffectRuntimeStatus.PausedFault)))
+                {
+                    recoveryWork?.Dispose();
+                    recoveryWork = null;
+                    try
+                    {
+                        using (new ExecutionSample(ExecutionTimings, "submit.clone"))
+                            workState = GameStateCloneService.DeepClone(RuleState);
+                        if (workState.EffectRuntime != null && (workState.EffectRuntime.MainNodes.Count > 0 ||
+                            workState.EffectRuntime.InteractionRequests.Exists(r => r.Status == "open")))
+                        {
+                            OperationWindowService.Synchronize(workState);
+                            if (!OperationWindowService.TryResolveCommandContext(workState, command, out var operationContext, out var operationValidation))
+                                return CommandResult.Invalid(operationValidation);
+                            workState.EffectRuntime.CurrentOperationContext = operationContext;
+                            resolvedCommandContext = operationContext;
+                            var operationSource = workState.EffectRuntime.EffectNodes.Find(n => n.EffectId == operationContext.SourceEffectId);
+                            if (operationSource != null) operationSource.ContinuationOperationContext = operationContext.Clone();
+                        }
+                        recoveryWork = mayTransferWork ? new ExecutionWorkRetentionScope(workState) : null;
+                        using (new ExecutionSample(ExecutionTimings, "submit.handler"))
+                        using (GameStateCloneService.BeginUniqueCopyTargetScope(workState))
+                        using (ExecutionTimings.Enabled ? GameStateCloneService.BeginTimingScope(
+                            handlerTimingRecorder ?? (handlerTimingRecorder = ExecutionTimings.AddSample)) : null)
+                        {
+                            result = verifiedOrderedRequestDigest != null && handler is IOrderedInteractionCommandHandler orderedHandler
+                                ? orderedHandler.HandleOrdered(workState, command, verifiedOrderedRequestDigest)
+                                : handler.Handle(workState, command);
+                        }
+                    }
+                    catch (Exception replayEx)
+                    {
+                        recoveryWork?.Dispose();
+                        return CreateTransactionFailure("命令处理失败，事务已回滚：" + replayEx.Message);
+                    }
+                }
+
+                using var activeRecoveryWork = recoveryWork;
 
                 if (result == null)
                 {
@@ -330,6 +434,7 @@ namespace YC.Application.Sessions
                 List<RuleEvent> recordedEvents;
                 List<RuleJournalEntry> eventEntries;
                 RecoveryCapture pendingRecoveryCapture = null;
+                bool adoptCapture = false;
                 try
                 {
                     eventEntries = RecordLegacyEvents(workState, command, result, out recordedEvents);
@@ -346,19 +451,24 @@ namespace YC.Application.Sessions
                         pendingActionLog,
                         resolvedCommandContext);
                     using (new ExecutionSample(ExecutionTimings, "submit.publish"))
-                        PublishWorkState(
-                            State,
-                            workState,
-                            command,
-                            beforeRevision,
-                            eventEntries,
-                            recordedEvents,
-                            privateCommit != null || confirmedRecoveryCaptureEnabled ? (Action<GameState>)(finalState =>
-                            {
-                                privateCommit?.Invoke(finalState);
-                                if (confirmedRecoveryCaptureEnabled)
-                                    pendingRecoveryCapture = PrepareRecoveryCapture(finalState, nextPendingActionLog, command.CommandId);
-                            }) : null);
+                    {
+                        var currentState = RuleState;
+                        FinalizeWorkState(currentState, workState, command, beforeRevision, eventEntries, recordedEvents);
+                        if (confirmedRecoveryCaptureEnabled)
+                        {
+                            bool canTakeOwnedWork = useOwnedBackgroundCommits && recoveryWork != null &&
+                                (recoveryWork.CanTrustIndependentWrites ||
+                                 (recoveryWork.CanRecycle && GameStateCloneService.HasUniqueMutableReferences(workState)));
+                            pendingRecoveryCapture = PrepareRecoveryCapture(workState, nextPendingActionLog,
+                                command.CommandId, canTakeOwnedWork);
+                        }
+                        adoptCapture = useOwnedBackgroundCommits && pendingRecoveryCapture != null;
+                        if (!adoptCapture)
+                        {
+                            using var diagnostic = GameStateCloneService.MeasureDiagnostic("session.final_publication");
+                            GameStateCloneService.PublishPreparedState(currentState, workState);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -367,7 +477,12 @@ namespace YC.Application.Sessions
 
                 pendingActionLog = nextPendingActionLog;
                 mutationGeneration++;
-                if (pendingRecoveryCapture != null) RetainRecoveryCapture(pendingRecoveryCapture);
+                if (pendingRecoveryCapture != null)
+                {
+                    RetainRecoveryCapture(pendingRecoveryCapture);
+                    // 恢复图和续接记录均已成功建立。可被处理器留存的工作图已单独复制。
+                    if (adoptCapture) activeState = pendingRecoveryCapture.State;
+                }
                 if (Volatile.Read(ref backgroundBound) != 0)
                     Interlocked.Increment(ref backgroundCommitVersion);
                 else
@@ -398,7 +513,7 @@ namespace YC.Application.Sessions
                     r.OptionId == request.OptionId && r.InteractionId == request.InteractionId && r.FactsDigest == request.FactsDigest &&
                     r.RequestGeneration == request.RequestGeneration && r.CandidateSetVersion == request.CandidateSetVersion && r.AnsweringPlayerId == command.PlayerId;
                 if (entry.CleanupSource.Invocations.Exists(i => i.CommandId == command.CommandId && Same(i.RequestRef))) return true;
-                var options = settlementProjectionProvider?.GetSettlementOptions(state, GameStateViewer.Player(command.PlayerId));
+                var options = settlementProjectionProvider?.GetSettlementOptions(PrepareQueryInput(state), GameStateViewer.Player(command.PlayerId));
                 return options != null && System.Linq.Enumerable.Any(options, o => o.IsEnabled && Same(o.CleanupRequest) && o.StateRevision.ToString(System.Globalization.CultureInfo.InvariantCulture) == command.Parameters["expectedRevision"]);
             }
             if (YC.Application.Interactions.InvokeSettlementOptionCommandHandler.Parameter(command, "intent") == YC.Application.Interactions.SpecialActionChoiceCommand.Intent)
@@ -411,13 +526,13 @@ namespace YC.Application.Sessions
                     YC.Domain.Effects.ItemTransferEffectExecutor.Text(n.NormalizedArguments, "commandId") == command.CommandId);
                 if (old != null) return old.PlayerId == command.PlayerId && YC.Domain.Effects.ItemTransferEffectExecutor.Number(old.NormalizedArguments, "expectedRevision", -1) == expected &&
                     YC.Domain.Effects.ItemTransferEffectExecutor.Text(old.NormalizedArguments, "contentHash") == P("contentHash");
-                var choices = settlementProjectionProvider?.GetAbilityActions(state, GameStateViewer.Player(command.PlayerId));
+                var choices = settlementProjectionProvider?.GetAbilityActions(PrepareQueryInput(state), GameStateViewer.Player(command.PlayerId));
                 return expected == state.EffectRuntime.StateRevision && choices != null && choices.Any(o => o.EntryKind == "special" && o.Enabled);
             }
             if (YC.Application.Interactions.InvokeSettlementOptionCommandHandler.Parameter(command, "intent") == YC.Application.Interactions.AbilityActionCommand.Intent)
             {
                 if (state.EffectRuntime.AbilityActionInvocations.Exists(i => i.CommandId == command.CommandId && i.SourceRef.AuthorizedPlayerId == command.PlayerId)) return true;
-                var actions = settlementProjectionProvider?.GetAbilityActions(state, GameStateViewer.Player(command.PlayerId));
+                var actions = settlementProjectionProvider?.GetAbilityActions(PrepareQueryInput(state), GameStateViewer.Player(command.PlayerId));
                 return actions != null && System.Linq.Enumerable.Any(actions, a => a.Enabled && a.OptionId == YC.Application.Interactions.InvokeSettlementOptionCommandHandler.Parameter(command, "optionId") &&
                     a.RequestRef.InteractionId == YC.Application.Interactions.InvokeSettlementOptionCommandHandler.Parameter(command, "requestId") && a.RequestRef.FactsDigest == YC.Application.Interactions.InvokeSettlementOptionCommandHandler.Parameter(command, "factsDigest"));
             }
@@ -439,9 +554,10 @@ namespace YC.Application.Sessions
 
         private bool HasBlockingPendingChoice(GameCommand command)
         {
-            if (!State.HasPendingChoice()) return false;
-            if (!OperationWindowService.TryResolveCommandContext(State, command, out var context, out _)) return true;
-            return State.HasPendingChoiceForCommand(context);
+            var state = RuleState;
+            if (!state.HasPendingChoice()) return false;
+            if (!OperationWindowService.TryResolveCommandContext(state, command, out var context, out _)) return true;
+            return state.HasPendingChoiceForCommand(context);
         }
 
         private static CommandResult CreateTransactionFailure(string reason)
@@ -458,20 +574,20 @@ namespace YC.Application.Sessions
                 : state.EffectRuntime.StateRevision;
         }
 
-        private static void PublishWorkState(
+        private static void FinalizeWorkState(
             GameState currentState,
             GameState workState,
             GameCommand command,
             int beforeRevision,
             IList<RuleJournalEntry> eventEntries,
-            IList<RuleEvent> recordedEvents,
-            Action<GameState> beforePublish = null)
+            IList<RuleEvent> recordedEvents)
         {
-            bool changed = !GameStateCloneService.AreEquivalent(currentState, workState);
             bool revisionAdvanced = GetStateRevision(workState) > beforeRevision;
             bool legacyLogAdded = GetLogCount(workState) > GetLogCount(currentState);
 
-            if (changed && (!revisionAdvanced || legacyLogAdded || eventEntries.Count > 0))
+            // revision 或日志条数变化本身就能证明持久化状态不同。
+            if ((!revisionAdvanced || legacyLogAdded || eventEntries.Count > 0) &&
+                (revisionAdvanced || legacyLogAdded || !GameStateCloneService.AreEquivalent(currentState, workState)))
             {
                 if (workState.EffectRuntime == null)
                 {
@@ -520,6 +636,13 @@ namespace YC.Application.Sessions
                 }
             }
 
+            else if (revisionAdvanced)
+            {
+                // 命令执行期间创建或重新绑定的请求直到此处才首次对玩家可见。
+                // 后续子效果可能继续提交，应将本次新请求绑定到最终公布的版本。
+                RebaseOpenInteractionRevisions(workState, GetStateRevision(workState), beforeRevision);
+            }
+
             // 仅在成功命令的最终 journal 已提交后刷新实际并发任务的请求绑定；
             // 候选、scope、费用事实和预算由对应业务继续持有。
             RoundExecutionService.RefreshConcurrentInteractionRevisions(workState);
@@ -530,14 +653,9 @@ namespace YC.Application.Sessions
             {
                 throw new InvalidOperationException("运行状态校验失败：" + validationReason);
             }
-
-            // 保持旧代码持有的 GameState 根引用仍然有效；字段图由 detached
-            // 工作副本一次性替换，失败路径从未触碰 currentState。
-            beforePublish?.Invoke(workState);
-            GameStateCloneService.CopyTo(currentState, workState);
         }
 
-        private static void RebaseOpenInteractionRevisions(GameState state, int revision)
+        private static void RebaseOpenInteractionRevisions(GameState state, int revision, int previousRevision = -1)
         {
             if (state == null || state.EffectRuntime == null ||
                 state.EffectRuntime.InteractionRequests == null)
@@ -548,7 +666,7 @@ namespace YC.Application.Sessions
             for (var i = 0; i < state.EffectRuntime.InteractionRequests.Count; i++)
             {
                 var request = state.EffectRuntime.InteractionRequests[i];
-                if (request != null && request.Status == "open")
+                if (request != null && request.Status == "open" && request.StateRevision > previousRevision)
                 {
                     request.StateRevision = revision;
                 }
@@ -721,7 +839,6 @@ namespace YC.Application.Sessions
                 return currentPendingActionLog;
             }
 
-            var after = PublicActionStateSnapshot.Capture(targetState);
             if (currentPendingActionLog != null && currentPendingActionLog.PlayerId == command.PlayerId)
             {
                 var updatedPendingActionLog = ClonePendingActionLog(currentPendingActionLog);
@@ -743,7 +860,7 @@ namespace YC.Application.Sessions
                              updatedPendingActionLog.Command,
                              updatedPendingActionLog.InitialResult,
                              updatedPendingActionLog.Before,
-                             after,
+                             targetState,
                              updatedPendingActionLog.SettlementResult,
                              updatedPendingActionLog.Commands,
                              out settledMessage))
@@ -767,7 +884,7 @@ namespace YC.Application.Sessions
                 command,
                 result,
                 before,
-                after,
+                targetState,
                 result,
                 commands,
                 out message);
@@ -879,7 +996,7 @@ namespace YC.Application.Sessions
                 command,
                 result,
                 PublicActionStateSnapshot.Capture(null),
-                PublicActionStateSnapshot.Capture(null),
+                null,
                 result,
                 new List<GameCommand> { command },
                 out message);
@@ -889,7 +1006,7 @@ namespace YC.Application.Sessions
             GameCommand command,
             CommandResult result,
             PublicActionStateSnapshot before,
-            PublicActionStateSnapshot after,
+            GameState settledState,
             CommandResult settlementResult,
             IReadOnlyList<GameCommand> settlementCommands,
             out string message)
@@ -915,7 +1032,7 @@ namespace YC.Application.Sessions
                         settlementResult ?? result,
                         "\u5165\u573a\u4e8b\u4ef6",
                         before,
-                        after,
+                        PublicActionStateSnapshot.Capture(settledState),
                         command.PlayerId);
                     return true;
 
@@ -937,7 +1054,7 @@ namespace YC.Application.Sessions
                         result,
                         settlementResult,
                         before,
-                        after);
+                        PublicActionStateSnapshot.Capture(settledState));
                     return true;
 
                 case GameCommandKind.MoveCity:
@@ -945,7 +1062,7 @@ namespace YC.Application.Sessions
                     return true;
 
                 case GameCommandKind.BuildFacility:
-                    message = FormatBuild(command, result, after?.ContentState);
+                    message = FormatBuild(command, result, settledState);
                     return true;
 
                 case GameCommandKind.UseCharacterCard:
@@ -953,16 +1070,16 @@ namespace YC.Application.Sessions
                         command,
                         result,
                         before,
-                        after,
+                        PublicActionStateSnapshot.Capture(settledState),
                         settlementCommands);
                     return true;
 
                 case GameCommandKind.DeclareCityStyle:
-                    message = FormatCityStyle(command, result, after?.ContentState);
+                    message = FormatCityStyle(command, result, settledState);
                     return true;
 
                 case GameCommandKind.UseSpecialAction:
-                    message = FormatSpecialAction(command, result, after?.ContentState);
+                    message = FormatSpecialAction(command, result, settledState);
                     return true;
 
                 case GameCommandKind.CollectResource:
@@ -973,7 +1090,7 @@ namespace YC.Application.Sessions
                     return TryFormatResolvedChoice(
                         settlementResult ?? result,
                         before,
-                        after,
+                        PublicActionStateSnapshot.Capture(settledState),
                         command.PlayerId,
                         out message);
 

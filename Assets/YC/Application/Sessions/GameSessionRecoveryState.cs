@@ -124,14 +124,20 @@ namespace YC.Application.Sessions
         private int backgroundBound, backgroundOwnerThread, backgroundPlayerId, backgroundOwnerExited;
         private long backgroundGeneration, backgroundCommitVersion, backgroundPublishedCommitVersion = -1;
         private GameState backgroundReadState;
+        private bool useOwnedBackgroundCommits;
         private bool IsBackgroundReader => Volatile.Read(ref backgroundBound) != 0 && Thread.CurrentThread.ManagedThreadId != Volatile.Read(ref backgroundOwnerThread);
         internal bool HasBackgroundExecutionOwner => Volatile.Read(ref backgroundOwnerThread) != 0;
         internal bool IsBackgroundExecutionQuiescent => Volatile.Read(ref backgroundBound) == 0 || Volatile.Read(ref backgroundOwnerExited) != 0;
         internal long BackgroundCommitVersion => Interlocked.Read(ref backgroundCommitVersion);
         internal void BindBackgroundExecution(long generation, int playerId = -1)
+            => BindBackgroundExecutionWithCommitMode(generation, playerId, true);
+
+        internal void BindBackgroundExecutionWithCommitMode(long generation, int playerId, bool ownedCommits)
         {
             if (Interlocked.CompareExchange(ref backgroundBound, 1, 0) != 0) throw new InvalidOperationException("session_execution_owner_already_bound");
             backgroundGeneration = generation; backgroundPlayerId = playerId;
+            // 预先启用的公开恢复点可能来自仍被调用者持有的可写状态。
+            useOwnedBackgroundCommits = ownedCommits && !confirmedRecoveryCaptureEnabled;
             Volatile.Write(ref backgroundOwnerExited, 0);
             backgroundReadState = null; backgroundPublishedCommitVersion = -1; backgroundCommitVersion = 0;
         }
@@ -144,7 +150,11 @@ namespace YC.Application.Sessions
         internal void ReleaseBackgroundOwner(long generation)
         { if (backgroundGeneration == generation) { Volatile.Write(ref backgroundOwnerThread, 0); Volatile.Write(ref backgroundOwnerExited, 1); } }
         internal void CancelBackgroundBinding(long generation)
-        { if (backgroundGeneration == generation && !HasBackgroundExecutionOwner) Volatile.Write(ref backgroundBound, 0); }
+        {
+            if (backgroundGeneration != generation || HasBackgroundExecutionOwner) return;
+            useOwnedBackgroundCommits = false;
+            Volatile.Write(ref backgroundBound, 0);
+        }
         private void EnsureExecutionOwner()
         { if (IsBackgroundReader) throw new InvalidOperationException("session_mutation_requires_execution_owner"); }
         internal IReadOnlyList<Exception> PublishBackgroundReadState(long generation, long commitVersion, GameState uiState, GameStateView uiView, Func<bool> canNotify)
@@ -195,16 +205,54 @@ namespace YC.Application.Sessions
             internal GameSessionRecoveryPoint Point;
             internal GameState State;
             internal GameSessionLogContinuationDto Continuation;
+            internal string RuleDigest;
+        }
+
+        private bool OwnsCurrentBackgroundCommit => useOwnedBackgroundCommits &&
+            latestRecoveryCapture != null && ReferenceEquals(activeState, latestRecoveryCapture.State);
+
+        internal bool IsOwnedBackgroundPoint(GameSessionRecoveryPoint point)
+            => OwnsCurrentBackgroundCommit && ReferenceEquals(point.CapturedState, activeState);
+
+        private GameState PrepareQueryInput(GameState state)
+            => OwnsCurrentBackgroundCommit && ReferenceEquals(state, activeState) ? GameStateCloneService.DeepClone(state) : state;
+
+        private void UseMutableBackgroundState()
+        {
+            if (!useOwnedBackgroundCommits) return;
+            // 显式替换、恢复入口保持原有可写根语义。既有恢复点仍保持隔离。
+            if (OwnsCurrentBackgroundCommit)
+                activeState = GameStateCloneService.DeepClone(activeState);
+            useOwnedBackgroundCommits = false;
+        }
+
+        internal string ReadRuleDigest() => ReadRuleDigest(false, out _, out _, out _);
+
+        internal string ReadRuleDigest(bool measureHash, out bool computed, out long hashTicks, out long canonicalBytes)
+        {
+            hashTicks = canonicalBytes = 0;
+            var capture = HasBackgroundExecutionOwner && !IsBackgroundReader && OwnsCurrentBackgroundCommit
+                ? latestRecoveryCapture : null;
+            computed = capture?.RuleDigest == null;
+            if (!computed) return capture.RuleDigest;
+
+            using var sample = new ExecutionSample(ExecutionTimings, "rule.digest.compute");
+            var state = RuleState;
+            var digest = measureHash ? RuleStateDigestService.ComputeWithHashTiming(state, out hashTicks, out canonicalBytes)
+                : RuleStateDigestService.Compute(state);
+            if (capture != null) capture.RuleDigest = digest;
+            return digest;
         }
 
         public GameSessionRecoveryPoint EnableConfirmedRecoveryCapture()
         {
             EnsureSaveCaptureOutsideExecution();
             if (confirmedRecoveryCaptureEnabled && latestRecoveryCapture != null) return latestRecoveryCapture.Point;
-            var capture = PrepareRecoveryCapture(State, pendingActionLog, string.Empty);
+            var capture = PrepareRecoveryCapture(RuleState, pendingActionLog, string.Empty);
             confirmedRecoveryCaptureEnabled = true;
             RetainRecoveryCapture(capture);
             pinnedRecoveryCapture = capture;
+            if (useOwnedBackgroundCommits) activeState = capture.State;
             return capture.Point;
         }
 
@@ -288,6 +336,7 @@ namespace YC.Application.Sessions
             catch (Exception ex) { fault = ex.Message; return false; }
             // 所有可能失败的复制、校验和投影都在发布前完成。暂停区内只替换根引用，不调用消费者。
             Volatile.Write(ref backgroundBound, 0); backgroundReadState = null;
+            useOwnedBackgroundCommits = false;
             State = prepared.State;
             View = prepared.View;
             pendingActionLog = nextLog;
@@ -298,10 +347,14 @@ namespace YC.Application.Sessions
             return true;
         }
 
-        private RecoveryCapture PrepareRecoveryCapture(GameState state, PendingActionLog log, string commandId)
+        private RecoveryCapture PrepareRecoveryCapture(GameState state, PendingActionLog log, string commandId,
+            bool takeUnescapedCommandWork = false)
         {
             using var captureSample = new ExecutionSample(ExecutionTimings, "recovery.capture");
-            var captured = GameStateCloneService.DeepClone(state); var continuation = CaptureContinuation(log);
+            var captured = takeUnescapedCommandWork ? state : GameStateCloneService.DeepClone(state);
+            if (!takeUnescapedCommandWork) captured.EffectRuntime?.SealDetachedRuleJournal();
+            if (takeUnescapedCommandWork) ExecutionTimings.AddSample("recovery.capture.owned_work", 0);
+            var continuation = CaptureContinuation(log);
             return new RecoveryCapture { Point = new GameSessionRecoveryPoint(this, commandId), State = captured, Continuation = continuation };
         }
 

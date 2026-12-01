@@ -16,13 +16,13 @@ namespace YC.Domain.State
         private readonly EffectNodeStatus previousStatus;
         private readonly int revision, sequence, journalCount, steps, nodeIndex, nodeCount;
         private readonly List<EffectNodeRuntimeState> nodes;
-        private readonly List<RuleJournalEntry> journal;
+        private readonly IReadOnlyList<RuleJournalEntry> journal;
         private readonly int mainCount, blockerCount, requestCount, candidateCount, eventCount, receiptCount, bindingCount;
         internal SchedulingCommitProof(GameState state, EffectNodeRuntimeState node, int index)
         {
             this.state=state;runtime=state.EffectRuntime;this.node=node;nodeIndex=index;previousStatus=node.Status;
             nextWindowOrdinal=runtime.NextOperationWindowOrdinal;
-            revision=runtime.StateRevision;sequence=runtime.NextCommitSequence;journal=runtime.Journal;journalCount=journal.Count;
+            revision=runtime.StateRevision;sequence=runtime.NextCommitSequence;journal=runtime.RuleJournalEntries;journalCount=journal.Count;
             steps=runtime.StepCount;nodes=runtime.EffectNodes;nodeCount=nodes.Count;mainCount=runtime.MainNodes.Count;blockerCount=runtime.Blockers.Count;
             requestCount=runtime.InteractionRequests.Count;candidateCount=runtime.CandidateResolutions.Count;
             eventCount=runtime.RuleEvents.Count;receiptCount=runtime.DispatchReceipts.Count;bindingCount=runtime.ContinuationBindings.Count;
@@ -33,7 +33,7 @@ namespace YC.Domain.State
                 runtime.SchemaVersion==EffectRuntimeState.CurrentSchemaVersion && runtime.Status==EffectRuntimeStatus.Active &&
                 runtime.StateRevision==revision && runtime.NextCommitSequence==sequence && runtime.StepCount==(long)steps+(stepAdvanced?1:0) &&
                 runtime.NextOperationWindowOrdinal>=nextWindowOrdinal &&
-                ReferenceEquals(journal,runtime.Journal) && journal.Count==journalCount &&
+                ReferenceEquals(journal,runtime.RuleJournalEntries) && journal.Count==journalCount &&
                 ReferenceEquals(nodes,runtime.EffectNodes) && nodes.Count==nodeCount && nodeIndex>=0 && nodeIndex<nodes.Count && ReferenceEquals(nodes[nodeIndex],node) &&
                 (previousStatus==EffectNodeStatus.Created && node.Status==EffectNodeStatus.Ready ||
                  previousStatus==EffectNodeStatus.Ready && node.Status==EffectNodeStatus.Running) &&

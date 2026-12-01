@@ -5,8 +5,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Mirror;
+#if !UNITY_ANDROID || UNITY_EDITOR
 using Mirror.FizzySteam;
+#endif
 using UnityEngine;
+using YC.Application.Sessions;
 
 namespace YC.Infrastructure.Multiplayer
 {
@@ -33,6 +36,16 @@ namespace YC.Infrastructure.Multiplayer
     {
         public string Json;
     }
+    public struct WaitingRoomProfileMessage : NetworkMessage
+    {
+        public string Name;
+        public string Avatar;
+    }
+    public struct WaitingRoomAvatarMessage : NetworkMessage
+    {
+        public int PlayerId;
+        public string Avatar;
+    }
     public struct WaitingRoomCommandMessage : NetworkMessage { public string Json; }
     public struct WaitingRoomCommandReplyMessage : NetworkMessage { public string Json; }
 
@@ -40,8 +53,43 @@ namespace YC.Infrastructure.Multiplayer
     public sealed class MirrorNetworkRuntime : MonoBehaviour
     {
         [SerializeField] private NetworkManager networkManager;
+#if !UNITY_ANDROID || UNITY_EDITOR
         [SerializeField] private FizzySteamworks steamTransport;
+#endif
         [SerializeField] private TelepathyTransport localTransport;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+        [SerializeField] private EosMirrorTransport eosTransport;
+        private EosGuestSession eosSession;
+        internal EosGuestSession OpenEosSession() => eosSession ?? (eosSession = new EosGuestSession());
+        internal EosMirrorTransport EosTransport => eosTransport;
+        internal void SelectEosTransport() => ActiveTransport = eosTransport;
+#endif
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        [SerializeField] private CrossplayHostTransport dual;
+        internal void SelectSteamClient() => ActiveTransport = steamTransport;
+        internal void SelectCrossplayHost()
+        {
+            if (dual == null || dual.transports.Length != 2 || dual.transports[0] != eosTransport || dual.transports[1] != steamTransport)
+                throw new InvalidOperationException("网络根缺少 Steam 与 EOS 的双通道接线。");
+            ActiveTransport = dual;
+            dual.enabled = true;
+        }
+        internal bool SteamPeer(int connectionId) => dual != null && ActiveTransport == dual &&
+            dual.OriginalId(connectionId, out _, out int index) && index == 1;
+#endif
+        private readonly Dictionary<int, string> roomIdentities = new Dictionary<int, string>();
+        internal void BindCrossplaySeat(int connectionId, string identity) => roomIdentities[connectionId] = identity;
+        internal string CrossplaySeat(int connectionId) => roomIdentities.TryGetValue(connectionId, out string identity) ? identity : null;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+        internal bool ConfirmedEosSeat(int id)
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (id != 0 && dual != null && ActiveTransport == dual)
+                return dual.OriginalId(id, out int raw, out int route) && (route == 1 ? roomIdentities.ContainsKey(id) : eosTransport.HasConfirmedSeat(raw));
+#endif
+            return eosTransport.HasConfirmedSeat(id);
+        }
+#endif
 
         private readonly object disconnectQueueLock = new object();
         private readonly object localIdentityLock = new object();
@@ -65,6 +113,8 @@ namespace YC.Infrastructure.Multiplayer
         private bool steamReconnectCancelled;
         private ulong steamReconnectLobbyId, steamReconnectHostId, steamReconnectLocalId;
         private string steamReconnectGameId;
+        private string eosReconnectGameId, eosReconnectHost;
+        private Func<bool> verifyEosReconnectMembership;
         // 默认直接读取SDK；隔离检查只替换平台读取，不替换运行时或重试逻辑。
         private Func<bool> steamReadyProbe;
         private Func<ulong> steamAccountProbe;
@@ -77,9 +127,10 @@ namespace YC.Infrastructure.Multiplayer
         public bool IsClientTransportConnected => !NetworkServer.active && NetworkClient.isConnected;
         public bool HasLocalClientIdentityTicket { get { lock (localIdentityLock) return !string.IsNullOrEmpty(localClientIdentityTicket); } }
         public bool HasClientReconnectIdentity => !networkShutdownRequested && (IsLocalTestMode ? HasLocalClientIdentityTicket :
+            verifyEosReconnectMembership != null ? verifyEosReconnectMembership() :
             steamReconnectLobbyId != 0 && steamReconnectHostId != 0 && steamReconnectLocalId != 0 && !string.IsNullOrEmpty(steamReconnectGameId) &&
             SteamReady() && ReadSteamAccount() == steamReconnectLocalId);
-        public string ClientReconnectGameId => IsLocalTestMode ? string.Empty : steamReconnectGameId ?? string.Empty;
+        public string ClientReconnectGameId => IsLocalTestMode ? string.Empty : eosReconnectGameId ?? steamReconnectGameId ?? string.Empty;
         public event Action LocalClientRestarted;
         public event Action<string> LocalClientReconnectFailed;
         private readonly Dictionary<string, TaskCompletionSource<RoomConfigurationResult>> pendingRoomCommands =
@@ -92,10 +143,23 @@ namespace YC.Infrastructure.Multiplayer
         public event Action LocalClientDisconnected;
         public event Action<int, string> ServerLocalIdentityPresented;
         public event Action<RoomState> WaitingRoomStateReceived;
+        internal event Action<int, WaitingRoomProfileMessage> WaitingRoomProfileReceived;
+        internal event Action<WaitingRoomAvatarMessage> WaitingRoomAvatarReceived;
+        internal void SendWaitingRoomAvatar(int connectionId, PlayerSeat seat)
+        {
+            if (NetworkServer.connections.TryGetValue(connectionId, out var connection))
+                connection.Send(new WaitingRoomAvatarMessage { PlayerId = seat.PlayerId, Avatar = seat.RoomAvatar });
+        }
+        internal void SendWaitingRoomProfile(WaitingRoomProfileMessage profile)
+        {
+            if (NetworkClient.isConnected) NetworkClient.Send(profile);
+        }
         public event Action<int, RoomConfigurationMessage> WaitingRoomCommandReceived;
         public static MirrorNetworkRuntime Instance { get; private set; }
         public NetworkManager Manager => networkManager;
+#if !UNITY_ANDROID || UNITY_EDITOR
         public FizzySteamworks Transport => steamTransport;
+#endif
         public TelepathyTransport LocalTransport => localTransport;
         public Mirror.Transport ActiveTransport { get; private set; }
         public bool IsLocalTestMode { get; private set; }
@@ -129,18 +193,26 @@ namespace YC.Infrastructure.Multiplayer
 
             IsLocalTestMode = LocalMirrorTestMode.IsEnabled;
             LocalTransport.enabled = false;
+#if !UNITY_ANDROID || UNITY_EDITOR
             Transport.enabled = false;
+#endif
             if (IsLocalTestMode)
             {
                 LocalTransport.port = LocalMirrorTestMode.RuntimeMirrorPort;
                 ActiveTransport = LocalTransport;
             }
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            else if (OnlineRoomServiceProvider.UseEos)
+                ActiveTransport = eosTransport != null ? eosTransport : throw new InvalidOperationException("网络根预制体缺少 EOS 传输引用。");
+#endif
+#if !UNITY_ANDROID || UNITY_EDITOR
             else
             {
                 Transport.AllowSteamRelay = true;
                 Transport.UseNextGenSteamNetworking = true;
                 ActiveTransport = Transport;
             }
+#endif
             Manager.transport = ActiveTransport;
             Manager.maxConnections = 4;
             Manager.autoCreatePlayer = false;
@@ -150,14 +222,20 @@ namespace YC.Infrastructure.Multiplayer
 
         public bool TryValidatePersistentConfiguration(out string reason)
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (networkManager == null || eosTransport == null || localTransport == null)
+#else
             if (networkManager == null || steamTransport == null || localTransport == null)
+#endif
             {
                 reason = "NetworkManager、FizzySteamworks 或 TelepathyTransport 引用为空。";
                 return false;
             }
 
             if (networkManager.gameObject != gameObject ||
+#if !UNITY_ANDROID || UNITY_EDITOR
                 steamTransport.gameObject != gameObject ||
+#endif
                 localTransport.gameObject != gameObject)
             {
                 reason = "核心网络组件必须与 MirrorNetworkRuntime 位于同一持久化根对象。";
@@ -176,11 +254,13 @@ namespace YC.Infrastructure.Multiplayer
                 return false;
             }
 
+#if !UNITY_ANDROID || UNITY_EDITOR
             if (!steamTransport.AllowSteamRelay || !steamTransport.UseNextGenSteamNetworking)
             {
                 reason = "FizzySteamworks 必须启用 Steam Relay 与 NextGen Steam Networking。";
                 return false;
             }
+#endif
 
             reason = string.Empty;
             return true;
@@ -192,6 +272,10 @@ namespace YC.Infrastructure.Multiplayer
             UnityEngine.Application.quitting -= OnApplicationQuitting;
             ShutdownNetwork();
             NetworkExecutionObservation.FlushPending();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            eosSession?.Dispose();
+            eosSession = null;
+#endif
             Instance = null;
         }
 
@@ -201,12 +285,21 @@ namespace YC.Infrastructure.Multiplayer
             ShutdownNetwork();
             OnlineRoomServiceProvider.DisposeActive();
             NetworkManager.ResetStatics();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            eosSession?.Dispose();
+            eosSession = null;
+#endif
+#if !UNITY_ANDROID || UNITY_EDITOR
             SteamBootstrap.Instance?.Shutdown();
+#endif
             NetworkExecutionObservation.FlushPending();
         }
 
         private void Update()
         {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            eosSession?.Platform?.Tick();
+#endif
             while (true)
             {
                 int connectionId;
@@ -245,6 +338,7 @@ namespace YC.Infrastructure.Multiplayer
                     UnsubscribeMirrorCallbacks();
                     if (NetworkClient.active) Manager.StopClient();
                     if (IsLocalTestMode) StartLocalClient(Manager.networkAddress);
+                    else if (verifyEosReconnectMembership != null) StartEosClient(eosReconnectHost);
                     else StartClient(steamReconnectHostId);
                     LocalClientRestarted?.Invoke();
                 }
@@ -297,7 +391,7 @@ namespace YC.Infrastructure.Multiplayer
             localReconnectDeadline = Time.unscaledTime + 60f;
             nextLocalReconnectTime = Time.unscaledTime + 1f;
             NetworkExecutionObservation.Event("connection.reconnect.accepted", ObservationContext(), "physical_deadline_seconds=60");
-            Debug.Log("[ClientReconnectLifecycle] 已接纳原身份回连，模式=" + (IsLocalTestMode ? "Local" : "Steam") + "，期限秒=60。");
+            Debug.Log("[ClientReconnectLifecycle] 已接纳原身份回连，模式=" + (IsLocalTestMode ? "Local" : verifyEosReconnectMembership != null ? "EOS" : "Steam") + "，期限秒=60。");
             return true;
         }
 
@@ -313,12 +407,29 @@ namespace YC.Infrastructure.Multiplayer
 
         public void ConfigureSteamClientReconnect(ulong lobbyId, ulong hostSteamId, ulong localSteamId, string gameId)
         {
-            if (networkShutdownRequested || IsLocalTestMode || NetworkServer.active || lobbyId == 0 || hostSteamId == 0 || localSteamId == 0 ||
+            if (networkShutdownRequested || IsLocalTestMode || NetworkServer.active || verifyEosReconnectMembership != null || lobbyId == 0 || hostSteamId == 0 || localSteamId == 0 ||
                 hostSteamId == localSteamId || string.IsNullOrWhiteSpace(gameId) || !SteamReady() || ReadSteamAccount() != localSteamId)
                 throw new InvalidOperationException("steam_reconnect_identity_invalid");
             if (steamReconnectLobbyId != 0 && (steamReconnectLobbyId != lobbyId || steamReconnectHostId != hostSteamId ||
                 steamReconnectLocalId != localSteamId || steamReconnectGameId != gameId)) throw new InvalidOperationException("steam_reconnect_identity_conflict");
             steamReconnectLobbyId = lobbyId; steamReconnectHostId = hostSteamId; steamReconnectLocalId = localSteamId; steamReconnectGameId = gameId;
+            steamReconnectCancelled = false;
+        }
+
+        internal void ConfigureEosClientReconnect(string gameId, string hostPuid, Func<bool> verifyMembership)
+        {
+            if (networkShutdownRequested || IsLocalTestMode || NetworkServer.active || steamReconnectLobbyId != 0 ||
+                string.IsNullOrWhiteSpace(gameId) || string.IsNullOrWhiteSpace(hostPuid) || verifyMembership == null || !verifyMembership())
+                throw new InvalidOperationException("eos_reconnect_identity_invalid");
+            if (verifyEosReconnectMembership != null)
+            {
+                if (eosReconnectGameId != gameId || eosReconnectHost != hostPuid)
+                    throw new InvalidOperationException("eos_reconnect_identity_conflict");
+                return;
+            }
+            eosReconnectGameId = gameId;
+            eosReconnectHost = hostPuid;
+            verifyEosReconnectMembership = verifyMembership;
             steamReconnectCancelled = false;
         }
 
@@ -335,9 +446,10 @@ namespace YC.Infrastructure.Multiplayer
             serverIdentityRetryPending = true; nextServerIdentityRetryTime = Time.unscaledTime + 3f;
         }
 
+#if !UNITY_ANDROID || UNITY_EDITOR
         private bool SteamReady() => steamReadyProbe?.Invoke() ?? SteamBootstrap.IsInitialized;
         private ulong ReadSteamAccount() => steamAccountProbe?.Invoke() ?? Steamworks.SteamUser.GetSteamID().m_SteamID;
-        private bool TryValidateReconnectIdentity(out string failure)
+        private bool TryValidateSteamOrLocalReconnect(out string failure)
         {
             failure = IsLocalTestMode ? "simulation_local_reconnect_identity_lost" : "simulation_steam_reconnect_identity_lost";
             if (!HasClientReconnectIdentity) return false;
@@ -357,6 +469,22 @@ namespace YC.Infrastructure.Multiplayer
             if (!local || !host) { failure = !host ? "simulation_steam_host_left" : "simulation_steam_lobby_left"; return false; }
             return true;
         }
+#else
+        private bool SteamReady() => false;
+        private ulong ReadSteamAccount() => 0;
+        private bool TryValidateSteamOrLocalReconnect(out string failure)
+        {
+            failure = "simulation_local_reconnect_identity_lost";
+            return IsLocalTestMode && HasClientReconnectIdentity;
+        }
+#endif
+
+        private bool TryValidateReconnectIdentity(out string failure)
+        {
+            if (verifyEosReconnectMembership == null) return TryValidateSteamOrLocalReconnect(out failure);
+            failure = "simulation_eos_reconnect_identity_lost";
+            return HasClientReconnectIdentity;
+        }
 
         private void FailClientReconnect(string code)
         {
@@ -371,14 +499,18 @@ namespace YC.Infrastructure.Multiplayer
         public void StartHost()
         {
             if (IsLocalTestMode) throw new InvalidOperationException("本地测试模式必须使用 StartLocalHost。");
-            if (!SteamBootstrap.IsInitialized) throw new InvalidOperationException("Steam 尚未初始化。");
+#if !UNITY_ANDROID || UNITY_EDITOR
+            if (!OnlineRoomServiceProvider.UseEos && !SteamBootstrap.IsInitialized) throw new InvalidOperationException("Steam 尚未初始化。");
+#endif
             if (!NetworkServer.active && !NetworkClient.active)
             {
                 ActivateConfiguredTransport();
                 PrepareForNetworkStart();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+                if (OnlineRoomServiceProvider.UseEos) Manager.maxConnections = (int)EosLobby.AdmissionCapacity;
+#endif
                 Manager.StartHost();
                 MirrorCommandTransport.RegisterEarlyCheckpointHandler();
-                MirrorCommandTransport.RegisterEarlyPrivateHandler();
                 SubscribeMirrorCallbacks();
                 PublishExistingConnections();
             }
@@ -393,7 +525,6 @@ namespace YC.Infrastructure.Multiplayer
                 PrepareForNetworkStart();
                 Manager.StartHost();
                 MirrorCommandTransport.RegisterEarlyCheckpointHandler();
-                MirrorCommandTransport.RegisterEarlyPrivateHandler();
                 SubscribeMirrorCallbacks();
                 NetworkServer.RegisterHandler<WaitingRoomLocalIdentityMessage>(OnWaitingRoomLocalIdentity, false);
                 PublishExistingConnections();
@@ -406,6 +537,18 @@ namespace YC.Infrastructure.Multiplayer
             if (!SteamReady()) throw new InvalidOperationException("Steam 尚未初始化。");
             if (hostSteamId == 0) throw new ArgumentOutOfRangeException(nameof(hostSteamId));
             Manager.networkAddress = hostSteamId.ToString();
+            StartNetworkClient();
+        }
+
+        internal void StartEosClient(string hostPuid)
+        {
+            if (!OnlineRoomServiceProvider.UseEos || string.IsNullOrWhiteSpace(hostPuid)) throw new InvalidOperationException("缺少 EOS 房主身份。");
+            Manager.networkAddress = hostPuid;
+            StartNetworkClient();
+        }
+
+        private void StartNetworkClient()
+        {
             if (!NetworkClient.active && !NetworkServer.active)
             {
                 ActivateConfiguredTransport();
@@ -460,6 +603,9 @@ namespace YC.Infrastructure.Multiplayer
             foreach (var connection in NetworkServer.connections.Values)
             {
                 if (connection == null || connection is LocalConnectionToClient) continue;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                if (ActiveTransport == dual && !roomIdentities.ContainsKey(connection.connectionId)) continue;
+#endif
                 connection.Send(message, Channels.Reliable);
             }
         }
@@ -467,11 +613,15 @@ namespace YC.Infrastructure.Multiplayer
         public void ShutdownNetwork()
         {
             networkShutdownRequested = true;
+            eosReconnectGameId = eosReconnectHost = null;
+            verifyEosReconnectMembership = null;
             serverIdentityRetryPending = false;
             ClearSteamClientReconnect();
             reconnectLocalClient = false;
             localReconnectAttempts = 0;
             NetworkServer.UnregisterHandler<WaitingRoomCommandMessage>();
+            NetworkServer.UnregisterHandler<WaitingRoomProfileMessage>();
+            NetworkClient.UnregisterHandler<WaitingRoomAvatarMessage>();
             NetworkClient.UnregisterHandler<WaitingRoomCommandReplyMessage>();
             foreach (var completion in pendingRoomCommands.Values)
                 completion.TrySetResult(RoomConfigurationService.Result(null, "service_unavailable"));
@@ -490,7 +640,11 @@ namespace YC.Infrastructure.Multiplayer
                 ActiveTransport.Shutdown();
                 ActiveTransport.enabled = false;
             }
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            if (OnlineRoomServiceProvider.UseEos && Manager != null) Manager.maxConnections = 4;
+#endif
             publishedServerConnections.Clear();
+            roomIdentities.Clear();
             disconnectingServerConnections.Clear();
             localClientConnectedPublished = false;
             localClientDisconnectedPublished = false;
@@ -559,6 +713,7 @@ namespace YC.Infrastructure.Multiplayer
             NetworkExecutionObservation.Event("connection.server.disconnected_callback", ObservationContext(),
                 NetworkExecutionObservation.Enabled ? "connection=" + (connection?.connectionId ?? -1) : null);
             if (connection == null) return;
+            roomIdentities.Remove(connection.connectionId);
             publishedServerConnections.Remove(connection.connectionId);
             disconnectingServerConnections.Remove(connection.connectionId);
             ServerClientDisconnected?.Invoke(connection.connectionId);
@@ -609,7 +764,7 @@ namespace YC.Infrastructure.Multiplayer
 
         private NetworkExecutionObservation.Context ObservationContext() => !NetworkExecutionObservation.Enabled ? default :
             MirrorCommandTransport.Instance != null ? MirrorCommandTransport.Instance.ReadObservationContext() :
-            new NetworkExecutionObservation.Context { Frame = Time.frameCount, GameId = steamReconnectGameId, Mode = IsHost ? "Host" : "Client" };
+            new NetworkExecutionObservation.Context { Frame = Time.frameCount, GameId = ClientReconnectGameId, Mode = IsHost ? "Host" : "Client" };
 
         private void PrepareForNetworkStart()
         {
@@ -622,6 +777,9 @@ namespace YC.Infrastructure.Multiplayer
             NetworkClient.RegisterHandler<WaitingRoomStateMessage>(OnWaitingRoomState, false);
             NetworkClient.RegisterHandler<WaitingRoomCommandReplyMessage>(OnWaitingRoomCommandReply, false);
             NetworkServer.RegisterHandler<WaitingRoomCommandMessage>(OnWaitingRoomCommand, false);
+            NetworkServer.RegisterHandler<WaitingRoomProfileMessage>((connection, profile) =>
+                WaitingRoomProfileReceived?.Invoke(connection.connectionId, profile), false);
+            NetworkClient.RegisterHandler<WaitingRoomAvatarMessage>(avatar => WaitingRoomAvatarReceived?.Invoke(avatar), false);
             lock (disconnectQueueLock) pendingServerDisconnects.Clear();
         }
 
@@ -633,7 +791,21 @@ namespace YC.Infrastructure.Multiplayer
             }
 
             LocalTransport.enabled = ActiveTransport == LocalTransport;
-            Transport.enabled = ActiveTransport == Transport;
+#if !UNITY_ANDROID || UNITY_EDITOR
+            Transport.enabled = ActiveTransport == Transport
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                || (dual != null && ActiveTransport == dual)
+#endif
+                ;
+#endif
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            if (eosTransport != null) eosTransport.enabled = ActiveTransport == eosTransport
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                || (dual != null && ActiveTransport == dual)
+#endif
+                ;
+#endif
+            ActiveTransport.enabled = true;
             Manager.transport = ActiveTransport;
             Mirror.Transport.active = ActiveTransport;
         }
@@ -729,6 +901,8 @@ namespace YC.Infrastructure.Multiplayer
         private static readonly string outputPath;
         private static readonly string configurationError;
         private static int disabled, warningPublished;
+        private static string failureReason;
+        internal static string FailureReason => Volatile.Read(ref failureReason);
         private static long nextId;
         private static readonly int mainThreadId = Thread.CurrentThread.ManagedThreadId;
         private const double LongStageMilliseconds = 100;
@@ -766,12 +940,19 @@ namespace YC.Infrastructure.Multiplayer
                 }
                 catch (Exception error) { replayConfigurationError = error.Message; }
             }
+#if UNITY_ANDROID && YC_CROSSPLAY_TABLET
+            requested = true;
+            path = Path.Combine(YC.PlayerJourney.TabletProbeLink.DirectoryPath, "trace.jsonl");
+#endif
             if (!requested) return;
             try
             {
                 if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
                     throw new ArgumentException("必须提供绝对 JSONL 输出路径。");
                 outputPath = Path.GetFullPath(path);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+                YC.PlayerJourney.NetworkProbeDiagnostics.PublishObservationState(true);
+#endif
             }
             catch (Exception error) { configurationError = error.Message; }
         }
@@ -812,6 +993,9 @@ namespace YC.Infrastructure.Multiplayer
             public string Stage, Edge, Detail;
             public Context Context;
             public Dictionary<string, long> CounterDelta;
+            public YC.Domain.State.EffectStepTiming.Sample[] EffectSteps;
+            public int? OmittedEffectSteps;
+            public YC.Domain.State.EffectStepTiming.MemorySample RuleMemory;
         }
 
         internal struct Span : IDisposable
@@ -865,6 +1049,89 @@ namespace YC.Infrastructure.Multiplayer
             if (Enabled) Enqueue(stage, "event", context, detail, Interlocked.Increment(ref nextId));
         }
 
+        internal static bool OwnerTimingEnabled
+        {
+            get
+            {
+                if (!Enabled) return false;
+#if UNITY_ANDROID && YC_CROSSPLAY_TABLET
+                return YC.PlayerJourney.TabletProbeLink.MeasureOwnerForNextGame;
+#else
+                return Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-network-owner-timing") >= 0;
+#endif
+            }
+        }
+
+        internal static bool OwnerMemoryEnabled
+        {
+            get
+            {
+#if UNITY_ANDROID && YC_CROSSPLAY_TABLET
+                return YC.PlayerJourney.TabletProbeLink.MeasureMemoryForNextGame;
+#else
+                return Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-network-owner-memory") >= 0;
+#endif
+            }
+        }
+
+        internal sealed class EntranceTiming : IDisposable
+        {
+            private readonly Context context;
+            private readonly YC.Domain.State.EffectStepTiming steps;
+            private readonly long start;
+            internal bool? Succeeded;
+
+            internal EntranceTiming(string gameId, LaunchMode mode, int playerId, int revision)
+            {
+                context = new Context { GameId = gameId, Mode = mode.ToString(), PlayerId = playerId,
+                    Revision = revision, Slot = -1, Frame = -1 };
+                steps = new YC.Domain.State.EffectStepTiming();
+                start = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+
+            public void Dispose()
+            {
+                long end = System.Diagnostics.Stopwatch.GetTimestamp();
+                steps.Dispose();
+                try
+                {
+                    string outcome = Succeeded.HasValue ? (Succeeded.Value ? "valid" : "invalid") : "exception";
+                    Enqueue("simulation.start_entrance", "end", context,
+                        "start=" + start + ";end=" + end + ";outcome=" + outcome,
+                        Interlocked.Increment(ref nextId), end - start,
+                        effectSteps: steps.ToArray(), omittedEffectSteps: steps.Omitted);
+                }
+                catch (Exception error) { Fail(error.Message); }
+            }
+        }
+
+        internal static bool ObserveOwnerApply(DeterministicSimulationCoordinator.PerformanceReplaySample sample, int localPlayer)
+        {
+            if (sample.DiagnosticError != null || sample.Ordered == null || !Enabled) return false;
+            var ordered = sample.Ordered;
+            var context = new Context { GameId = ordered.GameId, SimulationEpoch = ordered.SimulationEpoch,
+                MembershipVersion = ordered.MembershipVersion, Mode = sample.IsHost ? "Host" : "Client", PlayerId = localPlayer,
+                CommandId = ordered.Command.CommandId, Sequence = ordered.GlobalCommandSequence, Frame = -1, Slot = -1 };
+            var delta = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (var pair in sample.After)
+            {
+                if (!pair.Key.EndsWith(".ticks", StringComparison.Ordinal) &&
+                    !(pair.Key.EndsWith(".calls", StringComparison.Ordinal) &&
+                      (pair.Key.StartsWith("executor.", StringComparison.Ordinal) ||
+                       pair.Key.StartsWith("event_handler.", StringComparison.Ordinal) ||
+                       pair.Key == "handler.clone.calls" || pair.Key == "kernel.reused_submitted_work.calls" ||
+                       pair.Key == "recovery.capture.owned_work.calls"))) continue;
+                sample.Before.TryGetValue(pair.Key, out long before);
+                if (pair.Value > before) delta[pair.Key] = pair.Value - before;
+            }
+            Enqueue(sample.IsWindowRule ? "simulation.window_rule" : "simulation.owner_apply", "end", context, "start=" + sample.StartedTick + ";end=" + sample.EndedTick,
+                Interlocked.Increment(ref nextId), sample.EndedTick - sample.StartedTick, delta,
+                effectSteps: sample.EffectSteps, omittedEffectSteps: sample.OmittedEffectSteps, ruleMemory: sample.RuleMemory);
+            if (sample.LocalRuleFaultCode != null)
+                Event("simulation.rule_fault", context, sample.LocalRuleFaultCode + " · " + sample.LocalRuleFaultMessage);
+            return true;
+        }
+
         internal static void ObserveCompletion(Task task, Context context)
         {
             if (!Enabled) return;
@@ -874,7 +1141,9 @@ namespace YC.Infrastructure.Multiplayer
         }
 
         private static void Enqueue(string stage, string edge, Context context, string detail, long id,
-            long elapsed = 0, Dictionary<string, long> delta = null, int startedFrame = -1)
+            long elapsed = 0, Dictionary<string, long> delta = null, int startedFrame = -1,
+            YC.Domain.State.EffectStepTiming.Sample[] effectSteps = null, int? omittedEffectSteps = null,
+            YC.Domain.State.EffectStepTiming.MemorySample ruleMemory = null)
         {
             if (!Enabled) return;
             try
@@ -885,6 +1154,7 @@ namespace YC.Infrastructure.Multiplayer
                     UtcTicks = DateTime.UtcNow.Ticks, MonotonicTicks = System.Diagnostics.Stopwatch.GetTimestamp(),
                     ClockFrequency = System.Diagnostics.Stopwatch.Frequency, ElapsedTicks = elapsed,
                     ThreadId = threadId, StartedFrame = startedFrame, CounterDelta = delta,
+                    EffectSteps = effectSteps, OmittedEffectSteps = omittedEffectSteps, RuleMemory = ruleMemory,
                     Detail = detail == null || detail.Length <= 512 ? detail : detail.Substring(0, 512) });
             }
             catch (Exception error) { Fail(error.Message); }
@@ -892,7 +1162,11 @@ namespace YC.Infrastructure.Multiplayer
 
         private static void Fail(string reason)
         {
+            Interlocked.CompareExchange(ref failureReason, reason, null);
             Interlocked.Exchange(ref disabled, 1);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+            YC.PlayerJourney.NetworkProbeDiagnostics.PublishObservationState(false, FailureReason);
+#endif
             if (Interlocked.Exchange(ref warningPublished, 1) == 0)
                 Debug.LogWarning("[NetworkObservation] 分段观测已关闭，诊断输出失败：" + reason);
         }

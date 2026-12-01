@@ -70,7 +70,10 @@ namespace YC.Application.Gameplay
                 var validation = declareCityStyleService.Validate(state, command.PlayerId, cityStyleId, selectedSlotIndexes);
                 if (!validation.IsValid) return CommandResult.Invalid(validation);
                 var registry = effectRegistry ?? new EffectRegistry(); CityStyleDeclarationEffectExecutor.Register(registry);
-                var engine = new EffectTreeExecutor(state, registry); string id = engine.CreateRoot(CityStyleDeclarationEffectExecutor.Create(command.PlayerId, cityStyleId, selectedSlotIndexes));
+                var engine = new EffectTreeExecutor(state, registry);
+                var spec = CityStyleDeclarationEffectExecutor.Create(command.PlayerId, cityStyleId, selectedSlotIndexes);
+                if (!engine.TryCreatePlayerActionEffect(command.PlayerId, spec, "", command.CommandId, out var id))
+                    return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, engine.LastDiagnostic));
                 var execution = engine.RunUntilQuiescent();
                 if (execution.Faulted || engine.GetNode(id).Status == EffectNodeStatus.Failed)
                     return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, execution.Faulted ? state.EffectRuntime.LastFaultMessage : engine.GetNode(id).FailureReason));

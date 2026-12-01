@@ -437,8 +437,6 @@ namespace YC.Tests.EditMode
             var card = state.ItemZones.Items.First(i => i.DefinitionId == "operator.passenger" && i.ControllerSubject.PlayerId == 1);
             var zone = state.ItemZones.Zones.Single(z => z.ParentId == card.ItemId);
             foreach (var marker in state.ItemZones.Items.Where(i => i.TypeId == "core.player_marker" && i.OwnerSubject.PlayerId == 1)) marker.ZoneId = zone.ZoneId;
-            state.CharacterUses.Add(new CharacterUseRuntimeState { UseId = "source.use", CardInstanceId = card.ItemId, ExecutingPlayerId = 1,
-                Modes = new List<CharacterModeContract> { new CharacterModeContract { SkillType = "persistent", Activated = true, SubscriptionActive = true } } });
             Assert.That(new ItemZoneQuery().TryValidate(state, out string reason), Is.True, reason);
             return state;
         }
@@ -510,7 +508,7 @@ namespace YC.Tests.EditMode
             foreach (bool basicFee in new[] { false, true })
             {
                 var state = PaymentState();
-                if (basicFee) state.CharacterUses.Single().Modes.Single().SubscriptionActive = false;
+                if (basicFee) state.ItemZones.Items.Single(i => i.DefinitionId == "operator.passenger" && i.ControllerSubject.PlayerId == 1).ZoneId = FindZone(state, "hand", 1).ZoneId;
                 var engine = new EffectTreeExecutor(state, PaymentRegistry());
                 string id = engine.CreateRoot(ResourceEffectSpecFactory.Pay(1, basicFee ? ResourceType.Originium : ResourceType.GoldVoucher, 1));
                 Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);

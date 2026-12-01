@@ -30,6 +30,8 @@ namespace YC.Presentation
         [SerializeField] private string characterListTitle = "游戏盒 · 角色牌 {0}";
         [SerializeField] private string eventListTitle = "游戏盒 · 事件牌 {0}";
         [SerializeField] private string enterpriseListTitle;
+        [SerializeField] private string facilityListTitle;
+        private Action inspectFacilities;
         [SerializeField] private string inspectHint = "单击、长按或右键查看卡牌，点击空白返回游戏盒";
         [SerializeField] private string characterInspectHint;
         private readonly List<GameBoxTokenItemView> tokens = new List<GameBoxTokenItemView>();
@@ -39,6 +41,8 @@ namespace YC.Presentation
         private readonly List<GameBoxCardState> enterpriseCards = new List<GameBoxCardState>();
         private readonly List<Sprite> characterImages = new List<Sprite>(), eventImages = new List<Sprite>();
         private readonly List<Sprite> enterpriseImages = new List<Sprite>();
+        private readonly List<GameBoxCardState> facilityCards = new List<GameBoxCardState>();
+        private readonly List<Sprite> facilityImages = new List<Sprite>();
         private readonly List<Texture2D> characterBackImages = new List<Texture2D>();
         private readonly HashSet<string> reportedMissingBacks = new HashSet<string>();
         public InformationPileView CharacterPile => characterPile;
@@ -46,11 +50,11 @@ namespace YC.Presentation
         public InformationPileView EnterprisePile => enterprisePile;
         public ScrollRect TokenScroll => tokenScroll;
         public IReadOnlyList<GameBoxCardState> Cards(GameBoxCardKind kind) => kind == GameBoxCardKind.Character ? characterCards :
-            kind == GameBoxCardKind.Event ? eventCards : enterpriseCards;
+            kind == GameBoxCardKind.Event ? eventCards : kind == GameBoxCardKind.Facility ? facilityCards : enterpriseCards;
         public IReadOnlyList<Sprite> Images(GameBoxCardKind kind) => kind == GameBoxCardKind.Character ? characterImages :
-            kind == GameBoxCardKind.Event ? eventImages : enterpriseImages;
+            kind == GameBoxCardKind.Event ? eventImages : kind == GameBoxCardKind.Facility ? facilityImages : enterpriseImages;
         public string ListTitleFormat(GameBoxCardKind kind) => kind == GameBoxCardKind.Character ? characterListTitle :
-            kind == GameBoxCardKind.Event ? eventListTitle : enterpriseListTitle;
+            kind == GameBoxCardKind.Event ? eventListTitle : kind == GameBoxCardKind.Facility ? facilityListTitle : enterpriseListTitle;
         public string ListTitle(GameBoxCardKind kind) => string.Format(ListTitleFormat(kind), Cards(kind).Count);
         public string InspectHint => inspectHint;
         public string InspectHintFor(GameBoxCardKind kind) => kind == GameBoxCardKind.Character ? characterInspectHint : inspectHint;
@@ -58,6 +62,7 @@ namespace YC.Presentation
         public void Configure(Action close, Action<GameBoxCardKind> inspect)
         {
             dismiss.Dismiss = close;
+            inspectFacilities = () => inspect(GameBoxCardKind.Facility);
             characterPile.InspectButton.onClick.AddListener(() => inspect(GameBoxCardKind.Character));
             eventPile.InspectButton.onClick.AddListener(() => inspect(GameBoxCardKind.Event));
             enterprisePile.InspectButton.onClick.AddListener(() => inspect(GameBoxCardKind.EnterpriseCooperation));
@@ -94,6 +99,7 @@ namespace YC.Presentation
             characterCards.Clear(); eventCards.Clear(); characterImages.Clear(); eventImages.Clear();
             characterBackImages.Clear();
             enterpriseCards.Clear(); enterpriseImages.Clear();
+            facilityCards.Clear(); facilityImages.Clear();
             foreach (var card in box.Cards)
             {
                 if (card == null) continue;
@@ -105,6 +111,7 @@ namespace YC.Presentation
                 }
                 else if (card.Kind == GameBoxCardKind.Event) { eventCards.Add(card); eventImages.Add(image); }
                 else if (card.Kind == GameBoxCardKind.EnterpriseCooperation) { enterpriseCards.Add(card); enterpriseImages.Add(image); }
+                else if (card.Kind == GameBoxCardKind.Facility) { facilityCards.Add(card); facilityImages.Add(image); }
             }
             // 旧非实体存档只保留原个人企业展示，实体模式完全使用公开 Cards。
             if (view != null && view.ItemZones.Zones.Count == 0)
@@ -127,22 +134,29 @@ namespace YC.Presentation
             }
             var offset=tokenScroll.verticalNormalizedPosition;
             var data=box.Tokens.FindAll(t=>t!=null && t.Count>0);
-            while(tokens.Count<data.Count) tokens.Add(Instantiate(tokenTemplate,tokenScroll.content,false));
+            int firstToken = facilityCards.Count > 0 ? 1 : 0;
+            int entryCount = data.Count + firstToken;
+            while(tokens.Count<entryCount) tokens.Add(Instantiate(tokenTemplate,tokenScroll.content,false));
             tokenTemplate.gameObject.SetActive(false);
             for(var i=0;i<tokens.Count;i++)
             {
-                tokens[i].gameObject.SetActive(i<data.Count);if(i>=data.Count)continue;
-                var sprite=artwork.Find(data[i].VisualKey);
-                tokens[i].Render(sprite,data[i].Count);
+                tokens[i].gameObject.SetActive(i<entryCount);if(i>=entryCount)continue;
+                if (i < firstToken) tokens[i].Render(facilityImages[0], facilityCards.Count, inspectFacilities);
+                else
+                {
+                    var token = data[i-firstToken];
+                    tokens[i].Render(artwork.Find(token.VisualKey), token.Count);
+                }
             }
             tokenRows.SetItems(tokens);
-            tokensEmpty.SetActive(data.Count==0);
+            tokensEmpty.SetActive(entryCount==0);
             Canvas.ForceUpdateCanvases(); tokenScroll.verticalNormalizedPosition=offset;
         }
         private Sprite ResolveCard(GameBoxCardState card, CardVisualCatalog catalog)
         {
             // 游戏盒集合已按观察者授权；物理朝向不影响已知身份的正面查看。
             var knownFace = !string.IsNullOrEmpty(card.CardId);
+            if (card.Kind == GameBoxCardKind.Facility) return knownFace ? catalog.GetFacility(card.CardId) : null;
             if (card.Kind == GameBoxCardKind.EnterpriseCooperation)
             {
                 if (!knownFace) return artwork.Find(card.BackVisualKey);

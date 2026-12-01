@@ -396,6 +396,9 @@ namespace YC.Domain.Effects
                 return target == null || target.ParentEffectId != owner.EffectId || target.PlayerId != playerId || target.Status != EffectNodeStatus.Created
                     ? "settlement_cleanup_target_invalid" : "";
             }
+            // 本次建设挂载的选项随付款节点授权，待建的供应牌此时仍归公共区域。
+            if (entry.PaymentInsertion?.Rule?.SourceRef?.AbilityId == "core.build.payment_option" &&
+                FacilityBuildContract.HasPaymentOption(state, owner, entry.PaymentInsertion.Rule)) return "";
             return state.ItemZones?.Items.Any(i => i.ItemId == entry.SourceItemId && i.ControllerSubject.PlayerId == playerId) == true ? "" : "settlement_source_unavailable";
         }
 

@@ -39,48 +39,6 @@ namespace YC.Tests.EditMode
             return JsonConvert.SerializeObject(new { fixture = Convert.ToBase64String(bytes) });
         }
 
-        [TestCase(false, "middle", true, true)]
-        [TestCase(true, "complete", true, true)]
-        [TestCase(false, "before", false, true)]
-        [TestCase(false, "before", false, false)]
-        public void PrivatePreparationNeverEntersFullReplicaTransfer(bool resume, string stage, bool enterprise, bool hasPreparation)
-        {
-            var state = new GameState { GameId = "private-preparation-fixture", ContentPackHash = "fixture-content",
-                SetupRecipe = new GameSetupRecipe { Preparation = hasPreparation ? new PreparationFlowPlan { Enterprise = enterprise ? new PreparationEnterprisePlan() : null } : null },
-                PreparationRuntime = new PreparationRuntimeState { Stage = stage } };
-            if (!hasPreparation) state.RandomRuntime = GameplayRandomRuntime.CreatePrivate(state.GameId);
-            var session = new GameSession(state);
-            var seats = new List<PlayerSeat> { new PlayerSeat { PlayerId = 1 }, new PlayerSeat { PlayerId = 2 } };
-            var options = DeterministicSimulationSessionOptions.CreateInitial(true, 1, session, new[] { 1, 2 });
-            SimulationCheckpointEnvelope identity = null;
-            if (resume)
-            {
-                options.SimulationEpoch = 2;
-                identity = new SimulationCheckpointEnvelope { ProtocolVersion = SimulationCheckpointEnvelope.SavedProtocolVersion,
-                    Purpose = SimulationCheckpointEnvelope.SavedSimulation, GameId = state.GameId, ContentPackHash = state.ContentPackHash,
-                    SimulationEpoch = 2, SourceSimulationEpoch = 1, MembershipVersion = 1, CheckpointId = "fixture.saved" };
-                Assert.That(identity.HasValidIdentity(), Is.True);
-            }
-            int archiveCalls = 0, coordinatorCalls = 0;
-            Func<string> archive = () => { archiveCalls++; return "fixture"; };
-            Func<DeterministicSimulationCoordinator> coordinator = resume ? (Func<DeterministicSimulationCoordinator>)(() => { coordinatorCalls++; return null; }) : null;
-            var root = new GameObject("私密准备传输隔离夹具");
-            root.SetActive(false);
-            try
-            {
-                var type = Type.GetType("YC.Infrastructure.Multiplayer.MirrorCommandTransport, Assembly-CSharp", true);
-                var transport = root.AddComponent(type);
-                var initialize = type.GetMethods().Single(method => method.Name == "InitializeDeterministicSimulation" && method.GetParameters().Length == 9);
-                var error = Assert.Throws<TargetInvocationException>(() => initialize.Invoke(transport,
-                    new object[] { session, LaunchMode.Host, 1, seats, options, null, archive, identity, coordinator }));
-                Assert.That(error.InnerException, Is.TypeOf<InvalidOperationException>());
-                Assert.That(error.InnerException.Message, Is.EqualTo("preparation_private_replica_transport_unavailable"));
-                Assert.That(archiveCalls, Is.Zero);
-                Assert.That(coordinatorCalls, Is.Zero);
-            }
-            finally { UnityEngine.Object.DestroyImmediate(root); }
-        }
-
         [Test]
         public void LargeCheckpointUsesIndependentBoundedWindowsForThreeSlowPeers()
         {
@@ -400,7 +358,8 @@ namespace YC.Tests.EditMode
         private sealed class Fixture
         {
             internal readonly string GameId; internal readonly Built Host; internal readonly string ArchiveJson;
-            private readonly GameRuleConfiguration configuration = new GameRuleConfiguration { MapId = StaticMapDefinitions.ThreePlayerMapId, PlayerCount = 3 };
+            private readonly GameRuleConfiguration configuration = new GameRuleConfiguration { MapId = StaticMapDefinitions.ThreePlayerMapId,
+                PlayerCount = 3, OfficialPreparationContract = GameRuleConfiguration.OfficialPreparationVersion };
             private readonly List<PlayerSeat> players = new List<PlayerSeat> { new PlayerSeat { PlayerId = 1, PlayerName = "玩家1" }, new PlayerSeat { PlayerId = 2, PlayerName = "玩家2" }, new PlayerSeat { PlayerId = 3, PlayerName = "玩家3" } };
             private readonly List<int> order = new List<int> { 1, 2, 3 }; private readonly GameplayRandomState random;
             internal SimulationCheckpointEnvelope Identity => new SimulationCheckpointEnvelope { GameId = GameId, SimulationEpoch = 1, MembershipVersion = 1,

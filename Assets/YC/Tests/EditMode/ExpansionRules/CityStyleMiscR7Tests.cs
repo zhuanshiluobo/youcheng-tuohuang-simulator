@@ -5,9 +5,11 @@ using System.Linq;
 using System.Security.Cryptography;
 using Newtonsoft.Json;
 using NUnit.Framework;
+using YC.Application.Gameplay;
 using YC.Application.Sessions;
 using YC.Domain.Cards;
 using YC.Domain.CityStyles;
+using YC.Domain.Commands;
 using YC.Domain.Effects;
 using YC.Domain.Facilities;
 using YC.Domain.Influence;
@@ -58,6 +60,30 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             current?.Save("现场-" + TestContext.CurrentContext.Test.ID);
             current = null;
+        }
+
+        [Test]
+        public void DeclarationCommandExposesItsMainlineOriginToLua()
+        {
+            var f = current = new Fixture(installed);
+            const string style = "city_style_core_commercial_area";
+            var slots = f.Layout(style, 1);
+            const string source = @"return function(ctx)
+                local origin = GameData.GetMainlineOrigin()
+                assert(origin.category == 'quick_action' and origin.actionType == 'declare_city_style')
+                assert(origin.cityStyleId == 'city_style_core_commercial_area')
+                return {Effect.GainResource({recipient=ctx.playerId, resourceType='iron', amount=11, reasonId='test.origin'})}
+            end";
+            var script = new LuaScriptDefinition("test.origin", "ability.origin", "handler.origin", "1.0.0", source, LuaContentHasher.ComputeSha256(source));
+            new LuaEffectEventDispatcher(f.Registry).Register(new LuaHandlerDefinition("test.origin", "CityStyleDeclared", "*", script));
+            var ready = new RoundExecutionService(f.Registry).PrepareActionWindowForSmoke(f.State, 1);
+            Assert.That(ready.IsValid, Is.True, ready.Reason);
+            var command = new GameCommand { CommandId = "test.declare", Kind = GameCommandKind.DeclareCityStyle, PlayerId = 1, TargetId = style };
+            command.Parameters[DeclareCityStyleCommandHandler.UsedCityBoardSlotIndexesParameter] = string.Join(",", slots);
+            var result = new DeclareCityStyleCommandHandler(new DeclareCityStyleService(), f.Registry).Handle(f.State, command);
+            Assert.That(result.Succeeded, Is.True, result.Validation?.Reason);
+            Assert.That(f.State.EffectRuntime.EffectNodes.Any(n => n.EffectTypeId == ResourceEffectTypeIds.Gain &&
+                Text(n.NormalizedArguments, "reasonId") == "test.origin" && n.Status == EffectNodeStatus.Completed), Is.True);
         }
 
         [TestCase(false)]

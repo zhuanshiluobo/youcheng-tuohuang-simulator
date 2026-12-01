@@ -208,7 +208,10 @@ state.Decks.FacilitySupply.Bind(() => Enumerable.Range(0, 6).Select(index => Car
         internal static ZoneInstanceState Parent(GameState state, ZoneInstanceState zone) => state.ItemZones.Zones.Find(parent => parent.ZoneId == zone.ParentId);
         internal static List<string> Cards(GameState state, string local, int playerId, bool oldDeckDirection = false)
         {
-            var zone = state.ItemZones.Zones.Find(value => value.LocalZoneId == local && (playerId < 0 || value.OwnerPlayerId == playerId));
+            // 设施叠层也使用局部名 covered。兼容字段只读取实际角色盖牌区。
+            var zone = state.ItemZones.Zones.Find(value => value.LocalZoneId == local &&
+                (local != "covered" || value.TemplateId == "core.zone.character_covered") &&
+                (playerId < 0 || value.OwnerPlayerId == playerId));
             if (zone == null) return new List<string>();
             var ids = new ItemZoneQuery().GetItemIds(state, zone.ZoneId);
             var result = ids.Select(id => zone.TemplateId.StartsWith("core.zone.character_", StringComparison.Ordinal) ? id : state.ItemZones.Items.Find(item => item.ItemId == id).DefinitionId).ToList();

@@ -11,6 +11,7 @@ namespace YC.Domain.Effects
 {
     public static class ResourcePaymentRecovery
     {
+        private static int RuleLimit(string ruleId) => ruleId == FacilityBuildContract.AlternativePaymentRule ? int.MaxValue : 99;
         public static bool HasRawFields(JObject p, out string reason)
         {
             reason = "payment_v2_raw_fields_missing";
@@ -24,7 +25,7 @@ namespace YC.Domain.Effects
             bool Cost(JToken v) => v is JObject c && PaymentResources.Types.All(t => Integer(c[t.ToString()], 0, int.MaxValue));
             bool Rule(JToken v) => v is JObject r && Fields(r, "ProtocolVersion", "RuleId", "QuotaGroupId", "QuotaScope", "PurposeKind", "MaxUnits", "QuotaLimit", "SourceRef", "VersionRef", "AllowedResourceTypes", "UnitResourceCost", "ItemCost") &&
                 Fields(r["SourceRef"] as JObject, "SourceKey", "ItemId", "DefinitionId", "AbilityId", "AuthorizedPlayerId", "AuthorizationRef", "DeclarationVersion", "EffectiveZoneId", "ActiveFaceId", "RuleOwnerItemId", "GrantingSourceRefs") &&
-                Fields(r["VersionRef"] as JObject, "ContractVersion", "ContentPackHash", "DefinitionVersion", "HandlerHash", "ExecutorVersion") && Integer(r["ProtocolVersion"], 1, 1) && Integer(r["MaxUnits"], 1, 99) && Integer(r["QuotaLimit"], 1, 99) && Cost(r["UnitResourceCost"]) &&
+                Fields(r["VersionRef"] as JObject, "ContractVersion", "ContentPackHash", "DefinitionVersion", "HandlerHash", "ExecutorVersion") && Integer(r["ProtocolVersion"], 1, 1) && Integer(r["MaxUnits"], 1, RuleLimit((string)r["RuleId"])) && Integer(r["QuotaLimit"], 1, RuleLimit((string)r["RuleId"])) && Cost(r["UnitResourceCost"]) &&
                 (r["ItemCost"]?.Type == JTokenType.Null || r["ItemCost"] is JObject item && Fields(item, "CardInstanceId", "LocalZoneId", "DestinationKind", "CountPerUnit", "OperationProfileId", "SelectionPolicy") && Integer(item["CountPerUnit"], 1, MaximumTokenCount));
             if (!Fields(p, "PaymentProtocolVersion", "PaymentId", "OwnerEffectId", "PlayerId", "PaymentCost", "IsCommitted", "IsCommitRequested", "PaymentGeneration", "BeforePaymentEventId", "BeforePaymentReady", "SourceKind", "RuleConditionOwnerEffectId", "Preparation",
                 "Demand", "SelectedAllocation", "GrossCost", "FinalCost", "Phase", "SourceDrafts", "SourceEdits", "SourceReceipts", "BeforePaymentReceipts", "FinalReceipt", "SelectedSubstitution", "AllowsSubstitution") ||
@@ -78,7 +79,7 @@ namespace YC.Domain.Effects
                 if (d.ProtocolVersion != 1 || d.PaymentId != p.PaymentId || d.PaymentGeneration != p.PaymentGeneration || d.DraftRevision < 1 || !ValidRule(d.Rule) ||
                     d.Rule.SourceRef.AuthorizedPlayerId != p.PlayerId || d.SelectedItemIds == null || d.SelectedItemIds.Distinct().Count() != d.SelectedItemIds.Count || !PaymentResources.Valid(d.Allocation) || !new[] { "valid", "reselect_required", "withdrawn" }.Contains(d.Status) ||
                     d.Status == "withdrawn" && (PaymentResources.Types.Any(t => d.Allocation.Get(t) != 0) || d.SelectedItemIds.Count != 0) ||
-                    d.Status == "valid" && (PaymentResources.Types.Sum(t => (long)d.Allocation.Get(t)) < 1 || PaymentResources.Types.Sum(t => (long)d.Allocation.Get(t)) > d.Rule.MaxUnits ||
+                    d.Status == "valid" && (!ResourcePaymentInsertionService.HasPaidBuildCost(state, node, d.Rule) || PaymentResources.Types.Sum(t => (long)d.Allocation.Get(t)) < 1 || PaymentResources.Types.Sum(t => (long)d.Allocation.Get(t)) > d.Rule.MaxUnits ||
                         PaymentResources.Types.Any(t => d.Allocation.Get(t) > 0 && !d.Rule.AllowedResourceTypes.Contains(t)) ||
                         d.SelectedItemIds.Count != (d.Rule.ItemCost == null ? 0 : (long)d.Rule.ItemCost.CountPerUnit * PaymentResources.Types.Sum(t => (long)d.Allocation.Get(t))))) return false;
             try
@@ -109,6 +110,12 @@ namespace YC.Domain.Effects
                         value.SourceEffectId == node.EffectId && value.EventType == CityMoveEventTypeIds.BeforeCityMove && Text(value.Payload, "targetLocationId") == preparation.TargetId &&
                         Text(value.Payload, "sourceLocationId") == preparation.SourceLocationId))) return false;
             }
+            string moveId = Text(node.ContinuationData, ResourcePaymentPlanService.ItemCostChild);
+            var move = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == moveId);
+            var movement = move?.CommonItemMovementV4?.Receipt ?? move?.ItemMovementV4?.Receipt;
+            if (!string.IsNullOrEmpty(moveId) && (move == null || move.EffectTypeId != TypeId || move.ParentEffectId != node.EffectId ||
+                move.PlayerId != node.PlayerId || !node.ChildEffectIds.Contains(moveId) ||
+                moveId != ResourcePaymentPlanService.MovementId(node, node.ChildEffectIds.IndexOf(moveId)) || (movement != null) != p.IsCommitted)) return false;
             if (!p.IsCommitted)
             {
                 if (p.SourceReceipts.Count != 0 || p.FinalReceipt != null || p.Phase == "committed") return false;
@@ -116,7 +123,9 @@ namespace YC.Domain.Effects
                 reason = ""; return true;
             }
             var final = p.FinalReceipt;
-            if (p.IsCommitRequested || p.Phase != "committed" || node.FlowStage != "payment_finished" || node.Status != EffectNodeStatus.Completed && node.PendingOutcome != EffectPendingOutcome.Completed || p.SourceEdits.Any(e => e.Status == "open") || final?.ProtocolVersion != 2 || final.SourceReceiptIds == null ||
+            bool finishingItemCost = move != null && node.FlowStage == ResourcePaymentPlanService.ItemCostStage && node.PendingOutcome == EffectPendingOutcome.None;
+            bool finished = node.FlowStage == "payment_finished" && (node.Status == EffectNodeStatus.Completed || node.PendingOutcome == EffectPendingOutcome.Completed);
+            if (p.IsCommitRequested || p.Phase != "committed" || !(finishingItemCost || finished) || p.SourceEdits.Any(e => e.Status == "open") || final?.ProtocolVersion != 2 || final.SourceReceiptIds == null ||
                 final.ReceiptId != StableIdFactory.Create("payment-receipt", p.PaymentId) || final.ContentHash != (registry?.ContentPackHash ?? state.ContentPackHash) || final.DefinitionVersion != node.DefinitionVersion ||
                 final.CostReceiptPolicyVersion != ResourcePaymentSourceService.TokenCostContractVersion ||
                 !PaymentResources.Same(final.GrossCost, gross) || !PaymentResources.Same(final.SelectedAllocation, p.SelectedAllocation) || !PaymentResources.Same(final.FinalCost, p.FinalCost) ||
@@ -133,10 +142,11 @@ namespace YC.Domain.Effects
                         !PaymentResources.Same(r.Allocation, d.Allocation) || !PaymentResources.Same(r.ActualResourceCost, PaymentResources.Scale(r.Rule.UnitResourceCost, PaymentResources.Total(r.Allocation))) ||
                         !r.ItemIds.SequenceEqual(d.SelectedItemIds) || r.ItemIds.Count != r.OriginalSupplyZoneIds.Count || r.ItemIds.Count != r.PositionChanges.Count || r.ItemIds.Any(id => !ids.Add(id)) ||
                         r.ItemIds.Where((id,i) => state.ItemZones.Items.Find(item => item.ItemId == id)?.OriginalSupplyZoneId != r.OriginalSupplyZoneIds[i]).Any() ||
-                        r.ItemIds.Any(id => !r.PositionChanges.Any(c => c != null && c.ItemId == id && c.From != null && c.To != null && node.PositionChanges.Any(actual => actual.ItemId == id && actual.From.ZoneId == c.From.ZoneId && actual.To.ZoneId == c.To.ZoneId)))) return false;
+                        r.ItemIds.Any(id => !r.PositionChanges.Any(c => c != null && c.ItemId == id && c.From != null && c.To != null && (move ?? node).PositionChanges.Any(actual => actual.ItemId == id && actual.From.ZoneId == c.From.ZoneId && actual.To.ZoneId == c.To.ZoneId)))) return false;
                     if (!ValidateTokenReceipt(state, registry, node, r, out reason)) return false;
                     allocated = PaymentResources.Add(allocated, r.Allocation); costs = PaymentResources.Add(costs, r.ActualResourceCost);
                 }
+                if (movement != null && !ids.SetEquals(movement.Result.MovedItemIds)) return false;
                 if (p.SourceReceipts.Count != p.SourceDrafts.Count(d => d.Status == "valid")) return false;
                 foreach (var group in p.SourceReceipts.GroupBy(r => r.Rule.QuotaScope + "|" + r.Rule.QuotaGroupId))
                     if (group.Any(r => group.Sum(v => (long)PaymentResources.Total(v.Allocation)) > r.Rule.QuotaLimit)) return false;
@@ -149,14 +159,14 @@ namespace YC.Domain.Effects
             r.SourceRef.AuthorizedPlayerId >= 1 && r.SourceRef.ActiveFaceId != null && r.SourceRef.GrantingSourceRefs != null && !string.IsNullOrEmpty(r.SourceRef.AbilityId) && !string.IsNullOrEmpty(r.SourceRef.DeclarationVersion) &&
             r.SourceRef.SourceKey == StableIdFactory.Create("ability-source", r.SourceRef.ItemId, r.SourceRef.AbilityId, r.SourceRef.ActiveFaceId, r.SourceRef.DeclarationVersion, r.SourceRef.AuthorizedPlayerId.ToString(CultureInfo.InvariantCulture)) && r.VersionRef.DefinitionVersion == r.SourceRef.DeclarationVersion &&
             !string.IsNullOrEmpty(r.VersionRef.ContentPackHash) && !string.IsNullOrEmpty(r.VersionRef.HandlerHash) && !string.IsNullOrEmpty(r.RuleId) && !string.IsNullOrEmpty(r.QuotaGroupId) &&
-            r.MaxUnits >= 1 && r.MaxUnits <= 99 && r.QuotaLimit >= 1 && r.QuotaLimit <= 99 && new[] { "payment", "build" }.Contains(r.QuotaScope) && PaymentResources.Valid(r.UnitResourceCost) &&
+            r.MaxUnits >= 1 && r.MaxUnits <= RuleLimit(r.RuleId) && r.QuotaLimit >= 1 && r.QuotaLimit <= RuleLimit(r.RuleId) && new[] { "payment", "build" }.Contains(r.QuotaScope) && PaymentResources.Valid(r.UnitResourceCost) &&
             r.AllowedResourceTypes != null && r.AllowedResourceTypes.Count > 0 && r.AllowedResourceTypes.Distinct().Count() == r.AllowedResourceTypes.Count && r.AllowedResourceTypes.All(t => Enum.IsDefined(typeof(ResourceType), t)) &&
             (r.ItemCost == null || r.ItemCost.CountPerUnit >= 1 && r.ItemCost.CountPerUnit <= MaximumTokenCount && r.ItemCost.CardInstanceId == r.SourceRef.ItemId && !string.IsNullOrEmpty(r.ItemCost.LocalZoneId) &&
                 ItemTransferService.IsTokenProfile(r.ItemCost.OperationProfileId) && new[] { "explicit", "equivalent" }.Contains(r.ItemCost.SelectionPolicy) && new[] { "original_supply", "retired" }.Contains(r.ItemCost.DestinationKind));
         private static bool ValidateTokenReceipt(GameState state, EffectRegistry registry, EffectNodeRuntimeState owner, PaymentSourceReceipt receipt, out string reason)
         {
             reason = "payment_token_receipt_invalid";
-            if (registry != null && (!registry.ContainsAbilityDeclaration(d => d.AbilityId == receipt.Rule.SourceRef.AbilityId && d.DefinitionId == receipt.Rule.SourceRef.DefinitionId &&
+            if (registry != null && !FacilityBuildContract.HasPaymentOption(state, owner, receipt.Rule) && (!registry.ContainsAbilityDeclaration(d => d.AbilityId == receipt.Rule.SourceRef.AbilityId && d.DefinitionId == receipt.Rule.SourceRef.DefinitionId &&
                 d.DeclarationVersion == receipt.Rule.SourceRef.DeclarationVersion && registry.GetAbilityHandlerHash(d.HandlerRef) == receipt.Rule.VersionRef.HandlerHash) ||
                 receipt.Rule.VersionRef.ContentPackHash != registry.ContentPackHash)) return false;
             var cost = receipt.Rule.ItemCost;

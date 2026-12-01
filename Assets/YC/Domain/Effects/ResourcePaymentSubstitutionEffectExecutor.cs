@@ -280,8 +280,8 @@ namespace YC.Domain.Effects
             ResourcePaymentRuntimeState payment;
             try { payment = InitializePayment(context.Node, requested); }
             catch (InvalidOperationException error) { return EffectStepResult.Failed(error.Message); }
-            if (payment.IsCommitted) return EffectStepResult.Completed(context.Node.NormalizedResult.Clone());
             if (payment.PaymentProtocolVersion == 2) return ResourcePaymentPlanService.Commit(context, result);
+            if (payment.IsCommitted) return EffectStepResult.Completed(context.Node.NormalizedResult.Clone());
             var player = context.State.FindPlayer(payment.PlayerId);
             if (player == null) return EffectStepResult.Failed("invalid_player");
             var remaining = GameStateCloneService.DeepClone(payment.PaymentCost);
@@ -357,8 +357,7 @@ namespace YC.Domain.Effects
             var zone = state?.ItemZones?.Zones.Find(z => z.ZoneId == zoneId && z.ParentKind == ZoneParentKind.Item &&
                 z.Configuration?.PaymentPolicyId == "core.basic_resource_substitution" && z.Configuration.MaxMarkersPerPayment == 2);
             if (zone == null || !state.ItemZones.Items.Any(i => i.ItemId == zone.ParentId && i.ControllerSubject.PlayerId == playerId &&
-                state.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.TemplateId == "core.zone.character_persistent")) ||
-                !state.CharacterUses.Any(u => u.CardInstanceId == zone.ParentId && u.Modes.Any(m => m.SkillType == "persistent" && m.Activated && m.SubscriptionActive))) return null;
+                state.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.TemplateId == "core.zone.character_persistent"))) return null;
             return PaymentSource(state, playerId, zone, out _) == null ? null : zone;
         }
         // 兼容投影的资格绑定同卡的真实payment纯规则来源，不能借tactic的装载许可或零transferable计数推断。

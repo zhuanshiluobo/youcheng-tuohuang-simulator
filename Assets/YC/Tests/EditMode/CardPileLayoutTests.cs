@@ -137,6 +137,25 @@ namespace YC.Tests.EditMode
 
         private static object Field(object target, string name) => target.GetType().GetField(name, Flags).GetValue(target);
 
+        [Test]
+        public void HandUsesTheTallAxisAndRestoresTheSameScatterAfterResize()
+        {
+            var pile = CreatePile(0);
+            PrepareSamplingArea(pile);
+            var viewport = (RectTransform)Field(pile, "viewport");
+            var ids = Enumerable.Range(0, 7).Select(i => "hand." + i).ToArray();
+            viewport.sizeDelta = new Vector2(115, 900);
+            var tall = RenderSnapshot(pile, ids);
+            var ys = tall.Values.Select(p => p.y).OrderBy(y => y).ToArray();
+            Assert.That(ys.Last() - ys.First(), Is.GreaterThan(viewport.rect.height * .6f));
+            Assert.That(ys.Skip(1).Zip(ys, (a,b) => a-b).Min(), Is.GreaterThan(1f));
+            viewport.sizeDelta = new Vector2(900, 125);
+            var wide = RenderSnapshot(pile, ids);
+            Assert.That(wide.Values.Max(p => p.x) - wide.Values.Min(p => p.x), Is.GreaterThan(viewport.rect.width * .6f));
+            viewport.sizeDelta = new Vector2(115, 900);
+            CollectionAssert.AreEquivalent(tall, RenderSnapshot(pile, ids));
+        }
+
         [TestCase(0)]
         [TestCase(1)]
         [TestCase(2)]

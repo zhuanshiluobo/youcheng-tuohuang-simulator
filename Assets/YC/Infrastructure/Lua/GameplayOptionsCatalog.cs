@@ -30,6 +30,7 @@ namespace YC.Infrastructure.Lua
         public string Id { get; internal set; }
         public string DisplayName { get; internal set; }
         public string Description { get; internal set; }
+        public string Details { get; internal set; }
         public string PackId { get; internal set; }
         public string PackVersion { get; internal set; }
         public IReadOnlyList<string> Requires { get; internal set; }
@@ -147,7 +148,7 @@ namespace YC.Infrastructure.Lua
                         ApplicableMapIds = ReadOnly(mode.ApplicableMapIds), UnavailableReason = problem.Length > 0 ? problem : requirements.Problem });
                 }
                 foreach (var expansion in pack.Manifest.Expansions)
-                    expansions.Add(new GameplayExpansionOption { Id = expansion.ExpansionId, DisplayName = expansion.DisplayName, Description = expansion.Description,
+                    expansions.Add(new GameplayExpansionOption { Id = expansion.ExpansionId, DisplayName = expansion.DisplayName, Description = expansion.Description, Details = expansion.Details,
                         PackId = pack.Manifest.PackId, PackVersion = pack.Manifest.Version, Requires = ReadOnly(expansion.Requires), RequiredCapabilities = ReadOnly(expansion.EffectiveRequiredCapabilities),
                         Conflicts = ReadOnly(expansion.Conflicts), ApplicableModes = ReadOnly(expansion.ApplicableModes),
                         UnavailableReason = problem.Length > 0 ? problem : Missing(expansion.EffectiveRequiredCapabilities) });

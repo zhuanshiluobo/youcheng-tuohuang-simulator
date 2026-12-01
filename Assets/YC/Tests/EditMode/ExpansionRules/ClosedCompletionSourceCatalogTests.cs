@@ -50,7 +50,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             registry.FreezeAbilityCatalog(Array.Empty<AbilitySourceDeclaration>());
             Assert.That(AbilityCompletionSourceCatalog.TryRegister(registry,"isolated"),Is.True);
             var handler=Find(registry,"ability-source.event.EffectCompleted");Assert.That(Proven(handler),Is.True);
+            var eventProof=typeof(EffectEventHandlerRegistration).GetProperty("HandlerPreservesRuleEventPrefix",BindingFlags.Instance|BindingFlags.NonPublic);
+            Assert.That(eventProof.GetValue(handler),Is.True);
             handler.WithNonRetainedStateContract(()=>true);Assert.That(Proven(handler),Is.False,"重设任意外部条件不能继续沿用内置只读证明。");
+            Assert.That(eventProof.GetValue(handler),Is.False);
         }
         [TestCase(5736)][TestCase(6109)][TestCase(7461)][TestCase(8485)][TestCase(9300)][TestCase(9916)][TestCase(10036)]
         public void OptionalOriginalCommandMatchesEveryFieldWithOriginalCatalog(int revision)

@@ -12,7 +12,7 @@ namespace YC.Domain.Effects
         {
             EffectRegistration existing;
             if (!registry.TryGet(TypeId, out existing))
-                registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.IntrinsicFlow, Version));
+                registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.IntrinsicFlow, Version) { ExecutionDoesNotRetainState = true });
         }
 
         public static EffectSpec Create(int playerId, EffectSpec operation)

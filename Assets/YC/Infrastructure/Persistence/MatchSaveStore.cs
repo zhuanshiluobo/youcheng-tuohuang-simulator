@@ -11,6 +11,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 using YC.Application.Sessions;
+using YC.Domain.State;
 
 namespace YC.Infrastructure.Persistence
 {
@@ -51,7 +52,11 @@ namespace YC.Infrastructure.Persistence
             protected override List<MemberInfo> GetSerializableMembers(Type objectType)
             {
                 // DTO 的 public 字段是唯一存档契约，不序列化领域类型的派生属性或重复别名。
-                return new List<MemberInfo>(objectType.GetFields(BindingFlags.Instance | BindingFlags.Public));
+                var fields = new List<MemberInfo>(objectType.GetFields(BindingFlags.Instance | BindingFlags.Public));
+                if (objectType == typeof(EffectRuntimeState))
+                    fields.Insert(fields.FindIndex(field => field.Name == nameof(EffectRuntimeState.LastFaultCode)),
+                        objectType.GetProperty(nameof(EffectRuntimeState.Journal)));
+                return fields;
             }
         }
         private static readonly JsonSerializerSettings JsonSettings = new JsonSerializerSettings
@@ -230,7 +235,7 @@ namespace YC.Infrastructure.Persistence
         }
         // 只由串行保存/删除队列访问；Read/List不读写此缓存。
         // 验证器或JSON契约改变时须递增；Store不跨程序集/域重载存活。
-        private const int OwnershipValidationContract = 2;
+        private const int OwnershipValidationContract = 3;
         private readonly ValidatedOwnership[] ownershipCache = new ValidatedOwnership[SlotCount];
         private sealed class SlotOwnershipData
         {
@@ -412,7 +417,7 @@ namespace YC.Infrastructure.Persistence
             lock (resumeLock) resumeCache = null;
             var data = ReadValidated(slot, out _, out var identity, validation);
             long retained = (long)(data.ArchiveJson?.Length ?? 0) + (data.ContinuationJson?.Length ?? 0) +
-                (data.SimulationCheckpointJson?.Length ?? 0) + (data.PrivateCheckpointJson?.Length ?? 0);
+                (data.SimulationBaselineJson?.Length ?? 0) + (data.SimulationCheckpointJson?.Length ?? 0);
             var snapshot = identity.Digest != null && retained <= MaxResumeCacheCharacters && CanStreamEnvelope()
                 ? new ValidatedResume(slot, identity, data.CreateDetachedCopy()) : null;
             lock (resumeLock) resumeCache = snapshot;
@@ -485,60 +490,50 @@ namespace YC.Infrastructure.Persistence
             data = null; checksum = null; identity = default;
             try
             {
-                if (!ReadCanonicalPass(stream, false, out _, out string first, out _)) return false;
-                if (!ReadCanonicalPass(stream, true, out data, out string second, out identity) || first != second || data == null)
-                { data = null; identity = default; return false; }
-                checksum = second;
+                if (!ReadCanonicalPass(stream, out data, out checksum, out identity) || data == null)
+                { data = null; checksum = null; identity = default; return false; }
                 return true;
             }
             catch (Exception error) when (!(error is IOException) && !(error is OutOfMemoryException))
-            { data = null; identity = default; return false; }
+            { data = null; checksum = null; identity = default; return false; }
         }
 
-        private static bool ReadCanonicalPass(FileStream stream, bool deserialize, out MatchSaveData data, out string checksum,
+        private static bool ReadCanonicalPass(FileStream stream, out MatchSaveData data, out string checksum,
             out FileIdentity identity)
         {
             data = null; checksum = null; identity = default; stream.Position = 0;
-            using (var raw = deserialize ? new IdentityReadStream(stream) : null)
-            using (var source = new StreamReader(raw ?? (Stream)stream, Encoding.UTF8, true, 8192, true))
+            using (var raw = new IdentityReadStream(stream))
+            using (var source = new StreamReader(raw, Encoding.UTF8, true, 8192, true))
             {
                 string prefix = "{\"Format\":\"YC.MatchSave\",\"Version\":" +
                     MatchSaveData.CurrentVersion.ToString(CultureInfo.InvariantCulture) + ",\"Payload\":\"";
                 if (!ReadExact(source, prefix)) return false;
                 using (var payload = new EscapedPayloadReader(source))
                 {
-                    if (deserialize)
+                    using (var filtered = new CanonicalPayloadFieldReader(payload))
+                    using (var reader = new JsonTextReader(filtered) { CloseInput = false, MaxDepth = JsonSettings.MaxDepth })
                     {
-                        using (var filtered = new CanonicalPayloadFieldReader(payload))
-                        using (var reader = new JsonTextReader(filtered) { CloseInput = false, MaxDepth = JsonSettings.MaxDepth })
-                        {
-                            data = JsonSerializer.CreateDefault(JsonSettings).Deserialize<MatchSaveData>(reader);
-                            while (reader.Read()) if (reader.TokenType != JsonToken.Comment) return false;
-                            if (data != null) filtered.Apply(data);
-                        }
+                        data = JsonSerializer.CreateDefault(JsonSettings).Deserialize<MatchSaveData>(reader);
+                        while (reader.Read()) if (reader.TokenType != JsonToken.Comment) { data = null; return false; }
+                        if (data != null) filtered.Apply(data);
                     }
-                    else
-                    {
-                        var buffer = new char[8192];
-                        while (payload.Read(buffer, 0, buffer.Length) != 0) { }
-                    }
-                    if (!payload.Closed || payload.CharacterCount == 0) return false;
+                    if (!payload.Closed || payload.CharacterCount == 0) { data = null; return false; }
                     string computed = payload.CompleteHash();
-                    if (!ReadExact(source, ",\"Checksum\":\"")) return false;
+                    if (!ReadExact(source, ",\"Checksum\":\"")) { data = null; return false; }
                     var chars = new char[44];
                     for (int i = 0; i < chars.Length; i++)
                     {
                         int ch = source.Read();
-                        if (ch < 0) return false;
+                        if (ch < 0) { data = null; return false; }
                         chars[i] = (char)ch;
                     }
-                    if (!ReadExact(source, "\"}")) return false;
+                    if (!ReadExact(source, "\"}")) { data = null; return false; }
                     int tail;
                     while ((tail = source.Read()) >= 0)
-                        if (tail != ' ' && tail != '\t' && tail != '\r' && tail != '\n') return false;
+                        if (tail != ' ' && tail != '\t' && tail != '\r' && tail != '\n') { data = null; return false; }
                     checksum = new string(chars);
-                    if (computed != checksum) return false;
-                    if (raw != null) identity = raw.Complete();
+                    if (computed != checksum) { data = null; return false; }
+                    identity = raw.Complete();
                     return true;
                 }
             }
@@ -548,11 +543,11 @@ namespace YC.Infrastructure.Persistence
         private sealed class CanonicalPayloadFieldReader : TextReader
         {
             private static readonly HashSet<string> LargeFields = new HashSet<string>(StringComparer.Ordinal)
-                { "ArchiveJson", "ContinuationJson", "SimulationCheckpointJson", "PrivateCheckpointJson" };
+                { "ArchiveJson", "ContinuationJson", "SimulationBaselineJson", "SimulationCheckpointJson" };
             private static readonly HashSet<string> KnownFields = new HashSet<string>(StringComparer.Ordinal)
                 { "Format", "Version", "SavedUtcTicks", "Mode", "LocalTestNetwork", "LocalPlayerId", "HostSteamId",
-                  "MapId", "GameId", "Round", "ContentHash", "Seats", "ArchiveJson", "ContinuationJson",
-                  "SimulationCheckpointJson", "PrivateCheckpointJson" };
+                  "MapId", "GameId", "Round", "ContentHash", "Seats", "Preview", "ArchiveJson", "ContinuationJson",
+                  "SimulationBaselineJson", "SimulationCheckpointJson" };
             private readonly BufferedPayloadCursor source;
             private readonly Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
             private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
@@ -565,8 +560,8 @@ namespace YC.Infrastructure.Persistence
             {
                 if (values.TryGetValue("ArchiveJson", out var archive)) data.ArchiveJson = archive;
                 if (values.TryGetValue("ContinuationJson", out var continuation)) data.ContinuationJson = continuation;
+                if (values.TryGetValue("SimulationBaselineJson", out var baseline)) data.SimulationBaselineJson = baseline;
                 if (values.TryGetValue("SimulationCheckpointJson", out var simulation)) data.SimulationCheckpointJson = simulation;
-                if (values.TryGetValue("PrivateCheckpointJson", out var checkpoint)) data.PrivateCheckpointJson = checkpoint;
             }
             public override int Read(char[] buffer, int index, int count)
             {
@@ -814,20 +809,31 @@ namespace YC.Infrastructure.Persistence
                     }
                     ownershipCache[index] = null;
                     FileIdentity validatedFile = default;
-                    string checksum;
-                    MatchSaveData data;
+                    string checksum = null;
+                    MatchSaveData data = null;
                     if (cacheable)
                     {
-                        using (var hashing = new IdentityReadStream(stream))
-                        using (var reader = new StreamReader(hashing, Encoding.UTF8, true, 1024, true))
+                        bool streaming = CanStreamEnvelope();
+                        if (streaming && TryReadCanonicalEnvelope(stream, out var canonical, out var canonicalChecksum, out validatedFile))
                         {
-                            bool streaming = CanStreamEnvelope();
-                            FileEnvelope envelope = streaming ? ReadEnvelope(reader) : null;
-                            string text = streaming ? null : reader.ReadToEnd();
-                            validatedFile = hashing.Complete();
-                            // 与原Read一致：全文件字节取得后先关句柄，再做重校验。
                             stream.Close();
-                            data = streaming ? ValidateEnvelope(envelope, out checksum) : ParseValidated(text, out checksum);
+                            canonical.Validate();
+                            data = canonical;
+                            checksum = canonicalChecksum;
+                        }
+                        else
+                        {
+                            stream.Position = 0;
+                            using (var hashing = new IdentityReadStream(stream))
+                            using (var reader = new StreamReader(hashing, Encoding.UTF8, true, 1024, true))
+                            {
+                                FileEnvelope envelope = streaming ? ReadEnvelope(reader) : null;
+                                string text = streaming ? null : reader.ReadToEnd();
+                                validatedFile = hashing.Complete();
+                                // 与原Read一致：全文件字节取得后先关句柄，再做重校验。
+                                stream.Close();
+                                data = streaming ? ValidateEnvelope(envelope, out checksum) : ParseValidated(text, out checksum);
+                            }
                         }
                     }
                     else
@@ -900,37 +906,51 @@ namespace YC.Infrastructure.Persistence
         // UI 只保留验证后的显示信息；槽位确认读取时仍重新读取文件并执行完整恢复校验。
         public List<MatchSaveSlot> ListPreviews()
         {
-            var result = new List<MatchSaveSlot>();
-            for (int i = 0; i < SlotCount; i++)
+            var slots = new MatchSaveSlot[SlotCount];
+            using (var gate = new SemaphoreSlim(3, 3))
             {
-                var slot = new MatchSaveSlot { Index = i, Exists = File.Exists(PathFor(i)) };
-                if (!slot.Exists)
+                var tasks = new Task[SlotCount];
+                for (int i = 0; i < SlotCount; i++)
                 {
-                    lock (previewLock) previewCache[i] = null;
-                }
-                else
-                {
-                    try
+                    int index = i;
+                    tasks[i] = Task.Run(() =>
                     {
-                        slot.Data = ReadUnchangedPreview(i);
-                        if (slot.Data == null)
-                        {
-                            var complete = ReadValidated(i, out _, out var identity);
-                            slot.Data = complete.CreateMetadataPreview();
-                            var privateCopy = identity.Digest != null && CanStreamEnvelope()
-                                ? new ValidatedPreview(slot.Data.CreateMetadataPreview(), identity) : null;
-                            lock (previewLock) previewCache[i] = privateCopy;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        lock (previewLock) previewCache[i] = null;
-                        slot.Data = null; slot.Error = ex.Message;
-                    }
+                        gate.Wait();
+                        try { slots[index] = ReadPreviewSlot(index); }
+                        finally { gate.Release(); }
+                    });
                 }
-                result.Add(slot);
+                Task.WhenAll(tasks).GetAwaiter().GetResult();
             }
-            return result;
+            return new List<MatchSaveSlot>(slots);
+        }
+        private MatchSaveSlot ReadPreviewSlot(int index)
+        {
+            var slot = new MatchSaveSlot { Index = index, Exists = File.Exists(PathFor(index)) };
+            if (!slot.Exists)
+            {
+                lock (previewLock) previewCache[index] = null;
+                return slot;
+            }
+            try
+            {
+                slot.Data = ReadUnchangedPreview(index);
+                if (slot.Data == null)
+                {
+                    using var validation = new MatchSaveData.ValidationScope(reuseUnchangedValidation: true);
+                    var complete = ReadValidated(index, out _, out var identity, validation);
+                    slot.Data = complete.CreateMetadataPreview();
+                    var privateCopy = identity.Digest != null && CanStreamEnvelope()
+                        ? new ValidatedPreview(slot.Data.CreateMetadataPreview(), identity) : null;
+                    lock (previewLock) previewCache[index] = privateCopy;
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (previewLock) previewCache[index] = null;
+                slot.Data = null; slot.Error = ex.Message;
+            }
+            return slot;
         }
         private MatchSaveData ReadUnchangedPreview(int index)
         {
@@ -981,8 +1001,13 @@ namespace YC.Infrastructure.Persistence
                     }
                     catch (Exception error) when (!(error is OutOfMemoryException)) { /* 交给原槽位读取处理错误。 */ }
                 }
-                var slot = ReadSlot(index);
-                if (!slot.Exists || slot.Data?.GameId == gameId) return;
+                var ownership = ReadSlotOwnership(index);
+                if (!ownership.Exists || ownership.Data?.GameId == gameId) return;
+                if (ownership.Error != null)
+                {
+                    // 损坏槽位保持原错读拦截行为，不视作可用或覆盖。
+                    continue;
+                }
             }
             throw new IOException("本对局没有可更新的自动存档，自动槽位已满。请先删除一个不再需要的自动存档，再读取此对局。");
         }

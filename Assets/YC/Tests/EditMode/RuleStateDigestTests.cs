@@ -19,6 +19,64 @@ namespace YC.Tests.EditMode
         private static JsonSerializerSettings ArchiveSettings => (JsonSerializerSettings)typeof(HostRecoveryService)
             .GetField("ArchiveSettings", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
 
+        [TestCase(typeof(DispatchReceipt))]
+        [TestCase(typeof(EffectNodeRuntimeState))]
+        [TestCase(typeof(InteractionRequest))]
+        [TestCase(typeof(RuleEvent))]
+        [TestCase(typeof(RuleJournalEntry))]
+        [TestCase(typeof(NormalizedValue))]
+        [TestCase(typeof(NormalizedValueEntry))]
+        public void HistoryPlanWritesTheCanonicalBytesOfEveryField(Type type)
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags methods = BindingFlags.NonPublic | BindingFlags.Static;
+            var service = typeof(RuleStateDigestService);
+            var planType = service.GetNestedType("TypePlan", BindingFlags.NonPublic);
+            var plan = Activator.CreateInstance(planType, instance, null, new object[] { type }, null);
+            var fields = (Array)planType.GetField("Fields", instance).GetValue(plan);
+            object[] arguments = { type, fields, null };
+            service.GetMethod("FindHistoryWriter", methods).Invoke(null, arguments);
+            var write = (Action<BinaryWriter, object, HashSet<object>, bool, bool>)arguments[2];
+            Assert.That(write, Is.Not.Null, type.Name);
+            var value = Activator.CreateInstance(type);
+            var genericWrite = service.GetMethod("WriteValue", methods);
+
+            void CompareFields()
+            {
+                using var expected = new MemoryStream();
+                using var actual = new MemoryStream();
+                using var reference = new BinaryWriter(expected);
+                using var generated = new BinaryWriter(actual);
+                foreach (object entry in fields)
+                {
+                    var fieldType = entry.GetType();
+                    var field = (FieldInfo)fieldType.GetField("Field", instance).GetValue(entry);
+                    reference.Write((byte[])fieldType.GetField("Record", instance).GetValue(entry));
+                    genericWrite.Invoke(null, new object[] { reference, field.GetValue(value), new HashSet<object>(), false, false });
+                }
+                write(generated, value, new HashSet<object>(), false, false);
+                reference.Flush();
+                generated.Flush();
+                Assert.That(actual.ToArray(), Is.EqualTo(expected.ToArray()), type.Name);
+            }
+
+            CompareFields();
+            foreach (var field in type.GetFields())
+            {
+                if (field.IsStatic) continue;
+                if (field.FieldType == typeof(string)) field.SetValue(value, field.Name + "中😀");
+                else if (field.FieldType == typeof(int)) field.SetValue(value, int.MinValue);
+                else if (field.FieldType == typeof(long)) field.SetValue(value, long.MaxValue);
+                else if (field.FieldType == typeof(bool)) field.SetValue(value, true);
+                else if (field.FieldType.IsEnum) field.SetValue(value, Enum.ToObject(field.FieldType, 77));
+                else if (field.FieldType == typeof(NormalizedValue)) field.SetValue(value, NormalizedValue.CreateString("历史"));
+            }
+            CompareFields();
+            foreach (var field in type.GetFields())
+                if (!field.IsStatic && !field.FieldType.IsValueType) field.SetValue(value, null);
+            CompareFields();
+        }
+
         private static GameState SmallState()
         {
             var state = new GameState { GameId = "规则摘要-α", Round = 2, ActionRound = 1, CurrentPlayerId = 1,
@@ -30,6 +88,91 @@ namespace YC.Tests.EditMode
                 AnsweringPlayerId = 1, CandidateIds = new List<string> { "choice-a", "choice-b" }, Status = "open" });
             state.Logs.Add(new GameLogEntry { Sequence = 1, CommandId = "digest-command", PlayerId = 1, Message = "本地显示正文" });
             return state;
+        }
+
+        [Test]
+        public void BoundaryHashTimingCountsCanonicalBytesAcrossBufferedWrites()
+        {
+            var state = SmallState();
+            var measured = typeof(RuleStateDigestService).GetMethod("ComputeWithHashTiming", BindingFlags.NonPublic | BindingFlags.Static);
+            long Check()
+            {
+                object[] arguments = { state, 0L, 0L };
+                Assert.That(measured.Invoke(null, arguments), Is.EqualTo(RuleStateDigestService.Compute(state)));
+                Assert.That((long)arguments[1], Is.GreaterThanOrEqualTo(0));
+                Assert.That((long)arguments[2], Is.GreaterThan(0));
+                return (long)arguments[2];
+            }
+            long original = Check();
+            const int extraBytes = 2 * 65536 + 13;
+            state.Players[0].Name += new string('x', extraBytes);
+            Assert.That(Check() - original, Is.EqualTo(extraBytes));
+        }
+
+        [Test]
+        public void PropertyAndStringPrefixesPreserveHistoryAfterCacheFills()
+        {
+            var state = SmallState();
+            var fields = new NormalizedValue { Kind = NormalizedValueKind.Object };
+            for (int i = 0; i < 570; i++)
+            {
+                var item = new NormalizedValue { Kind = NormalizedValueKind.Object };
+                item.Properties.Add(new NormalizedValueEntry { Name = "字段" + i, Value = NormalizedValue.CreateString("编号" + i) });
+                state.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = item });
+            }
+            state.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = fields });
+            var repeated = new NormalizedValueEntry { Name = "字段0", Value = NormalizedValue.CreateString(new string('文', 150) + "😀") };
+            fields.Properties.Add(repeated);
+            fields.Properties.Add(new NormalizedValueEntry { Name = null, Value = null });
+            fields.Properties.Add(null);
+            var baseline = typeof(RuleStateDigestService).GetMethod("ComputeCore", BindingFlags.NonPublic | BindingFlags.Static);
+            string Compare()
+            {
+                string actual = RuleStateDigestService.Compute(state);
+                Assert.That(actual, Is.EqualTo((string)baseline.Invoke(null, new object[] { state, false })));
+                return actual;
+            }
+            var before = Compare();
+            repeated.Value.ReferenceId = null;
+            Assert.That(Compare(), Is.Not.EqualTo(before));
+            before = Compare();
+            repeated.Value.StringValue = null;
+            Assert.That(Compare(), Is.Not.EqualTo(before));
+            repeated.Value = fields;
+            Assert.Throws<InvalidOperationException>(() => RuleStateDigestService.Compute(state));
+        }
+
+        [Test]
+        public void RepeatedHistoryLeavesPreserveAllCanonicalBytes()
+        {
+            var state = SmallState();
+            var baseline = typeof(RuleStateDigestService).GetMethod("ComputeCore", BindingFlags.NonPublic | BindingFlags.Static);
+            void Compare() => Assert.That(RuleStateDigestService.Compute(state),
+                Is.EqualTo((string)baseline.Invoke(null, new object[] { state, false })));
+
+            var first = NormalizedValue.CreateString("中文😀");
+            var second = NormalizedValue.CreateString("中文😀");
+            var values = new[] { first, second };
+            foreach (var value in values) state.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = value });
+            Compare();
+            var previous = RuleStateDigestService.Compute(state);
+            foreach (Action change in new Action[] {
+                () => second.BooleanValue = true, () => second.IntegerValue = long.MinValue,
+                () => second.Kind = (NormalizedValueKind)41, () => second.ReferenceId = null,
+                () => second.ReferenceType = "引用", () => second.StringValue = null,
+                () => second.Items = null, () => second.Properties.Add(new NormalizedValueEntry { Name = "子项", Value = first }) })
+            {
+                change();
+                Compare();
+                var current = RuleStateDigestService.Compute(state);
+                Assert.That(current, Is.Not.EqualTo(previous));
+                previous = current;
+            }
+            for (int i = 0; i < 300; i++)
+                state.EffectRuntime.Journal.Add(new RuleJournalEntry { Payload = NormalizedValue.CreateInteger(i) });
+            Compare();
+            second.Properties[0].Value = second;
+            Assert.Throws<InvalidOperationException>(() => RuleStateDigestService.Compute(state));
         }
 
         [Test]

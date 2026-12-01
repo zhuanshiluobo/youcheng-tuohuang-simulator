@@ -117,7 +117,7 @@ namespace YC.Domain.Effects
             var payment = c.Node.Payment;
             if (payment.PaymentProtocolVersion != 2 || payment.Demand?.Mode != "total" || payment.Demand.TotalCount != demand.TotalCount ||
                 !PaymentResources.Same(payment.Demand.FixedCost, demand.FixedCost) || !payment.Demand.AllowedResourceTypes.SequenceEqual(demand.AllowedResourceTypes)) return EffectStepResult.Failed("payment_demand_changed");
-            if (payment.IsCommitted) return EffectStepResult.Completed(c.Node.NormalizedResult?.Clone() ?? NormalizedValue.CreateNull()).WithFlowStage("payment_finished");
+            if (payment.IsCommitted) return ResourcePaymentPlanService.Commit(c, Object("paymentId", NormalizedValue.CreateString(payment.PaymentId)));
             var before = ResourcePaymentPreparationService.AwaitBeforePayment(c, payment.PaymentCost); if (before != null) return before;
             if (payment.IsCommitRequested) return ResourcePaymentPlanService.Commit(c, Object("paymentId", NormalizedValue.CreateString(payment.PaymentId)));
             if (c.Node.FlowStage == TotalStage)

@@ -39,7 +39,7 @@ namespace YC.Application.Sessions
         private bool deliveredFatal;
         private bool signalDisposed;
         private int stopping, threadId;
-        private long publicationVersion, lastStateCommitVersion = -1;
+        private long publicationVersion;
         // 与原FIFO成功进/出队一一对应；仅标量，不另存Action或命令。
         private long observationEnqueued, observationDequeued;
         internal long Generation { get; } = Interlocked.Increment(ref generations);
@@ -110,11 +110,12 @@ namespace YC.Application.Sessions
             }
             catch { owner.DisableWaitStageObservation(); return default; }
         }
-        private SimulationPublishedSnapshot CreateObservedSnapshot(long version, long generation, long workId)
+        private SimulationPublishedSnapshot CreateObservedSnapshot(long version, long workId, GameSessionRecoveryPoint point,
+            SimulationPublishedSnapshot unchangedState, GameState detachedUiState)
         {
             long started = owner.CaptureWaitStageTick();
             SimulationPublishedSnapshot snapshot = null;
-            try { snapshot = owner.CreateBackgroundSnapshot(version, generation); return snapshot; }
+            try { snapshot = owner.CreateBackgroundSnapshot(version, Generation, point, unchangedState, detachedUiState); return snapshot; }
             finally
             {
                 long ended = owner.CaptureWaitStageTick();
@@ -122,16 +123,19 @@ namespace YC.Application.Sessions
                 ObserveLoop("loop.snapshot", "end", ended, workId, snapshot: snapshot, version: version, completed: snapshot == null ? 0 : 1);
             }
         }
-        private GameState CreateObservedUiState(SimulationPublishedSnapshot snapshot, long workId)
+        private GameState CreateObservedUiState(GameSessionRecoveryPoint point, long workId, long version, SimulationPublishedSnapshot snapshot = null)
         {
             long started = owner.CaptureWaitStageTick();
             GameState state = null;
-            try { state = snapshot.CreateUiReadState(); return state; }
+            try { state = GameStateCloneService.DeepClone(point.CapturedState); return state; }
             finally
             {
                 long ended = owner.CaptureWaitStageTick();
-                ObserveLoop("loop.ui_state", "begin", started, workId, snapshot: snapshot, uiState: state, completed: state == null ? 0 : 1);
-                ObserveLoop("loop.ui_state", "end", ended, workId, snapshot: snapshot, uiState: state, completed: state == null ? 0 : 1);
+                long sequence = started == 0 ? 0 : owner.LastAppliedSequence;
+                ObserveLoop("loop.ui_state", "begin", started, workId, snapshot: snapshot, uiState: state,
+                    version: version, sequence: sequence, completed: state == null ? 0 : 1);
+                ObserveLoop("loop.ui_state", "end", ended, workId, snapshot: snapshot, uiState: state,
+                    version: version, sequence: sequence, completed: state == null ? 0 : 1);
             }
         }
         private GameStateView CreateObservedUiView(SimulationPublishedSnapshot snapshot, long workId)
@@ -226,12 +230,19 @@ namespace YC.Application.Sessions
         }
         private void Publish(long observationWorkId = 0)
         {
-            var snapshot = CreateObservedSnapshot(++publicationVersion, Generation, observationWorkId);
-            bool changed = lastStateCommitVersion != snapshot.CommitVersion;
-            // 为原展示端口准备独立图的工作也在owner线程；snapshot私有捕获不交给UI修改。
+            long version = ++publicationVersion;
+            var point = session.ReadLatestBackgroundRecoveryPoint();
+            var previous = Latest;
+            bool changed = previous == null || previous.CommitVersion != session.BackgroundCommitVersion ||
+                !ReferenceEquals(previous.Point.CapturedState, point.CapturedState);
+            // 投影可调用目录查询。把本席独立的展示副本作为查询输入，已提交图不跨入回调或界面。
+            var uiState = changed && session.IsOwnedBackgroundPoint(point)
+                ? CreateObservedUiState(point, observationWorkId, version) : null;
+            var snapshot = CreateObservedSnapshot(version, observationWorkId, point, changed ? null : previous, uiState);
             var frame = new Publication { Snapshot = snapshot, Notifications = notifications.ToArray(),
-                UiState = changed ? CreateObservedUiState(snapshot, observationWorkId) : null, UiView = changed ? CreateObservedUiView(snapshot, observationWorkId) : null };
-            notifications.Clear(); lastStateCommitVersion = snapshot.CommitVersion;
+                UiState = changed ? uiState ?? CreateObservedUiState(point, observationWorkId, version, snapshot) : null,
+                UiView = changed ? CreateObservedUiView(snapshot, observationWorkId) : null };
+            notifications.Clear();
             Volatile.Write(ref latest, snapshot);
             long latestTick = owner.CaptureWaitStageTick();
             long waitBegin = 0, waitEnd = 0, waitTicks = 0, enqueuedTick = 0;
@@ -373,13 +384,14 @@ namespace YC.Application.Sessions
         public Exception BackgroundExecutionException => background?.Fatal;
 
         /// <summary>仅正式联机入口显式调用。Local/Sequential不调用此方法，所有默认同步行为保留。</summary>
-        public void StartBackgroundExecution()
+        public void StartBackgroundExecution(bool useOwnedCommits = true)
         {
             if (background != null) { background.EnsureMainThread(); return; }
             backgroundNextSubmission = nextLocalSubmission;
             backgroundRecoveryRequested = recoveryFrozen;
             var loop = new DeterministicSimulationExecutionLoop(this, session, options.MaximumQueuedCommands);
-            session.BindBackgroundExecution(loop.Generation, options.LocalPlayerId);
+            if (useOwnedCommits) session.BindBackgroundExecution(loop.Generation, options.LocalPlayerId);
+            else session.BindBackgroundExecutionWithCommitMode(loop.Generation, options.LocalPlayerId, false);
             background = loop;
             try { loop.Start(); }
             catch { loop.CancelStartup(); background = null; session.CancelBackgroundBinding(loop.Generation); throw; }
@@ -488,13 +500,13 @@ namespace YC.Application.Sessions
         internal bool CanPumpBackground() => begun && !stopped && (!recoveryFrozen || options.IsHost) && queue.ContainsKey(replica.LastAppliedSequence + 1);
         internal void BackgroundWorkerFault(Exception exception) => Fault("background_execution_exception", exception.Message);
 
-        internal SimulationPublishedSnapshot CreateBackgroundSnapshot(long version, long generation)
+        internal SimulationPublishedSnapshot CreateBackgroundSnapshot(long version, long generation, GameSessionRecoveryPoint point,
+            SimulationPublishedSnapshot unchangedState, GameState detachedUiState)
         {
-            var point = session.ReadLatestBackgroundRecoveryPoint();
-            var previous = background.Latest;
-            bool unchangedState = previous != null && previous.CommitVersion == session.BackgroundCommitVersion &&
-                ReferenceEquals(previous.Point.CapturedState, point.CapturedState);
-            GameStateView view = unchangedState ? null : session.ProjectFor(GameStateViewer.Player(options.LocalPlayerId));
+            GameStateView view = unchangedState != null ? null : session.ProjectForPublication(GameStateViewer.Player(options.LocalPlayerId), detachedUiState);
+            // 固定当时的账本上界。读取收据或导出检查点时才复制公开 DTO。
+            var publishedHistory = replica.CapturePublishedHistory(options.IsHost ? validatedThrough : replica.LastAppliedSequence,
+                checkpointStateRevision);
             SimulationPublishedCheckpoint checkpoint = null;
             foreach (var pair in boundaries)
                 if (!backgroundFrozenBoundaries.ContainsKey(pair.Key))
@@ -505,16 +517,8 @@ namespace YC.Application.Sessions
                 if (backgroundConfirmedCheckpoint == null || !ReferenceEquals(backgroundCheckpointPoint, confirmedPoint) ||
                     !ReferenceEquals(backgroundCheckpointWindows, confirmedWindows) || backgroundCheckpointSequence != validatedThrough)
                 {
-                    var prefix = replica.CreateValidationPrefix(0, validatedThrough);
-                    var metadata = new SimulationRecoveryBaselineDto { GameId = options.GameId, SourceSimulationEpoch = options.SimulationEpoch,
-                        MembershipVersion = options.MembershipVersion, ConfirmedGlobalSequence = validatedThrough,
-                        CommandPrefixDigest = prefix.PrefixDigest, ContentPackHash = options.ContentPackHash,
-                        RuleDigestVersion = RuleStateDigestService.DigestVersion, FrozenPlayerIds = new List<int>(options.FrozenPlayerIds),
-                        RequiredReplicaIds = new List<string>(options.RequiredReplicaIds), ConfirmedCommands = replica.ReadConfirmedReceipts(validatedThrough) };
-                    foreach (int player in options.FrozenPlayerIds) metadata.NextSubmissionSequences.Add(player, 1);
-                    foreach (var receipt in metadata.ConfirmedCommands) metadata.NextSubmissionSequences[receipt.Outcome.PlayerId] = receipt.ClientSubmissionSequence + 1;
-                    foreach (var fact in confirmedWindows) metadata.Windows.Add(OperationCommandCanonicalizer.SnapshotRecoveryWindow(fact));
-                    backgroundConfirmedCheckpoint = new SimulationPublishedCheckpoint(session.FreezeBackgroundRecoveryPoint(confirmedPoint), metadata, options);
+                    backgroundConfirmedCheckpoint = new SimulationPublishedCheckpoint(session.FreezeBackgroundRecoveryPoint(confirmedPoint), options,
+                        publishedHistory.ConfirmedSequence, publishedHistory.PrefixDigest, confirmedWindows, publishedHistory.ExportConfirmedReceipts);
                     backgroundCheckpointPoint = confirmedPoint; backgroundCheckpointWindows = confirmedWindows; backgroundCheckpointSequence = validatedThrough;
                 }
                 checkpoint = backgroundConfirmedCheckpoint;
@@ -522,7 +526,7 @@ namespace YC.Application.Sessions
             else { backgroundConfirmedCheckpoint = null; backgroundCheckpointPoint = null; backgroundCheckpointWindows = null; backgroundCheckpointSequence = -1; }
             // 同一owner、commit且冻结图引用相同，开放请求及其合同不可能改变。
             // 许可/Ready/重传仍逐次发布；只复用已有只读派生合同，不能按revision复用活动图。
-            if (!unchangedState)
+            if (unchangedState == null)
             {
                 var openAuthorities = new Dictionary<string, RequestAuthorityStamp>(StringComparer.Ordinal);
                 if (requestContractVersion == OperationCommandProtocol.RequestContractVersion)
@@ -540,9 +544,9 @@ namespace YC.Application.Sessions
             }
             return new SimulationPublishedSnapshot(point, view, options, version, generation, replica.LastAppliedSequence,
                 sequencer?.LastSequencedSequence ?? replica.LastAppliedSequence, validatedThrough, stopped, requiresRecovery, recoveryFrozen,
-                windows.Values.Select(Permission), backgroundFrozenBoundaries, permits.Keys, options.IsHost ? replica.CreateValidationPrefix(0, validatedThrough) : replica.CreateValidationPrefix(),
+                windows.Values.Select(Permission), backgroundFrozenBoundaries, permits.Keys, publishedHistory,
                 lastFault, queue.Values.Concat(ReadUnconfirmedWindowTail()), checkpoint, session.BackgroundCommitVersion,
-                replica.ReadObservedStateRevisions(checkpointStateRevision), backgroundRequestAuthorities, ReadWindowExecutionFrame(), unchangedState ? previous : null);
+                backgroundRequestAuthorities, ReadWindowExecutionFrame(), unchangedState);
         }
 
         private bool TryCreateBackgroundProposal(GameCommand command, out OperationCommandProposalDto proposal, out ValidationResult validation)

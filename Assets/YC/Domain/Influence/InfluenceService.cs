@@ -107,6 +107,12 @@ namespace YC.Domain.Influence
 
         public IReadOnlyList<string> GetLegalMovementSlotIds(GameState state, string itemId)
         {
+            if (!ItemZoneLegacyProjection.IsActive(state))
+            {
+                var placement = FindInfluence(state, itemId);
+                return placement == null ? Array.Empty<string>() : EnumeratePlacementSlots()
+                    .Where(slot => CanMove(state, placement.PlayerId, itemId, slot).IsValid).Distinct().ToArray();
+            }
             var item = new ItemZoneQuery().FindItem(state, itemId);
             if (item == null || !new ItemZoneQuery().IsInfluence(state, itemId)) return Array.Empty<string>();
             var slots = state.ItemZones.Zones.Where(zone => zone.TemplateId == "core.zone.influence_slots").SelectMany(zone => zone.LegalSlotIds).ToArray();
@@ -238,9 +244,9 @@ namespace YC.Domain.Influence
         /// 返回当前状态下可以用于一次“放置影响力”结算的基础候选集合。
         /// 候选在调用时按当前状态重新计算，调用方不能把它缓存成跨 Effect 的组合选择。
         /// </summary>
-        public IReadOnlyList<string> GetLegalPlacementSlotIds(GameState state, int playerId)
+        public IReadOnlyList<string> GetLegalPlacementSlotIds(GameState state, int playerId, bool requireSupply = true)
         {
-            return EnumerateLegalPlacementSlots(state, playerId).ToList().AsReadOnly();
+            return EnumerateLegalPlacementSlots(state, playerId, requireSupply).ToList().AsReadOnly();
         }
 
         public bool HasAnyLegalPlacementSlot(GameState state, int playerId)
@@ -248,7 +254,7 @@ namespace YC.Domain.Influence
             return EnumerateLegalPlacementSlots(state, playerId).Any();
         }
 
-        private IEnumerable<string> EnumerateLegalPlacementSlots(GameState state, int playerId)
+        private IEnumerable<string> EnumerateLegalPlacementSlots(GameState state, int playerId, bool requireSupply = true)
         {
             ValidateState(state);
             if (mapQuery == null || mapQuery.Map == null) yield break;
@@ -257,7 +263,7 @@ namespace YC.Domain.Influence
             foreach (var slotId in EnumeratePlacementSlots())
             {
                 if (string.IsNullOrEmpty(slotId) || accepted.Contains(slotId)) continue;
-                if (!CanPlaceCore(state, playerId, slotId, snapshot).Succeeded) continue;
+                if (!CanPlaceCore(state, playerId, slotId, snapshot, requireSupply).Succeeded) continue;
                 accepted.Add(slotId);
                 yield return slotId;
             }
@@ -676,7 +682,7 @@ namespace YC.Domain.Influence
         }
 
         private InfluenceOperationResult CanPlaceCore(GameState state, int playerId, string slotId,
-            InfluencePlacementQuerySnapshot snapshot = null)
+            InfluencePlacementQuerySnapshot snapshot = null, bool requireSupply = true)
         {
             ValidateState(state);
             if (ItemZoneLegacyProjection.IsActive(state))
@@ -684,7 +690,7 @@ namespace YC.Domain.Influence
                 var validation = ValidateItemPlacement(state, ItemSubjectRef.Player(playerId), slotId, snapshot);
                 if (!validation.Succeeded) return validation;
             }
-            return placementRule.Validate(state, playerId, slotId, true, snapshot);
+            return placementRule.Validate(state, playerId, slotId, requireSupply, snapshot);
         }
 
         private InfluenceOperationResult PlaceCore(GameState state, int playerId, string slotId)

@@ -86,6 +86,9 @@ namespace YC.Infrastructure.Lua
         public List<string> ApplicableModes = new List<string>(), RequiredCapabilities = new List<string>(), RequiredMechanisms = new List<string>();
         public JArray PlayerMarkerZones = new JArray();
         public string ItemTypeId = string.Empty;
+        [JsonIgnore] internal string SetupItemType => !string.IsNullOrEmpty(ItemTypeId) ? ItemTypeId :
+            ContentType == "character" ? "core.basic_character_card" : ContentType == "facility" ? "core.facility_card" :
+            ContentType == "event" ? "core.event_card" : "core.board_card";
         public CubeAppearanceDeclaration CubeAppearance;
         public List<UsageTrackDeclaration> UsageTracks = new List<UsageTrackDeclaration>();
         public List<CardZoneDefinition> CardZones = new List<CardZoneDefinition>();
@@ -299,32 +302,7 @@ namespace YC.Infrastructure.Lua
                 if (json["expansionId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)json["expansionId"]) ||
                     json.Property("replaces") == null || (json["replaces"].Type != JTokenType.Null && json["replaces"].Type != JTokenType.Object))
                     throw new InvalidDataException("内容必须填写 expansionId 和 replaces（不替换时为 null）：" + relative);
-                var definitionJson = (JObject)json.DeepClone();
-                AbilitySourceLuaCatalog.ValidateRaw(json);
-                definitionJson.Remove("presentation");
-                if (definitionJson["abilities"] is JArray abilityJsons)
-                    foreach (var abilityJson in abilityJsons.OfType<JObject>())
-                    { abilityJson.Remove("presentation"); if (abilityJson["settlement"] is JObject settlementJson) settlementJson.Remove("presentation"); }
-                if (definitionJson["abilitySources"] is JArray sourceJsons)
-                    foreach (JObject sourceJson in sourceJsons)
-                    foreach (JObject actionJson in (sourceJson.GetValue("actions", StringComparison.OrdinalIgnoreCase) as JArray ?? new JArray()))
-                        actionJson.Property("presentation", StringComparison.OrdinalIgnoreCase)?.Remove();
-                var definition = definitionJson.ToObject<ExternalContentDefinition>();
-                if (json["abilitySources"] is JArray originalSources)
-                    for (int sourceIndex = 0; sourceIndex < definition.AbilitySources.Count; sourceIndex++)
-                    {
-                        var originalActions = ((JObject)originalSources[sourceIndex]).GetValue("actions", StringComparison.OrdinalIgnoreCase) as JArray;
-                        for (int actionIndex = 0; actionIndex < definition.AbilitySources[sourceIndex].Actions.Count; actionIndex++)
-                            definition.AbilitySources[sourceIndex].Actions[actionIndex].Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.AbilityActionPresentationDefinition>(
-                                ((JObject)originalActions[actionIndex]).GetValue("presentation", StringComparison.OrdinalIgnoreCase));
-                    }
-                definition.Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.ContentPresentationDefinition>(json["presentation"]);
-                if (json["abilities"] is JArray originalAbilities)
-                    for (int i = 0; i < definition.Abilities.Count; i++)
-                    {
-                        definition.Abilities[i].Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.AbilityPresentationDefinition>(originalAbilities[i]["presentation"]);
-                        if (definition.Abilities[i].Settlement != null) definition.Abilities[i].Settlement.Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.SettlementPresentationDefinition>(originalAbilities[i]["settlement"]?["presentation"]);
-                    }
+                var definition = ReadDefinition(json);
                 if (definition == null || string.IsNullOrWhiteSpace(definition.DefinitionId) || !ids.Add(definition.DefinitionId) ||
                     string.IsNullOrWhiteSpace(definition.Version) || string.IsNullOrWhiteSpace(definition.DisplayName) || definition.Data == null || definition.Abilities == null)
                     throw new InvalidDataException("内容定义缺字段或 ID 重复：" + relative);
@@ -414,7 +392,7 @@ namespace YC.Infrastructure.Lua
                     pack.LoadScript(ability.Script);
                     if (!string.IsNullOrEmpty(ability.CleanupScript)) pack.LoadScript(ability.CleanupScript);
                     if (ability.ObservedEvents == null || ability.ObservedEvents.Distinct(StringComparer.Ordinal).Count() != ability.ObservedEvents.Length ||
-                        ability.ObservedEvents.Any(eventType => !new[] { "InfluenceRemoved", "InfluenceReplaced", "CharacterCardCovered", "CharacterEffectCompleted", "CharacterUseFinished", "CollectionStarted", "OperatorDispatchStarting", "CandidateSetBuilding" }.Contains(eventType)) ||
+                        ability.ObservedEvents.Any(eventType => !new[] { "InfluenceRemoved", "InfluenceReplaced", "CharacterCardCovered", "CharacterEffectCompleted", "CharacterUseStarting", "CharacterUseFinished", "CollectionStarted", "OperatorDispatchStarting", "CandidateSetBuilding", YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent }.Contains(eventType)) ||
                         ability.ObservedEvents.Length > 0 && (ability.SkillType != "persistent" || !new[] { "departed_owner", "self" }.Contains(ability.ObserverSubjectPolicy)) ||
                         ability.ObservedEvents.Length == 0 && ability.ObserverSubjectPolicy != "") throw new InvalidDataException("持续事件声明无效：" + ability.AbilityId);
                     if (ability.EventResponseAttachments == null || ability.EventResponseAttachments.Any(pair =>
@@ -426,7 +404,7 @@ namespace YC.Infrastructure.Lua
                     if (ability.ObservedEvents.Contains(OperatorDispatchFlow.StartingEvent) && (ability.ObserverSubjectPolicy != "self" ||
                         ability.EventResponseAttachments.ContainsKey(OperatorDispatchFlow.StartingEvent)))
                         throw new InvalidDataException("特派数量修正必须使用self，且不能声明效果响应挂载：" + ability.AbilityId);
-                    if (candidateObserver ? ability.ObserverSubjectPolicy != "self" || ability.CandidateKindFilter != YC.Domain.Facilities.FacilityBuildCandidateQuery.CandidateKind : ability.CandidateKindFilter != "")
+                    if (candidateObserver ? ability.ObserverSubjectPolicy != "self" || (ability.CandidateKindFilter != YC.Domain.Facilities.FacilityBuildCandidateQuery.CandidateKind && !YC.Domain.Effects.OperationCandidateQuery.Supports(ability.CandidateKindFilter)) : ability.CandidateKindFilter != "")
                         throw new InvalidDataException("持续候选声明无效：" + ability.AbilityId);
                     if (ability.SettlementActionId.Length > 0 && (ability.SkillType != "persistent" || !new[] { CharacterSettlementOptionQuery.DoubleUseActionId, CharacterContentEffectExecutor.CleanupActionId }.Contains(ability.SettlementActionId))) throw new InvalidDataException("结算来源声明无效：" + ability.AbilityId);
                     if (ability.SettlementActionId == CharacterContentEffectExecutor.CleanupActionId && string.IsNullOrEmpty(ability.CleanupScript)) throw new InvalidDataException("可选收尾来源缺少收尾脚本：" + ability.AbilityId);
@@ -448,6 +426,8 @@ namespace YC.Infrastructure.Lua
                     if (target == null) break; // 允许声明另一个尚未装载扩展中的目标；此处不执行扩展替换。
                     if (target.ContentType != currentDefinition.Replaces.ContentType || target.ExpansionId != currentDefinition.Replaces.ExpansionId)
                         throw new InvalidDataException("替换目标的类型或扩展包与声明不一致：" + currentDefinition.DefinitionId);
+                    if (target.ContentType == "event" && (int?)target.Data["color"] != (int?)currentDefinition.Data["color"])
+                        throw new InvalidDataException("替换事件的颜色必须与原牌槽位一致：" + currentDefinition.DefinitionId);
                     if (!visited.Add(target.DefinitionId)) throw new InvalidDataException("内容替换关系存在循环：" + definition.DefinitionId);
                     currentDefinition = target;
                 }
@@ -465,8 +445,7 @@ namespace YC.Infrastructure.Lua
                     string bindingEvent = (string)binding["eventType"];
                     if (bindingEvent == "CandidateSetBuilding")
                     {
-                        if (((string)binding["candidateKind"] != YC.Domain.Movement.CityDestinationQueryService.CandidateKind &&
-                            (string)binding["candidateKind"] != YC.Domain.Facilities.FacilityBuildCandidateQuery.CandidateKind) || binding["completion"] != null ||
+                        if (!DiyRuleBindingCatalog.SupportsCandidateKind((string)binding["candidateKind"]) || binding["completion"] != null ||
                             binding["completedEffectTypes"] != null || binding["completionPolicy"] != null)
                             throw new InvalidDataException("diy_rule_binding_candidate_invalid");
                     }
@@ -616,6 +595,8 @@ namespace YC.Infrastructure.Lua
             return activeDefinitions.FirstOrDefault(d => d.ContentType == type && d.RuntimeId == runtimeId);
         }
 
+        internal string ActiveSlotId(string id) => runtimeIds.TryGetValue(id, out string root) ? root : id;
+
         /// <summary>沿正式活动目录校验和装配返回本局内容快照；调用者应按本局配置与内容哈希缓存。</summary>
         public ExternalContentPack CreateActiveSnapshot(YC.Domain.Rules.GameRuleConfiguration configuration)
             => ActiveContentCatalogBuilder.Build(this, configuration).Pack;
@@ -752,13 +733,42 @@ namespace YC.Infrastructure.Lua
             ReadFile(relative);
         }
 
+        internal static ExternalContentDefinition ReadDefinition(JObject json)
+        {
+            var definitionJson = (JObject)json.DeepClone();
+            AbilitySourceLuaCatalog.ValidateRaw(json);
+            definitionJson.Remove("presentation");
+            if (definitionJson["abilities"] is JArray abilityJsons)
+                foreach (var abilityJson in abilityJsons.OfType<JObject>())
+                { abilityJson.Remove("presentation"); if (abilityJson["settlement"] is JObject settlementJson) settlementJson.Remove("presentation"); }
+            if (definitionJson["abilitySources"] is JArray sourceJsons)
+                foreach (JObject sourceJson in sourceJsons)
+                foreach (JObject actionJson in (sourceJson.GetValue("actions", StringComparison.OrdinalIgnoreCase) as JArray ?? new JArray()))
+                    actionJson.Property("presentation", StringComparison.OrdinalIgnoreCase)?.Remove();
+            var definition = definitionJson.ToObject<ExternalContentDefinition>();
+            if (json["abilitySources"] is JArray originalSources)
+                for (int sourceIndex = 0; sourceIndex < definition.AbilitySources.Count; sourceIndex++)
+                {
+                    var originalActions = ((JObject)originalSources[sourceIndex]).GetValue("actions", StringComparison.OrdinalIgnoreCase) as JArray;
+                    for (int actionIndex = 0; actionIndex < definition.AbilitySources[sourceIndex].Actions.Count; actionIndex++)
+                        definition.AbilitySources[sourceIndex].Actions[actionIndex].Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.AbilityActionPresentationDefinition>(
+                            ((JObject)originalActions[actionIndex]).GetValue("presentation", StringComparison.OrdinalIgnoreCase));
+                }
+            definition.Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.ContentPresentationDefinition>(json["presentation"]);
+            if (json["abilities"] is JArray originalAbilities)
+                for (int i = 0; i < definition.Abilities.Count; i++)
+                {
+                    definition.Abilities[i].Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.AbilityPresentationDefinition>(originalAbilities[i]["presentation"]);
+                    if (definition.Abilities[i].Settlement != null) definition.Abilities[i].Settlement.Presentation = GameplayPresentationCatalog.ReadDto<YC.Domain.Presentation.SettlementPresentationDefinition>(originalAbilities[i]["settlement"]?["presentation"]);
+                }
+            return definition;
+        }
+
         private static void ValidateItemZoneDeclaration(JObject json, ExternalContentDefinition definition)
         {
             var types = ItemTypeRegistry.CreateBuiltIn();
             var templates = ZoneTemplateRegistry.CreateBuiltIn(types);
-            string carrierTypeId = string.IsNullOrEmpty(definition.ItemTypeId)
-                ? definition.ContentType == "character" ? "core.basic_character_card" : definition.ContentType == "facility" ? "core.facility_card" : definition.ContentType == "event" ? "core.event_card" : "core.board_card"
-                : definition.ItemTypeId;
+            string carrierTypeId = definition.SetupItemType;
             if (types.Find(carrierTypeId) == null) throw new InvalidDataException("itemTypeId 未注册：" + definition.DefinitionId);
             string requiredTypeId = definition.ContentType == "component" ? carrierTypeId : definition.ContentType == "contract" ? ItemTypeRegistry.ContractTokenTypeId : definition.ContentType == "award" ? "core.award_card" : definition.ContentType == "character" ? "core.character_card" : definition.ContentType == "facility" ? "core.facility_card" : definition.ContentType == "event" ? "core.event_card" : definition.ContentType == "entrepreneur_ability" ? "entrepreneur.ability_card" : definition.ContentType == "entrepreneur_round" ? "entrepreneur.round_card" : "core.board_card";
             if (!types.IsAssignableTo(carrierTypeId, requiredTypeId)) throw new InvalidDataException("itemTypeId 物理身份与内容类型不相容：" + definition.DefinitionId);
@@ -876,6 +886,9 @@ namespace YC.Infrastructure.Lua
         {
             var value = d.Data.ToObject<CharacterCardDefinition>();
             value.TemplateId = UseDefinitionIds ? d.DefinitionId : d.RuntimeId; value.CardId = value.TemplateId; value.Name = d.DisplayName;
+            value.PersistentModes = d.Abilities.Where(a => a.SkillType == "persistent").Select(a => new CharacterModeDefinition {
+                Mode = a.Mode, AbilityId = a.AbilityId, SkillType = a.SkillType, SettlementActionId = a.SettlementActionId,
+                TitleKey = a.TitleKey, DescriptionKey = a.DescriptionKey }).ToList();
             value.ConfiguredStrategyAbilityId = d.Abilities.Single(a => a.Mode == "strategy").AbilityId;
             value.ConfiguredTacticAbilityId = d.Abilities.Single(a => a.Mode == "tactic").AbilityId;
             value.IsExternalDefinition = true;

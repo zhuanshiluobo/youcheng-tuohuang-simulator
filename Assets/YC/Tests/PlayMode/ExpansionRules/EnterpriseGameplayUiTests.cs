@@ -431,7 +431,7 @@ namespace YC.Tests.PlayMode.ExpansionRules
             state.CharacterUses.Add(new CharacterUseRuntimeState { UseId = "use.ui_contract", CardInstanceId = carrier.ItemId, ExecutingPlayerId = 1,
                 ModeOrder = new List<string> { "strategy", "tactic" }, CompletedModes = new List<string> { "strategy" },
                 Modes = new List<CharacterModeContract> { new CharacterModeContract { Mode = "strategy", SkillType = "normal" },
-                    new CharacterModeContract { Mode = "tactic", AbilityId = "storage.fixture.tactic", Activated = true, SkillType = "persistent", SubscriptionActive = true } } });
+                    new CharacterModeContract { Mode = "tactic", AbilityId = "storage.fixture.tactic", Activated = true, SkillType = "persistent" } } });
             adapter.GetType().GetProperty("DetailDefinitions").SetValue(adapter, new[] { new PlayerDetailDisplayDefinition {
                 DefinitionId = carrier.DefinitionId, AbilityId = "storage.fixture.tactic", DisplayName = "牌载区域测试载体",
                 EffectText = "持续效果：容纳真实立方体与设施，保留各物品的原所有者。", Activation = PlayerDetailActivation.Subscription,

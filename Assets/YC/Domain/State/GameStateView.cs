@@ -54,7 +54,7 @@ namespace YC.Domain.State
     }
 
     /// <summary>
-    /// 所有可见性判断的唯一矩阵。投影前执行判断，网络层永远不会拿到完整 GameState。
+    /// 玩家界面的可见性判断矩阵。联机各副本持有完整规则状态，界面只显示对应玩家可见的内容。
     /// </summary>
     public static class GameStateVisibilityPolicy
     {
@@ -461,8 +461,7 @@ namespace YC.Domain.State
     }
 
     /// <summary>
-    /// 从 Host 权威状态构造 view。此类不提供反向还原完整 GameState 的能力；客户端只能
-    /// 得到一个丢弃了 EffectRuntime、receipt、隐藏候选和他人私有牌正文的兼容状态。
+    /// 从规则状态构造玩家界面视图，过滤不应在该玩家界面显示的内容。
     /// </summary>
     public static partial class GameStateViewProjector
     {
@@ -654,7 +653,6 @@ namespace YC.Domain.State
                 var influenceLock = state.InfluenceLocks.SingleOrDefault(value => value.Active && value.SourceItemId == item.ItemId);
                 view.MapTokens.Add(new MapTokenView { ItemId = item.ItemId, DefinitionId = item.DefinitionId, TypeId = item.TypeId,
                     LocationId = location, RegionId = region, RegionName = RegionName(region),
-                    BoundCityItemId = influenceLock?.BoundCityItemId ?? string.Empty,
                     ExpiresBeforeActionRoundSequence = influenceLock?.ExpiresBeforeActionRoundSequence ?? -1,
                     IsPermanent = item.TypeId == "infected.gavial_token" });
             }

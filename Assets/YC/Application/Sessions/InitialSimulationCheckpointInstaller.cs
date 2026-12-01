@@ -123,7 +123,7 @@ namespace YC.Application.Sessions
                 state.LaunchPlayerOrder != null && TurnOrderService.IsValidPlayerOrder(state.LaunchPlayerOrder, state.Players.Select(player => player.PlayerId)) &&
                 GameplayRandomRuntime.TryValidate(state.RandomRuntime, state.GameId, state.EventDeckSeed, out _) &&
                 state.ItemZones != null && state.ItemZones.Items.Count == 0 && state.ItemZones.Zones.Count == 0 &&
-                runtime != null && runtime.StateRevision == 0 && runtime.Journal.Count == 0 && runtime.RuleEvents.Count == 0 &&
+                runtime != null && runtime.StateRevision == 0 && runtime.RuleJournalEntries.Count == 0 && runtime.RuleEvents.Count == 0 &&
                 runtime.EffectNodes.Count == 0 && runtime.InteractionRequests.Count == 0 && runtime.DispatchReceipts.Count == 0 &&
                 state.PendingChoice == null && state.PendingCardSession == null && state.PendingCharacterEffect == null && state.PendingSpecialAction == null;
         }

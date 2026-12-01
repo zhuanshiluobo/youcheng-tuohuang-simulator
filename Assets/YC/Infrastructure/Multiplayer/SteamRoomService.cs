@@ -1,3 +1,4 @@
+#if !UNITY_ANDROID || UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -73,9 +74,9 @@ namespace YC.Infrastructure.Multiplayer
         public Task<RoomState> CreateResumeRoomAsync(ResumeRoomOptions options)
         {
             Initialize(); options.Validate();
-            var host = options.Seats.Find(s => s.PlayerId == options.HostPlayerId);
-            if (host.SteamId != SteamUser.GetSteamID().m_SteamID) throw new InvalidOperationException("只有存档的原房主可以创建续局房间。");
-            return BeginCreateRoom(host.PlayerName, options.Seats.Count, null, options);
+            var account = SteamUser.GetSteamID().m_SteamID;
+            var resume = options.ForHost(s => s.SteamId == account);
+            return BeginCreateRoom(resume.HostSeat.PlayerName, resume.Seats.Count, null, resume);
         }
         public void AssignResumeSeat(string memberId, int playerId)
         {
@@ -278,9 +279,10 @@ namespace YC.Infrastructure.Multiplayer
                     requestedPlayerCount == 2
                         ? SteamLobbyPolicy.TwoPlayerValidationSessionKind
                         : string.Empty);
+                int hostPlayerId = pendingResume?.HostPlayerId ?? 1;
                 currentRoom = new RoomState
                 {
-                    RoomId = lobbyId.m_SteamID.ToString(), HostPlayerId = 1, LocalPlayerId = 1,
+                    RoomId = lobbyId.m_SteamID.ToString(), HostPlayerId = hostPlayerId, LocalPlayerId = hostPlayerId,
                     Configuration = new GameRuleConfiguration()
                 };
                 if (pendingResume == null && content is IRoomOfficialPreparationProvider preparation)
@@ -288,7 +290,7 @@ namespace YC.Infrastructure.Multiplayer
                 currentRoom.Configuration.ContentPackHash = content.GetContentPackHash(currentRoom.Configuration);
                 configurationService.TryOccupySeat(currentRoom, new PlayerSeat
                 {
-                    PlayerId = 1, SteamId = originalHostSteamId, LobbyMemberPresent = true,
+                    PlayerId = hostPlayerId, SteamId = originalHostSteamId, LobbyMemberPresent = true,
                     PlayerName = SteamFriends.GetPersonaName(), ContentPackHash = currentRoom.Configuration.ContentPackHash,
                     RuleContractVersion = currentRoom.Configuration.RuleContractVersion
                 }, out _);
@@ -298,7 +300,7 @@ namespace YC.Infrastructure.Multiplayer
                         currentRoom.Seats[0], content);
                     pendingHostSnapshot = null;
                 }
-                playerIdsBySteamId[originalHostSteamId] = 1;
+                playerIdsBySteamId[originalHostSteamId] = hostPlayerId;
                 if (pendingResume != null)
                 {
                     pendingResume.ApplyTo(currentRoom, currentRoom.Seats[0], content);
@@ -715,7 +717,7 @@ namespace YC.Infrastructure.Multiplayer
                     return false;
                 }
                 steamId = ReadSteamAccount();
-                claimedPlayerId = 1;
+                claimedPlayerId = currentRoom.HostPlayerId;
             }
             else if (!SteamIdentityAddress.TryParse(connection.Address, out steamId))
             {
@@ -760,3 +762,4 @@ namespace YC.Infrastructure.Multiplayer
         }
     }
 }
+#endif

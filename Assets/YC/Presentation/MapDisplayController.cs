@@ -74,12 +74,18 @@ namespace YC.Presentation
         private void OnEnable()
         {
             active = this;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+            YC.PlayerJourney.NetworkProbeMapControl.RegisterPanHandler(HandleProbePan);
+#endif
             FitCameraToMap();
             ApplyDevelopmentZoomOverride();
         }
 
         private void OnDisable()
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+            YC.PlayerJourney.NetworkProbeMapControl.UnregisterPanHandler(HandleProbePan);
+#endif
             if (active == this) active = null;
             isPinching = waitForTouchRelease = false;
             EndDrag();
@@ -332,9 +338,13 @@ namespace YC.Presentation
             }
             if (pointerPending && Input.GetMouseButton(mouseDragButton)) MovePointer(position);
             if (pointerPending && !Input.GetMouseButton(mouseDragButton)) EndDrag();
-            var wheel = Input.mouseScrollDelta.y;
-            if (Mathf.Abs(wheel) > InputEpsilon && CanStartNavigation(position))
-                SetZoomTarget(position, targetZoom + wheel * wheelZoomStep);
+            ScrollAt(position, Input.mouseScrollDelta.y);
+        }
+
+        internal void ScrollAt(Vector2 position, float steps)
+        {
+            if (Mathf.Abs(steps) > InputEpsilon && CanStartNavigation(position))
+                SetZoomTarget(position, targetZoom + steps * wheelZoomStep);
         }
 
         private void BeginPointer(Vector2 position)
@@ -362,6 +372,13 @@ namespace YC.Presentation
 
         private void SetZoomTarget(Vector2 position, float zoom)
         {
+            // 到达极限的那次输入仍只缩放，再沿相同方向操作才切换主页面。
+            if (zoom > maxZoom + InputEpsilon && Mathf.Abs(targetZoom - maxZoom) <= InputEpsilon &&
+                Mathf.Abs(currentZoom - maxZoom) <= InputEpsilon)
+                GameplayHudFrame.Active?.TrySetMainRegionsFolded(true);
+            else if (zoom < minimumNavigationZoom - InputEpsilon && Mathf.Abs(targetZoom - minimumNavigationZoom) <= InputEpsilon &&
+                Mathf.Abs(currentZoom - minimumNavigationZoom) <= InputEpsilon)
+                GameplayHudFrame.Active?.TrySetMainRegionsFolded(false);
             targetZoom = Mathf.Clamp(zoom, minimumNavigationZoom, maxZoom);
             zoomAnchorScreen = position;
             hasZoomAnchor = MapCameraGeometry.TryScreenPointToPlane(
@@ -380,9 +397,7 @@ namespace YC.Presentation
                     EndDrag();
                     isPinching = true;
                     pinchFingerA = a.fingerId; pinchFingerB = b.fingerId;
-                    previousPinchCenter = (a.position + b.position) * .5f;
-                    previousPinchDistance = Vector2.Distance(a.position, b.position);
-                    targetZoom = currentZoom;
+                    AnchorPinch(a.position, b.position);
                 }
                 Touch first = default, second = default;
                 var foundA = false; var foundB = false;
@@ -414,7 +429,14 @@ namespace YC.Presentation
             return availablePixels.Contains(position) && !TabletopPointerClassifier.IsBlockedByFlatHud(position);
         }
 
-        private void ApplyPinch(Vector2 first, Vector2 second)
+        internal void AnchorPinch(Vector2 first, Vector2 second)
+        {
+            previousPinchCenter = (first + second) * .5f;
+            previousPinchDistance = Vector2.Distance(first, second);
+            targetZoom = currentZoom;
+        }
+
+        internal void ApplyPinch(Vector2 first, Vector2 second)
         {
             var center = (first + second) * .5f;
             var distance = Vector2.Distance(first, second);
@@ -549,9 +571,66 @@ namespace YC.Presentation
             isDragging = false;
         }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+        internal bool TryPanFocusToWorldPoint(Vector3 worldPoint)
+        {
+            if (!hasCameraLayout || targetCamera == null) return false;
+            var projected = tabletopPlane.ClosestPointOnPlane(worldPoint);
+            focusPoint = MapCameraGeometry.ClampPlanarPosition(
+                projected, panOrigin, panAxisX, panAxisY, GetCurrentPanBounds());
+            targetZoom = currentZoom;
+            zoomVelocity = 0f;
+            hasZoomAnchor = false;
+            ApplyCameraTransform();
+            return true;
+        }
+
+        internal bool TryPanByNormalizedDelta(float dx, float dy)
+        {
+            if (!hasCameraLayout || targetCamera == null) return false;
+            var desired = focusPoint + panAxisX * (dx * mapSize.x) + panAxisY * (dy * mapSize.y);
+            focusPoint = MapCameraGeometry.ClampPlanarPosition(
+                desired, panOrigin, panAxisX, panAxisY, GetCurrentPanBounds());
+            targetZoom = currentZoom;
+            zoomVelocity = 0f;
+            hasZoomAnchor = false;
+            ApplyCameraTransform();
+            return true;
+        }
+
+        private string HandleProbePan(string mode, Func<GameObject, bool> isReachable)
+        {
+            if (mode == "focus_interactive")
+            {
+                var btns = FindObjectsOfType<MapButtonView>();
+                MapButtonView chosen = null;
+                for (var bi = 0; bi < btns.Length; bi++)
+                {
+                    var b = btns[bi];
+                    if (b == null || !b.IsInteractive) continue;
+                    if (chosen == null) chosen = b;
+                    if (isReachable == null || !isReachable(b.gameObject))
+                    {
+                        chosen = b;
+                        break;
+                    }
+                }
+                if (chosen == null) return "当前没有可交互地图按钮";
+                var targetPos = chosen.HitArea != null ? chosen.HitArea.bounds.center : chosen.transform.position;
+                return TryPanFocusToWorldPoint(targetPos) ? null : "地图视口未就绪";
+            }
+            if (mode == "bottom") return TryPanByNormalizedDelta(0f, -0.45f) ? null : "地图视口未就绪";
+            if (mode == "top") return TryPanByNormalizedDelta(0f, 0.45f) ? null : "地图视口未就绪";
+            if (mode == "left") return TryPanByNormalizedDelta(-0.45f, 0f) ? null : "地图视口未就绪";
+            if (mode == "right") return TryPanByNormalizedDelta(0.45f, 0f) ? null : "地图视口未就绪";
+            if (mode == "center") return TryPanFocusToWorldPoint(panOrigin) ? null : "地图视口未就绪";
+            return "不支持的地图平移参数：" + mode;
+        }
+#endif
+
         private void ApplyDevelopmentZoomOverride()
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE
             if (!UnityEngine.Application.isPlaying || !hasCameraLayout)
             {
                 return;

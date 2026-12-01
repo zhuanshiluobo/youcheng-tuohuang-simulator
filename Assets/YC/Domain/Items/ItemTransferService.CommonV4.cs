@@ -21,15 +21,13 @@ namespace YC.Domain.Items
         {
             reason = "";
             var from = query.FindZone(context.State, request.ExpectedSource.ZoneId); var to = query.FindZone(context.State, request.Destination.ZoneId);
+            if (request.OperationProfileId == ItemMovementV4.DirectTransferProfile)
+                return ValidateDirectTransfer(context, request, from, to, out reason);
             // 先核已知源区的生命周期，缺少原始供应不能掩盖地图token的非法库存请求。
             if (request.OperationProfileId == "core.token_storage" && from != null &&
                 !new[] { "core.zone.box_reserve", "core.zone.box_retired", "core.zone.effect_staging" }.Contains(from.TemplateId))
             { reason = "token_storage_requires_lifecycle"; return false; }
             if (from == null || to == null) { reason = "source_zone_changed"; return false; }
-            // 普通转移不执行城市移动的绑定标记跟随流程，不能留下无法恢复的失配状态。
-            if (request.OperationProfileId == "core.mobile_city_move" && from.ZoneId != to.ZoneId &&
-                context.State.InfluenceLocks.Any(binding => binding.Active && request.ItemIds.Contains(binding.BoundCityItemId)))
-            { reason = "city_bound_marker_requires_city_move"; return false; }
             if (ItemMovementV4.StyleReturnOperation(context.Node.NormalizedArguments) && request.ItemIds.Any(id => !CityStyleMarkerReturn.EligibleSource(context.State, context.Node.PlayerId, id, from.ZoneId)))
             { reason = "city_style_marker_return_not_permitted"; return false; }
             // 普通库存转移不猜测部署/盖放/地图/建设授权；这些策略由各自operation继续补齐。
@@ -55,7 +53,7 @@ namespace YC.Domain.Items
             string destination = Text(Value(leg, "destination"), "kind") == "original_supply" ? item?.OriginalSupplyZoneId ?? "" : Text(Value(leg, "destination"), "zoneId");
             return new ItemTransferRequest { ExecutingPlayerId = player, ItemIds = ids, ExpectedSource = new ItemPositionRef { ZoneId = source,
                 SlotId = Text(selector, "mode") == "explicit" ? Text(Value(selector, "expectedSource"), "slotId") : "" }, Destination = new ZoneRef { ZoneId = destination },
-                InsertionKind = Text(Value(leg, "insertion"), "kind"), DestinationSlotId = Text(Value(leg, "insertion"), "slotId"), OperationProfileId = Text(leg, "operationProfileId"), CarrierPolicyId = "preserve", RequiredCount = 0 };
+                InsertionKind = Text(Value(leg, "insertion"), "kind"), DestinationSlotId = DirectSlot(state, leg, destination, ids.FirstOrDefault()), OperationProfileId = ItemMovementV4.TransferProfile(leg), CarrierPolicyId = "preserve", RequiredCount = 0 };
         }
         private static MarkerMoveOrderFactV4 OrderFact(GameState state, string id)
         {
@@ -63,9 +61,18 @@ namespace YC.Domain.Items
             return new MarkerMoveOrderFactV4 { ZoneId = id, HasOrder = order != null, Revision = order?.OrderRevision ?? 0,
                 ItemIds = order == null ? state.ItemZones.Items.Where(i => i.ZoneId == id).Select(i => i.ItemId).ToList() : order.ItemIds.ToList() };
         }
-        private static ItemSubjectRef DestinationController(GameState state, ItemInstanceState item, string target)
+        private static ItemSubjectRef BoardDestinationController(ItemInstanceState item, ZoneInstanceState zone, int player)
+        {
+            if (zone.TemplateId == "core.zone.box_secret_retired") return ItemSubjectRef.Player(player);
+            if (zone.TemplateId == "core.zone.enterprise_display" || zone.TemplateId == "core.zone.department_display" ||
+                zone.TemplateId == Enterprises.EnterpriseStateQuery.DepartmentSlotTemplate) return new ItemSubjectRef();
+            return GameStateCloneService.DeepClone(item.ControllerSubject);
+        }
+        private static ItemSubjectRef DestinationController(GameState state, ItemInstanceState item, string target, string profile, int player)
         {
             var z = state.ItemZones.Zones.Single(v => v.ZoneId == target);
+            if (profile == ItemMovementV4.DirectTransferProfile) return DirectController(item, z, player);
+            if (profile == ItemTypeRegistry.BoardTransferProfile) return BoardDestinationController(item, z, player);
             return z.TemplateId.StartsWith("core.zone.character_", StringComparison.Ordinal) || z.TemplateId == "core.zone.player_rewards" || z.TemplateId == FacilityLayerQuery.CellTemplate || z.TemplateId == FacilityLayerQuery.CoveredTemplate ? ItemSubjectRef.Player(z.OwnerPlayerId) : GameStateCloneService.DeepClone(item.ControllerSubject);
         }
         internal bool TryPlanCommonV4(EffectExecutionContext context, out CommonItemMovementPlanV4 plan, out string reason)
@@ -84,7 +91,7 @@ namespace YC.Domain.Items
                 else
                 {
                     var source = query.FindZone(state, Text(selector, "zoneId"));
-                    if (source == null || templates.Find(source.TemplateId).OrderingKind != ZoneOrderingKind.Deck || !CanAccess(state, source, context.Node.PlayerId, true)) { reason = "top_source_rejected"; return false; }
+                    if (source == null || templates.Find(source.TemplateId).OrderingKind != ZoneOrderingKind.Deck || ItemMovementV4.TransferProfile(leg) != ItemMovementV4.DirectTransferProfile && !CanAccess(state, source, context.Node.PlayerId, true)) { reason = "top_source_rejected"; return false; }
                     if (types.Find(Text(selector, "itemTypeId")) == null) { reason = "unknown_item_type"; return false; }
                     ids = query.GetTopItemIds(state, source.ZoneId, Number(selector, "count")).ToList();
                     if (ids.Any(id => !types.IsAssignableTo(state.ItemZones.Items.Single(i => i.ItemId == id).TypeId, Text(selector, "itemTypeId")))) { reason = "top_item_type_rejected"; return false; }
@@ -97,6 +104,7 @@ namespace YC.Domain.Items
                     if (Text(Value(leg, "destination"), "kind") != "original_supply")
                     {
                         if (!TryCommonGuard(context, empty, out reason)) return false;
+                        if (empty.OperationProfileId == ItemMovementV4.DirectTransferProfile) continue;
                         var target = query.FindZone(state, empty.Destination.ZoneId);
                         if (target.TemplateId == FacilityLayerQuery.SupplyTemplate && state.ItemZones.Items.Any(i => i.ZoneId == target.ZoneId)) { reason = "destination_rejected"; return false; }
                         var valid = ValidateCore(state, empty, true, false, false); if (!valid.IsValid) { reason = valid.ReasonCode; return false; }
@@ -114,7 +122,7 @@ namespace YC.Domain.Items
                         state.ItemZones.Zones.Single(z => z.ZoneId == transfer.Destination.ZoneId).OwnerPlayerId > 0 &&
                         state.ItemZones.Zones.Single(z => z.ZoneId == transfer.Destination.ZoneId).OwnerPlayerId != item.OwnerSubject.PlayerId)) { reason = "original_supply_invalid"; return false; }
                     pending.Items.Add(new MarkerMoveItemFactV4 { ItemId = id, TypeId = item.TypeId, OriginalSupplyZoneId = item.OriginalSupplyZoneId, Owner = GameStateCloneService.DeepClone(item.OwnerSubject),
-                        Controller = GameStateCloneService.DeepClone(item.ControllerSubject), ControllerAfter = DestinationController(state, item, transfer.Destination.ZoneId),
+                        Controller = GameStateCloneService.DeepClone(item.ControllerSubject), ControllerAfter = DestinationController(state, item, transfer.Destination.ZoneId, transfer.OperationProfileId, context.Node.PlayerId),
                         From = new ItemPositionRef { ZoneId = item.ZoneId, SlotId = item.SlotId }, To = new ItemPositionRef { ZoneId = transfer.Destination.ZoneId, SlotId = transfer.DestinationSlotId } });
                     var previous = pending.Transfers.LastOrDefault();
                     bool combine = previous != null && previous.ExpectedSource.ZoneId == transfer.ExpectedSource.ZoneId &&
@@ -163,10 +171,56 @@ namespace YC.Domain.Items
                 var item = state.ItemZones.Items.SingleOrDefault(i => i.ItemId == fact.ItemId);
                 if (item == null || item.ZoneId != fact.From.ZoneId || item.SlotId != fact.From.SlotId || MovementV4Digest(item.ControllerSubject) != MovementV4Digest(fact.Controller)) { reason = "source_zone_changed"; return false; }
             }
-            var preview = GameStateCloneService.DeepClone(state); var work = new EffectExecutionContext(preview, preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == context.Node.EffectId), context.Registry);
+            string nodeId = context.Node.EffectId;
+            bool narrow = false;
+            GameState reference = null;
+            var preview = CanStageCommonItemWorld(state, context.Node, plan)
+                ? GameStateCloneService.CreateItemWorldNodePreviewForPublication(state, nodeId, out reference, out narrow)
+                : GameStateCloneService.DeepClone(state);
+            bool succeeded = TryCommitCommonV4OnPreview(context, plan, preview, events, out reason);
+            if (narrow && reference != null)
+            {
+                GameStateCloneService.VerifyItemWorldNodePreviewSource(state, reference);
+                using var original = UseFullStructuralPreviewsForDiagnostics();
+                var expectedEvents = new List<EffectEventRequest>();
+                bool expected = TryCommitCommonV4OnPreview(context, plan, reference, expectedEvents, out string expectedReason);
+                if (reason != expectedReason || events.Count != 0 || expectedEvents.Count != 0)
+                    throw new InvalidOperationException("设施或城市移动的物品事务返回值与完整预演不同。");
+                GameStateCloneService.VerifyItemWorldNodePreviewResult(preview, reference, succeeded, expected);
+            }
+            if (!succeeded) return false;
+            if (narrow)
+            {
+                using var publication = GameStateCloneService.MeasureDiagnostic("transfer.common_item_world_publish");
+                GameStateCloneService.CopyItemWorldNodePreviewTo(state, preview, nodeId, reference != null);
+            }
+            else GameStateCloneService.CopyTo(state, preview);
+            return true;
+        }
+
+        private bool CanStageCommonItemWorld(GameState state, EffectNodeRuntimeState node, CommonItemMovementPlanV4 plan)
+        {
+            // 设施牌和移动城市的原生写集只包含物品世界及当前节点。
+            // 标记轨道、角色生命周期和板块转移还会改写其它规则数据，保留完整事务。
+            return ReferenceEquals(types, ItemZoneQuery.BuiltInTypes) && ReferenceEquals(templates, ItemZoneQuery.BuiltInTemplates) &&
+                plan.Transfers.GetType() == typeof(List<ItemTransferRequest>) &&
+                state.ItemZones.Zones.GetType() == typeof(List<ZoneInstanceState>) &&
+                !ItemMovementV4.MapTokenOperation(node.NormalizedArguments) && !ItemMovementV4.StyleReturnOperation(node.NormalizedArguments) &&
+                plan.Transfers.Count > 0 && plan.Transfers.TrueForAll(transfer => transfer?.Destination != null &&
+                    (transfer.OperationProfileId == "core.facility_card_transfer" || transfer.OperationProfileId == "core.mobile_city_move") &&
+                    state.ItemZones.Zones.Any(zone => zone.ZoneId == transfer.Destination.ZoneId && zone.TemplateId != "core.zone.board_marker_track"));
+        }
+
+        private bool TryCommitCommonV4OnPreview(EffectExecutionContext context, CommonItemMovementPlanV4 plan,
+            GameState preview, List<EffectEventRequest> events, out string reason)
+        {
+            reason = string.Empty;
+            var state = context.State;
+            var work = new EffectExecutionContext(preview, preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == context.Node.EffectId), context.Registry);
             foreach (var transfer in plan.Transfers.Where(t => t.OperationProfileId != "core.character_card_transfer"))
             {
                 if (!TryCommonGuard(work, transfer, out reason)) return false;
+                if (transfer.OperationProfileId == ItemMovementV4.DirectTransferProfile) continue;
                 var valid = ValidateCore(preview, transfer, false, false, plan.FacilityPlacement!=null); if (!valid.IsValid) { reason = valid.ReasonCode; return false; }
             }
             var main = new List<ItemPositionChange>();
@@ -184,7 +238,8 @@ namespace YC.Domain.Items
                 }
                 else
                 {
-                    var moved = Apply(preview, transfer); work.Node.PositionChanges.AddRange(GameStateCloneService.DeepClone(moved.PositionChanges)); main.AddRange(moved.PositionChanges);
+                    var moved = Apply(preview, transfer);
+                    work.Node.PositionChanges.AddRange(GameStateCloneService.DeepClone(moved.PositionChanges)); main.AddRange(moved.PositionChanges);
                 }
             }
             int offset = 0, legIndex = 0;
@@ -194,7 +249,14 @@ namespace YC.Domain.Items
                 if (plan.Outcome == "completed" && main.Count(c => ids.Contains(c.ItemId)) < Number(leg, "requiredCount")) { reason = "insufficient_items"; return false; }
                 offset += plan.LegSizes[legIndex++];
             }
+            string profile = plan.Transfers.FirstOrDefault()?.OperationProfileId;
+            if (profile == ItemMovementV4.DirectTransferProfile && !FinishDirectMoves(work, main, out reason)) return false;
             if (!query.TryValidate(preview, out reason)) return false;
+            if (profile == ItemTypeRegistry.BoardTransferProfile || profile == ItemMovementV4.DirectTransferProfile)
+            {
+                try { PrepareTransferredBoards(work, main); }
+                catch (InvalidOperationException error) { reason = error.Message; return false; }
+            }
             if (ItemMovementV4.MapTokenOperation(context.Node.NormalizedArguments) && main.Count == 1)
                 events.Add(ItemMovementV4.MapTokenEvent(context.Node, plan.Items.Single(), state));
             var receipt = new TransferReceiptV4 { OwnerEffectId = context.Node.EffectId, ExecutingPlayerId = context.Node.PlayerId, ArgumentsDigest = plan.ArgumentsDigest,
@@ -218,7 +280,7 @@ namespace YC.Domain.Items
             }
             receipt.ReceiptId = StableIdFactory.Create("transfer-receipt-v4", context.Node.EffectId, MarkerReceiptDigest(receipt));
             work.Node.CommonItemMovementV4.Receipt = receipt;
-            GameStateCloneService.CopyTo(state, preview); return true;
+            return true;
         }
     }
 }

@@ -13,11 +13,13 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test]
         public void PositionPreviewMatchesFullCloneApplyAndDoesNotRebindOrMutateItsSource()
         {
-            var source=State(3);string id=Ids(source,"hand",1)[0];
+            var source=State(3, validMapIdentity: true);string id=Ids(source,"hand",1)[0];
             var item=source.ItemZones.Items.Single(i=>i.ItemId==id);
             var persistent=source.ItemZones.Zones.Single(z=>z.TemplateId=="core.zone.character_persistent" && z.OwnerPlayerId==1);
             item.ZoneId=persistent.ZoneId;
-            source.CharacterUses.Add(new CharacterUseRuntimeState{CardInstanceId=id,Modes={new CharacterModeContract{SubscriptionActive=true}}});
+            source.ContentDefinitions = new YC.Domain.Rules.GameContentDefinitions();
+            source.ContentDefinitions.Characters.Add(new CharacterCardDefinition { TemplateId = item.DefinitionId,
+                PersistentModes = new System.Collections.Generic.List<CharacterModeDefinition> { new CharacterModeDefinition { AbilityId = "preview.persistent", SkillType = "persistent" } } });
             source.CharacterCoverSlots.Add(new CoverSlotState{CardInstanceId=id,SlotId="test.slot"});
             source.FacilityCharacterBindings.Add(new FacilityCharacterBindingState{CharacterItemId=id,Active=true});
             source.FacilityCharacterBindings.Add(new FacilityCharacterBindingState{FacilityItemId=id,ControllerPlayerId=1,Active=true});
@@ -32,8 +34,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(GameStateCloneService.AreEquivalent(source,original),Is.True);
             Assert.That(source.Players[0].HandCardIds.ToArray(),Is.EqualTo(original.Players[0].HandCardIds.ToArray()));
             Assert.That(preview.Players[1].HandCardIds.ToArray(),Is.EqualTo(expected.Players[1].HandCardIds.ToArray()));
-            Assert.That(source.CharacterUses[0].Modes[0].SubscriptionActive,Is.True);
-            Assert.That(preview.CharacterUses[0].Modes[0].SubscriptionActive,Is.False);
+            Assert.That(CharacterLifecycleService.IsSubscriptionActive(source,id,"preview.persistent"),Is.True);
+            Assert.That(CharacterLifecycleService.IsSubscriptionActive(preview,id,"preview.persistent"),Is.False);
             Assert.That(preview.CharacterCoverSlots[0].CardInstanceId,Is.Empty);
             Assert.That(preview.FacilityCharacterBindings.All(b=>!b.Active),Is.True);
         }

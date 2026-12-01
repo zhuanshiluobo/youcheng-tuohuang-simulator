@@ -41,7 +41,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             var moved = Run(state, registry, spec);
             Assert.That(Number(moved.NormalizedResult, "movedCount"), Is.EqualTo(1)); Assert.That(Ids(state, "hand", 2), Does.Contain(card));
             Assert.That(Ids(state, "supply", 1), Does.Contain(marker)); Assert.That(new ItemZoneQuery().GetItemIds(state, storage), Is.Empty);
-            Assert.That(state.CharacterUses.Single().Modes.All(m => !m.SubscriptionActive), Is.True);
+            Assert.That(state.CharacterUses.Single().Modes.All(m => !CharacterLifecycleService.IsSubscriptionActive(state, card, m.AbilityId)), Is.True);
             state = Restore(state, registry); Assert.That(state.EffectRuntime.RuleEvents.Count(e => e.EventType == "character.transferred"), Is.EqualTo(1));
         }
         [TestCase(false)][TestCase(true)]

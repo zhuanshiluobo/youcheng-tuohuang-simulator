@@ -1,0 +1,134 @@
+{
+  "date": "2026-11-22",
+  "version": "1.1.0",
+  "standard": "E06",
+  "scope": "房间席位、局内对手栏、玩家选择页的游戏头像",
+  "generator": {
+    "repository": "https://github.com/KurumiWWW/stronghold-protocol-avatar",
+    "commit": "e084961e1b7e4b7a5523626e9d2fa27e91fc7854",
+    "filter": 8,
+    "showBadge": false,
+    "devicePixelRatio": 3,
+    "exportSize": [
+      1536,
+      1536
+    ]
+  },
+  "output": {
+    "format": "PNG",
+    "size": [
+      512,
+      512
+    ],
+    "resize": "Lanczos",
+    "preserveAspect": true
+  },
+  "sizeReference": {
+    "prefab": "Assets/YC/Presentation/Prefabs/Gameplay/GameplayInteractionHud.prefab",
+    "object": "Portrait Slot",
+    "sizeDelta": [
+      54,
+      54
+    ],
+    "inspection": "已按标称尺寸制作缩略对照。运行时复用各页现有头像槽。"
+  },
+  "cards": [
+    {
+      "sourceId": "A01",
+      "definitionId": "entrepreneur.ability.A01",
+      "name": "艾格尼丝·史密斯",
+      "source": "资产/企业家卡图/现行49图/A01.jpg",
+      "sourceSha256": "bd87abf97aeb37682a9d4eb03d1f4fd9986e81d32c6a9782ed64165cd8afc67f",
+      "composition": {
+        "referenceWidth": 600,
+        "x": 223,
+        "y": 2,
+        "side": 280
+      },
+      "path": "资产/企业家头像/A01-艾格尼丝·史密斯.png",
+      "sha256": "d6a1c928a9c3b1510febac711b327aeb8398bb705cd52c5628f6d4f58c2ddcc8",
+      "unityPath": "Assets/YC/Resources/EntrepreneurPortraits/A01.png",
+      "defaultPlayerColor": "红"
+    },
+    {
+      "sourceId": "D09",
+      "definitionId": "entrepreneur.ability.D09",
+      "name": "蒂亚戈·H·罗德里格斯",
+      "source": "资产/企业家卡图/现行49图/D09.jpg",
+      "sourceSha256": "49d9eb43a29d85b41cd4cf133bf9a10c345ba47357f9e3af4e467ef46c4cdb00",
+      "composition": {
+        "referenceWidth": 600,
+        "x": 199,
+        "y": 2,
+        "side": 285
+      },
+      "path": "资产/企业家头像/D09-蒂亚戈·H·罗德里格斯.png",
+      "sha256": "88082b538684ed54fca3250b07bb0ea63ee9d9026e57d628b8fd4d6709a98667",
+      "unityPath": "Assets/YC/Resources/EntrepreneurPortraits/D09.png",
+      "defaultPlayerColor": "绿"
+    },
+    {
+      "sourceId": "P09",
+      "definitionId": "entrepreneur.ability.P09",
+      "name": "保罗·蒂尔曼",
+      "source": "资产/企业家卡图/现行49图/P09.jpg",
+      "sourceSha256": "624e51aa5016d679754f7546c21f8cd0cdb7f0d18705cffdc0e72dd26a5f75f0",
+      "composition": {
+        "referenceWidth": 600,
+        "x": 184,
+        "y": -2,
+        "side": 283
+      },
+      "path": "资产/企业家头像/P09-保罗·蒂尔曼.png",
+      "sha256": "c8d12a6bb34ab4c19fdc03557dd86dd7b142e8a3024ca31896f7e95e0c558b73",
+      "unityPath": "Assets/YC/Resources/EntrepreneurPortraits/P09.png",
+      "defaultPlayerColor": "蓝"
+    },
+    {
+      "sourceId": "M13",
+      "definitionId": "entrepreneur.ability.M13",
+      "name": "马丁·费舍尔",
+      "source": "资产/企业家卡图/现行49图/M13.jpg",
+      "sourceSha256": "a3466b5f3db77199e7d14a5e24b2e33906472728e4a4f2017fd5dda926e78707",
+      "composition": {
+        "referenceWidth": 600,
+        "x": 181,
+        "y": -3,
+        "side": 296
+      },
+      "path": "资产/企业家头像/M13-马丁·费舍尔.png",
+      "sha256": "0b8f3872eec1ee716205144ee7d76091d661d49ef34f0a2258dfe67beba3fae5",
+      "unityPath": "Assets/YC/Resources/EntrepreneurPortraits/M13.png",
+      "defaultPlayerColor": "黄"
+    },
+    {
+      "sourceId": "T09",
+      "definitionId": "entrepreneur.ability.T09",
+      "name": "第五号企业家",
+      "source": "资产/企业家卡图/现行49图/T09.jpg",
+      "sourceSha256": "81bc83928af9c4174c29ad55ee4f661eadd6d9579e4faca2f031ae82e6d29bf1",
+      "composition": {
+        "referenceWidth": 600,
+        "x": 57,
+        "y": -13,
+        "side": 447
+      },
+      "path": "资产/企业家头像/T09-第五号企业家.png",
+      "sha256": "fa76c52475997569a096fe376bdc434ab9373aa156cb2e1246a7ddce7f88b9f1",
+      "unityPath": "Assets/YC/Resources/EntrepreneurPortraits/T09.png"
+    }
+  ],
+  "pages": [
+    "房间席位",
+    "局内对手栏",
+    "玩家选择页"
+  ],
+  "binding": {
+    "component": "SteamAvatarView",
+    "priority": [
+      "可用的 Steam 头像（含 EOS 房间转发的 Steam 缩略图）",
+      "企业家模式使用已公开选择的角色头像，普通模式按当前玩家颜色取图"
+    ],
+    "empty": "空席、企业家尚未选定或所选角色没有登记头像时显示控件原有空态。"
+  }
+}

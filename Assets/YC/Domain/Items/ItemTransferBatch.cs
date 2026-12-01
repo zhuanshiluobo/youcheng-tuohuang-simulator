@@ -471,15 +471,18 @@ namespace YC.Domain.Items
                 var valid = ValidateTokenBatch(preview, batch);
                 if (!valid.IsValid) throw new InvalidOperationException(valid.ReasonCode);
                 var moved = ApplyBatch(preview, batch);
-                commits.Add(new ItemTransferBatchCommit { Request = GameStateCloneService.DeepClone(batch), Result = moved,
-                    Receipt = Object("protocolVersion", NormalizedValue.CreateInteger(TokenTransferProtocolVersion), "operationId", NormalizedValue.CreateString(batch.OperationId),
-                        "requestDigest", NormalizedValue.CreateString(BatchRequestDigest(batch)), "movedCount", NormalizedValue.CreateInteger(moved.MovedCount)) });
+                commits.Add(TokenCommit(batch, moved));
             }
             if (!query.TryValidate(preview, out string reason)) throw new InvalidOperationException(reason);
             preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == context.Node.EffectId).PositionChanges.AddRange(
                 GameStateCloneService.DeepClone(commits.SelectMany(c => c.Result.PositionChanges).ToList()));
             GameStateCloneService.CopyTo(context.State, preview); return commits;
         }
+        internal static ItemTransferBatchCommit TokenCommit(ItemTransferBatchRequest batch, ItemTransferResult moved) =>
+            new ItemTransferBatchCommit { Request = GameStateCloneService.DeepClone(batch), Result = moved,
+                Receipt = Object("protocolVersion", NormalizedValue.CreateInteger(TokenTransferProtocolVersion), "operationId", NormalizedValue.CreateString(batch.OperationId),
+                    "requestDigest", NormalizedValue.CreateString(BatchRequestDigest(batch)), "movedCount", NormalizedValue.CreateInteger(moved.MovedCount)) };
+
         public static bool TryValidateTokenCommit(GameState state, int player, NormalizedValue args, ItemTransferBatchCommit commit, out string reason)
         {
             reason = "token_transfer_commit_invalid";

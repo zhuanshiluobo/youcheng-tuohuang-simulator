@@ -41,11 +41,11 @@ return function(ctx)
             Effect.PlaceInfluence({ executingPlayer = ctx.playerId, ownerSubject = ctx.playerId, influenceSource = 'player_supply' }),
             Effect.PlaceInfluence({ executingPlayer = ctx.playerId, ownerSubject = ctx.playerId, influenceSource = 'player_supply' }) } end
         if c.dice <= 4 then return { Effect.GainResource({ player = ctx.playerId, resourceType = 'pure_originium', amount = 2 }) } end
-        return { tag(Effect.ExecuteMainAction({ player = ctx.playerId, executionMode = 'immediate', allowedActionTypes = { 'deploy', 'dispatch', 'explore', 'move_city', 'build', 'special' } }), c, 'action_completed') }
-    elseif c.stage == 'action_completed' then
+        return { tag(Effect.ExecuteMainAction({ player = ctx.playerId, executionMode = 'immediate', allowedActionTypes = { 'deploy', 'dispatch', 'explore', 'move_city', 'build', 'special' } }), c, 'action_granted') }
+    elseif c.stage == 'action_granted' then
         if ctx.payload.outcome ~= 'completed' then return {} end
         local action = ctx.payload.normalizedResult
-        if type(action) ~= 'table' or action.outcome ~= 'completed' or action.executed ~= true then return {} end
+        if type(action) ~= 'table' or action.outcome ~= 'completed' then return {} end
         local ids, labels = {}, {}
         for _, player in ipairs(GameData.GetPlayers()) do if player.playerId ~= ctx.playerId then
             local id = string.sub(player.playerId, 2); ids[#ids + 1] = id

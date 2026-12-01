@@ -26,7 +26,9 @@ namespace YC.Tests.EditMode
             internal WindowLocalExecution Stream;
             internal WindowExecutionSeal Seal;
         }
-        private static Fixture Create(bool executeOne = false)
+        private static Fixture Create(bool executeOne = false) => CreateStream(executeOne, true);
+
+        private static GameSession CreateActionSession(bool pendingAnswer)
         {
             var state = new GameState { GameId = "r26-confirmation-unit", ContentPackHash = "r26-content", Phase = GamePhase.ActionRound1,
                 Round = 1, CurrentPlayerId = 1, StartPlayerId = 1, UseSeatTurnOrder = true, LaunchPlayerOrder = new List<int> { 1, 2, 3 }, MapId = StaticMapDefinitions.FourPlayerMapId };
@@ -34,7 +36,7 @@ namespace YC.Tests.EditMode
             state.RuleConfiguration = new GameRuleConfiguration { MapId = state.MapId, PlayerCount = 3, ContentPackHash = state.ContentPackHash };
             var registry = new EffectRegistry(); var round = new RoundExecutionService(registry);
             Require(round.PrepareActionWindowForSmoke(state, 1).IsValid, "隔离主窗未建立");
-            if (executeOne)
+            if (pendingAnswer)
             {
                 registry.Register(new EffectRegistration("test.r26.confirmation.input", context => context.GetLatestInteractionAnswer() != null
                     ? EffectStepResult.Completed() : EffectStepResult.Continue("awaiting").AddInteraction(new EffectInteractionSpec {
@@ -43,8 +45,16 @@ namespace YC.Tests.EditMode
                 Require(executor.TryCreatePlayerActionEffect(1, EffectSpec.Create("test.r26.confirmation.input", playerId: 1), "1", "test.r26", out _), "原行动效果未建立");
                 Require(!executor.RunUntilQuiescent().Faulted, "原请求未产生");
             }
-            var session = new GameSession(state); var options = DeterministicSimulationSessionOptions.CreateInitial(true, 1, session, new[] { 1, 2, 3 });
+            var session = new GameSession(state);
             session.RegisterHandler(new AnswerInteractionCommandHandler(registry, round));
+            return session;
+        }
+
+        private static Fixture CreateStream(bool executeOne, bool sealStream)
+        {
+            var session = CreateActionSession(executeOne);
+            var state = session.State;
+            var options = DeterministicSimulationSessionOptions.CreateInitial(true, 1, session, new[] { 1, 2, 3 });
             var host = new DeterministicSimulationCoordinator(session, options); WindowExecutionGrant grant = null;
             host.WindowPermitProduced += permit => {
                 var root = OperationWindowService.ReadOpenWindows(session.State).Single(w => w.WindowKind == RoundMainlineNodeTypeIds.PlayerActionWindow);
@@ -71,8 +81,108 @@ namespace YC.Tests.EditMode
                 var result = stream.ExecuteLocal(command);
                 Require(result.Status == "applied_locally" && result.RuleResult.Succeeded && stream.ActualRuleExecutions == 1 && stream.Tail == 1, "正式原规则答案没有执行一次");
             }
-            return new Fixture { Session = session, Stream = stream, Seal = stream.Seal(true) };
+            return new Fixture { Session = session, Stream = stream, Seal = sealStream ? stream.Seal(true) : null };
         }
+
+#if !YC_CONFIRMATION_OFFLINE
+        [Test]
+#endif
+        public void LatePermitCanConfirmHistoryButOnlyTheCurrentStateCanGrantExecution()
+        {
+            var seats = new[] { 1, 2, 3 };
+            var sessions = seats.Select(_ => CreateActionSession(true)).ToArray();
+            var nodes = seats.Select((seat, i) => new DeterministicSimulationCoordinator(sessions[i],
+                DeterministicSimulationSessionOptions.CreateInitial(i == 0, seat, sessions[i], seats))).ToArray();
+            var host = nodes[0];
+            var ready = new List<SimulationWindowReadyDto>();
+            var grants = new List<WindowExecutionGrant>();
+            var permits = new List<long>();
+            var ordered = new List<OrderedOperationCommandDto>();
+            foreach (var node in nodes) node.ConfigureWindowExecution(WindowExecutionGrant.Version);
+            foreach (var peer in nodes.Skip(1)) peer.WindowReadyProduced += ready.Add;
+            host.WindowExecutionGranted += grants.Add;
+            host.OrderedCommandProduced += ordered.Add;
+            host.WindowPermitProduced += permit =>
+            {
+                long fence = permit.Boundary.GlobalFenceSequence;
+                permits.Add(fence);
+                foreach (var peer in nodes.Skip(1)) Require(peer.ReceiveWindowPermit(permit), "副本未接受原边界许可");
+                if (fence != 0) return;
+                // 在已许可的窗口内执行真实回答。待旧边界尝试发 grant 时，房主已推进一条。
+                var state = sessions[0].State;
+                var request = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.InteractionTypeId == "test.r26.confirmation.answer");
+                var command = new GameCommand { CommandId = "late-permit-answer", PlayerId = 1, Kind = GameCommandKind.AnswerInteraction };
+                command.Parameters["interactionId"] = request.GetStableInteractionId();
+                command.Parameters["expectedRevision"] = state.EffectRuntime.StateRevision.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                command.Parameters["answerValue"] = "true";
+                Require(host.TryCreateLocalProposal(command, out var proposal, out var invalid), invalid?.Reason);
+                var admitted = host.AdmitProposal(1, proposal);
+                Require(admitted.Status == OperationAdmissionStatus.Accepted, admitted.Reason);
+                host.ReceiveProposalResult(admitted);
+                host.Pump(1);
+            };
+            foreach (var node in nodes) node.Begin();
+            foreach (var initial in ready.Where(r => r.Boundary.GlobalFenceSequence == 0).ToArray())
+                host.ReceiveWindowReady(initial.PlayerId, initial);
+            Require(host.LastAppliedSequence == 1 && host.IsBoundaryPermitted(0) && !host.IsStopped,
+                "较早的合法许可在房主推进后触发了停止：" + host.LastFault?.Diagnostic);
+            Require(permits.SequenceEqual(new long[] { 0 }) && grants.Count == 0, "过期许可创建了独占流");
+            foreach (var peer in nodes.Skip(1))
+            {
+                peer.ReceiveOrdered(ordered.Single());
+                peer.Pump(1);
+                Require(peer.ReceiveBoundary(host.ReadBoundary(1)), "当前边界与副本不一致：" + peer.LastFault?.Diagnostic);
+            }
+            foreach (var current in ready.Where(r => r.Boundary.GlobalFenceSequence == 1).ToArray())
+                host.ReceiveWindowReady(current.PlayerId, current);
+            Require(host.IsBoundaryPermitted(1) && permits.SequenceEqual(new long[] { 0, 1 }) &&
+                grants.Count == 1 && grants[0].BaseGlobalSequence == 1, "当前已确认边界未得到唯一独占授权");
+            foreach (var peer in nodes.Skip(1)) peer.ReceiveWindowExecutionGrant(grants.Single());
+            Require(nodes.All(n => !n.IsStopped), "当前独占授权未被所有副本接受");
+        }
+
+#if (UNITY_EDITOR || ENABLE_IL2CPP) && !YC_CONFIRMATION_OFFLINE
+        [Test]
+        public void FreshLocalSealProducesTheSameReadyAndOldSealRevalidatesChangedState()
+        {
+            var reference = CreateStream(true, false);
+            int referenceBefore = reference.Stream.FullRuleDigestComputations;
+            var referenceSeal = reference.Stream.Seal(true);
+            var referenceReady = reference.Stream.BuildReady(referenceSeal);
+            Require(referenceReady != null && reference.Stream.FullRuleDigestComputations == referenceBefore + 2,
+                "独立的封口和 Ready 应分别核对本地状态");
+
+            var local = CreateStream(true, false);
+            var publish = typeof(WindowLocalExecution).GetMethod("SealForLocalReady", BindingFlags.Instance | BindingFlags.NonPublic);
+            var args = new object[] { null, true };
+            int before = local.Stream.FullRuleDigestComputations;
+            var seal = (WindowExecutionSeal)publish.Invoke(local.Stream, args);
+            var ready = (WindowExecutionSeal)args[0];
+            Require(ready != null && !ReferenceEquals(seal, ready) && seal.SealDigest == referenceSeal.SealDigest &&
+                ready.SealDigest == referenceReady.SealDigest && ready.RuleDigest == referenceReady.RuleDigest &&
+                local.Stream.FullRuleDigestComputations == before + 1, "首次本地封口与 Ready 的事实或摘要次数不符");
+
+            // 同序号、同封口对象，后一次调用仍须检测其间的本地状态变化。
+            local.Session.State.FindPlayer(1).Score++;
+            args[0] = null;
+            var previous = (WindowExecutionSeal)publish.Invoke(local.Stream, args);
+            Require(args[0] == null && local.Stream.BuildReady(previous) == null &&
+                local.Stream.IsStopped && local.Stream.FirstFault == "boundary_digest_conflict",
+                "旧封口被当成本次完整本地校验");
+
+            var observed = CreateStream(false, false);
+            using (GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            {
+                if (phase == "rule.digest") observed.Session.State.FindPlayer(1).Score++;
+            }))
+            {
+                args[0] = null;
+                var captured = (WindowExecutionSeal)publish.Invoke(observed.Stream, args);
+                Require(args[0] == null && observed.Stream.BuildReady(captured) == null && observed.Stream.IsStopped,
+                    "诊断回调改变规则状态后仍沿用封口时的校验");
+            }
+        }
+#endif
         private static void ReadyAll(Fixture fixture)
         { foreach (int player in new[] { 1, 2, 3 }) Require(fixture.Stream.ReceiveReady(player, fixture.Seal), "原正确Ready被拒绝"); }
 

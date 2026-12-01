@@ -77,6 +77,40 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void ExpansionDescriptionsRemainSeparateAndOmittedDetailsUseTheSummary()
+        {
+            string dataRoot = NewRoot(), root = MakeEventPack(dataRoot);
+            string manifestPath = Path.Combine(root, "pack.json");
+            var manifest = JObject.Parse(File.ReadAllText(manifestPath));
+            manifest["description"] = "整个内容包的说明";
+            var expansions = (JArray)manifest["expansions"];
+            expansions[0]["description"] = "按钮简介";
+            expansions[0]["details"] = "房间详情第一行\n房间详情第二行";
+            expansions.Add(new JObject { ["expansionId"] = "demo.events.other", ["displayName"] = "另一扩展",
+                ["description"] = "旧包简介", ["requires"] = new JArray("core") });
+            File.WriteAllText(manifestPath, manifest.ToString(), new UTF8Encoding(false));
+
+            var found = DiyPackDiscovery.Scan(new DiyDataPaths(dataRoot));
+            Assert.That(found.Single().Status, Is.EqualTo(DiyDiscoveryStatus.Parsed), found.Single().Diagnostic);
+            var snapshot = found.Single().Snapshot;
+            Assert.That(snapshot.Manifest.Description, Is.EqualTo("整个内容包的说明"));
+            Assert.That(snapshot.Manifest.Expansions[0].Description, Is.EqualTo("按钮简介"));
+            Assert.That(snapshot.Manifest.Expansions[0].Details, Is.EqualTo("房间详情第一行\n房间详情第二行"));
+            Assert.That(snapshot.Manifest.Expansions[1].Details, Is.EqualTo("旧包简介"));
+
+            var profile = DiyVersionProfile.Empty(); profile.BindUniqueDefaults(found);
+            var core = ExternalContentPack.Load(Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"));
+            var options = new DiyInstalledRepository(core, found, profile).GetOptions();
+            var first = options.Expansions.Single(option => option.Id == "demo.events.standard");
+            Assert.That(first.Description, Is.EqualTo("按钮简介"));
+            Assert.That(first.Details, Is.EqualTo("房间详情第一行\n房间详情第二行"));
+            Assert.That(options.Expansions.Single(option => option.Id == "demo.events.other").Details, Is.EqualTo("旧包简介"));
+
+            expansions[0]["details"] = "  ";
+            Assert.That(Assert.Throws<InvalidDataException>(() => DiyPackManifest.Parse(manifest)).Message, Does.Contain("details"));
+        }
+
+        [Test]
         public void CoreAndDiyResolutionUseDeclaredModeCatalogRatherThanFixedModeNames()
         {
             var artifacts = IsolatedTestArtifacts.BeginCase();
@@ -382,8 +416,8 @@ namespace YC.Tests.EditMode
             Assert.That(one.SourcePackId, Is.EqualTo("demo.events"));
             var changed = one.Definition; changed.Data["description"] = "外部修改";
             Assert.That((string)one.Definition.Data["description"], Is.EqualTo("夹具事件"));
-            Assert.That(composite.BuildEventAdditions("map-three-players").Select(x => x.DefinitionId), Is.EquivalentTo(new[] { "demo.events.ruins", "demo.other.ruins" }));
-            Assert.That(composite.BuildEventAdditions("map-four-players"), Is.Empty);
+            Assert.That(composite.BuildAdditions("map-three-players").Select(x => x.DefinitionId), Is.EquivalentTo(new[] { "demo.events.ruins", "demo.other.ruins" }));
+            Assert.That(composite.BuildAdditions("map-four-players"), Is.Empty);
         }
 
         [Test]
@@ -410,6 +444,125 @@ namespace YC.Tests.EditMode
             Assert.That(combined.GetScriptEntryId(onePath), Is.EqualTo(YC.Domain.State.StableIdFactory.Create("lua-script-entry", "demo.events", "lua/main.lua")));
             Assert.That(combined.GetArtworkBytes(one.Artwork), Is.EqualTo(first.Files.ReadBytes("artwork/card.png")));
             Assert.That(core.FindDefinition("demo.events.ruins"), Is.Null);
+        }
+
+        [Test]
+        public void DiyOperatorEntersShuffledDeckAlongsideOfficialEventReplacements()
+        {
+            string root = MakeEventPack(NewRoot());
+            string corePath = Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core");
+            var core = ExternalContentPack.Load(corePath);
+            string id = "demo.events.operator";
+            var card = JObject.Parse(File.ReadAllText(Path.Combine(corePath, "character/operator.silverash.json"))
+                .Replace("operator.silverash", id));
+            card["expansionId"] = "demo.events.standard";
+            card["artwork"] = "artwork/card.png";
+            card.Remove("artworkSpriteId");
+            foreach (var ability in card["abilities"]) Write(root, (string)ability["script"], "return function(ctx) return {} end");
+            Write(root, "character/operator.json", card.ToString());
+            var manifest = JObject.Parse(File.ReadAllText(Path.Combine(root, "pack.json")));
+            ((JArray)manifest["definitions"]).Add("character/operator.json");
+            Write(root, "pack.json", manifest.ToString());
+            var append = JObject.Parse(File.ReadAllText(Path.Combine(root, "recipes/ruins.json")));
+            ((JArray)append["entries"]).Add(new JObject { ["entryId"] = "demo.events.dispatch", ["definitionId"] = id,
+                ["quantity"] = 2, ["initialZoneRole"] = "operator_deck" });
+            Write(root, "recipes/ruins.json", append.ToString());
+            var config = new YC.Domain.Rules.GameRuleConfiguration { PlayerCount = 3, MapId = "map-three-players",
+                EnabledExpansionIds = new System.Collections.Generic.List<string> { "core", "enterprise", "infected", "demo.events.standard" } };
+            var selected = DiyContentResolution.Resolve(config.RuleModeId, config.EnabledExpansionIds, config.MapId,
+                new[] { DiyPackSnapshot.Load(root) }, (string)core.Manifest["version"], core.ContentHash,
+                YC.Domain.Rules.RuleModeReadiness.ImplementedCapabilities, CoreOptionsFixture.Value);
+            config.LockedContentPacks = selected.CreateRuleLocks();
+            var catalog = ActiveContentCatalogBuilder.Build(core, config, selected);
+            var state = CreateInitialStateFixture(catalog, config);
+            var deck = state.ItemZones.Zones.Single(zone => zone.LocalZoneId == "operator_deck");
+            var members = state.ItemZones.Orders.Single(order => order.ZoneId == deck.ZoneId).ItemIds;
+            Assert.That(members, Has.Count.EqualTo(18));
+            Assert.That(state.ItemZones.Items.Count(item => item.DefinitionId == id && members.Contains(item.ItemId)), Is.EqualTo(2));
+            foreach (var replaced in new[] { ("event_red_03", "enterprise.event.collection_platform"),
+                ("event_yellow_02", "enterprise.event.cave_ruins") })
+            {
+                Assert.That(state.ItemZones.Items.Any(item => item.DefinitionId == replaced.Item1), Is.False);
+                Assert.That(state.ItemZones.Items.Count(item => item.DefinitionId == replaced.Item2), Is.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public void MixedDiyRecipeAssemblesCardsBoardsAndTokensInTheirDeclaredZones()
+        {
+            string root = MakeEventPack(NewRoot());
+            var manifest = JObject.Parse(File.ReadAllText(Path.Combine(root, "pack.json")));
+            var recipe = JObject.Parse(File.ReadAllText(Path.Combine(root, "recipes/ruins.json")));
+            void Add(string kind, string type, string zone, JObject data, bool personal = false)
+            {
+                string id = "demo.events." + kind;
+                string path = kind + "/fixture.json";
+                ((JArray)manifest["definitions"]).Add(path);
+                Write(root, path, new JObject { ["definitionId"] = id, ["contentType"] = kind,
+                    ["itemTypeId"] = type, ["version"] = "1.0.0", ["displayName"] = "配方夹具",
+                    ["artwork"] = "artwork/card.png", ["expansionId"] = "demo.events.standard",
+                    ["replaces"] = JValue.CreateNull(), ["data"] = data }.ToString());
+                ((JArray)recipe["entries"]).Add(new JObject { ["entryId"] = id + ".entry", ["definitionId"] = id,
+                    ["quantity"] = 1, ["initialZoneRole"] = zone, ["perPlayer"] = personal });
+            }
+            Add("enterprise", "core.board_card", "reserve", new JObject { ["levels"] = new JArray(
+                Enumerable.Range(0, 6).Select(level => new JObject { ["level"] = level, ["kind"] = "empty" })) });
+            Add("entrepreneur_ability", "entrepreneur.ability_card", "reserve", new JObject());
+            Add("entrepreneur_round", "entrepreneur.round_card", "reserve", new JObject());
+            Add("facility", "core.facility_card", "city_cell_0", new JObject(), true);
+            Add("city_style", "core.board_card", "city_styles", new JObject { ["level"] = 1 });
+            Add("component", "core.token", "map_tokens", new JObject());
+            Add("contract", YC.Domain.Items.ItemTypeRegistry.ContractTokenTypeId, "contracts", new JObject());
+            Add("award", "core.award_card", "awards", new JObject());
+            var replacement = JObject.Parse(File.ReadAllText(Path.Combine(root, "enterprise/fixture.json")));
+            replacement["definitionId"] = "demo.events.rhodes";
+            replacement["replaces"] = new JObject { ["expansionId"] = "infected", ["contentType"] = "enterprise",
+                ["definitionId"] = "infected.enterprise.rhodes_island" };
+            Write(root, "enterprise/rhodes.json", replacement.ToString());
+            ((JArray)manifest["definitions"]).Add("enterprise/rhodes.json");
+            Write(root, "recipes/ruins.json", recipe.ToString());
+            Write(root, "pack.json", manifest.ToString());
+            var core = ExternalContentPack.Load(Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"));
+            var config = new YC.Domain.Rules.GameRuleConfiguration { PlayerCount = 3, MapId = "map-three-players",
+                EnabledExpansionIds = new System.Collections.Generic.List<string> { "core", "enterprise", "infected", "demo.events.standard" } };
+            var selected = DiyContentResolution.Resolve(config.RuleModeId, config.EnabledExpansionIds, config.MapId,
+                new[] { DiyPackSnapshot.Load(root) }, (string)core.Manifest["version"], core.ContentHash,
+                YC.Domain.Rules.RuleModeReadiness.ImplementedCapabilities, CoreOptionsFixture.Value);
+            config.LockedContentPacks = selected.CreateRuleLocks();
+            var state = CreateInitialStateFixture(ActiveContentCatalogBuilder.Build(core, config, selected), config);
+            Assert.That(state.ItemZones.Items.Count(i => i.DefinitionId == "demo.events.rhodes"), Is.EqualTo(1));
+            Assert.That(state.ItemZones.Items.Any(i => i.DefinitionId == "infected.enterprise.rhodes_island"), Is.False);
+            foreach (var entry in recipe["entries"])
+            {
+                string role = (string)entry["initialZoneRole"];
+                var items = state.ItemZones.Items.Where(i => i.DefinitionId == (string)entry["definitionId"]).ToList();
+                Assert.That(items.Count, Is.EqualTo((bool?)entry["perPlayer"] == true ? config.PlayerCount : 1), role);
+                foreach (var item in items)
+                {
+                    var zone = state.ItemZones.Zones.Single(z => z.ZoneId == item.ZoneId);
+                    if (role == "city_styles") Assert.That(zone.LocalZoneId, Is.EqualTo(role).Or.EqualTo("reserve"));
+                    else Assert.That(zone.LocalZoneId, Is.EqualTo(role), item.DefinitionId);
+                }
+            }
+        }
+
+        [Test]
+        public void OperatorModeDisablesRhodesWhileKeepingOtherInfectedEnterprises()
+        {
+            var pack = DiyPackSnapshot.Load(Path.GetFullPath("内置DIY/开发中/干员牌扩展"));
+            var core = ExternalContentPack.Load(Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"));
+            var config = new YC.Domain.Rules.GameRuleConfiguration { RuleModeId = "diy.operator_cards.operator_dispatch",
+                OfficialPreparationContract = YC.Domain.Rules.GameRuleConfiguration.OfficialPreparationVersion,
+                PlayerCount = 3, MapId = "map-three-players", EnabledExpansionIds = new System.Collections.Generic.List<string> {
+                    "core", "enterprise", "infected", "diy.operator_cards.operators" } };
+            var selected = DiyContentResolution.Resolve(config.RuleModeId, config.EnabledExpansionIds, config.MapId,
+                new[] { pack }, (string)core.Manifest["version"], core.ContentHash,
+                YC.Domain.Rules.RuleModeReadiness.ImplementedCapabilities, CoreOptionsFixture.Value);
+            config.LockedContentPacks = selected.CreateRuleLocks();
+            var catalog = ActiveContentCatalogBuilder.Build(core, config, selected);
+            var pool = catalog.SetupRecipe.Preparation.Enterprise.Pool;
+            Assert.That(pool.CandidateDefinitionIds, Is.EquivalentTo(catalog.ContentDefinitions.EnterpriseDefinitionIds
+                .Where(id => id != "infected.enterprise.rhodes_island")));
         }
 
         [Test]
@@ -868,14 +1021,23 @@ namespace YC.Tests.EditMode
                     var content = (UnityEngine.RectTransform)panelType.GetField("ruleModeContent", flags).GetValue(panel);
                     var scroll = content.GetComponentInParent<UnityEngine.UI.ScrollRect>();
                     Assert.That(scroll, Is.Not.Null);
-                    Assert.That(scroll.horizontal && scroll.content == content && scroll.viewport != null && scroll.horizontalScrollbar != null, Is.True);
+                    Assert.That(scroll.vertical && !scroll.horizontal && scroll.content == content && scroll.viewport != null, Is.True);
                     Assert.That(button.transform.parent, Is.SameAs(content));
                     Assert.That(modes.Select(item => (string)item.GetType().GetField("Id").GetValue(item)),
                         Is.EquivalentTo(new[] { "standard", "entrepreneur", "demo.modes.expedition" }));
                     UnityEngine.Canvas.ForceUpdateCanvases();
-                    Assert.That(content.rect.width, Is.GreaterThan(scroll.viewport.rect.width));
-                    scroll.horizontalNormalizedPosition = 1f;
-                    Assert.That(scroll.horizontalNormalizedPosition, Is.GreaterThan(0.99f));
+                    Assert.That(content.rect.width, Is.EqualTo(scroll.viewport.rect.width).Within(1f));
+                    // 在隔离实例中增加同款选项，验证动态按钮按名称宽度换行并可滚到最后一行。
+                    var last = (UnityEngine.RectTransform)button.transform;
+                    for (int i = 0; i < 40; i++)
+                        last = UnityEngine.Object.Instantiate((UnityEngine.RectTransform)button.transform, content, false);
+                    UnityEngine.Canvas.ForceUpdateCanvases();
+                    Assert.That(last.anchoredPosition.y, Is.LessThan(((UnityEngine.RectTransform)button.transform).anchoredPosition.y));
+                    Assert.That(content.rect.height, Is.GreaterThan(scroll.viewport.rect.height));
+                    scroll.verticalNormalizedPosition = 0f;
+                    var corners = new UnityEngine.Vector3[4];
+                    last.GetWorldCorners(corners);
+                    Assert.That(scroll.viewport.rect.Contains(scroll.viewport.InverseTransformPoint((corners[0] + corners[2]) * .5f)), Is.True);
                     string requested = null; Action<string> handler = id => requested = id;
                     panelType.GetEvent("RuleModeSelectionRequested").AddEventHandler(panel, handler);
                     button.onClick.Invoke(); Assert.That(requested, Is.EqualTo("demo.modes.expedition"));
@@ -1385,6 +1547,8 @@ namespace YC.Tests.EditMode
         [TestCase("CharacterCoverCompleted", true)]
         [TestCase("CharacterUseFinished", false)]
         [TestCase("CollectionStarted", false)]
+        [TestCase(YC.Domain.Cards.CharacterLifecycleService.UseStartingEvent, false)]
+        [TestCase(YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent, false)]
         [TestCase("CityMoveCompleted", false)]
         [TestCase("FacilityPlaced", false)]
         [TestCase("FinalScoringStarted", true)]
@@ -1751,6 +1915,27 @@ namespace YC.Tests.EditMode
             }
         }
 
+        [Test]
+        public void SelectedModeRegistersEveryOperationCandidateKindFromPackSnapshot()
+        {
+            var kinds = new[] { "influence.place.slot", "influence.remove.target", "influence.move.source", "influence.move.destination",
+                "influence.replace.target", "enterprise.upgrade", "enterprise.special" };
+            string root = MakeMode(NewRoot());
+            var manifest = JObject.Parse(File.ReadAllText(Path.Combine(root, "pack.json")));
+            ((JArray)manifest["requiredCapabilities"]).Add("diy.rule_bindings.candidate.v1");
+            manifest["ruleModes"][0]["ruleBindings"] = new JArray(kinds.Select(kind => new JObject {
+                ["bindingId"] = "demo.modes." + kind, ["eventType"] = "CandidateSetBuilding", ["candidateKind"] = kind,
+                ["script"] = "lua/operation.lua", ["version"] = "1.0.0" }));
+            Write(root, "pack.json", manifest.ToString()); Write(root, "lua/operation.lua", "return function(ctx) return {} end");
+            var core = ExternalContentPack.Load(Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"));
+            var selected = DiyContentResolution.Resolve("demo.modes.expedition", new[] { "core" }, "map-three-players",
+                new[] { DiyPackSnapshot.Load(root) }, (string)core.Manifest["version"], core.ContentHash,
+                YC.Domain.Rules.RuleModeReadiness.ImplementedCapabilities, CoreOptionsFixture.Value);
+            var registry = new YC.Domain.Effects.EffectRegistry();
+            DiyRuleBindingCatalog.Register(registry, ExternalContentPack.ComposeDiy(core, selected));
+            foreach (string kind in kinds) Assert.That(registry.OperationCandidates.Has(kind), Is.True, kind);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void SelectedModeOrExpansionUsesExistingFacilityCandidateContract(bool expansion)
@@ -1873,7 +2058,7 @@ namespace YC.Tests.EditMode
             Assert.That(leaf.DefinitionId, Is.EqualTo("demo.other.ruins"));
             Assert.That(leaf.SourcePackId, Is.EqualTo("demo.other"));
             Assert.That(composite.Definitions.Any(x => x.DefinitionId == "event_green_01" || x.DefinitionId == "demo.events.ruins"), Is.False);
-            Assert.That(Assert.Throws<InvalidDataException>(() => composite.BuildEventAdditions("map-three-players")).Message, Does.Contain("不能重复追加替换项"));
+            Assert.That(Assert.Throws<InvalidDataException>(() => composite.BuildAdditions("map-three-players")).Message, Does.Contain("不能重复追加替换项"));
         }
     }
 }

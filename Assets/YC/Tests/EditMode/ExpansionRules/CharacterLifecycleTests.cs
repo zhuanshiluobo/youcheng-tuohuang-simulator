@@ -96,6 +96,12 @@ namespace YC.Tests.EditMode.ExpansionRules
         private static List<string> Ids(GameState state, string local, int player = -1) => new ItemZoneQuery().GetItemIds(state, FindZone(state, local, player).ZoneId).ToList();
         private static EffectNodeRuntimeState Run(GameState state, EffectRegistry registry, EffectSpec spec)
         {
+            if (state.EffectRuntime.EffectNodes.Count == 0 && registry.CharacterAbilityContracts.Values.Any(m => m.SkillType == "persistent"))
+            {
+                state.ContentDefinitions ??= new GameContentDefinitions { Characters = frozenPack.CreateCharacters().ToList() };
+                var card = state.ContentDefinitions.Characters.Single(d => d.TemplateId == "texas");
+                card.PersistentModes = registry.CharacterAbilityContracts.Values.Where(m => m.SkillType == "persistent").Select(m => m.ToDefinition()).ToList();
+            }
             var engine = new EffectTreeExecutor(state, registry); string id = engine.CreateRoot(spec); var report = engine.RunUntilQuiescent();
             Assert.That(report.Faulted, Is.False, state.EffectRuntime.LastFaultMessage); Valid(state); return engine.GetNode(id);
         }

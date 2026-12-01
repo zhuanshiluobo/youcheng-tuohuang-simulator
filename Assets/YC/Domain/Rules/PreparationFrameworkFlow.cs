@@ -36,6 +36,12 @@ namespace YC.Domain.Rules
                 registry.EnterpriseDefinitions.FindEnterprise(item.DefinitionId) != null)
             .OrderBy(item => item.ItemId, StringComparer.Ordinal).ToList();
 
+        public static bool BoardsReleased(GameState state) => state.SetupRecipe?.Preparation?.Enterprise == null ||
+            state.PreparationRuntime?.Stage == "initializing" || state.PreparationRuntime?.Stage == "after" || state.PreparationRuntime?.Stage == "complete";
+
+        internal static bool CanMoveEnterpriseBoard(GameState state, string id) => BoardsReleased(state) &&
+            (state.PreparationRuntime?.Stage != "initializing" || !Chosen(state.PreparationRuntime.Distribution).Contains(id));
+
         private static List<string> Chosen(PreparationEnterpriseDistributionRecord record) =>
             record.Assignments.SelectMany(item => item.SelectedItemIds).Concat(record.Automatic.Select(item => item.ItemId))
                 .Concat(record.ExtraItemIds).ToList();
@@ -132,14 +138,24 @@ namespace YC.Domain.Rules
                 var boards = Chosen(runtime.Distribution);
                 var pending = boards.Select(id => context.State.ItemZones.Items.Single(item => item.ItemId == id))
                     .FirstOrDefault(item => context.Registry.EnterpriseDefinitions.FindEnterprise(item.DefinitionId)?.DepartmentRewardPolicy == "active_department" &&
-                        !context.State.ItemZones.Relations.Any(relation => relation.RelationTypeId == EnterpriseStateQuery.ActiveDepartmentRelation && relation.SourceItemId == item.ItemId));
+                        EnterpriseStateQuery.DepartmentSlot(context.State, item.ItemId) == null &&
+                        string.IsNullOrEmpty(new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions).GetActiveDepartmentItemId(context.State, item.ItemId)));
                 if (pending != null)
                 {
                     var definition = context.Registry.EnterpriseDefinitions.FindEnterprise(pending.DefinitionId);
-                    var departments = context.State.ItemZones.Items.Where(item =>
+                    var display = FindZone(context.State, "departments");
+                    if (node.FlowStage == "departments")
+                        foreach (var entry in context.State.SetupRecipe.Entries.Where(e => e.InitialZoneRole == "departments" &&
+                            e.Condition.Kind == "enterprise_selected" && e.Condition.RuntimeId == definition.RuntimeId))
+                            foreach (var item in ExpansionSetupFlow.ReservedCopies(context.State, entry).ToList())
+                                ItemZoneStateMigrator.SetPosition(context.State, item, display.ZoneId);
+                    var departments = context.State.ItemZones.Items.Where(item => item.ZoneId == display.ZoneId &&
                         context.Registry.EnterpriseDefinitions.FindDepartment(item.DefinitionId)?.EnterpriseRuntimeId == definition.RuntimeId).ToList();
-                    if (departments.Count != 3) return EffectStepResult.Failed("content_not_ready");
-                    foreach (var item in departments) ItemZoneStateMigrator.SetPosition(context.State, item, FindZone(context.State, "departments").ZoneId);
+                    if (departments.Count == 0)
+                    {
+                        EnterpriseStateQuery.EnsureDepartmentSlot(context.State, pending.ItemId);
+                        return EffectStepResult.Continue("departments");
+                    }
                     int owner = Owner(runtime.Distribution, pending.ItemId);
                     string selected;
                     if (owner < 0) selected = departments[next(departments.Count)].ItemId;
@@ -149,8 +165,7 @@ namespace YC.Domain.Rules
                         selected = Answer(context);
                         if (!departments.Any(item => item.ItemId == selected)) return EffectStepResult.Failed("department_choice_invalid");
                     }
-                    context.State.ItemZones.Relations.Add(new ItemRelationState { RelationId = StableIdFactory.Create("relation", pending.ItemId, EnterpriseStateQuery.ActiveDepartmentRelation),
-                        RelationTypeId = EnterpriseStateQuery.ActiveDepartmentRelation, SourceItemId = pending.ItemId, TargetItemId = selected });
+                    EnterpriseStateQuery.InstallDepartment(context.State, pending.ItemId, selected);
                     return EffectStepResult.Continue("departments");
                 }
                 bool operators = ExpansionSetupFlow.ActivateConditionalComponents(context, boards);
@@ -276,11 +291,7 @@ namespace YC.Domain.Rules
                 // 创建卡槽会发布状态副本并更新原列表；迭代冻结的席位数组避免枚举中被修改。
                 foreach (int player in record.PlayerOrder.ToArray())
                 {
-                    var declaration = new CardZoneDefinition { LocalZoneId = "cooperation_" + player, ZoneTemplateId = "core.zone.board_marker_track",
-                        AcceptedItemKinds = new List<ItemPhysicalKind> { ItemPhysicalKind.Cube }, AcceptedTypeIds = new List<string> { "core.player_marker" }, CapacityPolicy = "unbounded",
-                        OrderingKind = ZoneOrderingKind.Track, VisibilityPolicyId = ItemZoneVisibility.Public, EntryPolicyId = "core.explicit_transfer",
-                        ExitPolicyId = "core.explicit_transfer", CarrierExitPolicyId = "core.preserve_contents" };
-                    if (!new ItemZoneStateFactory().TryCreateCardZone(context.State, id, declaration, out string zone, out string reason)) throw new InvalidOperationException(reason);
+                    string zone = EnterpriseStateQuery.EnsureCooperationTrack(context.State, id, player);
                     string markerId = PlayerAreaPolicy.Supply(context.State, player, "core.player_marker").First().ItemId;
                     var marker = context.State.ItemZones.Items.Single(item => item.ItemId == markerId);
                     ItemZoneStateMigrator.SetPosition(context.State, marker, zone); marker.SlotId = "level_0";

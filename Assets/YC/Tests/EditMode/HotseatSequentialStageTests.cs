@@ -234,25 +234,8 @@ namespace YC.Tests.EditMode
         }
         private static void SubmitCommand(Fixture fixture, GameCommand command, string label)
         {
-            if (fixture.State.PrivateCommandLedger == null)
-            {
-                var result = fixture.Session.Submit(command);
-                Assert.That(result.Succeeded, Is.True, label + ": " + result.Validation?.Reason);
-            }
-            else
-            {
-                // 联机夹具通过正式房主认证和防重入口提交，而不是绕过权限检查。
-                var probe = GameStateCloneService.DeepClone(fixture.State);
-                OperationWindowService.Synchronize(probe);
-                Assert.That(OperationWindowService.TryResolveCommandContext(probe, command, out var context, out var validation), Is.True, validation.Reason);
-                var ledger = fixture.State.PrivateCommandLedger;
-                var proposal = new OperationCommandProposalDto { GameId = fixture.State.GameId, SimulationEpoch = 1, MembershipVersion = 1,
-                    ClientSubmissionSequence = ledger.Receipts.LongCount(item => item.PlayerId == command.PlayerId) + 1,
-                    ObservedGlobalSequence = ledger.CommittedSequence, ObservedStateRevision = fixture.State.EffectRuntime.StateRevision,
-                    OperationWindowId = context.OperationWindowId, WindowGeneration = context.WindowGeneration, Command = GameCommandDto.FromCommand(command) };
-                var result = fixture.Session.SubmitAuthenticatedPrivateCommand(proposal, command.PlayerId, 1, 1, fixture.State.ContentPackHash);
-                Assert.That(result.Status, Is.EqualTo(PrivateCommandStatus.Committed), label + ": " + result.Reason);
-            }
+            var result = fixture.Session.Submit(command);
+            Assert.That(result.Succeeded, Is.True, label + ": " + result.Validation?.Reason);
         }
         private static void RegisterHold(Fixture fixture, string eventType)
         {

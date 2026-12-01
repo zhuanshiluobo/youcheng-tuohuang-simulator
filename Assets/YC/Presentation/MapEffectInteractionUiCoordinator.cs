@@ -33,6 +33,7 @@ namespace YC.Presentation
         public GameplayExpansionUi ExpansionUi { private get; set; }
         public Func<IReadOnlyList<InteractionRequest>> GetVisibleRequests { private get; set; }
         public Func<GameStateView> GetVisibleState { private get; set; }
+        public Func<bool> HasActiveHighlights { private get; set; }
         private Func<GameplayTextRef, GameplayTextDocument> resolveText;
         private Action<InteractionRequestProjection, GameplayTextDocument> setDocument;
         private GameStateView presentationView;
@@ -208,7 +209,8 @@ namespace YC.Presentation
             if (rendered != request.InteractionId) inFlight = string.Empty;
             if (!string.IsNullOrEmpty(inFlight)) return;
             if (rendered == request.InteractionId && revision == request.StateRevision && candidateVersion == request.CandidateSetVersion &&
-                ReferenceEquals(renderedProjection, request) && (!ownsDialog || dialog.IsShowing)) return;
+                ReferenceEquals(renderedProjection, request) &&
+                (ownsDialog ? dialog.IsShowing : (HasActiveHighlights == null || HasActiveHighlights()))) return;
             renderedProjection = request;
             rendered = request.InteractionId; revision = request.StateRevision;
             candidateVersion = request.CandidateSetVersion;

@@ -102,6 +102,13 @@ namespace YC.Domain.Movement
                 eventInfluenceSlotIds,
                 out reward);
 
+            string origin = CardFlowArgumentUtility.GetValue(context.ContextData, "pendingOriginInfluence");
+            if (validation.IsValid && !string.IsNullOrEmpty(origin))
+            {
+                cityMovementService.PlaceOriginInfluence(state, context.PlayerId, origin);
+                CardFlowArgumentUtility.SetValue(context.ContextData, "pendingOriginInfluence", string.Empty);
+            }
+
             return new CardFlowApplyResult
             {
                 Validation = validation,

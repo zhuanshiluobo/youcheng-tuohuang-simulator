@@ -821,7 +821,6 @@ namespace YC.Presentation
                 }
 
                 var highlighted = IsOwnCityDisplayed && buildInteractionActive &&
-                                  binding.IsEmpty &&
                                   legalCityBoardSlotIndexes.Contains(binding.SlotIndex);
                 binding.Image.color = highlighted ? LegalCityBoardSlotBackground : binding.DefaultBackground;
                 SetOutline(
@@ -1109,7 +1108,8 @@ namespace YC.Presentation
             {
                 var visiblePlayer = cityVisibleView.Players.Find(p => p.PlayerId == CityDisplayPlayerId);
                 if (cityVisibleView.ItemZones?.Zones.Count > 0)
-                    return !string.IsNullOrEmpty(instanceId) && visiblePlayer?.DeclaredCityStyles.Any(d => d.UsedFacilityIds.Contains(instanceId)) == true;
+                    return !string.IsNullOrEmpty(instanceId) && (visiblePlayer?.DeclaredCityStyles.Any(d => d.UsedFacilityIds.Contains(instanceId)) == true ||
+                        YC.Domain.Facilities.FacilityLayerQuery.IsRotated(cityVisibleView.ItemZones.Items.Find(i => i.ItemId == instanceId)));
                 return visiblePlayer?.CityStyleUsedSlotIndexes.Contains(slotIndex) == true;
             }
             if (!IsOwnCityDisplayed) return false;
@@ -1120,7 +1120,7 @@ namespace YC.Presentation
             }
 
             if (YC.Domain.Items.ItemZoneLegacyProjection.IsActive(currentState))
-                return !string.IsNullOrEmpty(instanceId) && player.DeclaredCityStyles.Any(d => d.UsedFacilityIds.Contains(instanceId));
+                return !string.IsNullOrEmpty(instanceId) && YC.Domain.Facilities.FacilityLayerQuery.DeclaredItemIds(currentState, currentPlayerId).Contains(instanceId);
 
             for (var i = 0; i < player.DeclaredCityStyles.Count; i++)
             {

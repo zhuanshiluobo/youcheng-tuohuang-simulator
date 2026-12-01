@@ -26,7 +26,7 @@ namespace YC.Presentation.Validation
             return int.TryParse(supplied ?? "2", System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out int count) && count >= 2 && count <= 4 ? count : 0;
         }
-        private int ExpectedLocalPlayerCount => NetworkMode ? 4 : RequestedLocalPlayerCount(EntrepreneurUiMode, Argument("--yc-hotseat-player-count="));
+        private int ExpectedLocalPlayerCount => NetworkMode ? 4 : RequestedLocalPlayerCount(EntrepreneurUiMode || LayoutGalleryRequested, Argument("--yc-hotseat-player-count="));
 
         private IEnumerator ConfigureEntrepreneurRoom(StartMenuRoomPanelView room)
         {
@@ -198,17 +198,7 @@ namespace YC.Presentation.Validation
             yield return Press((Button)Read(target, "button"), "原企业页面单击企业只查看详情栏");
             Require(commands.Count == before && page.Draft.SelectedIds.Count == 0, "只读点企业产生了选择或命令");
             // 当前企业页以原企业板右键/长按放大；右栏摘录按钮在该源资产中并未启用。
-            var originalButton = (Button)Read(target, "button");
-            var point = UiPointerPoint(originalButton.gameObject);
-            Require(FirstUiClickTarget(point) == originalButton.gameObject, "企业板右键必须命中原可见控件");
-            var pointer = Pointer(point); pointer.button = UnityEngine.EventSystems.PointerEventData.InputButton.Right;
-            Append("控件事件.jsonl", new {Index = ++eventNumber, Frame = Time.frameCount, Stage = stage,
-                Description = "原企业板右键放大", Input = "原可见控件右键PointerDown/Up/Click，非外部鼠标",
-                Path = ComponentPath(originalButton.transform), ScreenX = point.x, ScreenY = point.y});
-            UnityEngine.EventSystems.ExecuteEvents.Execute(originalButton.gameObject, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerDownHandler);
-            UnityEngine.EventSystems.ExecuteEvents.Execute(originalButton.gameObject, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerUpHandler);
-            UnityEngine.EventSystems.ExecuteEvents.Execute(originalButton.gameObject, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
-            yield return Settle();
+            yield return RightClickEnterpriseBoard((Button)Read(target, "button"));
             yield return Capture("U02本人企业板详情与只读预览");
             ClickEnterpriseDetailsReturnSurface(page, expectedProjection, Current,
                 observation => Append("企业详情返回指针.jsonl", observation));
@@ -217,6 +207,22 @@ namespace YC.Presentation.Validation
             Append("U02企业板详情返回.jsonl", new {Frame = Time.frameCount, State.GameId, LocalPlayer, OriginalCandidates = ids,
                 page.Draft.Projection, Selected = page.Draft.SelectedIds, CommandCountBefore = before, CommandCountAfter = commands.Count,
                 Page = page.GetType().Name, NormalControls = true});
+        }
+
+        private IEnumerator RightClickEnterpriseBoard(Button button)
+        {
+            Require(button != null && button.IsInteractable() && IsUiTargetVisible(button.gameObject),
+                "企业板右键必须命中原可见控件");
+            var point = UiPointerPoint(button.gameObject);
+            var pointer = Pointer(point);
+            pointer.button = UnityEngine.EventSystems.PointerEventData.InputButton.Right;
+            Append("控件事件.jsonl", new { Index = ++eventNumber, Frame = Time.frameCount, Stage = stage,
+                Description = "原企业板右键放大", Input = "原可见控件右键PointerDown/Up/Click，非外部鼠标",
+                Path = ComponentPath(button.transform), ScreenX = point.x, ScreenY = point.y });
+            UnityEngine.EventSystems.ExecuteEvents.Execute(button.gameObject, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerDownHandler);
+            UnityEngine.EventSystems.ExecuteEvents.Execute(button.gameObject, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerUpHandler);
+            UnityEngine.EventSystems.ExecuteEvents.Execute(button.gameObject, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
+            yield return Settle();
         }
 
         // 原详情返回面将左键交给弹窗根处理；可见面与处理器分别校验，不改普通按钮的命中规则。

@@ -273,17 +273,6 @@ namespace YC.Presentation
             return FromVisibleView(view, simulation.ContentDefinitions, viewer);
         }
 
-        // 私密联机不能要求客户端持有完整模拟；调用方必须先以正式接收器核验对局和内容身份。
-        internal static GameState CreateFromPrivateView(GameStateView view, YC.Domain.Rules.GameContentDefinitions content,
-            int viewer, string gameId, string contentHash)
-        {
-            if (view == null || content == null || viewer <= 0 || string.IsNullOrEmpty(gameId) || string.IsNullOrEmpty(contentHash) ||
-                view.ViewerRole != GameStateViewerRole.Player || view.ViewerPlayerId != viewer || view.GameId != gameId ||
-                view.ContentPackHash != contentHash || view.RuleConfiguration?.ContentPackHash != contentHash) return null;
-            try { return view.HasValidPlayerOrderAndSlots() ? FromVisibleView(view, content, viewer) : null; }
-            catch (Exception error) when (!(error is OutOfMemoryException)) { return null; }
-        }
-
         private static GameState FromVisibleView(GameStateView view, YC.Domain.Rules.GameContentDefinitions content, int viewer)
         {
             var projected = GameStateViewProjector.ToClientState(view);

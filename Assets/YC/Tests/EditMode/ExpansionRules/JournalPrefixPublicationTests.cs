@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using YC.Domain.Effects;
@@ -10,6 +11,118 @@ namespace YC.Tests.EditMode.ExpansionRules
     // 封闭发布的隔离测试，不计正常对局、页面或P95覆盖。
     public sealed class JournalPrefixPublicationTests
     {
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void StampedRuleEventsKeepTheirReferencesAndAppendTheNewTail(bool full, bool committedJournal)
+        {
+            using var fixture = new PaymentTestFixture();
+            fixture.State = GameStateCloneService.DeepClone(fixture.State);
+            var engine = fixture.Engine;
+            engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, fixture.State.EffectRuntime.LastFaultMessage);
+            var runtime = fixture.State.EffectRuntime;
+            var oldEvent = runtime.RuleEvents[0];
+            Assert.That(oldEvent.StateRevision, Is.Positive);
+            int count = runtime.RuleEvents.Count;
+            if (committedJournal) SealJournal(fixture.State);
+            engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 2));
+            using var originalCopy = full ? GameStateCloneService.UseFullJournalPublicationForDiagnostics() : null;
+            using var verifiedCopy = GameStateCloneService.VerifySchedulingPublicationCopies();
+            int hits = 0;
+            using var timing = GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            { if (phase == "handler.copy.rule_event_prefix") hits++; });
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, fixture.State.EffectRuntime.LastFaultMessage);
+            Assert.That(hits > 0, Is.EqualTo(!full));
+            Assert.That(runtime.RuleEvents[0], Is.SameAs(oldEvent));
+            Assert.That(runtime.RuleEvents.Count, Is.GreaterThan(count));
+
+            var changed = GameStateCloneService.DeepClone(fixture.State);
+            changed.EffectRuntime.RuleEvents[0].TargetEntityId = "ordinary-copy";
+            GameStateCloneService.CopyTo(fixture.State, changed);
+            Assert.That(runtime.RuleEvents[0].TargetEntityId, Is.EqualTo("ordinary-copy"));
+        }
+
+        [Test]
+        public void SchedulingPublicationKeepsTheSameCommittedJournalForBothRoots()
+        {
+            using var fixture = new PaymentTestFixture();
+            var target = GameStateCloneService.DeepClone(fixture.State);
+            var engine = new EffectTreeExecutor(target, fixture.Registry);
+            string nodeId = engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            SealJournal(target);
+            var source = GameStateCloneService.DeepClone(target);
+            var sourceNode = source.EffectRuntime.EffectNodes.Single(node => node.EffectId == nodeId);
+            Assert.That(sourceNode.Status, Is.EqualTo(EffectNodeStatus.Created).Or.EqualTo(EffectNodeStatus.Ready));
+            sourceNode.Status = sourceNode.Status == EffectNodeStatus.Created ? EffectNodeStatus.Ready : EffectNodeStatus.Running;
+            source.EffectRuntime.StepCount++;
+            sourceNode.LastCommitSequence = RuleCommit.Apply(source, "isolated-scheduling-publication").LastCommitSequence;
+
+            var journal = typeof(EffectRuntimeState).GetProperty("RuleJournalEntries", BindingFlags.Instance | BindingFlags.NonPublic);
+            var publish = typeof(GameStateCloneService).GetMethod("TryPublishSchedulingState", BindingFlags.Static | BindingFlags.NonPublic);
+            using var verify = GameStateCloneService.VerifySchedulingPublicationCopies();
+            Assert.That(publish.Invoke(null, new object[] { target, source, nodeId }), Is.True);
+            Assert.That(journal.GetValue(target.EffectRuntime), Is.SameAs(journal.GetValue(source.EffectRuntime)));
+            var detached = target.EffectRuntime.Journal;
+            detached[0].Detail = "调用方的可写副本";
+            Assert.That(source.EffectRuntime.Journal[0].Detail, Is.Not.EqualTo(detached[0].Detail));
+        }
+
+        private static void SealJournal(GameState state)
+        {
+            typeof(EffectRuntimeState).GetMethod("SealDetachedRuleJournal", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(state.EffectRuntime, null);
+        }
+
+        [Test]
+        public void FixedCompletionCatalogRetainsTheStampedEventPrefix()
+        {
+            using var fixture = new PaymentTestFixture();
+            fixture.Registry.FreezeAbilityCatalog(Array.Empty<AbilitySourceDeclaration>());
+            Assert.That(AbilityCompletionSourceCatalog.TryRegister(fixture.Registry, fixture.State.ContentPackHash), Is.True);
+            fixture.State = GameStateCloneService.DeepClone(fixture.State);
+            var engine = fixture.Engine;
+            engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, fixture.State.EffectRuntime.LastFaultMessage);
+            var oldEvent = fixture.State.EffectRuntime.RuleEvents[0];
+            Assert.That(oldEvent.CommitSequence, Is.Positive);
+            engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            int hits = 0;
+            using var verify = GameStateCloneService.VerifySchedulingPublicationCopies();
+            using var timing = GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            { if (phase == "handler.copy.rule_event_prefix") hits++; });
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, fixture.State.EffectRuntime.LastFaultMessage);
+            Assert.That(hits, Is.Positive);
+            Assert.That(fixture.State.EffectRuntime.RuleEvents[0], Is.SameAs(oldEvent));
+        }
+
+        [Test]
+        public void ObserverCanChangeAnOldRuleEventAndRevokesItsProof()
+        {
+            using var fixture = new PaymentTestFixture();
+            fixture.State = GameStateCloneService.DeepClone(fixture.State);
+            var engine = fixture.Engine;
+            engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, fixture.State.EffectRuntime.LastFaultMessage);
+            var observer = new EffectEventHandlerRegistration("old_event.observer", "EffectCompleted", "*", "old_event.observer", context =>
+            {
+                context.State.EffectRuntime.RuleEvents[0].TargetEntityId = "changed-by-observer";
+                return Array.Empty<EffectSpec>();
+            }) { EffectTypeFilter = ResourceEffectTypeIds.GainScore };
+            observer.WithNonRetainedStateContract(() => true);
+            foreach (string property in new[] { "HandlerPreservesUniqueReferences", "HandlerPreservesJournalPrefix" })
+                typeof(EffectEventHandlerRegistration).GetProperty(property, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(observer, true);
+            fixture.Registry.RegisterEventHandler(observer);
+            engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            int hits = 0;
+            using var verify = GameStateCloneService.VerifySchedulingPublicationCopies();
+            using var timing = GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            { if (phase == "handler.copy.rule_event_prefix") hits++; });
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, fixture.State.EffectRuntime.LastFaultMessage);
+            Assert.That(hits, Is.Zero);
+            Assert.That(fixture.State.EffectRuntime.RuleEvents[0].TargetEntityId, Is.EqualTo("changed-by-observer"));
+        }
+
         [TestCase(false,false)][TestCase(true,false)][TestCase(false,true)][TestCase(true,true)]
         public void NativeAppendPreservesOriginalEntriesAndStandaloneCopyStillCopiesChangedHistory(bool full,bool verify)
         {

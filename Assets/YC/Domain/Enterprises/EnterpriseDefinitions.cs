@@ -106,6 +106,8 @@ namespace YC.Domain.Enterprises
             abilities.Add(abilityId, factory);
         }
         public void Freeze() { frozen = true; }
+        public string GetBoardContentType(string definitionId) => HasEnterprise(definitionId) ? "enterprise" :
+            definitionId != null && departments.ContainsKey(definitionId) ? "department" : "";
         internal bool HasEnterprise(string definitionId) => definitionId != null && enterprises.ContainsKey(definitionId);
         public EnterpriseDefinition FindEnterprise(string definitionId) => definitionId != null && enterprises.TryGetValue(definitionId, out var value) ? GameStateCloneService.DeepClone(value) : null;
         public int GetSpecialAbilityLevel(string definitionId, string abilityId) =>

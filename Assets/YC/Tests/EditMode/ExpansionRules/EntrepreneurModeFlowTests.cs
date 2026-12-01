@@ -326,6 +326,28 @@ namespace YC.Tests.EditMode.ExpansionRules
             var group = engine.State.EntrepreneurSetup.Players.Single(p => p.PlayerId == request.AnsweringPlayerId).RoundGroups.Single(g => g.RoundNumber == 5);
             Assert.That(group.ImmediateEntries.Select(e => e.Status), Is.EqualTo(new[] { "failed", "completed" }));
         }
+        [Test] public void RoundSelectionSkipsCardsAlreadyMovedOutOfPending()
+        {
+            var state = SetupPlayers(IsolatedState(2)).State;
+            var player = state.EntrepreneurSetup.Players.First();
+            var group = player.RoundGroups.Single(g => g.RoundNumber == 3);
+            var movedIds = group.Candidates.Select(c => c.EntityItemId).Distinct().ToArray();
+            var executor = new EffectTreeExecutor(state, registry);
+            var retired = FindZone(state, "retired").ZoneId;
+            string move = executor.CreateRoot(ItemMovementV4.TransferSpec(player.PlayerId, movedIds,
+                FindZone(state, "entrepreneur_pending", player.PlayerId).ZoneId, retired,
+                required: movedIds.Length, profile: ItemMovementV4.DirectTransferProfile));
+            Run(executor);
+            Assert.That(executor.GetNode(move).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            executor = RoundChoice(Restore(state, "轮次牌已移出待选区"), 3);
+            var request = executor.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.InteractionTypeId == EntrepreneurFlow.FaceInteraction);
+            Assert.That(request.AnsweringPlayerId, Is.Not.EqualTo(player.PlayerId));
+            AnswerRequest(executor, request, request.CandidateIds.First());
+            state = Restore(executor.State, "没有可选面的玩家跳过选择");
+            Assert.That(state.ItemZones.Items.Where(i => movedIds.Contains(i.ItemId)).All(i => i.ZoneId == retired), Is.True);
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(r => r.AnsweringPlayerId == player.PlayerId && r.InteractionTypeId == EntrepreneurFlow.FaceInteraction), Is.False);
+        }
+
         [Test] public void DiyThirdCandidateIsSelectableAndEvenRoundDoesNotSelect()
         {
             var engine = SetupPlayers(IsolatedState(2, diy: true)); engine = RoundChoice(engine.State, 3);

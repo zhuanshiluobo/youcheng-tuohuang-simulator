@@ -59,7 +59,7 @@ namespace YC.Domain.Exploration
         {
             if (state == null) throw new ArgumentNullException(nameof(state));
             var player = state.FindPlayer(playerId);
-            if (player == null || string.IsNullOrEmpty(player.CityLocationId) || player.InfluenceSupply <= 0
+            if (player == null || string.IsNullOrEmpty(player.CityLocationId)
                 || (!allowFacilityEntry && (!CommandPhasePolicy.ValidatePhase(state, GameCommandKind.ExploreLocation).IsValid ||
                     state.CurrentPlayerId != playerId || !MainActionBudgetService.ValidateCanSpend(state, playerId, YC.Domain.Rules.MainActionBudgetService.Explore).IsValid)))
                 return Array.AsReadOnly(new string[0]);
@@ -616,12 +616,6 @@ namespace YC.Domain.Exploration
             string targetLocationId,
             string influenceSlotId)
         {
-            var player = state.FindPlayer(playerId);
-            if (player.InfluenceSupply <= 0)
-            {
-                return ValidationResult.Failure(CommandErrorCode.InsufficientInfluence, "玩家供应堆中没有可用标记。");
-            }
-
             var slotId = ResolveInfluenceSlotId(state, playerId, targetLocationId, influenceSlotId);
             if (string.IsNullOrEmpty(slotId))
             {

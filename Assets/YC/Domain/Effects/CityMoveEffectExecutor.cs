@@ -124,7 +124,7 @@ namespace YC.Domain.Effects
                     DefinitionVersion)
                 {
                     ExecutionDoesNotRetainState = true,
-                    Validator = ValidateSpec
+                    NativeReadOnlySpecValidator = ValidateSpec
                 });
             }
 
@@ -231,12 +231,27 @@ namespace YC.Domain.Effects
                         "city_move.base_cost"));
                 }
 
+                children.Add(CityPositionCommitEffectSpecFactory.Commit(
+                    context.Node.PlayerId,
+                    player.CityLocationId,
+                    targetLocationId,
+                    route.RouteId, waiveBaseCost ? "free" : "specified", policy, context.Node.EffectId));
+
+                return EffectStepResult.Continue("position_committed").AddChildren(children);
+            }
+
+            if (stage == "position_committed")
+            {
+                if (HasNonTerminalChild(context)) return EffectStepResult.NoProgress("等待城市抵达目的地。");
+                if (HasFailedChild(context)) return EffectStepResult.Failed("movement_child_failed");
+                string routeId = ReadString(context.Node.NormalizedResult, "routeId", string.Empty);
+                var children = new List<EffectSpec>();
                 var displacedInfluenceIds = new List<string>();
                 for (int i = 0; i < context.State.Map.Influences.Count; i++)
                 {
                     InfluencePlacement influence = context.State.Map.Influences[i];
                     if (influence == null || influence.PlayerId == context.Node.PlayerId) continue;
-                    if (influence.RouteId == route.RouteId || influence.LocationId == targetLocationId)
+                    if (influence.RouteId == routeId || influence.LocationId == targetLocationId)
                     {
                         displacedInfluenceIds.Add(influence.InfluenceId);
                     }
@@ -259,32 +274,16 @@ namespace YC.Domain.Effects
                         InfluenceCauseKinds.MoveCity));
                 }
 
-                children.Add(CityPositionCommitEffectSpecFactory.Commit(
-                    context.Node.PlayerId,
-                    player.CityLocationId,
-                    targetLocationId,
-                    route.RouteId, waiveBaseCost ? "free" : "specified", policy, context.Node.EffectId));
-
-                string sourceSlotId = FindFirstAvailableSourceSlot(context.State, context.Node.PlayerId, player.CityLocationId);
-                if (!string.IsNullOrEmpty(sourceSlotId))
-                {
-                    children.Add(InfluenceEffectSpecFactory.PlaceInfluence(
-                        context.Node.PlayerId,
-                        sourceSlotId,
-                        "city_move_source",
-                        null,
-                        InfluenceCauseKinds.MoveCity));
-                }
-
-                return EffectStepResult.Continue("awaiting_movement_children").AddChildren(children);
+                return EffectStepResult.Continue("route_cleared").AddChildren(children);
             }
 
-            if (stage == "awaiting_movement_children")
+            if (stage == "route_cleared" || stage == "awaiting_movement_children")
             {
                 if (HasNonTerminalChild(context)) return EffectStepResult.NoProgress("城市移动子 Effect 尚未全部结束。");
                 if (HasFailedChild(context)) return EffectStepResult.Failed("movement_child_failed");
 
-                return EffectStepResult.Continue("awaiting_city_move_completed")
+                if (WaitForMoveResponses(context, context.Node.EffectId)) return EffectStepResult.Continue(stage);
+                return EffectStepResult.Continue(stage == "route_cleared" ? "destination_event_resolved" : "awaiting_city_move_completed")
                     .AddEvent(CreateLifecycleEvent(
                         context.Node,
                         CityMoveEventTypeIds.CityMoveCompleted,
@@ -297,7 +296,17 @@ namespace YC.Domain.Effects
                             ReadString(context.Node.NormalizedResult, "sourceLocationId", string.Empty))));
             }
 
-            if (stage == "awaiting_city_move_completed")
+            if (stage == "destination_event_resolved")
+            {
+                if (HasNonTerminalChild(context)) return EffectStepResult.NoProgress("等待目的地事件结算。");
+                if (WaitForMoveResponses(context, context.Node.EffectId)) return EffectStepResult.Continue(stage);
+                string source = ReadString(context.Node.NormalizedResult, "sourceLocationId", string.Empty);
+                var place = InfluenceEffectSpecFactory.PlaceInfluence(context.Node.PlayerId, "", "city_move_source", null, InfluenceCauseKinds.MoveCity);
+                InfluenceDestinationResolver.Set(place.NormalizedArguments, "targetLocationId", NormalizedValue.CreateString(source));
+                return EffectStepResult.Continue("origin_influence_resolved").AddChild(place);
+            }
+
+            if (stage == "awaiting_city_move_completed" || stage == "origin_influence_resolved")
             {
                 if (HasNonTerminalChild(context)) return EffectStepResult.NoProgress("城市移动完成事件的响应子 Effect 尚未结束。");
                 bool continuationFailed = HasFailedChild(context);
@@ -316,7 +325,7 @@ namespace YC.Domain.Effects
                     for (int i = 0; i < route.InfluenceSlotCount; i++)
                     {
                         string slot = InfluenceService.GetRouteSlotId(routeId, i);
-                        if (influenceService.CanPlace(context.State, context.Node.PlayerId, slot).IsValid)
+                        if (influenceService.ValidateItemPlacement(context.State, YC.Domain.Items.ItemSubjectRef.Player(context.Node.PlayerId), slot).Succeeded)
                             slots.Add(NormalizedValue.CreateString(slot));
                     }
                 }
@@ -329,6 +338,22 @@ namespace YC.Domain.Effects
             }
 
             return EffectStepResult.Failed("invalid_flow_stage");
+        }
+
+        internal static bool WaitForMoveResponses(EffectExecutionContext context, string moveId)
+        {
+            var runtime = context.State.EffectRuntime;
+            var dependencies = EffectTreeExecutor.GetDeferredResponseDependencies(context.State, new DeferredDependencyQuery {
+                DependencyKind = DeferredDependencyKind.FinalizeGame, OwnerEffectId = context.Node.EffectId
+            }).Where(d => {
+                var response = runtime.DeferredResponses.Single(r => r.DeferredResponseId == d.DeferredResponseId);
+                string source = string.IsNullOrEmpty(response.SourceOperationEffectId) ? response.SourceDepartureEffectId : response.SourceOperationEffectId;
+                return InfluenceDepartureProtocol.IsWithin(context.State, source, moveId);
+            }).ToArray();
+            if (dependencies.Length == 0) return false;
+            if (!context.TryAttachDeferredResponseDependenciesOnWorking(dependencies))
+                throw new KernelException("city_move_response_dependency_invalid", "城市移动无法等待已登记的响应。");
+            return true;
         }
 
         private ValidationResult Validate(GameState state, int playerId, string targetLocationId, bool waiveBaseCost, string sourceEffectId = "", string destinationPurpose = "")
@@ -354,17 +379,6 @@ namespace YC.Domain.Effects
             return CityDestinationQueryService.MatchesPolicy(state, playerId, locationId, policy);
         }
 
-        private string FindFirstAvailableSourceSlot(GameState state, int playerId, string locationId)
-        {
-            MapLocationDefinition location = mapQuery.GetLocation(locationId);
-            for (int i = 0; i < location.InfluenceSlotCount; i++)
-            {
-                string slotId = InfluenceService.GetLocationSlotId(locationId, i);
-                if (influenceService.CanPlace(state, playerId, slotId).IsValid) return slotId;
-            }
-            return string.Empty;
-        }
-
         private static bool HasNonTerminalChild(EffectExecutionContext context)
         {
             IList<EffectNodeRuntimeState> children = context.ChildNodes;
@@ -381,7 +395,12 @@ namespace YC.Domain.Effects
             IList<EffectNodeRuntimeState> children = context.ChildNodes;
             for (int i = 0; i < children.Count; i++)
             {
-                if (children[i].Status == EffectNodeStatus.Failed || children[i].Status == EffectNodeStatus.Faulted) return true;
+                var child = children[i];
+                // 城市已抵达。沿途受保护的标记留在原处，其他离场、目的地事件和起点放置照常结算。
+                if (child.Status == EffectNodeStatus.Failed && child.FailureReason == InfluenceEffectExecutor.TargetExcluded &&
+                    (child.EffectTypeId == InfluenceEffectTypeIds.RemoveInfluence || child.EffectTypeId == InfluenceEffectTypeIds.MoveInfluence) &&
+                    ReadString(child.NormalizedArguments, "causeKind", "") == InfluenceCauseKinds.MoveCity) continue;
+                if (child.Status == EffectNodeStatus.Failed || child.Status == EffectNodeStatus.Faulted) return true;
             }
             return false;
         }
@@ -548,7 +567,7 @@ namespace YC.Domain.Effects
                 DefinitionVersion)
             {
                 ExecutionDoesNotRetainState = true,
-                Validator = spec => spec == null || spec.NormalizedArguments == null || spec.NormalizedArguments.Kind != NormalizedValueKind.Object
+                NativeReadOnlySpecValidator = spec => spec == null || spec.NormalizedArguments == null || spec.NormalizedArguments.Kind != NormalizedValueKind.Object
                     ? "城市位置提交 Effect 参数必须是对象。"
                     : string.Empty
             });
@@ -589,17 +608,9 @@ namespace YC.Domain.Effects
                         return EffectStepResult.Continue(context.Node.FlowStage);
                     }
                 }
-                // 离场本身已终止不代表其外部旁路已结束。只等待本次Move真实离场产生的响应，
-                // 待其结清后再用同一registry复验目的地，保留已付与原位置。
-                var responses=EffectTreeExecutor.GetDeferredResponseDependencies(context.State,new DeferredDependencyQuery {
-                    DependencyKind=DeferredDependencyKind.FinalizeGame,OwnerEffectId=context.Node.EffectId }).Where(d=>{
-                        var response=context.State.EffectRuntime.DeferredResponses.Single(r=>r.DeferredResponseId==d.DeferredResponseId);
-                        return InfluenceDepartureProtocol.IsWithin(context.State,response.SourceOperationEffectId,parentMove.EffectId);
-                    }).ToArray();
-                if(responses.Length>0) {
-                    if(!context.TryAttachDeferredResponseDependenciesOnWorking(responses)) throw new KernelException("city_position_response_dependency_invalid","城市位置无法绑定本次离场的真实响应。");
+                // 旧存档可能已经排入先离场、再提交位置的子节点。
+                if (CityMoveEffectExecutor.WaitForMoveResponses(context, parentMove.EffectId))
                     return EffectStepResult.Continue(context.Node.FlowStage);
-                }
             }
             string purpose = ItemTransferEffectExecutor.Text(context.Node.NormalizedArguments, "destinationPurpose");
             string policy = ItemTransferEffectExecutor.Text(context.Node.NormalizedArguments, "targetPolicy");
@@ -619,7 +630,6 @@ namespace YC.Domain.Effects
                 if (!transfer.Changed || transfer.MovedCount != 1 || transfer.MovedItemIds.Count != 1 ||
                     transfer.MovedItemIds[0] != city.ItemId || city.ZoneId != dock.ZoneId)
                     throw new KernelException("city_position_not_committed", "城市实体尚未迁移至目标停靠区。");
-                InfluenceLockRules.FollowCity(context, city.ItemId);
             }
             else player.CityLocationId = target;
             player.HasMovedCityThisRound = true;

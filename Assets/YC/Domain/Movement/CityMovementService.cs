@@ -231,7 +231,6 @@ namespace YC.Domain.Movement
                 targetLocationId,
                 selectedOptionIndex,
                 eventInfluenceSlotIds,
-                FindFirstAvailableLocationSlot(state, playerId, player.CityLocationId),
                 cost);
         }
 
@@ -266,7 +265,7 @@ namespace YC.Domain.Movement
                     targetLocationId,
                     baseMove.RouteId,
                     baseMove.RemovedInfluenceCount,
-                    baseMove.SourceInfluencePlacement);
+                    PlaceOriginInfluence(state, playerId, baseMove.SourceLocationId));
             }
 
             var arguments = BuildCardFlowArguments(eventInfluenceSlotIds);
@@ -425,7 +424,7 @@ namespace YC.Domain.Movement
                 targetLocationId,
                 move.RouteId,
                 move.RemovedInfluenceCount,
-                move.SourceInfluencePlacement);
+                PlaceOriginInfluence(state, playerId, move.SourceLocationId));
         }
 
         public CityMovementResult ResolveMoveCityEvent(
@@ -487,6 +486,7 @@ namespace YC.Domain.Movement
                 StringComparison.OrdinalIgnoreCase);
             var moveResult = PerformBaseMove(state, context.PlayerId, context.TargetId, !waiveBaseCost);
             CardFlowArgumentUtility.SetValue(context.ContextData, "sourceLocationId", moveResult.SourceLocationId);
+            CardFlowArgumentUtility.SetValue(context.ContextData, "pendingOriginInfluence", moveResult.SourceLocationId);
             CardFlowArgumentUtility.SetValue(context.ContextData, "routeId", moveResult.RouteId);
             CardFlowArgumentUtility.SetValue(context.ContextData, "removedInfluenceCount", moveResult.RemovedInfluenceCount.ToString());
 
@@ -573,8 +573,18 @@ namespace YC.Domain.Movement
             player.HasMovedCityThisRound = true;
 
             var removedInfluenceCount = RemoveOpponentInfluenceOnRouteAndTarget(state, playerId, route.RouteId, targetLocationId);
+            return new BaseMoveResult
+            {
+                SourceLocationId = sourceLocationId,
+                RouteId = route.RouteId,
+                RemovedInfluenceCount = removedInfluenceCount
+            };
+        }
+
+        internal InfluenceOperationResult PlaceOriginInfluence(GameState state, int playerId, string sourceLocationId)
+        {
             var sourceSlotId = FindFirstAvailableLocationSlot(state, playerId, sourceLocationId);
-            var placementResult = string.IsNullOrEmpty(sourceSlotId)
+            return string.IsNullOrEmpty(sourceSlotId)
                 ? InfluenceOperationResult.Failure(
                     InfluenceFailureCode.InvalidSlot,
                     "Source location has no available influence slots.",
@@ -582,14 +592,6 @@ namespace YC.Domain.Movement
                     sourceLocationId,
                     false)
                 : influenceService.Place(state, playerId, sourceSlotId);
-
-            return new BaseMoveResult
-            {
-                SourceLocationId = sourceLocationId,
-                RouteId = route.RouteId,
-                RemovedInfluenceCount = removedInfluenceCount,
-                SourceInfluencePlacement = placementResult
-            };
         }
 
         private string FindFirstAvailableLocationSlot(GameState state, int playerId, string locationId)
@@ -712,7 +714,6 @@ namespace YC.Domain.Movement
             string targetLocationId,
             int selectedOptionIndex,
             IReadOnlyList<string> eventInfluenceSlotIds,
-            string reservedSourceSlotId,
             ResourceSet priorCost)
         {
             if (selectedOptionIndex < -1)
@@ -752,16 +753,13 @@ namespace YC.Domain.Movement
 
             if (selectedOptionIndex >= 0)
             {
-                var reservedSlots = string.IsNullOrEmpty(reservedSourceSlotId)
-                    ? null
-                    : new List<string> { reservedSourceSlotId }.AsReadOnly();
                 var effectValidation = eventEffectResolver.Validate(
                     state,
                     playerId,
                     card.ChoicePendingEffects[selectedOptionIndex],
                     targetLocationId,
                     eventInfluenceSlotIds,
-                    reservedSlots,
+                    null,
                     priorCost);
                 if (!effectValidation.IsValid)
                 {
@@ -855,7 +853,6 @@ namespace YC.Domain.Movement
             public string SourceLocationId = string.Empty;
             public string RouteId = string.Empty;
             public int RemovedInfluenceCount;
-            public InfluenceOperationResult SourceInfluencePlacement;
         }
     }
 }

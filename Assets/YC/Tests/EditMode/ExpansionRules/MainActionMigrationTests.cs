@@ -45,30 +45,25 @@ namespace YC.Tests.EditMode.ExpansionRules
             return new EffectTreeExecutor(state, Registry).CreateRoot(EffectSpec.Create("api18.isolated.sequence", playerId: 1));
         }
         [TestCase("build")][TestCase("deploy")][TestCase("dispatch")][TestCase("special")]
-        public void EmptyImmediateActionReportsNoTargetInsteadOfSuccessfulExecution(string action)
+        public void MainActionEffectGrantsOneAllowedActionWithoutOpeningASelection(string action)
         {
             var state = State();
-            if (action == "deploy")
-            {
-                // 单独构造供应确实为零的隔离初始状态，不把仍有正式候选的页面当作无目标。
-                var source = new GameState { GameId = state.GameId + ".empty_supply", MapId = state.MapId, ContentPackHash = state.ContentPackHash,
-                    ContentDefinitions = state.ContentDefinitions, RuleConfiguration = state.RuleConfiguration, Players = GameStateCloneService.DeepClone(state.Players),
-                    Phase = state.Phase, Round = state.Round, ActionRound = state.ActionRound, CurrentPlayerId = 1, StartPlayerId = 1 };
-                source.RandomRuntime = GameplayRandomRuntime.Create(source.GameId);
-                state = new ItemZoneStateFactory().CreateForSetup(source, Map, Array.Empty<ItemRecipeEntry>());
-                state.EffectRuntime.PlayerOrderSnapshot = new List<int> { 1, 2 };
-            }
+            int before = state.FindPlayer(1).RemainingMainActionsThisTurn;
             var engine = new EffectTreeExecutor(state, Registry);
             string root = engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
                 Object("player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
                     "allowedActionTypes", Strings(new[] { action })), 1));
-            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False); Answer(state, action);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
             var node = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root);
-            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("no_legal_target"));
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("completed"));
             Assert.That(Value(node.NormalizedResult, "executed").BooleanValue, Is.False);
-            Assert.That(Text(node.NormalizedResult, "actionType"), Is.EqualTo(action));
-            Assert.That(node.ChildEffectIds, Does.Contain(Text(node.NormalizedResult, "actionEffectId")));
-            Recover(state, "即时行动无目标_" + action);
+            Assert.That(node.ChildEffectIds, Is.Empty);
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(q => q.Status == "open"), Is.False);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before + 1));
+            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes, Is.EqualTo(new[] { action }));
+            state = Recover(state, "主要行动额度已授予_" + action);
+            Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Faulted, Is.False);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before + 1));
         }
         [Test]
         public void EarlierImmediateExecutorCannotResumeUnderTheNewResultContract()
@@ -158,39 +153,28 @@ namespace YC.Tests.EditMode.ExpansionRules
                 "allowedActionTypes", Strings(new[] { "deploy", "bogus" }))), Is.EqualTo("main_action_restriction_invalid"));
         }
         [Test]
-        public void FormalCommercialRewardPrecedesImmediatePaidBuildAndLaterRewardWaitsForPlacement()
+        public void FormalCommercialRewardThenGrantsRestrictedActionBeforeLaterEffects()
         {
             var state = State(); state.FindPlayer(1).RemainingMainActionsThisTurn = 1;
-            string definition = Definition(state, f => !f.HasEntryEffect && !f.ReserveOnly && f.GoldVoucherCost > 0 && f.Color != "rainbow"); string item = Card(state, definition).ItemId;
-            var supply = state.ItemZones.Zones.First(z => z.TemplateId == FacilityLayerQuery.SupplyTemplate);
-            Transfer(state, Leg(state, item, supply.ZoneId, "top"));
-            int price = FacilityCardDatabase.Get(state, definition).GoldVoucherCost, gold = state.FindPlayer(1).Resources.GoldVoucher;
+            int gold = state.FindPlayer(1).Resources.GoldVoucher;
             string root = Body(state, Formal("lua/city_styles/city_style_core_commercial_area.special.lua", state));
             Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
             Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { "GoldVoucher", "Originium", "Iron", "OriginiumShard" })); Answer(state, "GoldVoucher");
             Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold + 4));
-            Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { "build", "explore", "move_city" }));
-            state = Recover(state, "商业区资源已得即时行动待选"); Answer(state, "build");
-            var selection = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == FacilityEntryEffectTypeIds.Build);
-            Assert.That(Number(selection.NormalizedArguments, "apiVersion"), Is.EqualTo(3)); Assert.That(Value(selection.NormalizedArguments, "consumeMainAction").BooleanValue, Is.False);
-            Assert.That(state.FindPlayer(1).Score, Is.Zero); var q = Open(state);
-            Assert.That(new EffectTreeExecutor(state, Registry).TryPrepareEffectBuildPayment(1, selection.EffectId, q.GetStableInteractionId(), q.CandidateSetId,
-                q.CandidateSetVersion, item, Object("paymentMode", NormalizedValue.CreateString("gold"), "expectedSourceZoneId", NormalizedValue.CreateString(supply.ZoneId)),
-                state.EffectRuntime.StateRevision, Guid.NewGuid().ToString("N"), out string reason), Is.True, reason);
-            Answer(state, "pay"); state = Recover(state, "即时建设已付待放置");
-            Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold + 4 - price)); Assert.That(state.FindPlayer(1).Score, Is.Zero);
-            Assert.That(state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root).Status, Is.Not.EqualTo(EffectNodeStatus.Completed));
-            Answer(state, "0"); state = Recover(state, "商业区即时建设及后续完成");
-            Assert.That(Cell(state, 0).TopItemId, Is.EqualTo(item));
-            Assert.That(state.FindPlayer(1).Score, Is.EqualTo(FacilityCardDatabase.Get(state, definition).Score + 1));
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(q => q.Status == "open"), Is.False);
+            Assert.That(state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(state.FindPlayer(1).Score, Is.EqualTo(1));
             var probe = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == ResourceEffectTypeIds.GainScore);
             Assert.That(probe.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(Number(probe.NormalizedResult, "amount"), Is.EqualTo(1));
-            Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold + 4 - price));
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1)); Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
-            Assert.That(state.EffectRuntime.EffectNodes.Any(n => n.EffectTypeId == ContentPrimitiveEffectExecutor.RetiredBuildSelectionTypeId), Is.False);
-            Assert.That(state.EffectRuntime.EffectNodes.Count(n => n.Payment?.Preparation?.IsPromoted == true), Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2)); Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
+            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes, Is.EquivalentTo(new[] { "build", "explore", "move_city" }));
             var action = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction);
-            Assert.That(Text(action.NormalizedResult, "outcome"), Is.EqualTo("completed")); Assert.That(Value(action.NormalizedResult, "executed").BooleanValue, Is.True);
+            Assert.That(Text(action.NormalizedResult, "outcome"), Is.EqualTo("completed")); Assert.That(Value(action.NormalizedResult, "executed").BooleanValue, Is.False);
+            state = Recover(state, "商业区额度已授予");
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2));
+            new MainActionBudgetService().SpendCompletedMainAction(state, 1, "build");
+            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
+            Assert.That(new MainActionBudgetService().ValidateCanSpendSpecial(state, 1).IsValid, Is.True);
         }
     }
 }

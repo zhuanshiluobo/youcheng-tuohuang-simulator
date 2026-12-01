@@ -210,7 +210,7 @@ namespace YC.Presentation
             var parent = frame == null || frame.ContentRect == null ? canvas : frame.ContentRect;
             if (reusableView != null && (reusableView.transform.parent != parent ||
                 reusablePrefab != dialogRegistry.CityStyleDeclarationPreviewPrefab)) ReleaseReusableView();
-            view = dialogRegistry.InstantiateCityStyleDeclarationPreview(canvas, reusableView);
+            view = dialogRegistry.InstantiateCityStyleDeclarationPreview(canvas, reusableView, () => HideInternal(false));
             if (view == null)
             {
                 return;

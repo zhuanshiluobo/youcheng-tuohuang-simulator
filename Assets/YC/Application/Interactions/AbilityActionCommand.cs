@@ -16,6 +16,9 @@ namespace YC.Application.Interactions
             Parameters = { ["intent"] = Intent, ["optionId"] = option.OptionId, ["requestId"] = option.RequestRef.InteractionId,
                 ["factsDigest"] = option.RequestRef.FactsDigest, ["contentHash"] = option.VersionRef.ContentPackHash } };
         public static CommandResult Handle(GameState state, EffectRegistry registry, GameCommand command, RoundExecutionService rounds = null)
+            => Handle(state, registry, command, rounds, commandOwnsWork: false);
+
+        internal static CommandResult Handle(GameState state, EffectRegistry registry, GameCommand command, RoundExecutionService rounds, bool commandOwnsWork)
         {
             string P(string key) => InvokeSettlementOptionCommandHandler.Parameter(command, key);
             var allowed = new[] { "intent", "optionId", "requestId", "factsDigest", "contentHash", "mode", "order", "offerSecondEffect" };
@@ -32,11 +35,11 @@ namespace YC.Application.Interactions
             var phase = CommandPhasePolicy.ValidatePhase(state, command.Kind); if (!phase.IsValid) return CommandResult.Invalid(phase);
             var executor = rounds?.CreateCommandExecutor(state) ?? new EffectTreeExecutor(state, registry);
             if (!executor.TryInvokeAbilityAction(command.PlayerId, P("optionId"), P("requestId"), P("factsDigest"), P("contentHash"), command.CommandId, args, out var ownerId, out string reason)) return Invalid(reason);
-            var report = executor.RunUntilQuiescent();
+            var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted) return Paused(state);
             var owner = executor.GetNode(ownerId);
             if (owner?.Status == EffectNodeStatus.Failed) return CommandResult.SuccessResult(new List<GameEvent>(), AbilityActionReasons.Display(owner.FailureReason));
-            if (rounds != null) { var advanced = rounds.Advance(state); if (!advanced.IsValid) return IsNativeFault(state) ? Paused(state) : CommandResult.Invalid(advanced); }
+            if (rounds != null) { var advanced = commandOwnsWork ? rounds.AdvanceInCommandWork(state) : rounds.Advance(state); if (!advanced.IsValid) return IsNativeFault(state) ? Paused(state) : CommandResult.Invalid(advanced); }
             return CommandResult.SuccessResult(new List<GameEvent>(), "行动已受理。");
         }
         private static CommandResult Invalid(string reason) => CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, reason));

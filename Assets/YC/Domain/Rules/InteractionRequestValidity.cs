@@ -192,7 +192,10 @@ namespace YC.Domain.Rules
                 {
                     var player = state.FindPlayer(command.PlayerId);
                     Text("covered", player.CoveredCharacterCardId);
-                    if (!string.IsNullOrEmpty(player.CoveredCharacterCardId) || state.ItemZones.Items.Any(i => state.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.LocalZoneId == "covered" && z.OwnerPlayerId == command.PlayerId)))
+                    var coverZone = state.ItemZones.Zones.Find(z => z.LocalZoneId == "covered" &&
+                        z.TemplateId == "core.zone.character_covered" && z.OwnerPlayerId == command.PlayerId);
+                    if (!string.IsNullOrEmpty(player.CoveredCharacterCardId) ||
+                        coverZone != null && state.ItemZones.Items.Exists(item => item.ZoneId == coverZone.ZoneId))
                     { validation = Invalid("cover_already_completed"); return false; }
                 }
             }

@@ -79,6 +79,11 @@ namespace YC.Tests.EditMode.ExpansionRules
             var handler=content.AbilityHandlers.Single(h=>h.HandlerId==declaration.HandlerRef);string source=f.Pack.GetScript(handler.Script);
             var definition=new LuaHandlerDefinition(handler.CompletionHandlerId,"EffectCompleted","",new LuaScriptDefinition(content.DefinitionId,Ability,handler.CompletionHandlerId,handler.Version,source,LuaContentHasher.ComputeSha256(source)),EffectHandlerRole.Continuation,contentInstanceId:content.DefinitionId,abilityId:Ability);
             node=f.State.EffectRuntime.EffectNodes.Single(n=>n.EffectId==node.EffectId);var ruleEvent=f.State.EffectRuntime.RuleEvents.Single(e=>e.EventId==node.CompletedEventId);
+            var ownerPayload = AbilityEventLuaFacts.Enrich(f.State, ruleEvent, ruleEvent.Payload, 1);
+            Assert.That(ItemTransferEffectExecutor.Value(ownerPayload, "movedItemOrigins").Items, Is.Empty, "隐藏牌堆的来源不进入完成通知");
+            var otherPayload = AbilityEventLuaFacts.Enrich(f.State, ruleEvent, ruleEvent.Payload, 2);
+            Assert.That(ItemTransferEffectExecutor.Value(otherPayload, "movedItemOrigins"), Is.Null, "私有移动不给其他玩家投影来源");
+            Assert.That(ItemTransferEffectExecutor.Value(ruleEvent.Payload, "movedItemOrigins"), Is.Null, "观察者投影不写回历史事件");
             Assert.That(f.Registry.TryGetContinuation(handler.CompletionHandlerId,"EffectCompleted",out var registration),Is.True);
             var method=typeof(LuaEffectEventDispatcher).GetMethod("CreateInvocationContext",BindingFlags.Instance|BindingFlags.NonPublic);var dispatcher=new LuaEffectEventDispatcher(f.Registry);
             foreach(string damage in new[]{"valid","copied_owner","copied_event","wrong_hash"})

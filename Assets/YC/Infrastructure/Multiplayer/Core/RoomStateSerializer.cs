@@ -126,8 +126,8 @@ namespace YC.Infrastructure.Multiplayer
             if (room.HasStarted != room.RandomReady) return false;
             if (room.RandomReady)
             {
-                if (room.RandomAlgorithmVersion != GameplayRandomRuntime.AlgorithmVersion ||
-                    room.RandomRuntime?.AlgorithmVersion != GameplayRandomRuntime.AlgorithmVersion ||
+                if (room.RandomAlgorithmVersion != room.RandomRuntime?.AlgorithmVersion ||
+                    room.RandomAlgorithmVersion != GameplayRandomRuntime.AlgorithmVersion ||
                     !GameplayRandomRuntime.TryValidate(room.RandomRuntime, room.GameId, room.EventDeckSeed, out _)) return false;
             }
             else if (!string.IsNullOrEmpty(room.GameId) || room.EventDeckSeed != 0 || room.RandomRuntime != null ||

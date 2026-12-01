@@ -15,6 +15,8 @@ namespace YC.Domain.Effects
     {
         private List<AbilitySourceDeclaration> abilityDeclarations = new List<AbilitySourceDeclaration>();
         private readonly Dictionary<string, Func<AbilityActionCallContext, IList<EffectSpec>>> abilityBodies = new Dictionary<string, Func<AbilityActionCallContext, IList<EffectSpec>>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Func<AbilityActionCallContext, IList<EffectSpec>>> snapshotDepartureBodies =
+            new Dictionary<string, Func<AbilityActionCallContext, IList<EffectSpec>>>(StringComparer.Ordinal);
         private readonly HashSet<string> nonRetainedSourceBodies = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> abilityHandlerHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, IAbilityActionUsageProvider> actionUsageProviders = new Dictionary<string, IAbilityActionUsageProvider>(StringComparer.Ordinal);
@@ -117,6 +119,13 @@ namespace YC.Domain.Effects
         {
             RegisterAbilityHandler(id, hash, handler, version);
             nonRetainedSourceBodies.Add(id);
+        }
+        // 冻结 Lua 目录专用。预检只输出 Lua 值快照和新建的规格，不提交条目记忆。
+        internal void RegisterSnapshotDepartureBody(string id, Func<AbilityActionCallContext, IList<EffectSpec>> handler)
+        {
+            if (HasAbilityCatalog || !nonRetainedSourceBodies.Contains(id) || handler == null)
+                throw new ArgumentException("departure_snapshot_handler_invalid_or_frozen");
+            snapshotDepartureBodies.Add(id, handler);
         }
         public void RegisterActionUsageProvider(string trackId, IAbilityActionUsageProvider provider)
         {

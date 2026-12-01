@@ -44,6 +44,12 @@ namespace YC.Presentation
             return Vector2.Scale(faceSize, frame.anchorMax - frame.anchorMin) + frame.sizeDelta;
         }
 
+        internal float MeasureArtworkWidth(float slotWidth)
+        {
+            var artwork = cardImage.rectTransform;
+            return FaceSizeForSlotWidth(slotWidth).x * (artwork.anchorMax.x - artwork.anchorMin.x) + artwork.sizeDelta.x;
+        }
+
         private Vector2 FaceSizeForSlotWidth(float availableWidth)
         {
             var frame = background.rectTransform;

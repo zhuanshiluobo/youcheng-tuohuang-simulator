@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using YC.Application.Sessions;
 
 namespace YC.Infrastructure.Multiplayer
 {
@@ -87,8 +88,8 @@ namespace YC.Infrastructure.Multiplayer
     public static class SimulationCheckpointTransfer
     {
         public const int ChunkBytes = 8 * 1024;
-        public const int MaximumEncodedBytes = 8 * 1024 * 1024;
-        public const int MaximumDecodedBytes = 64 * 1024 * 1024;
+        public const int MaximumEncodedBytes = 16 * 1024 * 1024;
+        public const int MaximumDecodedBytes = SimulationRecoveryCheckpointDto.MaximumUtf8Bytes;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly uint[] CrcTable = CreateCrcTable();
 
@@ -181,6 +182,7 @@ namespace YC.Infrastructure.Multiplayer
                     if (buffer[0] != 0x1f || buffer[1] != 0x8b || buffer[2] != 8 || buffer[3] != 0)
                         return Reject("checkpoint_gzip_invalid", out faultCode);
                     byte[] raw;
+                    int rawLength;
                     using (var input = new MemoryStream(buffer, false))
                     using (var gzip = new GZipStream(input, CompressionMode.Decompress))
                     using (var output = new MemoryStream())
@@ -193,14 +195,15 @@ namespace YC.Infrastructure.Multiplayer
                             if (output.Length + read > envelope.DecodedByteCount) return Reject("checkpoint_decoded_length_mismatch", out faultCode);
                             output.Write(block, 0, read);
                         }
-                        raw = output.ToArray();
+                        rawLength = (int)output.Length;
+                        raw = output.GetBuffer();
                     }
-                    if (raw.Length != envelope.DecodedByteCount) return Reject("checkpoint_decoded_length_mismatch", out faultCode);
+                    if (rawLength != envelope.DecodedByteCount) return Reject("checkpoint_decoded_length_mismatch", out faultCode);
                     // 显式核gzip尾部，拒绝某些运行时会容忍的截断CRC/ISIZE。
-                    if (ReadUInt32(buffer, buffer.Length - 8) != Crc32(raw) || ReadUInt32(buffer, buffer.Length - 4) != (uint)raw.Length)
+                    if (ReadUInt32(buffer, buffer.Length - 8) != Crc32(raw, rawLength) || ReadUInt32(buffer, buffer.Length - 4) != (uint)rawLength)
                         return Reject("checkpoint_gzip_truncated_or_invalid", out faultCode);
-                    if (Hash(raw) != envelope.ArchiveDigest) return Reject("checkpoint_archive_digest_mismatch", out faultCode);
-                    archiveJson = Utf8.GetString(raw); Reset(); return true;
+                    if (Hash(raw, rawLength) != envelope.ArchiveDigest) return Reject("checkpoint_archive_digest_mismatch", out faultCode);
+                    archiveJson = Utf8.GetString(raw, 0, rawLength); Reset(); return true;
                 }
                 catch (InvalidDataException) { return Reject("checkpoint_gzip_invalid", out faultCode); }
                 catch (IOException) { return Reject("checkpoint_gzip_invalid", out faultCode); }
@@ -233,18 +236,23 @@ namespace YC.Infrastructure.Multiplayer
             protected override void Dispose(bool disposing) { if (disposing) buffer.Dispose(); base.Dispose(disposing); }
         }
 
-        private static string Hash(byte[] bytes)
+        private static string Hash(byte[] bytes) => Hash(bytes, bytes.Length);
+        private static string Hash(byte[] bytes, int count)
         {
             using (var sha = SHA256.Create())
             {
-                var digest = sha.ComputeHash(bytes); var text = new StringBuilder(64);
+                var digest = sha.ComputeHash(bytes, 0, count); var text = new StringBuilder(64);
                 foreach (byte value in digest) text.Append(value.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
                 return text.ToString();
             }
         }
         private static uint ReadUInt32(byte[] bytes, int offset) => (uint)(bytes[offset] | bytes[offset + 1] << 8 | bytes[offset + 2] << 16 | bytes[offset + 3] << 24);
-        private static uint Crc32(byte[] bytes)
-        { uint crc = uint.MaxValue; foreach (byte value in bytes) crc = CrcTable[(crc ^ value) & 255] ^ (crc >> 8); return ~crc; }
+        private static uint Crc32(byte[] bytes, int count)
+        {
+            uint crc = uint.MaxValue;
+            for (int i = 0; i < count; i++) crc = CrcTable[(crc ^ bytes[i]) & 255] ^ (crc >> 8);
+            return ~crc;
+        }
         private static uint[] CreateCrcTable()
         {
             var table = new uint[256];

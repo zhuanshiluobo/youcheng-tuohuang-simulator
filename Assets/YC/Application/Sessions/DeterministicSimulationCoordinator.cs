@@ -24,32 +24,51 @@ namespace YC.Application.Sessions
             public readonly Dictionary<string, long> Before, After;
             public readonly long StartedTick, EndedTick, Frequency, AppliedThrough;
             public readonly int OwnerThreadId;
-            public readonly bool IsHost;
+            public readonly bool IsHost, IsWindowRule;
+            public readonly EffectStepTiming.Sample[] EffectSteps;
+            public readonly int OmittedEffectSteps;
+            public readonly EffectStepTiming.MemorySample RuleMemory;
             public readonly string DiagnosticError;
+            public readonly string LocalRuleFaultCode, LocalRuleFaultMessage;
             public readonly OperationCommandReplicaResult Result;
             public readonly PerformanceReplayPoint BeforePoint, AfterPoint;
             internal PerformanceReplaySample(OrderedOperationCommandDto ordered, Dictionary<string, long> before, Dictionary<string, long> after,
                 long started, long ended, long appliedThrough, bool host, OperationCommandReplicaResult result,
-                PerformanceReplayPoint beforePoint, PerformanceReplayPoint afterPoint, string diagnosticError = null)
+                PerformanceReplayPoint beforePoint, PerformanceReplayPoint afterPoint, string diagnosticError = null,
+                bool isWindowRule = false, EffectStepTiming steps = null, string localRuleFaultCode = null, string localRuleFaultMessage = null)
             {
                 Ordered = ordered; Before = before; After = after; StartedTick = started; EndedTick = ended;
                 Frequency = Stopwatch.Frequency; AppliedThrough = appliedThrough; IsHost = host;
                 OwnerThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+                IsWindowRule = isWindowRule;
+                EffectSteps = steps?.ToArray();
+                RuleMemory = steps?.Memory;
+                OmittedEffectSteps = steps?.Omitted ?? 0;
+                LocalRuleFaultCode = localRuleFaultCode;
+                LocalRuleFaultMessage = localRuleFaultMessage;
                 Result = result; BeforePoint = beforePoint; AfterPoint = afterPoint; DiagnosticError = diagnosticError;
             }
         }
         private Func<PerformanceReplaySample, bool> performanceReplayObserver;
         private long performanceReplayTarget;
+        private bool captureRuleMemory;
         public void ConfigurePerformanceReplayCapture(Func<PerformanceReplaySample, bool> observer, long targetSequence = 32)
+            => ConfigurePerformanceReplayCapture(observer, targetSequence, false);
+        public void ConfigurePerformanceReplayCapture(Func<PerformanceReplaySample, bool> observer, long targetSequence, bool measureRuleMemory)
         {
             performanceReplayTarget = targetSequence;
+            captureRuleMemory = measureRuleMemory && targetSequence < 0;
             if (observer != null) session.ExecutionTimings.Enabled = true;
             System.Threading.Volatile.Write(ref performanceReplayObserver, observer);
         }
         private void DisablePerformanceReplayCapture() => System.Threading.Interlocked.Exchange(ref performanceReplayObserver, null);
 
         // 仅诊断累计；关闭时不读时钟，值类型作用域不分配堆对象。
-        private readonly struct ProtocolExecutionSample : IDisposable
+        internal ProtocolExecutionSample ObserveWindowRule(OrderedOperationCommandDto ordered) =>
+            performanceReplayTarget < 0 && System.Threading.Volatile.Read(ref performanceReplayObserver) != null
+                ? new ProtocolExecutionSample(session.ExecutionTimings, "window.rule", this, ordered) : default;
+
+        internal readonly struct ProtocolExecutionSample : IDisposable
         {
             private readonly ExecutionTimingCounters counters;
             private readonly string phase;
@@ -59,6 +78,7 @@ namespace YC.Application.Sessions
             private readonly OrderedOperationCommandDto ordered;
             private readonly Dictionary<string, long> before;
             private readonly PerformanceReplayPoint beforePoint;
+            private readonly EffectStepTiming steps;
 
             internal ProtocolExecutionSample(ExecutionTimingCounters counters, string phase,
                 DeterministicSimulationCoordinator owner = null, OrderedOperationCommandDto command = null)
@@ -75,6 +95,7 @@ namespace YC.Application.Sessions
                         before = counters.Snapshot(); replayOwner = owner; replay = observer;
                         if (command.GlobalCommandSequence == owner.performanceReplayTarget)
                             beforePoint = new PerformanceReplayPoint(owner.session.ReadLatestBackgroundRecoveryPoint());
+                        if (owner.performanceReplayTarget < 0) steps = new EffectStepTiming(owner.captureRuleMemory);
                     }
                     catch (Exception error)
                     {
@@ -90,6 +111,7 @@ namespace YC.Application.Sessions
             internal void Dispose(OperationCommandReplicaResult result)
             {
                 long ended = counters != null && counters.Enabled ? Stopwatch.GetTimestamp() : 0;
+                steps?.Dispose();
                 if (counters != null && counters.Enabled) counters.AddSample(phase, ended - started);
                 if (replay == null) return;
                 PerformanceReplaySample sample;
@@ -102,8 +124,11 @@ namespace YC.Application.Sessions
                         Status = result.Status, ErrorCode = result.ErrorCode, Reason = result.Reason, ExpectedGlobalSequence = result.ExpectedGlobalSequence,
                         RuleResult = GameSession.CopyCommandResult(result.RuleResult), Outcomes = result.Outcomes.Select(OperationCommandCanonicalizer.SnapshotOutcome).ToList()
                     };
+                    var runtime = replayOwner.session.RuleState.EffectRuntime;
+                    bool paused = runtime?.Status == EffectRuntimeStatus.PausedFault;
                     sample = new PerformanceReplaySample(ordered, before, after, started, ended, replayOwner.replica.LastAppliedSequence,
-                        replayOwner.options.IsHost, independentResult, beforePoint, point);
+                        replayOwner.options.IsHost, independentResult, beforePoint, point, isWindowRule: phase == "window.rule", steps: steps,
+                        localRuleFaultCode: paused ? runtime.LastFaultCode : null, localRuleFaultMessage: paused ? runtime.LastFaultMessage : null);
                 }
                 catch (Exception error)
                 {
@@ -123,11 +148,14 @@ namespace YC.Application.Sessions
             public readonly long Tick, Sequence, SimulationEpoch, PublishedVersion, PublishedSequence, VisibleVersion, VisibleSequence;
             public readonly int MembershipVersion, PlayerId, OrderedQueueCount, KnownCount, PendingAdmissions;
             public readonly bool IsHost, IsWorker;
+            public readonly long HashStreamTicks, CanonicalBytes;
             public readonly long LoopGeneration, WorkId, PublicationVersion, PublicationSequence, PublicationCommitVersion, WaitTicks;
             public readonly int IncomingCount, OutgoingCount, ActionIdentity, FrameIdentity, SnapshotIdentity, UiStateIdentity, UiViewIdentity, NotificationCount, PlayerCount, WaitCount, Completed;
-            internal WaitStageObservation(DeterministicSimulationCoordinator owner, string stage, string edge, string commandId, long sequence, long tick, LoopWaitStageData loop = default)
+            internal WaitStageObservation(DeterministicSimulationCoordinator owner, string stage, string edge, string commandId, long sequence,
+                long tick, LoopWaitStageData loop = default, long hashStreamTicks = 0, long canonicalBytes = 0)
             {
                 Stage = stage; Edge = edge; CommandId = commandId; Sequence = sequence; Tick = tick;
+                HashStreamTicks = hashStreamTicks; CanonicalBytes = canonicalBytes;
                 GameId = owner.options.GameId; SimulationEpoch = owner.options.SimulationEpoch;
                 MembershipVersion = owner.options.MembershipVersion; PlayerId = owner.options.LocalPlayerId; IsHost = owner.options.IsHost;
                 IsWorker = owner.background != null && owner.background.IsWorkerThread;
@@ -187,7 +215,7 @@ namespace YC.Application.Sessions
             System.Threading.Interlocked.Exchange(ref waitStageRecords, 0);
             System.Threading.Volatile.Write(ref waitStageObserver, observer);
         }
-        private void RecordWaitStage(string stage, string edge, string commandId, long sequence)
+        private void RecordWaitStage(string stage, string edge, string commandId, long sequence, long hashStreamTicks = 0, long canonicalBytes = 0)
         {
             var observer = System.Threading.Volatile.Read(ref waitStageObserver);
             if (observer == null) return;
@@ -196,7 +224,7 @@ namespace YC.Application.Sessions
                 System.Threading.Interlocked.Increment(ref waitStageRecords) > MaximumWaitStageRecords)
             { System.Threading.Interlocked.Exchange(ref waitStageObserver, null); return; }
             // 诊断异常不能传播到协议/规则；不在执行队列gate中调用此方法。
-            try { observer(new WaitStageObservation(this, stage, edge, commandId, sequence, tick)); }
+            try { observer(new WaitStageObservation(this, stage, edge, commandId, sequence, tick, default, hashStreamTicks, canonicalBytes)); }
             catch { System.Threading.Interlocked.Exchange(ref waitStageObserver, null); }
         }
         public readonly struct WaitStageScope : IDisposable
@@ -298,7 +326,7 @@ namespace YC.Application.Sessions
             this.session = session ?? throw new ArgumentNullException(nameof(session));
             this.options = (options ?? throw new ArgumentNullException(nameof(options))).Snapshot();
             var value = this.options;
-            var identityState = preparedState ?? session.State;
+            var identityState = preparedState ?? session.RuleState;
             saveTerminalObserved = SaveTerminal(identityState);
             checkpointStateRevision = identityState.EffectRuntime?.StateRevision ?? 0;
             OperationCommandCanonicalizer.ValidateIdentity(value.GameId, value.SimulationEpoch, value.MembershipVersion);
@@ -308,8 +336,8 @@ namespace YC.Application.Sessions
                 !value.FrozenPlayerIds.OrderBy(id => id).SequenceEqual(identityState.Players.Select(player => player.PlayerId).OrderBy(id => id)) ||
                 !value.FrozenPlayerIds.Contains(value.LocalPlayerId) || value.RequiredReplicaIds == null ||
                 !value.RequiredReplicaIds.OrderBy(id => id, StringComparer.Ordinal).SequenceEqual(value.FrozenPlayerIds.Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer).OrderBy(id => id, StringComparer.Ordinal)) ||
-                value.MaximumQueuedCommands <= 0 || value.MaximumLogCommands <= 0 || value.MaximumLogCommands > 4096 || value.MaximumRegisteredWindows <= 0 ||
-                value.MaximumRegisteredWindows > 4096 || value.MaximumBoundaryFacts <= 0 || value.MaximumBoundaryFacts > 4096 || value.PumpCommandsPerFrame <= 0)
+                value.MaximumQueuedCommands <= 0 || value.MaximumLogCommands <= 0 || value.MaximumRegisteredWindows <= 0 ||
+                value.MaximumBoundaryFacts <= 0 || value.MaximumWindowBatchCommands <= 0 || value.MaximumWindowBatchCommands > 4096 || value.PumpCommandsPerFrame <= 0)
                 throw new ArgumentException("simulation_options_invalid");
             replica = baseline != null ? DeterministicCommandReplica.FromConfirmedRecovery(session, value, baseline, identityState) : new DeterministicCommandReplica(session, value.SimulationEpoch, value.MembershipVersion, value.MaximumQueuedCommands, value.MaximumLogCommands,
                 value.CheckpointGlobalSequence, value.CheckpointPrefixDigest, null, value.MaximumRegisteredWindows);
@@ -354,11 +382,11 @@ namespace YC.Application.Sessions
             if (!begun || stopped || recoveryFrozen || coordinatedReconnectBarrier || command == null) return false;
             if (pendingLocal != null) { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条本地命令尚未执行。"); return false; }
             if (command.PlayerId != options.LocalPlayerId) { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "只能提交本人命令。"); return false; }
-            int revision = session.State.EffectRuntime?.StateRevision ?? 0;
+            int revision = session.RuleState.EffectRuntime?.StateRevision ?? 0;
             if (command.Parameters != null && command.Parameters.TryGetValue("expectedRevision", out var expected) &&
                 (!int.TryParse(expected, out var expectedRevision) || expectedRevision != revision))
             { validation = new ValidationResult(false, CommandErrorCode.StateRevisionMismatch, "选择基于旧版本，请保留原选择并刷新。"); return false; }
-            if (!OperationWindowService.TryResolveCommandContext(session.State, command, out var context, out validation)) return false;
+            if (!OperationWindowService.TryResolveCommandContext(session.RuleState, command, out var context, out validation)) return false;
             if (!windows.TryGetValue(context.OperationWindowId, out var window) || !window.Open || !window.Permitted || window.Descriptor.WindowGeneration != context.WindowGeneration || !window.Available.Contains(command.PlayerId))
             { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "当前操作窗口尚未汇合就绪，或该玩家已无当前操作资格。"); return false; }
             try
@@ -385,7 +413,7 @@ namespace YC.Application.Sessions
             if (!Identity(owned.GameId, owned.SimulationEpoch, owned.MembershipVersion) || !options.FrozenPlayerIds.Contains(verifiedSourcePlayerId) || owned.Command.PlayerId != verifiedSourcePlayerId)
             { result.ErrorCode = CommandErrorCode.InvalidPlayer; result.Reason = "提案身份或实际来源不匹配。"; return result; }
             if (sequencer.TryReadAdmittedProposal(verifiedSourcePlayerId, owned, out var previous)) return AdmissionResult(result, previous);
-            if (owned.ObservedGlobalSequence != sequencer.LastSequencedSequence || LastAppliedSequence == sequencer.LastSequencedSequence && owned.ObservedStateRevision != (session.State.EffectRuntime?.StateRevision ?? 0))
+            if (owned.ObservedGlobalSequence != sequencer.LastSequencedSequence || LastAppliedSequence == sequencer.LastSequencedSequence && owned.ObservedStateRevision != (session.RuleState.EffectRuntime?.StateRevision ?? 0))
             { result.ErrorCode = CommandErrorCode.StateRevisionMismatch; result.RequiresRefresh = true; result.Reason = "已编序前缀已越过提案观察位置，请补原日志并刷新选择。"; return result; }
             if (!windows.TryGetValue(owned.OperationWindowId, out var window) || !window.Open || !window.Permitted || window.Descriptor.WindowGeneration != owned.WindowGeneration || !window.Available.Contains(verifiedSourcePlayerId))
             { result.Reason = "当前窗口未许可，或该玩家无当前操作资格。"; return result; }
@@ -461,7 +489,7 @@ namespace YC.Application.Sessions
             if (OnBackgroundMainThread) return DrainMainThreadNotifications(maximumCommands);
             if (maximumCommands <= 0) throw new ArgumentOutOfRangeException(nameof(maximumCommands));
             if (stopped || !begun || pumping || recoveryFrozen && !options.IsHost || queue.Count == 0) return 0;
-            if (session.State.GameId != options.GameId || session.State.ContentPackHash != options.ContentPackHash)
+            if (session.RuleState.GameId != options.GameId || session.RuleState.ContentPackHash != options.ContentPackHash)
             { Fault("simulation_identity_changed", "运行中会话局或内容身份发生变化。"); return 0; }
             using var pumpSample = new ProtocolExecutionSample(session.ExecutionTimings, "pump.total");
             pumping = true; int count = 0;
@@ -493,8 +521,14 @@ namespace YC.Application.Sessions
                     using (BeginWaitStage("pump.windows", command))
                     using (new ProtocolExecutionSample(session.ExecutionTimings, "pump.windows"))
                     {
-                        bool boundary = RefreshWindows(false);
-                        if (boundary || announcements.ContainsKey(LastAppliedSequence)) CaptureBoundary();
+                        bool boundary;
+                        using (BeginWaitStage("pump.refresh_windows", command))
+                            boundary = RefreshWindows(false);
+                        if (boundary || announcements.ContainsKey(LastAppliedSequence))
+                        {
+                            using (BeginWaitStage("pump.capture_boundary", command))
+                                CaptureBoundary(observedCommand: command);
+                        }
                     }
                     if (stopped) throw new InvalidOperationException("confirmed_protocol_facts_failed");
                     using (BeginWaitStage("pump.facts", command))
@@ -528,7 +562,7 @@ namespace YC.Application.Sessions
 
         private bool RefreshWindows(bool initial)
         {
-            var actual = OperationWindowService.ReadOpenWindows(session.State);
+            var actual = OperationWindowService.ReadOpenWindows(session.RuleState);
             var openIds = new HashSet<string>(actual.Select(window => window.OperationWindowId), StringComparer.Ordinal);
             bool boundary = initial;
             var closedForSave = new List<string>();
@@ -540,7 +574,7 @@ namespace YC.Application.Sessions
                 if (!windows.TryGetValue(window.OperationWindowId, out var record))
                 {
                     if (windows.Count >= options.MaximumRegisteredWindows) throw new InvalidOperationException("window_registration_capacity");
-                    var descriptor = OperationWindowProjection.ToDescriptor(session.State, window, options.SimulationEpoch, options.MembershipVersion, LastAppliedSequence, 0,
+                    var descriptor = OperationWindowProjection.ToDescriptor(session.RuleState, window, options.SimulationEpoch, options.MembershipVersion, LastAppliedSequence, 0,
                         options.RequiredReplicaIds, OperationCommandCanonicalizer.EmptyPrefixDigest, contract);
                     replica.RegisterWindow(descriptor); sequencer?.RegisterWindow(descriptor);
                     record = new WindowRecord { Descriptor = descriptor, Open = true, Available = window.AvailablePlayerIds.OrderBy(id => id).ToList(), PermissionFence = LastAppliedSequence, FormalForSave = FormalSaveWindow(window) };
@@ -555,20 +589,24 @@ namespace YC.Application.Sessions
                     if (!record.Available.SequenceEqual(available)) { record.Available = available; PublishPermission(record); }
                 }
             }
-            bool terminal = SaveTerminal(session.State) && !saveTerminalObserved;
-            saveTerminalObserved |= SaveTerminal(session.State);
+            bool terminal = SaveTerminal(session.RuleState) && !saveTerminalObserved;
+            saveTerminalObserved |= SaveTerminal(session.RuleState);
             if (!initial) CaptureWindowSaveCandidate(closedForSave, terminal);
             return boundary || terminal;
         }
 
-        private void CaptureBoundary()
+        private void CaptureBoundary(WindowExecutionSeal locallyVerifiedSeal = null, OrderedOperationCommandDto observedCommand = null)
         {
             long fence = LastAppliedSequence;
             if (boundaries.ContainsKey(fence)) return;
             if (boundaries.Count >= options.MaximumBoundaryFacts) throw new InvalidOperationException("boundary_capacity");
             replica.TryReadAppliedPrefix(fence, out var prefix);
+            // 只在副本刚从同一个 GameSession 校验完整封口、且没有回调或后继行动的调用栈内复用。
+            // 其他入口及不同前缀仍按当前状态计算，跨消息不保存这项证明。
+            string ruleDigest = locallyVerifiedSeal != null && locallyVerifiedSeal.GlobalSequence == fence &&
+                locallyVerifiedSeal.PrefixDigest == prefix ? locallyVerifiedSeal.RuleDigest : ComputeBoundaryRuleDigest(observedCommand);
             var boundary = new SimulationBoundaryDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
-                GlobalFenceSequence = fence, CommandPrefixDigest = prefix, RuleStateDigestVersion = RuleStateDigestService.DigestVersion, RuleStateDigest = ComputeBoundaryRuleDigest() };
+                GlobalFenceSequence = fence, CommandPrefixDigest = prefix, RuleStateDigestVersion = RuleStateDigestService.DigestVersion, RuleStateDigest = ruleDigest };
             foreach (var record in windows.Values.Where(record => record.Open || !record.ClosureCaptured))
             {
                 var progress = replica.ReadWindowProgress(record.Descriptor.OperationWindowId);
@@ -916,10 +954,28 @@ namespace YC.Application.Sessions
             Emit(() => Deliver(CommandValidationPrefixAdvanced, prefix));
         }
 
-        private string ComputeBoundaryRuleDigest()
+        private string ComputeBoundaryRuleDigest(OrderedOperationCommandDto observedCommand)
         {
+            using var timing = observedCommand == null ? default : BeginWaitStage("pump.boundary_rule_digest", observedCommand);
             using (new ProtocolExecutionSample(session.ExecutionTimings, "boundary.digest"))
-                return RuleStateDigestService.Compute(session.State);
+            {
+                if (observedCommand != null && System.Threading.Volatile.Read(ref waitStageObserver) != null)
+                {
+                    string digest = session.ReadRuleDigest(true, out bool computed, out long ticks, out long bytes);
+                    if (!computed)
+                    {
+                        RecordWaitStage("pump.boundary_digest_reused", "sample", observedCommand.Command?.CommandId, observedCommand.GlobalCommandSequence, 0, 0);
+                        return digest;
+                    }
+                    RecordWaitStage("pump.boundary_hash", "sample", observedCommand.Command?.CommandId, observedCommand.GlobalCommandSequence, ticks, bytes);
+#if UNITY_ANDROID && ENABLE_IL2CPP && !UNITY_EDITOR
+                    if (RuleStateDigestService.LastTimedHashUsedAndroid)
+                        RecordWaitStage("pump.android_sha256", "sample", observedCommand.Command?.CommandId, observedCommand.GlobalCommandSequence, ticks, bytes);
+#endif
+                    return digest;
+                }
+                return session.ReadRuleDigest();
+            }
         }
     }
 }

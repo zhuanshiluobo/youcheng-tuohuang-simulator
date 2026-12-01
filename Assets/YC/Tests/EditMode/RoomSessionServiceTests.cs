@@ -146,6 +146,28 @@ namespace YC.Tests.EditMode
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void JoiningAnAlreadyStartedRoomForwardsItsAuthenticatedStartOnce(bool startAfterFirstSnapshot)
+        {
+            var network = new TestNetwork(new Content()) { StartDuringJoin = true, StartAfterFirstSnapshot = startAfterFirstSnapshot };
+            using (var service = new RoomSessionService(new Content(), () => network))
+            {
+                var starts = new List<string>();
+                service.GameStarted += room =>
+                {
+                    Assert.That(service.IsOnline, Is.True);
+                    Assert.That(service.IsChangingNetworking, Is.False);
+                    Assert.That(room.LocalPlayerId, Is.EqualTo(2));
+                    starts.Add(room.GameId);
+                };
+                var joined = service.JoinRoomAsync("原房号", "成员").GetAwaiter().GetResult();
+                Assert.That(joined.HasStarted, Is.True);
+                network.RepeatStart();
+                Assert.That(starts, Is.EqualTo(new[] { joined.GameId }));
+            }
+        }
+
         private static RoomConfigurationResult Add(RoomSessionService service, int index)
         {
             var request = Request<AddLocalRoomPlayerRequest>(service.GetCurrentRoom());
@@ -289,13 +311,15 @@ namespace YC.Tests.EditMode
             private readonly RoomConfigurationService authority;
             public RoomState State;
             public bool Disposed, DelayCreate;
+            public bool StartDuringJoin, StartAfterFirstSnapshot;
             public readonly TaskCompletionSource<RoomState> Completion = new TaskCompletionSource<RoomState>();
             public TestNetwork(IRoomContentCapabilityProvider content) { this.content = content; authority = new RoomConfigurationService(content); }
             public bool SupportsFriendInvites => true;
             public bool HasPendingLobbyJoinRequest => false;
             public event Action<RoomState> RoomUpdated;
             public event Action RoomDisbanded;
-            public event Action<RoomState> GameStarted { add { } remove { } }
+            public event Action<RoomState> GameStarted;
+            public void RepeatStart() => GameStarted?.Invoke(State.Clone());
             public event Action<string> ErrorOccurred { add { } remove { } }
             public event Action<string> LobbyJoinRequested { add { } remove { } }
             public void Initialize() { }
@@ -310,7 +334,16 @@ namespace YC.Tests.EditMode
             {
                 State = new RoomState { RoomId = id, HostPlayerId = 1, LocalPlayerId = 2 };
                 authority.TryOccupySeat(State, new PlayerSeat { PlayerId = 1, PlayerName = "房主", LobbyMemberPresent = true }, out _);
-                AddGuest(); return Task.FromResult(State.Clone());
+                AddGuest();
+                var first = State.Clone();
+                if (StartDuringJoin)
+                {
+                    State.HasStarted = true;
+                    State.GameId = "已启动的测试对局";
+                    State.StateRevision++;
+                    RepeatStart();
+                }
+                return Task.FromResult(StartAfterFirstSnapshot ? first : State.Clone());
             }
             public void AddGuest()
             { authority.TryOccupySeat(State, new PlayerSeat { PlayerId = 2, PlayerName = "成员", LobbyMemberPresent = true }, out _); RoomUpdated?.Invoke(State.Clone()); }

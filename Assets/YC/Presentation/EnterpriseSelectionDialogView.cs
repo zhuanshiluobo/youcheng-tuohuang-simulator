@@ -26,6 +26,10 @@ namespace YC.Presentation
         [SerializeField] private RawImage detailImage, enlargedImage;
         [SerializeField] private AspectRatioFitter detailAspect, enlargedAspect;
         [SerializeField] private EnterpriseDepartmentOverlayView enlargedDepartmentOverlay;
+        [SerializeField] private CardVisualCatalog awardCatalog;
+        [SerializeField] private RectTransform remainingAwards;
+        [SerializeField] private Image awardImageTemplate;
+        private readonly List<Image> awardImages = new List<Image>();
         [SerializeField] private GameObject detailPage, emptyState;
         [SerializeField] private GameObject footer;
         [SerializeField] private GameObject detailsReturnSurface;
@@ -107,7 +111,7 @@ namespace YC.Presentation
                 candidateScroll == null || title == null || context == null || summary == null ||
                 enlargedImage == null || detailPage == null || emptyState == null ||
                 enlargedDepartmentOverlay == null || !enlargedDepartmentOverlay.IsConfigured ||
-                (enterprisePickerLayout && !boardTemplate.HasDepartmentOverlay) ||
+                (enterprisePickerLayout && (!boardTemplate.HasDepartmentOverlay || awardCatalog == null || remainingAwards == null || awardImageTemplate == null)) ||
                 (fixedCompany != null && (!fixedCompany.HasDepartmentOverlay || browseReturnButton == null)) ||
                 detailsReturnSurface == null ||
                 (enterprisePickerLayout && (closeButton == null || description == null || descriptionScroll == null || detailTitle == null || detailTitleDocument == null)) ||
@@ -215,7 +219,7 @@ namespace YC.Presentation
             Render();
             if (GameplayHudFrame.Active != null)
             {
-                if (projection.ReadOnly) GameplayHudFrame.Active.ShowInformationPage(gameObject);
+                if (projection.ReadOnly) GameplayHudFrame.Active.ShowInformationPage(gameObject, ClearPresentation);
                 else GameplayHudFrame.Active.ShowPage(gameObject, effectPage);
             }
             else gameObject.SetActive(true);
@@ -355,7 +359,22 @@ namespace YC.Presentation
             if (board == null) return false;
             EnterpriseBoardCatalog.Bind(enlargedImage, enlargedAspect, catalog.Find(board.VisualKey));
             enlargedDepartmentOverlay.Bind(board.ActiveDepartment, catalog);
+            ShowRemainingAwards(board.RemainingAwardDefinitions);
             return true;
+        }
+
+        private void ShowRemainingAwards(string[] definitions)
+        {
+            if (remainingAwards == null) return;
+            remainingAwards.gameObject.SetActive(definitions.Length > 0);
+            for (int i = 0; i < definitions.Length; i++)
+            {
+                if (i == awardImages.Count) awardImages.Add(Instantiate(awardImageTemplate, remainingAwards, false));
+                var image = awardImages[i];
+                image.sprite = awardCatalog.GetAward(definitions[i]);
+                image.gameObject.SetActive(image.sprite != null);
+            }
+            for (int i = definitions.Length; i < awardImages.Count; i++) awardImages[i].gameObject.SetActive(false);
         }
 
         private bool IsFixedCompany(string itemId) => !string.IsNullOrEmpty(itemId) &&

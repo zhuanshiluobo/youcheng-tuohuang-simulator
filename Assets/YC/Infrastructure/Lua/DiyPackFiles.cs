@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using MoonSharp.Interpreter;
+using YC.Domain.Rules;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -131,6 +132,9 @@ namespace YC.Infrastructure.Lua
         public string DefinitionId { get; internal set; }
         public int Quantity { get; internal set; }
         public string InitialZoneRole { get; internal set; }
+        public bool PerPlayer { get; internal set; }
+        private SetupRecipeCondition condition;
+        public SetupRecipeCondition Condition { get => YC.Domain.State.GameStateCloneService.DeepClone(condition); internal set => condition = value; }
         public IReadOnlyList<string> ApplicableMapIds { get; internal set; }
     }
 
@@ -151,18 +155,41 @@ namespace YC.Infrastructure.Lua
             var entries = DiyPackManifest.Objects(value, "entries", source).Select((entry, index) =>
             {
                 string at = source + ":entries[" + index + "]";
-                DiyPackManifest.Fields(entry, at, "entryId", "definitionId", "quantity", "initialZoneRole", "applicableMapIds");
+                DiyPackManifest.Fields(entry, at, "entryId", "definitionId", "quantity", "initialZoneRole", "applicableMapIds", "perPlayer", "condition");
                 string entryId = DiyPackManifest.Text(entry, "entryId", at), definitionId = DiyPackManifest.Text(entry, "definitionId", at);
                 DiyIdentifiers.RequireOwned(entryId, manifest.PackId, at + ":entryId");
                 if (!DiyIdentifiers.ValidIdentity(definitionId)) throw DiyPackManifest.Error(at + ":definitionId", "定义身份无效");
                 int quantity = DiyPackManifest.Integer(entry, "quantity", at);
                 string zone = DiyPackManifest.Text(entry, "initialZoneRole", at);
-                if (quantity < 1 || quantity > 128 || !new[] { "event_green", "event_red", "event_yellow" }.Contains(zone))
-                    throw DiyPackManifest.Error(at, "事件数量或牌堆颜色无效");
+                if (quantity < 1 || quantity > 128) throw DiyPackManifest.Error(at, "追加数量必须在 1 至 128 之间");
+                if (entry["perPlayer"] != null && entry["perPlayer"].Type != JTokenType.Boolean)
+                    throw DiyPackManifest.Error(at, "perPlayer 必须是布尔值");
+                var condition = new SetupRecipeCondition();
+                if (entry["condition"] != null)
+                {
+                    if (!(entry["condition"] is JObject rule)) throw DiyPackManifest.Error(at, "condition 必须是对象");
+                    condition.Kind = DiyPackManifest.Text(rule, "kind", at);
+                    switch (condition.Kind)
+                    {
+                        case "always": DiyPackManifest.Fields(rule, at, "kind"); break;
+                        case "enterprise_selected":
+                            DiyPackManifest.Fields(rule, at, "kind", "runtimeId");
+                            condition.RuntimeId = DiyPackManifest.Text(rule, "runtimeId", at);
+                            if (!DiyIdentifiers.ValidIdentity(condition.RuntimeId)) throw DiyPackManifest.Error(at, "企业身份无效");
+                            break;
+                        case "ability_granted":
+                        case "entrepreneur_selected":
+                            DiyPackManifest.Fields(rule, at, "kind", "abilityId");
+                            condition.AbilityId = DiyPackManifest.Text(rule, "abilityId", at);
+                            if (!DiyIdentifiers.ValidIdentity(condition.AbilityId)) throw DiyPackManifest.Error(at, "能力身份无效");
+                            break;
+                        default: throw DiyPackManifest.Error(at, "未知的配方条件");
+                    }
+                }
                 var maps = DiyPackManifest.Strings(entry, "applicableMapIds", at);
                 if (maps.Any(id => id != "map-three-players" && id != "map-four-players"))
                     throw DiyPackManifest.Error(at + ":applicableMapIds", "存在未知地图");
-                return new DiyAppendEntry { EntryId = entryId, DefinitionId = definitionId, Quantity = quantity, InitialZoneRole = zone,
+                return new DiyAppendEntry { EntryId = entryId, DefinitionId = definitionId, Quantity = quantity, InitialZoneRole = zone, PerPlayer = (bool?)entry["perPlayer"] ?? false, Condition = condition,
                     ApplicableMapIds = Array.AsReadOnly(maps) };
             }).ToArray();
             DiyPackManifest.Unique(entries.Select(x => x.EntryId), source + ":entries");

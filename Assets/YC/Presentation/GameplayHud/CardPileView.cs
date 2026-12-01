@@ -229,6 +229,9 @@ namespace YC.Presentation
                 aspect * Mathf.Abs(Mathf.Sin(a)) + Mathf.Abs(Mathf.Cos(a))) * .5f;
         }
 
+        private float CellSample(int index, int count, float sample) => count == 1
+            ? (sample + 1f) * .5f : (index + .5f + sample * horizontalJitter) / count;
+
         private void Arrange()
         {
             dirty = false;
@@ -259,13 +262,41 @@ namespace YC.Presentation
                 var inset = Mathf.Min(width * .5f, Mathf.Max(padding, widestHalf - edgeOverhang));
                 var span = Mathf.Max(0f, width - inset * 2f);
                 var step = poses.Length > 1 ? span / (poses.Length - 1) : 0f;
+                // 用可移动的中心区域分行，再在每一格内独立取样；窄长区域自然变成一列。
+                var verticalSpan = Mathf.Max(1f, height - source.y + 2f * edgeOverhang + headerOverlap);
+                var columns = kind == CardPileKind.Hand
+                    ? Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(poses.Length * span / verticalSpan)), 1, poses.Length)
+                    : poses.Length;
+                var rows = Mathf.CeilToInt((float)poses.Length / columns);
+                float minSampleY = -1f, maxSampleY = 1f;
+                if (kind == CardPileKind.Hand && rows == 1 && poses.Length > 1)
+                {
+                    // 只有一行时，让随机样本的上下端用足可用高度。
+                    minSampleY = maxSampleY = poses[0].Center.y;
+                    foreach (var pose in poses)
+                    {
+                        minSampleY = Mathf.Min(minSampleY, pose.Center.y);
+                        maxSampleY = Mathf.Max(maxSampleY, pose.Center.y);
+                    }
+                }
                 for (var i = 0; i < poses.Length; i++)
                 {
                     var sample = poses[i].Center;
                     var half = RotatedHalfSize(aspect, poses[i].Angle) * source.y;
                     // 中心直接约束到当前视口，最终不再按整组包围盒平移。
-                    var x = poses.Length == 1 ? Mathf.Lerp(inset, width - inset, (sample.x + 1f) * .5f) :
-                        inset + i * step + sample.x * step * horizontalJitter;
+                    float x;
+                    var yFraction = (sample.y + 1f) * .5f;
+                    if (kind == CardPileKind.Hand)
+                    {
+                        var row = i / columns;
+                        var rowCount = Mathf.Min(columns, poses.Length - row * columns);
+                        x = inset + span * CellSample(i % columns, rowCount, sample.x);
+                        if (rows > 1) yFraction = CellSample(row, rows, sample.y);
+                        else if (maxSampleY > minSampleY) yFraction = Mathf.InverseLerp(minSampleY, maxSampleY, sample.y);
+                    }
+                    else
+                        x = poses.Length == 1 ? Mathf.Lerp(inset, width - inset, (sample.x + 1f) * .5f) :
+                            inset + i * step + sample.x * step * horizontalJitter;
                     var minX = Mathf.Min(width * .5f, Mathf.Max(0f, half.x - edgeOverhang));
                     var maxX = Mathf.Max(width * .5f, Mathf.Min(width, width + edgeOverhang - half.x));
                     x = Mathf.Clamp(x, minX, maxX);
@@ -279,7 +310,7 @@ namespace YC.Presentation
                     var maxY = Mathf.Clamp(height + edgeOverhang - half.y, 0f, height);
                     // 空间紧张时优先避让标题，将多余部分留在下沿。
                     maxY = Mathf.Max(minY, maxY);
-                    var y = Mathf.Lerp(minY, maxY, (sample.y + 1f) * .5f);
+                    var y = Mathf.Lerp(minY, maxY, yFraction);
                     poses[i].Center = new Vector2(x, Mathf.Clamp(y, 0f, height));
                 }
             }

@@ -35,6 +35,32 @@ namespace YC.Tests.EditMode.ExpansionRules
         }
 
         [Test]
+        public void NormalizedListCloneKeepsNullsAndSeparatesAliasesAcrossBothLists()
+        {
+            var value = NormalizedValue.CreateString("记号");
+            value.Items = null;
+            var entry = new NormalizedValueEntry { Name = "收益", Value = value };
+            var root = new NormalizedValue();
+            root.Items.Add(null);
+            root.Items.Add(value);
+            root.Properties.Add(entry);
+            root.Properties.Add(null);
+            root.Properties.Add(entry);
+            var copy = GameStateCloneService.DeepClone(root);
+            Assert.That(copy.Items[0], Is.Null);
+            Assert.That(copy.Items[1].Items, Is.Null);
+            Assert.That(copy.Properties[1], Is.Null);
+            Assert.That(copy.Properties[0], Is.Not.SameAs(copy.Properties[2]));
+            Assert.That(copy.Properties[0].Value, Is.Not.SameAs(copy.Items[1]));
+            copy.Properties[0].Value.StringValue = "副本";
+            Assert.That(value.StringValue, Is.EqualTo("记号"));
+            Assert.That(copy.Properties[2].Value.StringValue, Is.EqualTo("记号"));
+            entry.Value = root;
+            Assert.That(Assert.Throws<InvalidOperationException>(() => GameStateCloneService.DeepClone(root)).Message,
+                Does.Contain("NormalizedValue.Properties[0].Value"));
+        }
+
+        [Test]
         public void SuccessfulSiblingAliasesAndCallsRemainIndependentAfterFailure()
         {
             var shared = new Branch { Values = new object[] { new List<string> { "before" } } };

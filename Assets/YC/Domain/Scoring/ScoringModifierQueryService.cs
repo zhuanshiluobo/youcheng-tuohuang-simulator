@@ -21,6 +21,70 @@ namespace YC.Domain.Scoring
     {
         private readonly IMapQueryService map;
         private readonly EffectRegistry registry;
+        [ThreadStatic] private static bool independentControlQueryBaselines;
+        [ThreadStatic] private static bool freshSnapshotQueryWork;
+        public static IDisposable UseFreshSnapshotQueryWorkForDiagnostics() => new FreshSnapshotWorkScope();
+        private sealed class FreshSnapshotWorkScope : IDisposable
+        {
+            private readonly bool previous = freshSnapshotQueryWork;
+            private bool closed;
+            internal FreshSnapshotWorkScope() { freshSnapshotQueryWork = true; }
+            public void Dispose() { if (closed) return; closed = true; freshSnapshotQueryWork = previous; }
+        }
+        // 同输入诊断保留逐回调基线，便于核对结果和真实减少的整图工作。
+        public static IDisposable UseIndependentControlQueryBaselinesForDiagnostics() => new IndependentBaselineScope();
+        private sealed class IndependentBaselineScope : IDisposable
+        {
+            private readonly bool previous = independentControlQueryBaselines;
+            private bool closed;
+            internal IndependentBaselineScope() { independentControlQueryBaselines = true; }
+            public void Dispose() { if (closed) return; closed = true; independentControlQueryBaselines = previous; }
+        }
+        // 只属于一次同步 BuildControlSnapshot。该方法只写新建结果，不改来源状态。
+        // 普通回调各用全新工作图；快照专用合同只在本范围内复用私有工作图。
+        // 所有路径仍逐次完整比较，基线从不外传，快照的延迟读取不跨回调保留。
+        private sealed class ControlQueryBatch : IDisposable
+        {
+            private readonly GameState source;
+            private GameStateCloneService.ReadOnlyQueryBaseline baseline;
+            private GameState snapshotWork;
+            private bool checkedShape, canShare;
+            internal ControlQueryBatch(GameState source) { this.source = source; }
+            internal bool CanShare(GameState state)
+            {
+                if (!ReferenceEquals(source, state)) throw new InvalidOperationException("scoring_query_batch_state_mismatch");
+                if (!checkedShape)
+                {
+                    canShare = GameStateCloneService.CanKeepPrivateReadOnlyQueryBaseline(state);
+                    checkedShape = true;
+                }
+                return canShare;
+            }
+            internal GameState CreateWork(GameState state, bool snapshotOnly)
+            {
+                if (!ReferenceEquals(source, state)) throw new InvalidOperationException("scoring_query_batch_state_mismatch");
+                baseline ??= GameStateCloneService.CaptureReadOnlyQueryBaseline(state);
+                if (!snapshotOnly) return baseline.CreateWorkingCopy();
+                if (snapshotWork == null)
+                {
+                    snapshotWork = baseline.CreateWorkingCopy();
+                }
+                // 不打开公共投影缓存范围：保留原来按需物化的 Lua 快照，
+                // 每次调用仍创建自己的事件、来源、玩家视角与记忆门面。
+                return snapshotWork;
+            }
+            internal bool Matches(GameState work) => baseline.HasEquivalentFieldsTo(work);
+            internal void ValidateSource()
+            {
+                if (baseline != null && !baseline.HasEquivalentFieldsTo(source))
+                    throw new InvalidOperationException("scoring_basis_changed_during_query");
+            }
+            public void Dispose()
+            {
+                snapshotWork = null;
+                baseline?.Dispose(); baseline = null;
+            }
+        }
         private static readonly ConditionalWeakTable<EffectRegistry, object> registrations = new ConditionalWeakTable<EffectRegistry, object>();
         public ScoringModifierQueryService(IMapQueryService mapQuery, EffectRegistry registry)
             : this(mapQuery, registry, true) { }
@@ -53,7 +117,7 @@ namespace YC.Domain.Scoring
         }
         public IReadOnlyList<ScoringModifierRecord> QueryPass(GameState state, ScoringQueryRequest request)
             => QueryPassInternal(state, request, null);
-        private IReadOnlyList<ScoringModifierRecord> QueryPassInternal(GameState state, ScoringQueryRequest request, List<ScoringSourceRecord> queriedSources)
+        private IReadOnlyList<ScoringModifierRecord> QueryPassInternal(GameState state, ScoringQueryRequest request, List<ScoringSourceRecord> queriedSources, ControlQueryBatch batch = null)
         {
             EnsureCatalog(state);
             if (request != null && !new[] { ScoringModifierProtocol.Influence, ScoringModifierProtocol.Tie, ScoringModifierProtocol.Value, ScoringModifierProtocol.Resources }.Contains(request.Pass)) throw new InvalidOperationException("scoring_pass_unknown");
@@ -71,10 +135,12 @@ namespace YC.Domain.Scoring
                 if (request.PlayerId >= 0 && source.AuthorizedPlayerId != request.PlayerId) continue;
                 query.SourceRef = source;
                 // 即使错误的受信处理器试图改状态，也只能触及这个临时副本，并会被完整比较拒绝。
-                var work = GameStateCloneService.DeepClone(state);
-                using var before = GameStateCloneService.CaptureReadOnlyQueryBaseline(work);
+                bool share = batch?.CanShare(state) == true;
+                bool snapshotOnly = share && !freshSnapshotQueryWork && registry.IsSnapshotAbilityPureHandler(declaration.HandlerRef);
+                var work = share ? batch.CreateWork(state, snapshotOnly) : GameStateCloneService.DeepClone(state);
+                using var before = share ? null : GameStateCloneService.CaptureReadOnlyQueryBaseline(work);
                 var returned = registry.QueryRules(work, query);
-                if (!before.HasEquivalentFieldsTo(work)) throw new InvalidOperationException("scoring_query_mutated_state");
+                if (!(share ? batch.Matches(work) : before.HasEquivalentFieldsTo(work))) throw new InvalidOperationException("scoring_query_mutated_state");
                 foreach (var row in returned)
                 {
                     if (queriedSources != null && queriedSources.All(s => s.Source.SourceKey != row.SourceRef.SourceKey)) queriedSources.Add(new ScoringSourceRecord { Source = row.SourceRef, Version = row.VersionRef });
@@ -149,6 +215,7 @@ namespace YC.Domain.Scoring
         public ScoringControlSnapshot BuildControlSnapshot(GameState state, string sessionId)
         {
             EnsureCatalog(state);
+            using var batch = independentControlQueryBaselines ? null : new ControlQueryBatch(state);
             string basis = ComputeDependencyDigest(state);
             var snapshot = new ScoringControlSnapshot { SessionId = sessionId, MapId = state.MapId, ContentHash = registry.ContentPackHash, BasisDigest = basis,
                 SnapshotId = StableIdFactory.Create("final-control", sessionId, basis), RulesDigest = SourceDigest(state), InfluenceFacts = ReadInfluences(state) };
@@ -162,7 +229,7 @@ namespace YC.Domain.Scoring
                     result.InfluenceCounts[player.PlayerId] = checked(result.PhysicalCounts[player.PlayerId] + result.CityCounts[player.PlayerId]);
                 }
                 var facts = RegionFacts(ScoringModifierProtocol.Influence, result);
-                result.InfluenceModifiers.AddRange(QueryPassInternal(state, Request(sessionId, basis, facts), snapshot.Sources));
+                result.InfluenceModifiers.AddRange(QueryPassInternal(state, Request(sessionId, basis, facts), snapshot.Sources, batch));
                 foreach (var delta in result.InfluenceModifiers) result.InfluenceCounts[delta.PlayerId] = checked(result.InfluenceCounts[delta.PlayerId] + delta.Delta);
                 int highest = result.InfluenceCounts.Count == 0 ? 0 : result.InfluenceCounts.Values.Max();
                 if (highest > 0) result.PositiveHighestPlayerIds.AddRange(result.InfluenceCounts.Where(p => p.Value == highest).Select(p => p.Key).OrderBy(id => id));
@@ -171,7 +238,7 @@ namespace YC.Domain.Scoring
                 { result.ControllerPlayerId = result.PositiveHighestPlayerIds[0]; result.ControlReason = "unique_positive_highest"; }
                 else if (result.IsTie)
                 {
-                    var claims = QueryPassInternal(state, Request(sessionId, basis, RegionFacts(ScoringModifierProtocol.Tie, result)), snapshot.Sources);
+                    var claims = QueryPassInternal(state, Request(sessionId, basis, RegionFacts(ScoringModifierProtocol.Tie, result)), snapshot.Sources, batch);
                     if (claims.Any(c => !result.PositiveHighestPlayerIds.Contains(c.PlayerId))) throw new InvalidOperationException("scoring_claim_not_positive_highest");
                     if (claims.Select(c => c.PlayerId).Distinct().Count() > 1) throw new InvalidOperationException("scoring_tie_claim_conflict");
                     if (claims.Count > 0)
@@ -181,12 +248,13 @@ namespace YC.Domain.Scoring
                         result.TieModifiers.AddRange(claims);
                     }
                 }
-                result.ValueModifiers.AddRange(QueryPassInternal(state, Request(sessionId, basis, RegionFacts(ScoringModifierProtocol.Value, result)), snapshot.Sources));
+                result.ValueModifiers.AddRange(QueryPassInternal(state, Request(sessionId, basis, RegionFacts(ScoringModifierProtocol.Value, result)), snapshot.Sources, batch));
                 foreach (var delta in result.ValueModifiers) result.ScoreValue = checked(result.ScoreValue + delta.Delta);
                 snapshot.Regions.Add(FinalRegionControlSnapshot.FromResult(result));
             }
             snapshot.Sources = snapshot.Sources.OrderBy(s => s.Source.SourceKey, StringComparer.Ordinal).ToList();
             if (basis != ComputeDependencyDigest(state)) throw new InvalidOperationException("scoring_basis_changed_during_query");
+            batch?.ValidateSource();
             return snapshot;
         }
         public PlayerResourceScoreProfile QueryResourceProfile(GameState state, string sessionId, int playerId)

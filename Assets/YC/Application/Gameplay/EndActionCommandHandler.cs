@@ -48,20 +48,27 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             if (!string.IsNullOrEmpty(state?.EffectRuntime?.ActiveSettlementWindowId) || !string.IsNullOrEmpty(Parameter(command, "windowId")))
             {
+                if (commandOwnsWork) ExecutionWorkRetentionScope.Expose(state);
                 if (registry == null) return Invalid(CommandErrorCode.UnknownCommand, "settlement_registry_missing");
                 if (!int.TryParse(Parameter(command, "expectedRevision"), NumberStyles.None, CultureInfo.InvariantCulture, out int revision))
                     return Invalid(CommandErrorCode.InvalidTarget, "settlement_revision_missing");
                 var executor = roundExecutionService == null ? new EffectTreeExecutor(state, registry) : roundExecutionService.CreateCommandExecutor(state);
                 if (!executor.TryEndSettlementAction(command.PlayerId, Parameter(command, "windowId"), Parameter(command, "currentNodeEffectId"),
                     Parameter(command, "interactionId"), revision, command.CommandId, out var reason)) return Invalid(SettlementHostProtocol.ErrorCode(reason), reason);
-                var report = executor.RunUntilQuiescent();
+                var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
                 if (report.Faulted) return Invalid(CommandErrorCode.UnknownCommand, report.FaultCode);
                 if (roundExecutionService != null)
                 {
-                    var advance = roundExecutionService.Advance(state);
+                    var advance = commandOwnsWork ? roundExecutionService.AdvanceInCommandWork(state) : roundExecutionService.Advance(state);
                     if (!advance.IsValid) return CommandResult.Invalid(advance);
                 }
                 else new RoundExecutionProjector().Project(state);
@@ -72,6 +79,7 @@ namespace YC.Application.Gameplay
             {
                 if (command?.Kind != GameCommandKind.EndAction || state.FindPlayer(command.PlayerId) == null) return Invalid(CommandErrorCode.InvalidTarget, "final_scoring_command_invalid");
                 if (advanceFinalScoring == null) return Invalid(CommandErrorCode.PendingChoiceRequired, "final_scoring_progress_connector_required");
+                if (commandOwnsWork) ExecutionWorkRetentionScope.Expose(state);
                 var progress = advanceFinalScoring(state);
                 if (progress == null) return Invalid(CommandErrorCode.UnknownCommand, "final_scoring_progress_result_missing");
                 if (!progress.IsValid) return CommandResult.Invalid(progress);
@@ -83,7 +91,9 @@ namespace YC.Application.Gameplay
                 return CommandResult.Invalid(phaseValidation);
             }
 
-            var validation = roundAdvanceService.EndCompletedAction(state, command.PlayerId);
+            var validation = commandOwnsWork
+                ? roundAdvanceService.EndCompletedActionInCommandWork(state, command.PlayerId)
+                : roundAdvanceService.EndCompletedAction(state, command.PlayerId);
             if (!validation.IsValid)
             {
                 return CommandResult.Invalid(validation);
@@ -91,6 +101,7 @@ namespace YC.Application.Gameplay
 
             if (state.Phase == GamePhase.FinalScoring && finalScoringService != null)
             {
+                if (commandOwnsWork) ExecutionWorkRetentionScope.Expose(state);
                 var scoring = finalScoringService.Resolve(state);
                 if (!scoring.Succeeded)
                 {

@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using YC.Domain.Items;
+using YC.Domain.Rules;
 using YC.Domain.State;
 
 namespace YC.Tests.EditMode.ExpansionRules
@@ -25,6 +27,47 @@ namespace YC.Tests.EditMode.ExpansionRules
         }
         [Serializable] public sealed class KnownHolder { public KnownEntry Direct; public List<KnownEntry> Entries; }
         [Serializable] public sealed class DerivedKnownList : List<KnownEntry> { public object Extra; }
+
+        [Test]
+        public void CommittedJournalKeepsOldSnapshotsLegacyDigestAndRetainedWritableList()
+        {
+            var original = new GameState { GameId = "immutable-history", PreparationRuntime = new PreparationRuntimeState() };
+            var initial = Enumerable.Range(0, 127).Select(i => new RuleJournalEntry
+                { EntityId = "initial", Payload = NormalizedValue.CreateInteger(i) }).ToArray();
+            RuleCommit.Apply(original, "initial-journal", initial);
+            var state = GameStateCloneService.DeepClone(original);
+            typeof(EffectRuntimeState).GetMethod("SealDetachedRuleJournal", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(state.EffectRuntime, null);
+            var snapshot = GameStateCloneService.DeepClone(state);
+            var expected = LegacyRuleStateDigestReference.ComputeCurrent(GameStateCloneService.DeepClone(state));
+            Assert.That(RuleStateDigestService.Compute(state), Is.EqualTo(expected));
+            Assert.That(state.EffectRuntime.IsValid(), Is.True);
+
+            var entries = Enumerable.Range(0, 140).Select(i => new RuleJournalEntry
+                { EntityId = "tail", Payload = NormalizedValue.CreateInteger(i) }).ToArray();
+            var commit = RuleCommit.Apply(state, "tail-journal", entries);
+            var after = RuleStateDigestService.Compute(state);
+            entries[0].Payload.IntegerValue = -1;
+            commit.Entries[0].Payload.IntegerValue = -2;
+            Assert.That(RuleStateDigestService.Compute(state), Is.EqualTo(after));
+            Assert.That(RuleStateDigestService.Compute(snapshot), Is.EqualTo(expected));
+
+            var exposed = snapshot.EffectRuntime.Journal;
+            Assert.That(exposed.Count, Is.EqualTo(127));
+            exposed[0].Payload.IntegerValue = -3;
+            Assert.That(RuleStateDigestService.Compute(snapshot), Is.Not.EqualTo(expected));
+            Assert.That(RuleStateDigestService.Compute(state), Is.EqualTo(after));
+
+            GameStateCloneService.CopyTo(snapshot, state);
+            Assert.That(snapshot.EffectRuntime.Journal, Is.SameAs(exposed));
+            Assert.That(exposed.Count, Is.EqualTo(267));
+            Assert.That(GameStateCloneService.AreEquivalent(snapshot, state), Is.True);
+            Assert.That(LegacyRuleStateDigestReference.ComputeCurrent(snapshot), Is.EqualTo(after));
+            exposed[0].StateRevision = -1;
+            Assert.That(snapshot.EffectRuntime.IsValid(), Is.False);
+            Assert.That(state.EffectRuntime.IsValid(), Is.True);
+            Assert.That(RuleStateDigestService.Compute(state), Is.EqualTo(after));
+        }
 
         [Test]
         public void SealedDtoFieldAndListPlansKeepConstructorsPrivateBaseFieldsAndDerivedListDiagnostics()

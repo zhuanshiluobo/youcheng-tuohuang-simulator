@@ -102,6 +102,8 @@ namespace YC.Infrastructure.Multiplayer
         public RoomState CreateRoom(string hostPlayerName, int playerCount, ResumeRoomOptions resume = null, string operatorId = "")
         {
             resume?.Validate();
+            if (resume != null && (string.IsNullOrEmpty(operatorId) || resume.HostSeat.OperatorId != operatorId))
+                throw new InvalidOperationException("本地建房身份与续局席位不符。");
             ThrowIfDisposed();
             Shutdown();
 
@@ -114,7 +116,7 @@ namespace YC.Infrastructure.Multiplayer
                 suppressDisconnectNotice = false;
                 isHost = true;
                 roomGeneration++;
-                currentRoom = CreateDefaultRoom(roomId, playerCount);
+                currentRoom = CreateDefaultRoom(roomId, playerCount, resume?.HostPlayerId ?? 1);
                 if (resume == null && content is IRoomOfficialPreparationProvider preparation)
                     currentRoom.Configuration.OfficialPreparationContract = preparation.NewGamePreparationContract(currentRoom.Configuration);
                 nextPlayerId = 2;
@@ -939,17 +941,17 @@ namespace YC.Infrastructure.Multiplayer
             if (isDisposed) throw new ObjectDisposedException(nameof(NetworkRoomService));
         }
 
-        private static RoomState CreateDefaultRoom(string roomId, int playerCount)
+        private static RoomState CreateDefaultRoom(string roomId, int playerCount, int hostPlayerId)
         {
             var room = new RoomState
             {
-                RoomId = roomId, HostPlayerId = 1, LocalPlayerId = 1,
+                RoomId = roomId, HostPlayerId = hostPlayerId, LocalPlayerId = hostPlayerId,
                 Configuration = new GameRuleConfiguration { PlayerCount = 1 }
             };
             room.SeatSlots[0].Status = "occupied";
             room.SeatSlots[0].Occupant = new PlayerSeat
             {
-                PlayerId = 1, SteamId = LocalMirrorIdentity.ForPlayer(1),
+                PlayerId = hostPlayerId, SteamId = LocalMirrorIdentity.ForPlayer(hostPlayerId),
                 PlayerName = "玩家 1", Color = RoomConfigurationService.GetSeatColor(0), LobbyMemberPresent = true
             };
             return room;

@@ -9,6 +9,8 @@ import stat
 from datetime import datetime, timezone
 import os
 import math
+import tempfile
+import zipfile
 
 
 def sha(path):
@@ -34,6 +36,26 @@ def unique_json(pairs):
 
 def read_json(path):
     return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_json)
+
+
+def build_eos_setup(apk, output):
+    fields = ('ProductName', 'ProductId', 'SandboxId', 'DeploymentId', 'ClientId', 'ClientSecret')
+    with zipfile.ZipFile(apk) as archive:
+        entries = [item for item in archive.infolist() if item.filename == 'assets/EOS/crossplay.json']
+        if len(entries) != 1 or entries[0].file_size > 16384:
+            raise ValueError('测试 APK 中的 EOS 配置缺失或无效。')
+        profile = json.loads(archive.read(entries[0]).decode('utf-8-sig'), object_pairs_hook=unique_json)
+    if set(profile) != set(fields) or not all(isinstance(profile[k], str) and profile[k].strip() for k in fields):
+        raise ValueError('测试 APK 必须只包含指定的 EOS 客户端配置字段。')
+    csc = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    helper = output / 'EosTestSetup.exe'
+    with tempfile.TemporaryDirectory() as work:
+        resource = Path(work) / 'crossplay.json'
+        resource.write_text(json.dumps(profile, ensure_ascii=True), encoding='utf-8')
+        subprocess.run([str(csc), '/nologo', '/target:winexe', '/optimize+', '/reference:System.Security.dll',
+                        '/reference:System.Web.Extensions.dll', '/resource:' + str(resource) + ',crossplay.json',
+                        '/out:' + str(helper), str(Path(__file__).with_name('EosTestSetup.cs'))], check=True)
+    return helper
 
 
 def checked_path(path, restricted, *, reject_ancestor=False):
@@ -239,7 +261,8 @@ def read_diy_release(path, game, tool, output):
                 'CandidateSetBuilding': 'diy.rule_bindings.candidate.v1',
                 'EffectCompleted': 'diy.rule_bindings.completed.v1',
                 **{event: 'diy.rule_bindings.events.v1' for event in ('RoundStarted', 'RoundEnded', 'CharacterCardCovered',
-                    'CharacterCoverCompleted', 'CharacterUseFinished', 'CollectionStarted', 'CityMoveCompleted', 'FacilityPlaced', 'FinalScoringStarted')},
+                    'CharacterCoverCompleted', 'CharacterUseStarting', 'CharacterUseFinished', 'CollectionStarted', 'CityMoveCompleted', 'FacilityPlaced', 'FinalScoringStarted',
+                    'PostEntranceHandRetentionStarting')},
             }
             for kind, collection, identity in (('模式', 'ruleModes', 'modeId'), ('扩展', 'expansions', 'expansionId')):
                 for scope in package.get(collection, []):
@@ -451,6 +474,7 @@ def main():
     parser.add_argument('--builtin-diy-root', type=Path, default=project / '内置DIY' / '包',
                         help='自动发布并内置的 DIY 源码包目录')
     parser.add_argument('--no-builtin-diy', action='store_true', help='本次不自动内置该目录中的包')
+    parser.add_argument('--eos-test-apk', type=Path, help='使用指定群测 APK 的同一 EOS 客户端配置')
     parser.add_argument('--fixture-data-root', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--fixture-allow-uninstall', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -504,6 +528,26 @@ def main():
     canonical = ''.join(f"{r['path']}\0{r['bytes']}\0{r['sha256']}\n" for r in sorted(rows, key=lambda r: r['path'].encode('utf-8')))
     assert hashlib.sha256(canonical.encode('utf-8')).hexdigest() == manifest['treeSha256']
     assert 'tuohuang.exe' in actual and 'UnityPlayer.dll' in actual
+    eos_setup_script = ''
+    eos_receipt = None
+    if args.eos_test_apk:
+        if 'tuohuang_Data/StreamingAssets/eos-default.txt' not in actual:
+            raise ValueError('所选 Windows 游戏构建缺少 EOS 默认联机标记。')
+        apk = checked_path(args.eos_test_apk, restricted)
+        helper = build_eos_setup(apk, output)
+        eos_receipt = {'sourceApkSha256': sha(apk), 'helperSha256': sha(helper), 'dpapiScope': 'CurrentUser'}
+        config_dir = str(fixture_data_root / 'EOS') if fixture_data_root else r'$LOCALAPPDATA\NoMadCity\EOS'
+        eos_setup_script = r'''  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=EosTestSetup.exe @HELPER@
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\EosTestSetup.exe" "@CONFIG_DIR@"' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    SetErrorLevel 1
+    MessageBox MB_OK|MB_ICONSTOP "无法为当前 Windows 用户配置 EOS 联机，请检查本机应用数据目录的写入权限后重新安装。" /SD IDOK
+    Abort
+  ${EndIf}'''.replace('@HELPER@', quote(helper)).replace('@CONFIG_DIR@', config_dir)
     # Unity 2022.3 构建器可能把空公司名回退为 DefaultCompany。
     # 卸载路径必须以本次构建的真实身份为准，不能仅从项目 YAML 猜测。
     identity = (source / 'tuohuang_Data/app.info').read_text(encoding='utf-8-sig').splitlines()
@@ -627,6 +671,7 @@ Section "游戏文件（安装游戏时必选）" SecGame
 @GAME_SECTION_BEGIN@
   SetShellVarContext current
   SetRegView 64
+@EOS_SETUP@
   !include @INSTALL_LIST@
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\卸载游城拓荒.exe"
@@ -898,6 +943,7 @@ SectionEnd
     script = script.replace('@OUTPUT@', quote(exe)).replace('@INSTALL_LIST@', quote(output / '安装文件清单.nsh')).replace('@UNINSTALL_LIST@', quote(output / '卸载文件清单.nsh'))
     script = script.replace('@PRODUCT_VERSION@', product_version).replace('@DISPLAY_VERSION@', display_version)
     script = script.replace('@APP_DATA_SUBDIRECTORY@', app_data_subdirectory)
+    script = script.replace('@EOS_SETUP@', eos_setup_script)
     script = script.replace('@ICON@', quote(icon))
     compiler = checked_path(args.compiler, restricted)
     nsi = output / '游城拓荒安装程序.nsi'
@@ -925,6 +971,8 @@ SectionEnd
     receipt['appDataRemovalLocalLowSubdirectories'] = [app_data_subdirectory, 'zhuanshiluobo\\游城拓荒模拟器']
     receipt['builtPlayerCompanyName'] = identity[0]
     receipt['builtPlayerProductName'] = identity[1]
+    if eos_receipt:
+        receipt['eosTestConfiguration'] = eos_receipt
     receipt['applicationIcon'] = str(icon)
     receipt['applicationIconSha256'] = sha(icon)
     receipt['diyToolSha256'] = sha(diy_tool) if diy_tool else None

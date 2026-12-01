@@ -15,7 +15,7 @@ namespace YC.Application.Interactions
         public const string Intent = "special_action_choice";
         public static GameCommand Create(int player, int revision, string hash) => new GameCommand { Kind = GameCommandKind.InvokeSettlementOption, PlayerId = player,
             Parameters = { ["intent"] = Intent, ["expectedRevision"] = revision.ToString(CultureInfo.InvariantCulture), ["contentHash"] = hash } };
-        public static CommandResult Handle(GameState state, EffectRegistry registry, GameCommand command, RoundExecutionService rounds)
+        public static CommandResult Handle(GameState state, EffectRegistry registry, GameCommand command, RoundExecutionService rounds, bool commandOwnsWork = false)
         {
             string P(string key) => InvokeSettlementOptionCommandHandler.Parameter(command, key);
             if (command.Parameters.Keys.Any(k => !new[] { "intent", "expectedRevision", "contentHash" }.Contains(k)) ||
@@ -35,9 +35,9 @@ namespace YC.Application.Interactions
                 if (revision != state.EffectRuntime.StateRevision || !registry.QuerySpecialActionSources(state, command.PlayerId, false).Any(o => o.Enabled)) return Invalid("special_choice_request_expired");
                 if (!executor.TryCreatePlayerActionEffect(command.PlayerId, EffectSpec.Create(OrdinarySpecialActionChoice.TypeId, args, command.PlayerId), "", command.CommandId, out _)) return Invalid(executor.LastDiagnostic);
             }
-            var report = executor.RunUntilQuiescent();
+            var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted) return AbilityActionCommand.Paused(state);
-            if (rounds != null) { var advanced = rounds.Advance(state); if (!advanced.IsValid) return CommandResult.Invalid(advanced); }
+            if (rounds != null) { var advanced = commandOwnsWork ? rounds.AdvanceInCommandWork(state) : rounds.Advance(state); if (!advanced.IsValid) return CommandResult.Invalid(advanced); }
             return CommandResult.SuccessResult(new List<GameEvent>(), "特殊行动选择已受理。");
         }
         private static CommandResult Invalid(string reason) => CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, reason));

@@ -11,6 +11,10 @@ namespace YC.Domain.State
     {
         internal static SHA256 Create()
         {
+#if UNITY_ANDROID && ENABLE_IL2CPP && !UNITY_EDITOR
+            var platform = RuleStateAndroidSha256.TryCreate();
+            if (platform != null) return platform;
+#endif
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
             if (Environment.OSVersion.Platform == PlatformID.Win32NT)
                 try { return new WindowsSha256(); }

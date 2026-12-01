@@ -47,6 +47,29 @@ namespace YC.Tests.EditMode.ExpansionRules
         }
 
         [Test]
+        public void ModeChangesPreserveOtherCandidatesAndApplyToPublicAndPlayerDraws()
+        {
+            var items = Items(11);
+            string Id(int index) => items[index].DefinitionId;
+            var plan = Official();
+            plan.Pool = new PreparationPoolPolicy { Kind = "fixed", Count = 9,
+                CandidateDefinitionIds = items.Take(9).Select(item => item.DefinitionId).ToList() };
+            PreparationEnterpriseChange.Apply(plan, new[] {
+                new PreparationEnterpriseChange { Operation = "disable", DefinitionId = Id(0) },
+                new PreparationEnterpriseChange { Operation = "replace", DefinitionId = Id(1), ReplacementId = Id(9) },
+                new PreparationEnterpriseChange { Operation = "add", DefinitionId = Id(10) },
+                new PreparationEnterpriseChange { Operation = "add", DefinitionId = Id(10) }
+            }, items.Select(item => item.DefinitionId));
+            Assert.That(plan.Pool.CandidateDefinitionIds, Is.EquivalentTo(items.Skip(2).Select(item => item.DefinitionId)));
+            var order = new[] { 1, 2, 3 };
+            var record = PreparationEnterpriseDistribution.Create(plan, Owner, Mode, Hash, order, items, new Random(17).Next);
+            var assigned = record.Assignments.SelectMany(player => player.CandidateItemIds).Concat(record.UnassignedItemIds);
+            Assert.That(assigned, Is.EquivalentTo(items.Skip(2).Select(item => item.ItemId)));
+            Assert.That(record.UnassignedItemIds, Does.Contain(record.ExtraItemIds.Single()));
+            Assert.That(PreparationEnterpriseDistribution.Validate(plan, record, items, Owner, Mode, Hash, order, out string reason), Is.True, reason);
+        }
+
+        [Test]
         public void RequiredAndAutomaticFixedEnterprisesSurviveRandomPoolAndHaveDistinctRules()
         {
             var order = new[] { 7, 4, 9 };

@@ -117,7 +117,8 @@ namespace YC.Domain.Effects
         public static void Register(EffectRegistry registry)
         {
             if (registry.TryGet(TypeId, out _)) return;
-            registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.Atomic, TransferDefinitionVersion) { ExecutionDoesNotRetainState = true, ExecutionPreservesJournalPrefix = true });
+            registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.Atomic, TransferDefinitionVersion) {
+                ExecutionDoesNotRetainState = true, ExecutionPreservesJournalPrefix = true, ExecutionPreservesRuleEventPrefix = true });
             registry.RegisterNativeItemTransferEntryCostPreview((state, source, spec) => {
                 if (Text(spec.NormalizedArguments, "player") != source.AuthorizedPlayerId.ToString(CultureInfo.InvariantCulture)) return "transfer_permission_denied";
                 // 原生v4与有限旧输入规范后使用同一费用预检；原输入记录只供一致性复验。
@@ -131,7 +132,13 @@ namespace YC.Domain.Effects
             });
             registry.Register(new EffectRegistration(LuaDomainEffectTypeIds.MoveFacilityCard, ExecuteFacility, EffectExecutorKind.IntrinsicFlow,FacilityMoveDefinitionVersion));
             registry.Register(new EffectRegistration(LuaDomainEffectTypeIds.MoveCharacterCard, ExecuteCharacter, EffectExecutorKind.IntrinsicFlow, CharacterCardMovement.DefinitionVersion));
-            registry.Register(new EffectRegistration(RefillTypeId, ExecuteRefillCommon,EffectExecutorKind.IntrinsicFlow,SupplyDefinitionVersion) { ExecutionDoesNotRetainState = true, ExecutionPreservesJournalPrefix = true });
+            registry.Register(new EffectRegistration(RefillTypeId, ExecuteRefillCommon, EffectExecutorKind.IntrinsicFlow, SupplyDefinitionVersion)
+            {
+                ExecutionDoesNotRetainState = true,
+                ExecutionPreservesUniqueReferences = EffectRegistry.BuiltinFlowPublicationProofsEnabled,
+                ExecutionPreservesJournalPrefix = true,
+                ExecutionPreservesRuleEventPrefix = EffectRegistry.BuiltinFlowPublicationProofsEnabled
+            });
             registry.Register(new EffectRegistration(RefreshTypeId, ExecuteRefreshCommon,EffectExecutorKind.IntrinsicFlow,SupplyDefinitionVersion));
         }
         // Host 组合工厂；内容脚本由其归属任务装配，不识别具体企业或角色 ID。
@@ -176,7 +183,14 @@ namespace YC.Domain.Effects
             if (missing.Count > 0) return SkipIncomplete(context, missing);
             string reason = ValidateArguments(context.Node.EffectTypeId, context.Node.NormalizedArguments);
             if (reason.Length > 0) return EffectStepResult.Failed(reason);
-            if (ItemMovementV4.IsV4(context.Node.EffectTypeId, context.Node.NormalizedArguments)) return ItemMovementV4.Execute(context);
+            if (ItemMovementV4.IsV4(context.Node.EffectTypeId, context.Node.NormalizedArguments))
+            {
+                var owner = ResourcePaymentPlanService.ItemCostOwner(context.State, context.Node);
+                if (owner != null) return ResourcePaymentPlanService.ExecuteItemCost(context, owner);
+                if (Text(context.Node.NormalizedArguments, "operation") == ResourcePaymentPlanService.ItemCostBatch)
+                    return EffectStepResult.Failed("payment_item_cost_owner_missing");
+                return ItemMovementV4.Execute(context);
+            }
             if (requiredType == "core.character_card") return SpecializedItemMovement.ExecuteCharacter(context);
             if(requiredType=="core.facility_card")return SpecializedItemMovement.ExecuteFacility(context);
             return EffectStepResult.Failed("item_move_legacy_input_not_normalized");

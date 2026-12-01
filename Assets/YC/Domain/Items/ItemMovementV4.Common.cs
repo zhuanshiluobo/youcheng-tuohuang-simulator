@@ -25,7 +25,10 @@ namespace YC.Domain.Items
     public static partial class ItemMovementV4
     {
         public const string MobileCityTransferVersion = "1.0.0";
-        internal static readonly string[] TransferProfiles = { "core.facility_card_transfer", "core.character_card_transfer", "core.reward_card_transfer", "core.cube_storage", "core.player_marker_storage", "core.token_storage", "core.mobile_city_move" };
+        public const string DirectTransferProfile = "core.item_transfer";
+        internal static string TransferProfile(NormalizedValue leg) =>
+            Value(leg, "operationProfileId") == null ? DirectTransferProfile : Text(leg, "operationProfileId");
+        internal static readonly string[] TransferProfiles = { DirectTransferProfile, "core.facility_card_transfer", "core.character_card_transfer", ItemTypeRegistry.BoardTransferProfile, "core.department_board_transfer", "core.reward_card_transfer", "core.cube_storage", "core.player_marker_storage", "core.token_storage", "core.mobile_city_move" };
         internal static string ValidateCommonArguments(NormalizedValue args)
         {
             if (args == null || !args.IsValid() || !IsV4(TypeId, args) || !int.TryParse(Text(args, "player"), NumberStyles.None, CultureInfo.InvariantCulture, out int player) || player < 1)
@@ -34,7 +37,8 @@ namespace YC.Domain.Items
             if (StyleReturnOperation(args)) return ValidateStyleReturnArguments(args);
             if (CoverOperation(args)) return ValidateCoverArguments(args);
             bool single = Text(args, "operation") == "transfer";
-            if (!single && Text(args, "operation") != "transfer_batch") return "item_move_v4_operation_not_implemented";
+            bool paymentBatch = Text(args, "operation") == ResourcePaymentPlanService.ItemCostBatch;
+            if (!single && !paymentBatch && Text(args, "operation") != "transfer_batch") return "item_move_v4_operation_not_implemented";
             if (!Fields(args, single ? new[] { "kind", "effectTypeId", "apiVersion", "player", "operation", "selector", "destination", "insertion", "operationProfileId", "requiredCount", "carrierPolicy", "reveal" } :
                 new[] { "kind", "effectTypeId", "apiVersion", "player", "operation", "transfers", "expectedOrders" })) return "item_move_v4_field_rejected";
             if (!single && (!Array(Value(args, "transfers")) || Value(args, "transfers").Items.Count == 0 || !Array(Value(args, "expectedOrders")))) return "item_move_v4_batch_invalid";
@@ -42,8 +46,8 @@ namespace YC.Domain.Items
             foreach (var leg in Legs(args))
             {
                 if (!single && !Fields(leg, "selector", "destination", "insertion", "operationProfileId", "requiredCount", "carrierPolicy")) return "item_move_v4_field_rejected";
-                string currentProfile = Text(leg, "operationProfileId");
-                if (!TransferProfiles.Contains(currentProfile) || !single && profile != null && profile != currentProfile) return "operation_profile_rejected";
+                string currentProfile = TransferProfile(leg);
+                if (!TransferProfiles.Contains(currentProfile) || (paymentBatch ? !ItemTransferService.IsTokenProfile(currentProfile) : !single && profile != null && profile != currentProfile)) return "operation_profile_rejected";
                 profile = currentProfile;
                 if (Value(leg, "carrierPolicy") != null && Text(leg, "carrierPolicy") != "preserve") return "carrier_policy_rejected";
                 if (Value(leg, "reveal") != null && (Value(leg, "reveal").Kind != NormalizedValueKind.Boolean || currentProfile != "core.character_card_transfer")) return "character_reveal_invalid";
@@ -69,13 +73,13 @@ namespace YC.Domain.Items
                 bool original = Fields(destination, "kind") && destination.Properties.Count == 1 && Text(destination, "kind") == "original_supply";
                 if (!(Fields(destination, "zoneId", "mustBeEmpty") && String(Value(destination, "zoneId")) &&
                     (Value(destination, "mustBeEmpty") == null || Value(destination, "mustBeEmpty").Kind == NormalizedValueKind.Boolean)) && !original) return "invalid_zone_ref";
-                if (original && !ItemTransferService.IsTokenProfile(currentProfile)) return "original_supply_not_applicable";
+                if (original && currentProfile != DirectTransferProfile && !ItemTransferService.IsTokenProfile(currentProfile)) return "original_supply_not_applicable";
                 var insertion = Value(leg, "insertion"); string kind = Text(insertion, "kind");
                 if (!Fields(insertion, "kind", "slotId") || !(new[] { "unordered", "top", "bottom" }.Contains(kind) && insertion.Properties.Count == 1 || kind == "slot" && insertion.Properties.Count == 2 && String(Value(insertion, "slotId")))) return "insertion_rejected";
                 if (original && kind != "unordered") return "insertion_rejected";
                 if (!Count(Value(leg, "requiredCount"), 0, maximum)) return "required_count_invalid";
             }
-            if (all.Count > 99) return "item_move_v4_items_invalid";
+            if (!paymentBatch && all.Count > 99) return "item_move_v4_items_invalid";
             if (!single)
             {
                 var orders = Value(args, "expectedOrders").Items;

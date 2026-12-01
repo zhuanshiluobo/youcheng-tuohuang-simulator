@@ -122,8 +122,8 @@ namespace YC.Presentation
                 foreach (var row in instance.rows) row.gameObject.SetActive(false);
                 _ = instance.RefreshSlots();
             }
-            GameplayHudFrame.Active?.SuspendEffectForInformation();
             instance.window.Show();
+            if (mode == Mode.Save) GameplayHudFrame.Active?.ShowInformationOverlay(instance.gameObject);
         }
         private void Awake()
         {
@@ -378,8 +378,9 @@ namespace YC.Presentation
             slots = null;
             try
             {
+                await Task.Yield();
                 using var validation = new MatchSaveData.ValidationScope(reuseUnchangedValidation: true);
-                var data = MatchSaveController.Ensure().ReadWithValidation(loadingSlot, validation);
+                var data = await MatchSaveController.Ensure().ReadForMenuLoadAsync(loadingSlot, validation);
                 await menu.RestoreMatchWithValidation(data, validation);
                 window.Hide();
             }

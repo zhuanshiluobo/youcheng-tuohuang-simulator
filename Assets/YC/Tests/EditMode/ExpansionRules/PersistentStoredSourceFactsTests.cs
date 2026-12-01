@@ -71,10 +71,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(observed, Is.EqualTo(2), "两个来源必须各自用生产激活收据接受/拒绝同一组版本边界");
         }
 
-        [TestCase("original")][TestCase("missing_queued")][TestCase("cross_source")][TestCase("missing_active_copy")][TestCase("nested_cross_source")]
+        [TestCase("original")][TestCase("direct")][TestCase("missing_queued")][TestCase("cross_source")][TestCase("missing_active_copy")][TestCase("nested_cross_source")]
         public void RealQueuedPersistentBodiesValidateTheirOwnStoredSource(string variant)
         {
-            using var f = new DoublePersistentFixture(false);
+            using var f = new DoublePersistentFixture(false, directPlacement: variant == "direct");
             var responses = f.StartDeparture();
             var active = responses.Single(r => r.Status == DeferredResponseStatus.Pending);
             var queued = responses.Single(r => r.Status == DeferredResponseStatus.Queued);
@@ -89,8 +89,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             if (variant == "nested_cross_source") rawQueued["PendingBody"][0]["NestedEffects"][0]["PersistentSourceFacts"] = rawActive["PendingBody"][0]["PersistentSourceFacts"].DeepClone();
             f.Evidence.WriteLabeledText("005保存正文-" + variant, archive.ToString());
             var restored = HostRecoveryService.RecoverJson(archive.ToString(), f.Registry);
-            Assert.That(restored.Succeeded, Is.EqualTo(variant == "original"), restored.Diagnostic);
-            if (variant != "original")
+            bool valid = variant == "original" || variant == "direct";
+            Assert.That(restored.Succeeded, Is.EqualTo(valid), restored.Diagnostic);
+            if (!valid)
             {
                 Assert.That(restored.Diagnostic, Does.Contain(variant.StartsWith("missing", StringComparison.Ordinal) ? "source_facts_binding_missing" : "source_facts_binding_invalid"));
                 return;
@@ -116,10 +117,11 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Is.Not.EqualTo(queued.PendingBody[0].PersistentSourceFacts.SourceRef.SourceKey));
             if (variant == "revoke_active")
             {
-                // 只撤销一个实际use的订阅作为负例；不改另一来源、不补造任何来源/收据。
+                // 移走其中一张来源牌，另一张仍留在持续区。
                 var archive = HostRecoveryService.CreateArchive(f.State);
                 var binding = active.PendingBody[0].PersistentSourceFacts;
-                archive.Snapshot.State.CharacterUses.Single(u => u.UseId == binding.UseId).Modes.Single(m => m.AbilityId == Ability).SubscriptionActive = false;
+                var snapshot = archive.Snapshot.State;
+                snapshot.ItemZones.Items.Single(i => i.ItemId == binding.SourceRef.ItemId).ZoneId = FindZone(snapshot, "hand", binding.SourceRef.AuthorizedPlayerId).ZoneId;
                 string json = HostRecoveryService.SerializeArchive(archive);
                 f.Evidence.WriteLabeledText("005单来源撤销负例", json);
                 var recovered = HostRecoveryService.RecoverJson(json, f.Registry);
@@ -127,7 +129,7 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Assert.That(f.Registry.IsCurrentSourceFactsSource(f.State, queued.PendingBody[0].PersistentSourceFacts.SourceRef), Is.True);
                 var request = f.ResponseRequest(active.DeferredResponseId);
                 Assert.That(f.Engine.TrySubmitInteraction(request.GetStableInteractionId(), request.AnsweringPlayerId, request.StateRevision,
-                    NormalizedValue.CreateString("decline"), out var reason), Is.True, reason);
+                    request.AllowDecline ? NormalizedValue.CreateBoolean(false) : NormalizedValue.CreateString("decline"), out var reason), Is.True, reason);
                 Assert.That(f.Engine.RunUntilQuiescent().Faulted, Is.True);
                 Assert.That(f.State.EffectRuntime.LastFaultMessage, Does.Contain("source_facts_unavailable"));
                 Assert.That(f.State.EffectRuntime.EffectNodes.Single(n => n.EffectId == queued.ResponseRootEffectId).ChildEffectIds, Is.Empty);
@@ -174,9 +176,8 @@ end" });
             string coverRoot = f.Run(EffectSpec.Create(CharacterCoverEffectExecutor.EffectTypeId, playerId: 1)); f.Answer(f.Request(coverRoot), card.ItemId);
             string useRoot = f.Run(CharacterLifecycleService.CreateUseSpec(1, card.ItemId, "tactic"));
             var quantity = f.Request(useRoot);
-            Assert.That(quantity.AnswerSchema, Is.EqualTo("bounded_amount"));
-            Assert.That(f.Engine.TrySubmitInteraction(quantity.GetStableInteractionId(), quantity.AnsweringPlayerId,
-                quantity.StateRevision, NormalizedValue.CreateString("1"), out string quantityReason), Is.True, quantityReason); f.Pump();
+            Assert.That(quantity.CandidateIds, Does.Contain("1"));
+            f.Answer(quantity, "1");
             string departed = f.Place(f.OtherLocation, 0, type: "core.player_marker");
             f.Run(InfluenceEffectSpecFactory.RemoveInfluence(2, departed));
             var mapping = f.State.EffectRuntime.InfluencePlaceMappings.Single(m => m.OriginalSpec.PersistentSourceFacts != null);
@@ -207,7 +208,7 @@ end" });
             internal string DepartedItem;
             private readonly GameMapDefinition map;
             internal EffectTreeExecutor Engine => new EffectTreeExecutor(State, Registry);
-            internal DoublePersistentFixture(bool continuationProbe)
+            internal DoublePersistentFixture(bool continuationProbe, bool directPlacement = false)
             {
                 var replacements = new Dictionary<string, string>();
                 if (continuationProbe)
@@ -235,7 +236,7 @@ end";
                 var configuration = new GameRuleConfiguration { MapId = map.MapId, PlayerCount = 2, EnabledExpansionIds = new List<string> { "core", "enterprise" } };
                 var pack = ExternalContentPack.Load(input).CreateActiveSnapshot(configuration); configuration.ContentPackHash = pack.ContentHash;
                 Evidence.RecordContent("005实际活动输入", input, pack.ContentHash);
-                Evidence.WriteLabeledText("005隔离配方及探针说明", "同玩家两张多萝西由真实实例工厂按隔离配方创建，逐张覆盖/激活；不声称正式牌池可自然产生组合。P02保原Lua；P03私有包装仅为原存放Choice加SourceData续接探针，不改存放/放弃分支。所有事件、订阅、凭据和receipt走生产构树，无手工补造。probe=" + continuationProbe);
+                Evidence.WriteLabeledText("005隔离配方及探针说明", "同玩家两张多萝西由真实实例工厂按隔离配方创建，" + (directPlacement ? "直接移入持续区" : "逐张覆盖并使用计谋") + "；不声称正式牌池可自然产生组合。P02保原Lua；P03私有包装仅为原存放Choice加SourceData续接探针，不改存放/放弃分支。所有事件、订阅、凭据和receipt走生产构树，无手工补造。probe=" + continuationProbe);
                 Registry = new EffectRegistry { ContentPackHash = pack.ContentHash };
                 ResourceEffectExecutor.Register(Registry); GenericLuaEffectExecutor.Register(Registry); ItemTransferEffectExecutor.Register(Registry);
                 CharacterCoverEffectExecutor.Register(Registry); CharacterLifecycleService.Register(Registry);
@@ -258,6 +259,12 @@ end";
                     if (!State.Map.OpenLocationIds.Contains(location.LocationId)) State.Map.OpenLocationIds.Add(location.LocationId);
                 foreach (string card in State.ItemZones.Items.Where(i => i.DefinitionId == "operator.dorothy" && i.OwnerSubject.PlayerId == 1).Select(i => i.ItemId).ToList())
                 {
+                    if (directPlacement)
+                    {
+                        Run(ItemMovementV4.TransferSpec(1, new[] { card }, FindZone(State, "hand", 1).ZoneId, FindZone(State, "persistent", 1).ZoneId,
+                            required: 1, profile: ItemMovementV4.DirectTransferProfile));
+                        continue;
+                    }
                     Run(EffectSpec.Create(CharacterCoverEffectExecutor.EffectTypeId, playerId: 1)); Answer(Open(), card);
                     Run(CharacterLifecycleService.CreateUseSpec(1, card, "tactic")); Answer(Open(), "1");
                 }
@@ -267,7 +274,11 @@ end";
             private string Run(EffectSpec spec) { string id = Engine.CreateRoot(spec); Pump(); return id; }
             internal void Pump() => Assert.That(Engine.RunUntilQuiescent().Faulted, Is.False, State.EffectRuntime.LastFaultMessage);
             private void Answer(InteractionRequest q, string value)
-            { Assert.That(Engine.TrySubmitInteraction(q.GetStableInteractionId(), q.AnsweringPlayerId, q.StateRevision, NormalizedValue.CreateString(value), out string reason), Is.True, reason); Pump(); }
+            {
+                var answer = value == "decline" && q.AllowDecline ? NormalizedValue.CreateBoolean(false) : NormalizedValue.CreateString(value);
+                Assert.That(Engine.TrySubmitInteraction(q.GetStableInteractionId(), q.AnsweringPlayerId, q.StateRevision, answer, out string reason), Is.True, reason);
+                Pump();
+            }
             internal InteractionRequest ResponseRequest(string id) => State.EffectRuntime.InteractionRequests.Single(q => q.Status == "open" &&
                 InfluenceDepartureProtocol.IsWithin(State, q.OwnerEffectId, State.EffectRuntime.DeferredResponses.Single(r => r.DeferredResponseId == id).ResponseRootEffectId));
             internal void AnswerResponse(string id, string answer) => Answer(ResponseRequest(id), answer);

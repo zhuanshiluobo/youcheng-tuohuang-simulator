@@ -10,6 +10,7 @@ namespace YC.Domain.Effects
     {
         private readonly Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>> abilityPureHandlers = new Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>>(StringComparer.Ordinal);
         private readonly HashSet<string> nonRetainedPureHandlers = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>> snapshotPureHandlers = new Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>>(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string>> pureQueryContracts = new Dictionary<string, Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string>>(StringComparer.Ordinal);
         public void RegisterAbilityPureHandler(string handlerId, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue> handler)
         { if (HasAbilityCatalog || string.IsNullOrEmpty(handlerId) || handler == null) throw new ArgumentException("ability_query_handler_invalid"); abilityPureHandlers.Add(handlerId, handler); }
@@ -17,6 +18,12 @@ namespace YC.Domain.Effects
         /// <summary>显式合同：回调及嵌套调用不保留State/可变子对象，返回值也须完整脱离状态。普通注册保持原隔离。</summary>
         public void RegisterNonRetainedAbilityPureHandler(string handlerId, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue> handler)
         { RegisterAbilityPureHandler(handlerId,handler); nonRetainedPureHandlers.Add(handlerId); }
+        /// <summary>显式合同：只通过脱离状态的只读快照消费值，不观察State对象身份或非持久字段，
+        /// 不保留State/可变子对象。允许一次同步只读范围内复用私有工作图；仍逐次完整校验，失败丢弃。</summary>
+        public void RegisterSnapshotAbilityPureHandler(string handlerId, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue> handler)
+        { RegisterNonRetainedAbilityPureHandler(handlerId,handler); snapshotPureHandlers.Add(handlerId,handler); }
+        internal bool IsSnapshotAbilityPureHandler(string handlerId) => snapshotPureHandlers.TryGetValue(handlerId,out var registered) &&
+            abilityPureHandlers.TryGetValue(handlerId,out var current) && ReferenceEquals(registered,current);
         public void RegisterAbilityQueryContract(string queryKind, Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string> validator)
         { if (string.IsNullOrEmpty(queryKind) || validator == null) throw new ArgumentException("ability_query_contract_invalid"); pureQueryContracts.Add(queryKind, validator); }
         public IReadOnlyList<AbilitySourceRef> QuerySources(GameState state, AbilityQueryContext query)

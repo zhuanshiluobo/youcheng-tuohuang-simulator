@@ -252,14 +252,15 @@ namespace YC.Infrastructure.Lua
                 PlayerId = draft.ExecutingPlayerId
             };
             var handlerContext = new EffectEventHandlerContext(state, ruleEvent, owner, null);
-            var invocationContext = cardInstanceId.Length == 0 ? CreateInvocationContext(invocationDefinition, handlerContext) :
+            var invocationContext = cardInstanceId.Length == 0 || OperationCandidateQuery.Supports(draft.CandidateKind) ? CreateInvocationContextCore(invocationDefinition, handlerContext, true) :
                 CreatePureCandidateContext(invocationDefinition, state, draft, ruleEvent.Payload);
             // 候选数组只在本地本次调用物化，不塞进受持久化元素预算约束的NormalizedValue。
             var payload = CreateCandidatePayload(draft).Properties.ToList();
             if (cardInstanceId.Length > 0) payload.Add(new LuaSnapshotEntry("cardInstanceRef", LuaSnapshotValue.String(cardInstanceId)));
             invocationContext.FacadeSnapshot.EventPayload = LuaSnapshotValue.Object(payload);
-            invocationContext.Memory = LuaEntryMemoryStore.Read(state.EffectRuntime, definition.Script.EntryId, invocationContext.EntryPoint, definition.Script.ContentHash);
-            LuaInvocationResult invocation = host.Invoke(invocationDefinition.Script, invocationContext);
+            if (state.EffectRuntime != null)
+                invocationContext.Memory = LuaEntryMemoryStore.Read(state.EffectRuntime, definition.Script.EntryId, invocationContext.EntryPoint, definition.Script.ContentHash);
+            LuaInvocationResult invocation = InvokeScript(invocationDefinition.Script, invocationContext);
             if (!invocation.IsSuccess)
             {
                 throw new InvalidOperationException(invocation.Diagnostic);
@@ -287,7 +288,7 @@ namespace YC.Infrastructure.Lua
         }
 
         // 纯候选快照只含本次来源池和本人载体，不探测 Host 历史或托管钱包。
-        private static LuaInvocationContext CreatePureCandidateContext(LuaHandlerDefinition definition, GameState state, CandidateSetDraft draft, NormalizedValue payload)
+        private LuaInvocationContext CreatePureCandidateContext(LuaHandlerDefinition definition, GameState state, CandidateSetDraft draft, NormalizedValue payload)
         {
             int revision = ItemTransferEffectExecutor.Number(draft.Context, "stateRevision", -1);
             if (revision < 0 || state.EffectRuntime != null && revision != state.EffectRuntime.StateRevision)
@@ -296,6 +297,7 @@ namespace YC.Infrastructure.Lua
             snapshot.GameId = state.GameId; snapshot.PhaseId = state.Phase.ToString(); snapshot.Round = state.Round;
             snapshot.MaxRounds = state.MaxRounds; snapshot.ActionRound = state.ActionRound;
             snapshot.EventPayload = ToLuaSnapshot(payload);
+            snapshot.MainlineOrigin = LuaQuerySnapshotBuilder.MainlineOrigin(state, registry, draft.SourceEffectId, null, draft.ExecutingPlayerId);
             LuaQuerySnapshotBuilder.Stamp(state, snapshot, revision);
             snapshot.GlobalMap = LuaQuerySnapshotBuilder.Map(state, revision);
             snapshot.GlobalContent = LuaQuerySnapshotBuilder.CandidateContent(state, draft, revision);
@@ -306,6 +308,13 @@ namespace YC.Infrastructure.Lua
 
         private static LuaSnapshotValue CreateCandidatePayload(CandidateSetDraft draft)
         {
+            var facts = ToLuaSnapshot(draft.Context);
+            if (draft.SpecialOptions != null)
+            {
+                var fields = facts.Properties.ToList();
+                fields.Add(new LuaSnapshotEntry("specials", LuaSnapshotValue.Array(draft.SpecialOptions.Select(ToLuaSnapshot).ToList())));
+                facts = LuaSnapshotValue.Object(fields);
+            }
             return LuaSnapshotValue.Object(new List<LuaSnapshotEntry>
             {
                 new LuaSnapshotEntry("candidateSetId", LuaSnapshotValue.String(draft.CandidateSetId)),
@@ -315,7 +324,7 @@ namespace YC.Infrastructure.Lua
                 new LuaSnapshotEntry("candidatePoolIds", CandidateIds(draft.CandidatePoolIds)),
                 new LuaSnapshotEntry("defaultCandidateIds", CandidateIds(draft.DefaultCandidateIds)),
                 new LuaSnapshotEntry("currentIds", CandidateIds(draft.CurrentIds)),
-                new LuaSnapshotEntry("context", ToLuaSnapshot(draft.Context))
+                new LuaSnapshotEntry("context", facts)
             });
         }
 
@@ -352,8 +361,11 @@ namespace YC.Infrastructure.Lua
 
         internal IList<EffectSpec> Invoke(
             LuaHandlerDefinition definition,
-            EffectEventHandlerContext handlerContext)
+            EffectEventHandlerContext handlerContext,
+            bool departurePreview = false)
         {
+            if (departurePreview && !SourceFactsLuaCatalog.IsPreviewInvocation(handlerContext))
+                throw new InvalidOperationException("departure_snapshot_preview_context_invalid");
             LuaInvocationContext invocationContext;
             using (CpuTimingSample == null ? default(CpuSample) : new CpuSample("lua.context", definition)) invocationContext = CreateInvocationContextCore(definition, handlerContext,true);
             LuaInvocationResult invocation;
@@ -402,7 +414,7 @@ namespace YC.Infrastructure.Lua
                     fault.Diagnostic);
             }
 
-            if (invocation.Memory != null && !SourceFactsLuaCatalog.IsPreviewInvocation(handlerContext))
+            if (!departurePreview && invocation.Memory != null && !SourceFactsLuaCatalog.IsPreviewInvocation(handlerContext))
                 LuaEntryMemoryStore.Replace(handlerContext.State.EffectRuntime, definition.Script.EntryId,
                     invocationContext.EntryPoint, definition.Script.ContentHash, invocation.Memory);
             return specs;
@@ -443,6 +455,10 @@ namespace YC.Infrastructure.Lua
                 EventPayload = ToLuaSnapshot(AbilityEventLuaFacts.Enrich(state, ruleEvent, ResolveLuaPayload(ruleEvent)))
             };
 
+            LuaSnapshotValue ReadOrigin() => LuaQuerySnapshotBuilder.MainlineOrigin(state, registry, ruleEvent.SourceEffectId,
+                handlerContext.OwnerNode?.EffectId, ruleEvent.PlayerId);
+            if (deferQueries) snapshot.DeferMainlineOrigin(CheckedQueryFactory(ReadOrigin));
+            else snapshot.MainlineOrigin = ReadOrigin();
             AttachAllocationResult(snapshot,definition,handlerContext);
             if (state.FinalScoring?.Session != null && YC.Domain.Scoring.FinalScoringSessionService.Within(
                 state, handlerContext.OwnerNode.EffectId, state.FinalScoring.Session.OwnerEffectId))
@@ -514,13 +530,10 @@ namespace YC.Infrastructure.Lua
                 return CreateMapSnapshot(state);
             }));
             else using (CpuTimingSample == null ? default(CpuSample) : new CpuSample("lua.snapshot.map", definition)) snapshot.GlobalMap = CreateMapSnapshot(state);
-            var facilities = new List<LuaSnapshotValue>();
+            var builtFacilities = new List<LuaSnapshotValue>();
             // 兼容列表的每次读取都会重新投影。索引仅属于当前调用，不能按 revision 跨调用复用。
             var placements = state.Map?.Facilities?.ToArray() ?? Array.Empty<FacilityPlacement>();
             var facilityItemIds = new HashSet<string>(StringComparer.Ordinal);
-            var enterpriseZoneIds = new HashSet<string>(
-                state.ItemZones.Zones.Where(zone => zone.LocalZoneId == "enterprises").Select(zone => zone.ZoneId),
-                StringComparer.Ordinal);
             foreach (var placement in placements)
             {
                 if (placement == null) continue;
@@ -539,30 +552,36 @@ namespace YC.Infrastructure.Lua
                     new LuaSnapshotEntry("slotIndex", LuaSnapshotValue.Integer(slot)),
                     new LuaSnapshotEntry("adjacentToCore", LuaSnapshotValue.Boolean(adjacent))
                 });
-                facilities.Add(facilitySnapshot);
+                builtFacilities.Add(facilitySnapshot);
                 if (playerSnapshots.TryGetValue(placement.PlayerId, out var ownerSnapshot))
                     ownerSnapshot.BuiltFacilities.Add(facilitySnapshot);
             }
-            // 只读场上公开企业，不暴露盒内储备或尚未选入的板。
-            foreach (var item in state.ItemZones.Items)
-                if (enterpriseZoneIds.Contains(item.ZoneId))
+            Func<LuaSnapshotValue> buildGlobalContent = () =>
+            {
+                var facilities = new List<LuaSnapshotValue>(builtFacilities);
+                var enterpriseZoneIds = new HashSet<string>(
+                    state.ItemZones.Zones.Where(zone => zone.LocalZoneId == "enterprises").Select(zone => zone.ZoneId),
+                    StringComparer.Ordinal);
+                // 只读场上公开企业，不暴露盒内储备或尚未选入的板。
+                foreach (var item in state.ItemZones.Items)
+                    if (enterpriseZoneIds.Contains(item.ZoneId))
+                        facilities.Add(LuaSnapshotValue.Object(new[] {
+                            new LuaSnapshotEntry("id", LuaSnapshotValue.String(item.ItemId)),
+                            new LuaSnapshotEntry("definitionId", LuaSnapshotValue.String(item.DefinitionId)),
+                            new LuaSnapshotEntry("contentType", LuaSnapshotValue.String("enterprise")) }));
+                YC.Domain.Items.ItemZoneStateView visible;
+                using (CpuTimingSample == null ? default(CpuSample) : new CpuSample("lua.snapshot.visibility", definition))
+                    visible = new YC.Domain.Items.ItemZoneQuery().Project(state, GameStateViewer.Player(ruleEvent.PlayerId));
+                foreach (var item in visible.Items.Where(item => !facilityItemIds.Contains(item.ItemId) && !enterpriseZoneIds.Contains(item.ZoneId)))
                     facilities.Add(LuaSnapshotValue.Object(new[] {
-                        new LuaSnapshotEntry("id", LuaSnapshotValue.String(item.ItemId)),
-                        new LuaSnapshotEntry("definitionId", LuaSnapshotValue.String(item.DefinitionId)),
-                        new LuaSnapshotEntry("contentType", LuaSnapshotValue.String("enterprise")) }));
-            YC.Domain.Items.ItemZoneStateView visible;
-            using (CpuTimingSample == null ? default(CpuSample) : new CpuSample("lua.snapshot.visibility", definition))
-                visible = new YC.Domain.Items.ItemZoneQuery().Project(state, GameStateViewer.Player(ruleEvent.PlayerId));
-            foreach (var item in visible.Items.Where(item => !facilityItemIds.Contains(item.ItemId) && !enterpriseZoneIds.Contains(item.ZoneId)))
-                facilities.Add(LuaSnapshotValue.Object(new[] {
-                    new LuaSnapshotEntry("id", LuaSnapshotValue.String(item.ItemId)), new LuaSnapshotEntry("definitionId", LuaSnapshotValue.String(item.DefinitionId)),
-                    new LuaSnapshotEntry("zoneId", LuaSnapshotValue.String(item.ZoneId)), new LuaSnapshotEntry("typeId", LuaSnapshotValue.String(item.TypeId)),
-                    new LuaSnapshotEntry("owner", LuaSnapshotValue.String(ToPlayerKey(item.ControllerSubject.PlayerId))) }));
-            if(deferQueries) snapshot.DeferGlobalContent(CheckedQueryFactory(()=> {
-                using var sample=CpuTimingSample==null ? default(CpuSample) : new CpuSample("lua.snapshot.content",definition);
-                return LuaQuerySnapshotBuilder.Content(state,visible,facilities);
-            }));
-            else using (CpuTimingSample == null ? default(CpuSample) : new CpuSample("lua.snapshot.content", definition)) snapshot.GlobalContent = LuaQuerySnapshotBuilder.Content(state, visible, facilities);
+                        new LuaSnapshotEntry("id", LuaSnapshotValue.String(item.ItemId)), new LuaSnapshotEntry("definitionId", LuaSnapshotValue.String(item.DefinitionId)),
+                        new LuaSnapshotEntry("zoneId", LuaSnapshotValue.String(item.ZoneId)), new LuaSnapshotEntry("typeId", LuaSnapshotValue.String(item.TypeId)),
+                        new LuaSnapshotEntry("owner", LuaSnapshotValue.String(ToPlayerKey(item.ControllerSubject.PlayerId))) }));
+                using (CpuTimingSample == null ? default(CpuSample) : new CpuSample("lua.snapshot.content", definition))
+                    return LuaQuerySnapshotBuilder.Content(state, visible, facilities, registry.EnterpriseDefinitions);
+            };
+            if (deferQueries) snapshot.DeferGlobalContent(CheckedQueryFactory(buildGlobalContent));
+            else snapshot.GlobalContent = buildGlobalContent();
             // 宿主仅把这些快照转换为Lua只读门面；后续调用不写其中列表。
             ReadOnlyStateQueryScope.Store(state,commonKey,snapshot);
             }

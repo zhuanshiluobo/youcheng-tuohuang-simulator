@@ -3,7 +3,6 @@ return function(ctx)
     local effects = {}
     local count = p.declarationMarkerCount
     if count > 3 then count = 3 end
-    if count > p.influenceSupply then count = p.influenceSupply end
     for i = 1, count do
         table.insert(effects, Effect.PlaceInfluence({
             executingPlayer = ctx.playerId,

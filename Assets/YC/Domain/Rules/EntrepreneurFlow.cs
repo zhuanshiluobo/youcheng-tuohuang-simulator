@@ -20,7 +20,11 @@ namespace YC.Domain.Rules
         {
             foreach (var pair in new Dictionary<string, Func<EffectExecutionContext, EffectStepResult>> {
                 { SetupTypeId, Setup }, { PlayerTypeId, PlayerSetup }, { PreviewTypeId, Preview }, { FaceTypeId, SelectFace }, { EntryTypeId, Entry } })
-                if (!registry.TryGet(pair.Key, out _)) registry.Register(new EffectRegistration(pair.Key, pair.Value, EffectExecutorKind.IntrinsicFlow, EntrepreneurContent.Version));
+                if (!registry.TryGet(pair.Key, out _)) registry.Register(new EffectRegistration(pair.Key, pair.Value, EffectExecutorKind.IntrinsicFlow, EntrepreneurContent.Version)
+                {
+                    // 内建企业家流程全部只在工作图内流转，不向外保留State。
+                    ExecutionDoesNotRetainState = true
+                });
         }
         public static bool Enabled(GameState state) => state?.SetupRecipe?.Mechanisms?.Contains("entrepreneur_selection.v1") == true ||
             state?.RuleConfiguration?.ActiveRuleModeIds?.Contains("entrepreneur") == true; // 兼容尚无机制字段的旧存档。
@@ -178,12 +182,15 @@ namespace YC.Domain.Rules
             var player = setup.Players.Single(p => p.PlayerId == c.Node.PlayerId);
             var group = player.RoundGroups.Single(g => g.RoundNumber == c.State.Round);
             var definition = c.State.ContentDefinitions.Entrepreneurs.Single(d => d.DefinitionId == player.DefinitionId).RoundGroups.Single(g => g.GroupId == group.GroupId);
-            if (c.Node.FlowStage == "")
+            string pendingZoneId = FindZone(c.State, "entrepreneur_pending", c.Node.PlayerId).ZoneId;
+            var pendingIds = c.State.ItemZones.Items.Where(i => i.ZoneId == pendingZoneId).Select(i => i.ItemId).ToHashSet();
+            var available = group.Candidates.Where(f => pendingIds.Contains(f.EntityItemId)).ToList();
+            if (c.Node.FlowStage == "" || c.Node.FlowStage == "refresh_choices")
             {
                 if (group.SelectedCandidateId.Length > 0) throw new InvalidOperationException("entrepreneur_face_already_selected");
                 if (definition.Candidates.Any(f => !c.Registry.ContainsAbilityDeclaration(d => d.DefinitionId == f.EntityDefinitionId && d.ActiveFaceId == f.FaceId && d.AuthorizationPolicy == "active_selection"))) throw new InvalidOperationException("entrepreneur_face_rules_missing");
                 group.OwnerEffectId = c.Node.EffectId;
-                return Choose(c, "selecting", FaceInteraction, group.Candidates.Select(f => f.CandidateId), Object("abilitySourceCandidates", NormalizedValue.CreateArray(group.Candidates.Select(f =>
+                return available.Count == 0 ? EffectStepResult.Completed() : Choose(c, "selecting", FaceInteraction, available.Select(f => f.CandidateId), Object("abilitySourceCandidates", NormalizedValue.CreateArray(available.Select(f =>
                     Object("candidateId", NormalizedValue.CreateString(f.CandidateId), "itemId", NormalizedValue.CreateString(f.EntityItemId), "definitionId", NormalizedValue.CreateString(f.DefinitionId), "faceId", NormalizedValue.CreateString(f.FaceId))).ToList())));
             }
             if (c.Node.FlowStage == "selecting")
@@ -191,14 +198,15 @@ namespace YC.Domain.Rules
                 var selected = group.Candidates.SingleOrDefault(f => f.CandidateId == Answer(c)); var request = Answered(c);
                 if (selected == null || request?.InteractionTypeId != FaceInteraction || group.OwnerEffectId != c.Node.EffectId || group.SelectedCandidateId.Length > 0) throw new InvalidOperationException("entrepreneur_face_answer_invalid");
                 var item = c.State.ItemZones.Items.Single(i => i.ItemId == selected.EntityItemId);
-                if (item.ZoneId != FindZone(c.State, "entrepreneur_pending", c.Node.PlayerId).ZoneId) throw new InvalidOperationException("entrepreneur_face_entity_changed");
+                if (!pendingIds.Contains(item.ItemId)) return EffectStepResult.Continue("refresh_choices");
                 AbilitySourceSelection.CommitSelectedFace(c, item.ItemId, selected.FaceId, request.GetStableInteractionId(), selected.CandidateId);
                 Move(c, item, FindZone(c.State, "entrepreneur_active", c.Node.PlayerId).ZoneId);
                 group.SelectedCandidateId = selected.CandidateId; group.ActiveFaceId = selected.FaceId; group.RequestId = request.GetStableInteractionId();
-                foreach (var unused in group.Candidates.Where(f => f.EntityItemId != item.ItemId).Select(f => f.EntityItemId).Distinct())
+                foreach (var unused in available.Where(f => f.EntityItemId != item.ItemId).Select(f => f.EntityItemId).Distinct())
                     Move(c, c.State.ItemZones.Items.Single(i => i.ItemId == unused), FindZone(c.State, definition.UnselectedEntityDestination).ZoneId);
                 var shared = c.Registry.QuerySources(c.State, c.Node.PlayerId).Where(s => s.ItemId != player.AbilityItemId).ToList();
-                AbilitySourceSelection.GrantSharedRules(c, player.AbilityItemId, shared.Where(s => player.RoundGroups.Any(g => g.Candidates.Any(f => f.EntityItemId == s.ItemId) && g.SelectedCandidateId.Length > 0)));
+                if (c.State.ItemZones.Items.Any(i => i.ItemId == player.AbilityItemId && i.ControllerSubject.PlayerId == c.Node.PlayerId))
+                    AbilitySourceSelection.GrantSharedRules(c, player.AbilityItemId, shared.Where(s => player.RoundGroups.Any(g => g.Candidates.Any(f => f.EntityItemId == s.ItemId) && g.SelectedCandidateId.Length > 0)));
                 group.ImmediateEntries = Entries(c.Node.EffectId, definition.Candidates.Single(f => f.CandidateId == selected.CandidateId).ImmediateHandlerRefs);
                 var step = EffectStepResult.Continue("initializing");
                 foreach (var track in c.State.ContentDefinitions.UsageTracks.Where(t => t.DefinitionId == selected.DefinitionId && c.Registry.ContainsAbilityDeclaration(d => d.DefinitionId == t.DefinitionId && d.ActiveFaceId == selected.FaceId && d.Actions.Any(a => a.UsageTrackId == t.TrackId)))) step.AddChild(UsageTracks.CreateInitialization(c.Node.PlayerId, item.ItemId, track.TrackId));

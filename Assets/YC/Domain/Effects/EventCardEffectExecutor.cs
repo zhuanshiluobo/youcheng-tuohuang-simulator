@@ -214,7 +214,7 @@ namespace YC.Domain.Effects
                 EffectExecutorKind.IntrinsicFlow,
                 DefinitionVersion)
             {
-                Validator = ValidateSpec
+                NativeReadOnlySpecValidator = ValidateSpec
             });
         }
 

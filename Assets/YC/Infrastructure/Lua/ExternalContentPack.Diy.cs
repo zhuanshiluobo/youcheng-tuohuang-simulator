@@ -96,7 +96,7 @@ namespace YC.Infrastructure.Lua
                 throw new InvalidDataException("core 的版本或内容身份与包锁定清单不一致");
             if (resolved.Packs.Count == 0) return core;
             var composite = DiyCompositeCatalog.Build(core, resolved); // 先验证已选集合的来源、替换链和冲突。
-            var additions = composite.BuildEventAdditions(resolved.MapId);
+            var additions = composite.BuildAdditions(resolved.MapId);
             ValidateDiyModuleOrigins(core, resolved);
             var input = new Dictionary<string, byte[]>(core.files, StringComparer.Ordinal);
             var manifest = core.Manifest;

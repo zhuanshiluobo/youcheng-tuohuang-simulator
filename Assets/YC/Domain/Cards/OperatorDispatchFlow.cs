@@ -19,8 +19,9 @@ namespace YC.Domain.Cards
         public static void Register(EffectRegistry registry)
         {
             if (!registry.TryGet(TypeId, out _)) registry.Register(new EffectRegistration(TypeId, context => { CharacterLifecycleService.ResumeDeferredDependencies(context); return Execute(context); }, EffectExecutorKind.IntrinsicFlow, DefinitionVersion)
-                { Validator = spec => ValidateArguments(TypeId, spec.NormalizedArguments) });
-            if (!registry.TryGet(ReplaceTypeId, out _)) registry.Register(new EffectRegistration(ReplaceTypeId, context => { CharacterLifecycleService.ResumeDeferredDependencies(context); return ReplaceHand(context); }, EffectExecutorKind.IntrinsicFlow));
+                { ExecutionDoesNotRetainState = true, Validator = spec => ValidateArguments(TypeId, spec.NormalizedArguments) });
+            if (!registry.TryGet(ReplaceTypeId, out _)) registry.Register(new EffectRegistration(ReplaceTypeId, context => { CharacterLifecycleService.ResumeDeferredDependencies(context); return ReplaceHand(context); }, EffectExecutorKind.IntrinsicFlow)
+                { ExecutionDoesNotRetainState = true });
         }
         public static int GetDrawCount(GameState state) => state.SetupRecipe?.OperatorDrawCount ?? 0;
         public static EffectSpec CreateSpec(int player, string deckZoneId, IEnumerable<string> excludedReturnItemIds = null, IEnumerable<string> allowedReturnZoneIds = null)
@@ -32,10 +33,14 @@ namespace YC.Domain.Cards
         }
         public static string ValidateArguments(string typeId, NormalizedValue args)
         {
-            string[] keys = typeId == ReplaceTypeId ? new[] { "apiVersion", "player" } : new[] { "apiVersion", "player", "deckZoneId", "excludedReturnItemIds", "allowedReturnZoneIds" };
+            string[] keys = typeId == ReplaceTypeId ? new[] { "apiVersion", "player", "allowDeclineForScore" } : new[] { "apiVersion", "player", "deckZoneId", "excludedReturnItemIds", "allowedReturnZoneIds" };
             if (args?.Kind != NormalizedValueKind.Object || args.Properties.Any(entry => entry.Name != "kind" && entry.Name != "effectTypeId" && !keys.Contains(entry.Name)) ||
                 Value(args, "apiVersion")?.Kind != NormalizedValueKind.Integer || Number(args, "apiVersion") != (typeId == TypeId ? 2 : 1) || CharacterLifecycleService.ParsePlayer(Text(args, "player")) < 1) return "dispatch_arguments_invalid";
-            if (typeId == ReplaceTypeId) return "";
+            if (typeId == ReplaceTypeId)
+            {
+                var decline = Value(args, "allowDeclineForScore");
+                return decline == null || decline.Kind == NormalizedValueKind.Boolean ? "" : "dispatch_arguments_invalid";
+            }
             if (Value(args, "deckZoneId")?.Kind != NormalizedValueKind.String || string.IsNullOrWhiteSpace(Text(args, "deckZoneId"))) return "dispatch_deck_required";
             foreach (string key in new[] { "excludedReturnItemIds", "allowedReturnZoneIds" })
             {
@@ -168,13 +173,23 @@ namespace YC.Domain.Cards
             if (error.Length > 0) return EffectStepResult.Failed(error);
             if (CharacterLifecycleService.ParsePlayer(Text(context.Node.NormalizedArguments, "player")) != context.Node.PlayerId) return EffectStepResult.Failed("invalid_player");
             var state = context.State; var node = context.Node; var deck = FindZone(state, "operator_deck"); var hand = FindZone(state, "hand", node.PlayerId);
+            if (node.FlowStage == "decline_scored")
+            {
+                if (context.ChildNodes.Any(child => child.Status == EffectNodeStatus.Failed)) return EffectStepResult.Failed("dispatch_child_failed");
+                return EffectStepResult.Completed(Object("changed", NormalizedValue.CreateBoolean(true), "reasonCode", NormalizedValue.CreateString("player_declined"),
+                    "scoreAwarded", NormalizedValue.CreateInteger(1)));
+            }
+            bool allowDecline = Flag(node.NormalizedArguments, "allowDeclineForScore");
+            if (allowDecline && node.FlowStage == "choose_operator" &&
+                context.GetLatestInteractionAnswer() is { Kind: NormalizedValueKind.Boolean, BooleanValue: false })
+                return EffectStepResult.Continue("decline_scored").AddChild(ResourceEffectSpecFactory.GainScore(node.PlayerId, 1));
             // 罗德岛自选只改变干员的抽取方式；换出范围与普通特派一致，包含本人手牌和弃牌区。
             var operators = Members(state, deck.ZoneId); var cards = ReturnCandidates(context);
             if (operators.Count == 0 || cards.Count == 0) return EffectStepResult.Completed(Object("changed", NormalizedValue.CreateBoolean(false), "reasonCode", NormalizedValue.CreateString("no_candidates")));
-            if (node.FlowStage == "") return Choose(context, "choose_operator", "operator.replace.choose", operators, false);
+            if (node.FlowStage == "") return Choose(context, "choose_operator", "operator.replace.choose", operators, allowDecline);
             if (node.FlowStage == "choose_operator")
             {
-                string selected = Answer(context); if (!operators.Contains(selected)) return Choose(context, node.FlowStage, "operator.replace.choose", operators, false);
+                string selected = Answer(context); if (!operators.Contains(selected)) return Choose(context, node.FlowStage, "operator.replace.choose", operators, allowDecline);
                 Set(node, "selectedOperatorItemId", NormalizedValue.CreateString(selected));
                 return Choose(context, "choose_hand", "operator.replace.hand", cards, false);
             }

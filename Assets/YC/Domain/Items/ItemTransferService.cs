@@ -26,6 +26,18 @@ namespace YC.Domain.Items
             bool checkCapacity, bool checkPreview, bool allowLayerMovement) =>
             ValidateCoreWithRewardAcquisition(state, request, checkCapacity, checkPreview, allowLayerMovement, false);
 
+        private static readonly HashSet<string> ValidOperationProfiles = new HashSet<string>(new[]
+        {
+            "core.entrepreneur_card_transfer", "core.cube_storage", "core.player_marker_storage", "core.token_storage",
+            "core.influence_cube", "core.facility_card_transfer", "core.character_card_transfer",
+            ItemTypeRegistry.BoardTransferProfile, "core.department_board_transfer", "core.reward_card_transfer",
+            ItemTypeRegistry.RewardTokenAcquisitionProfileId, "core.mobile_city_move", "core.adjacent_location_token_move"
+        }, StringComparer.Ordinal);
+        private static readonly HashSet<string> ValidTokenStorageTemplates = new HashSet<string>(new[]
+        {
+            "core.zone.box_reserve", "core.zone.box_retired", "core.zone.effect_staging"
+        }, StringComparer.Ordinal);
+
         private ItemTransferValidationResult ValidateCoreWithRewardAcquisition(GameState state, ItemTransferRequest request,
             bool checkCapacity, bool checkPreview, bool allowLayerMovement, bool allowRewardTokenAcquisition)
         {
@@ -35,10 +47,10 @@ namespace YC.Domain.Items
                 return Invalid("invalid_transfer_request");
             if (state.FindPlayer(request.ExecutingPlayerId) == null) return Invalid("invalid_player");
             if (request.OperationProfileId == ItemTypeRegistry.RewardTokenAcquisitionProfileId && !allowRewardTokenAcquisition) return Invalid("reward_acquisition_context_required");
-            if (!new[] { "core.entrepreneur_card_transfer", "core.cube_storage", "core.player_marker_storage", "core.token_storage", "core.influence_cube", "core.facility_card_transfer", "core.character_card_transfer", "core.reward_card_transfer", ItemTypeRegistry.RewardTokenAcquisitionProfileId, "core.mobile_city_move", "core.adjacent_location_token_move" }.Contains(request.OperationProfileId)) return Invalid("operation_profile_rejected");
+            if (!ValidOperationProfiles.Contains(request.OperationProfileId)) return Invalid("operation_profile_rejected");
             if (request.CarrierPolicyId != "preserve") return Invalid("carrier_policy_rejected");
-            var source = query.FindZone(state, request.ExpectedSource.ZoneId);
-            var destination = query.FindZone(state, request.Destination.ZoneId);
+            var source = query.FindZoneReadOnly(state, request.ExpectedSource.ZoneId);
+            var destination = query.FindZoneReadOnly(state, request.Destination.ZoneId);
             if (source == null) return Invalid("source_zone_changed");
             if (destination == null) return Invalid("destination_rejected");
             if (request.OperationProfileId == ItemTypeRegistry.RewardTokenAcquisitionProfileId &&
@@ -48,7 +60,7 @@ namespace YC.Domain.Items
             // 非方块token的普通库存操作不开放地图放置、相邻移动、持约取得或轨道操作。
             // 在共同预检层约束，api1和api3都不能借新配置绕过专用生命周期。
             if (request.OperationProfileId == "core.token_storage" &&
-                new[] { source, destination }.Any(z => !new[] { "core.zone.box_reserve", "core.zone.box_retired", "core.zone.effect_staging" }.Contains(z.TemplateId)))
+                (!ValidTokenStorageTemplates.Contains(source.TemplateId) || !ValidTokenStorageTemplates.Contains(destination.TemplateId)))
                 return Invalid("token_storage_requires_lifecycle");
             if (!allowLayerMovement && (source.TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CoveredTemplate ||
                 destination.TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CoveredTemplate)) return Invalid("facility_layer_batch_required");
@@ -66,7 +78,7 @@ namespace YC.Domain.Items
             bool recipientDestination = destination.TemplateId == "core.zone.player_supply" || destination.TemplateId == "core.zone.character_hand" && request.OperationProfileId == "core.character_card_transfer";
             bool markerInventory = IsPlayerMarkerInventory(state, request);
             bool departedOwner = InfluenceDepartureProtocol.CanTransfer(state, request) || IsPendingDepartureCapture(state, source, destination, request);
-            if (!markerInventory && (!departedOwner && !CanAccess(state, source, request.ExecutingPlayerId, true) || !recipientDestination && !CanAccess(state, destination, request.ExecutingPlayerId, false)))
+            if (!markerInventory && (!departedOwner && !CanAccess(state, source, request.ExecutingPlayerId, true, request) || !recipientDestination && !CanAccess(state, destination, request.ExecutingPlayerId, false)))
                 return Invalid("transfer_permission_denied");
             int destinationPlayer = AccessPlayer(state, destination);
             if (!markerInventory && destinationPlayer > 0 && destinationPlayer != request.ExecutingPlayerId && !recipientDestination) return Invalid("transfer_permission_denied");
@@ -74,7 +86,7 @@ namespace YC.Domain.Items
             if (destination.TemplateId == "core.zone.score_track") return Invalid("operation_profile_rejected");
             foreach (string id in request.ItemIds)
             {
-                var item = query.FindItem(state, id);
+                var item = query.FindItemReadOnly(state, id);
                 if (item == null) return Invalid("unknown_item");
                 if (item.ZoneId != source.ZoneId || (!string.IsNullOrEmpty(request.ExpectedSource.SlotId) && item.SlotId != request.ExpectedSource.SlotId)) return Invalid("source_zone_changed");
                 if (!types.HasOperationProfile(item.TypeId, request.OperationProfileId)) return Invalid("operation_profile_rejected");
@@ -106,7 +118,7 @@ namespace YC.Domain.Items
                         !(request.OperationProfileId == "core.character_card_transfer" && (destination.TemplateId == "core.zone.character_covered" || destination.TemplateId == "core.zone.character_persistent") && destination.OwnerPlayerId == item.ControllerSubject.PlayerId)) return Invalid("carrier_contents_not_returned");
             }
             var outside = state.ItemZones.Items.Where(item => item.ZoneId == destination.ZoneId && !request.ItemIds.Contains(item.ItemId)).ToList();
-            if (destination.TemplateId == "core.zone.player_rewards" && outside.Count(i => types.IsAssignableTo(i.TypeId, ItemTypeRegistry.ContractTokenTypeId)) + request.ItemIds.Count(id => types.IsAssignableTo(query.FindItem(state, id).TypeId, ItemTypeRegistry.ContractTokenTypeId)) > 1) return Invalid("contract_limit_reached");
+            if (destination.TemplateId == "core.zone.player_rewards" && outside.Count(i => types.IsAssignableTo(i.TypeId, ItemTypeRegistry.ContractTokenTypeId)) + request.ItemIds.Count(id => types.IsAssignableTo(query.FindItemReadOnly(state, id).TypeId, ItemTypeRegistry.ContractTokenTypeId)) > 1) return Invalid("contract_limit_reached");
             int capacity = destination.Configuration?.CapacityPolicy == "bounded" ? destination.Configuration.Capacity.Value : targetTemplate.Capacity;
             if (checkCapacity && (capacity >= 0 && outside.Count + request.ItemIds.Count > capacity || slotted && outside.Any(item => item.SlotId == request.DestinationSlotId))) return Invalid("destination_rejected");
             if (!checkPreview) return new ItemTransferValidationResult { IsValid = true };
@@ -114,7 +126,7 @@ namespace YC.Domain.Items
             var preview = state.CreateItemTransferPreview();
             var moved = Apply(preview, request);
             if (moved.MovedCount < request.RequiredCount) return Invalid("insufficient_items");
-            if (!query.TryValidate(preview, out reason)) return Invalid("destination_rejected");
+            if (!query.TryValidateReadOnlyPreview(preview, out reason)) return Invalid("destination_rejected");
             return new ItemTransferValidationResult { IsValid = true };
         }
         public ItemTransferResult AdoptDeferredReservationOnWorking(GameState work, DeferredResponseState response,
@@ -171,6 +183,31 @@ namespace YC.Domain.Items
         private void ValidateExecutionGuards(EffectExecutionContext context, ItemTransferRequest request, bool requireCarrierAuthority = false, bool carrierExit = false)
         {
             if (context == null || request == null || context.Node.PlayerId != request.ExecutingPlayerId) throw new InvalidOperationException("transfer_permission_denied");
+            if (request.OperationProfileId == ItemTypeRegistry.BoardTransferProfile || request.OperationProfileId == "core.department_board_transfer")
+            {
+                var to = query.FindZone(context.State, request.Destination.ZoneId);
+                var definitions = context.Registry.EnterpriseDefinitions;
+                bool departmentSlot = to?.TemplateId == Enterprises.EnterpriseStateQuery.DepartmentSlotTemplate;
+                var enterprise = departmentSlot ? definitions.FindEnterprise(query.FindItem(context.State, to.ParentId)?.DefinitionId) : null;
+                foreach (string id in request.ItemIds)
+                {
+                    var item = query.FindItem(context.State, id);
+                    var department = definitions.FindDepartment(item?.DefinitionId);
+                    if (department == null)
+                    {
+                        if (request.OperationProfileId == "core.department_board_transfer") throw new InvalidOperationException("department_choice_invalid");
+                        if (!definitions.HasEnterprise(item?.DefinitionId)) throw new InvalidOperationException("operation_profile_rejected");
+                        if (!Rules.PreparationFrameworkFlow.CanMoveEnterpriseBoard(context.State, id))
+                            throw new InvalidOperationException("preparation_enterprise_source_invalid");
+                    }
+                    if (departmentSlot && (department == null || enterprise?.RuntimeId != department.EnterpriseRuntimeId))
+                        throw new InvalidOperationException("department_choice_invalid");
+                    if (request.OperationProfileId == ItemTypeRegistry.BoardTransferProfile &&
+                        (to?.TemplateId == "core.zone.department_display" && department == null ||
+                         to?.TemplateId == "core.zone.enterprise_display" && department != null || to?.TemplateId == "core.zone.city_style_display"))
+                        throw new InvalidOperationException("destination_rejected");
+                }
+            }
             foreach (var d in context.State.EffectRuntime.InfluenceDepartures.Where(d => d.Status == "open" && request.ItemIds.Contains(d.ItemId)))
                 if (!InfluenceDepartureProtocol.IsWithin(context.State, context.Node.EffectId, d.CustodyRootId)) throw new InvalidOperationException("departure_custody_permission_denied");
             bool markerInventory = !requireCarrierAuthority && IsPlayerMarkerInventory(context.State, request) &&
@@ -219,25 +256,47 @@ namespace YC.Domain.Items
                 !YC.Domain.Effects.ItemTransferEffectExecutor.Flag(context.Node.ContinuationData, "acquisitionCompleted");
             var validation = rewardToken ? ValidateCoreWithRewardAcquisition(context.State, request, true, true, false, acquisition) : Validate(context.State, request);
             if (!validation.IsValid) throw new InvalidOperationException(validation.ReasonCode);
-            var result = Apply(context.State, request);
-            context.Node.PositionChanges.AddRange(GameStateCloneService.DeepClone(result.PositionChanges));
+            // 企业入场可能同时创建多个子区，整笔提交后再发布真实位置。
+            var work = context;
+            if (request.OperationProfileId == ItemTypeRegistry.BoardTransferProfile &&
+                query.FindZone(context.State, request.Destination.ZoneId).TemplateId == "core.zone.enterprise_display")
+            {
+                var preview = GameStateCloneService.DeepClone(context.State);
+                work = new EffectExecutionContext(preview, preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == context.Node.EffectId), context.Registry);
+            }
+            var result = Apply(work.State, request);
+            if (work != context) PrepareTransferredBoards(work, result.PositionChanges);
+            work.Node.PositionChanges.AddRange(GameStateCloneService.DeepClone(result.PositionChanges));
+            if (work != context) GameStateCloneService.CopyTo(context.State, work.State);
             return result;
         }
-        internal ItemTransferResult RelocateBoundCityToken(EffectExecutionContext context, string itemId, string destinationZoneId)
+        private static void PrepareTransferredBoards(EffectExecutionContext context, List<ItemPositionChange> moves)
         {
-            var state=context.State;
-            var binding=state.InfluenceLocks.SingleOrDefault(l=>l.Active && l.SourceItemId==itemId);
-            var token=state.ItemZones.Items.SingleOrDefault(i=>i.ItemId==itemId && i.TypeId=="infected.influence_lock_token");
-            var target=state.ItemZones.Zones.SingleOrDefault(z=>z.ZoneId==destinationZoneId);
-            if(binding==null || token==null || target==null)throw new InvalidOperationException("bound_token_transfer_rejected");
-            bool expiry=context.Node.EffectTypeId==YC.Domain.Influence.InfluenceLockRules.ExpireTypeId &&
-                YC.Domain.Movement.TokenMovementProfileRegistry.IsExpiredBeforeActionRound(state,binding.ExpiresBeforeActionRoundSequence) && target.TemplateId=="core.zone.box_retired";
-            bool follow=context.Node.EffectTypeId==CityMoveEffectTypeIds.CommitPosition && target.ZoneId==YC.Domain.Influence.InfluenceLockRules.TokenZone(state,YC.Domain.Movement.TokenMovementProfileRegistry.GetLocationId(state,binding.BoundCityItemId));
-            if(!expiry && !follow)throw new InvalidOperationException("bound_token_transfer_rejected");
-            var result=Apply(state,new ItemTransferRequest{ExecutingPlayerId=context.Node.PlayerId,ItemIds=new List<string>{itemId},ExpectedSource=new ItemPositionRef{ZoneId=token.ZoneId},Destination=new ZoneRef{ZoneId=destinationZoneId},InsertionKind="unordered"});
-            context.Node.PositionChanges.AddRange(GameStateCloneService.DeepClone(result.PositionChanges));
-            if(!query.TryValidate(state,out string reason))throw new InvalidOperationException(reason);
-            return result;
+            var display = context.State.ItemZones.Zones.Find(z => z.TemplateId == "core.zone.enterprise_display");
+            foreach (var move in moves.Where(change => change.To.ZoneId == display?.ZoneId))
+            {
+                string id = move.ItemId;
+                var item = context.State.ItemZones.Items.Single(i => i.ItemId == id);
+                if (!context.Registry.EnterpriseDefinitions.HasEnterprise(item.DefinitionId)) continue;
+                foreach (var player in context.State.Players)
+                    Enterprises.EnterpriseStateQuery.EnsureCooperationTrack(context.State, id, player.PlayerId);
+                if (context.Registry.EnterpriseDefinitions.FindEnterprise(item.DefinitionId)?.DepartmentRewardPolicy == "active_department")
+                    Enterprises.EnterpriseStateQuery.EnsureDepartmentSlot(context.State, id);
+            }
+        }
+
+        internal static void RetireExpiredLockToken(EffectExecutionContext context, string itemId)
+        {
+            var state = context.State;
+            var token = state.ItemZones.Items.Single(i => i.ItemId == itemId);
+            string retired = ItemTransferEffectExecutor.FindZone(state, "retired").ZoneId;
+            if (token.ZoneId == retired) return;
+            var moved = Apply(state, new ItemTransferRequest {
+                ExecutingPlayerId = context.Node.PlayerId, ItemIds = new List<string> { itemId },
+                ExpectedSource = new ItemPositionRef { ZoneId = token.ZoneId },
+                Destination = new ZoneRef { ZoneId = retired }, InsertionKind = "unordered"
+            });
+            context.Node.PositionChanges.AddRange(moved.PositionChanges);
         }
         private static ItemTransferResult Apply(GameState state, ItemTransferRequest request, bool updateOrders = true)
         {
@@ -249,8 +308,12 @@ namespace YC.Domain.Items
                 if (item.ZoneId == destination.ZoneId && item.SlotId == request.DestinationSlotId && request.InsertionKind == "unordered") continue;
                 result.PositionChanges.Add(new ItemPositionChange { ItemId = id, From = new ItemPositionRef { ZoneId = item.ZoneId, SlotId = item.SlotId }, To = new ItemPositionRef { ZoneId = destination.ZoneId, SlotId = request.DestinationSlotId } });
                 item.ZoneId = destination.ZoneId; item.SlotId = request.DestinationSlotId;
-                if (destination.TemplateId.StartsWith("core.zone.character_", StringComparison.Ordinal) || destination.TemplateId == "core.zone.city_facility_cell" || destination.TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CoveredTemplate || destination.TemplateId == "core.zone.player_rewards" || destination.TemplateId == "core.zone.entrepreneur_active" || destination.TemplateId == "core.zone.entrepreneur_pending") item.ControllerSubject = ItemSubjectRef.Player(destination.OwnerPlayerId);
-                if (SourceWasPersistent(result.PositionChanges, id, state)) YC.Domain.Cards.CharacterLifecycleService.DetachExitedSubscriptions(state, id);
+                if (request.OperationProfileId == ItemMovementV4.DirectTransferProfile)
+                    item.ControllerSubject = DirectController(item, destination, request.ExecutingPlayerId);
+                else if (request.OperationProfileId == ItemTypeRegistry.BoardTransferProfile)
+                    item.ControllerSubject = BoardDestinationController(item, destination, request.ExecutingPlayerId);
+                else if (destination.TemplateId.StartsWith("core.zone.character_", StringComparison.Ordinal) || destination.TemplateId == "core.zone.city_facility_cell" || destination.TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CoveredTemplate || destination.TemplateId == "core.zone.player_rewards" || destination.TemplateId == "core.zone.entrepreneur_active" || destination.TemplateId == "core.zone.entrepreneur_pending") item.ControllerSubject = ItemSubjectRef.Player(destination.OwnerPlayerId);
+                if (SourceWasPersistent(result.PositionChanges, id, state)) YC.Domain.Cards.CharacterLifecycleService.DetachExitedFacilityBindings(state, id);
                 foreach (var slot in state.CharacterCoverSlots.Where(slot => slot.CardInstanceId == id && (item.ZoneId != result.PositionChanges.Last().From.ZoneId || item.SlotId != slot.SlotId))) slot.CardInstanceId = "";
                 foreach (var binding in state.FacilityCharacterBindings.Where(binding => binding.Active && binding.FacilityItemId == id))
                     if (!YC.Domain.Facilities.FacilityLayerQuery.IsInCity(state, id, binding.ControllerPlayerId)) binding.Active = false;
@@ -271,12 +334,12 @@ namespace YC.Domain.Items
             return result;
         }
         private static bool SourceWasPersistent(List<ItemPositionChange> changes, string itemId, GameState state) => changes.Any(change => change.ItemId == itemId && state.ItemZones.Zones.Any(zone => zone.ZoneId == change.From.ZoneId && zone.TemplateId == "core.zone.character_persistent"));
-        internal static bool CanAccess(GameState state, ZoneInstanceState zone, int playerId, bool source)
+        internal static bool CanAccess(GameState state, ZoneInstanceState zone, int playerId, bool source, ItemTransferRequest request = null)
         {
             var visited = new HashSet<string>();
             while (zone != null && visited.Add(zone.ZoneId))
             {
-                if (source && zone.VisibilityPolicyId == ItemZoneVisibility.SecretRetired) return false;
+                if (source && zone.VisibilityPolicyId == ItemZoneVisibility.SecretRetired && !CanRetrievePrivateBoards(state, zone, request)) return false;
                 int accessPlayer = AccessPlayer(state, zone);
                 if (accessPlayer > 0 && accessPlayer != playerId && (source || zone.VisibilityPolicyId == ItemZoneVisibility.Owner)) return false;
                 if (zone.ParentKind == ZoneParentKind.Item)
@@ -289,6 +352,13 @@ namespace YC.Domain.Items
                 else return true;
             }
             return false;
+        }
+        private static bool CanRetrievePrivateBoards(GameState state, ZoneInstanceState zone, ItemTransferRequest request)
+        {
+            if (request?.ExpectedSource?.ZoneId != zone.ZoneId || (request.OperationProfileId != ItemTypeRegistry.BoardTransferProfile &&
+                request.OperationProfileId != "core.department_board_transfer")) return false;
+            return request.ItemIds.All(id => state.ItemZones.Items.Find(i => i.ItemId == id)?.ControllerSubject is ItemSubjectRef controller &&
+                controller.Kind == ItemSubjectKind.Player && controller.PlayerId == request.ExecutingPlayerId);
         }
         private static int AccessPlayer(GameState state, ZoneInstanceState zone)
         {

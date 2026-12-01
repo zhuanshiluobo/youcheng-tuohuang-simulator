@@ -2,8 +2,11 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -12,6 +15,7 @@ using UnityEngine.TestTools;
 using UnityEngine.UI;
 using YC.Application.Sessions;
 using YC.Domain.Rules;
+using YC.Infrastructure.Lua;
 using YC.Infrastructure.Multiplayer;
 
 namespace YC.Tests.PlayMode.ExpansionRules
@@ -100,6 +104,61 @@ namespace YC.Tests.PlayMode.ExpansionRules
             service.RoomUpdated += room => Call(controller, "QueueRoomUpdate", room);
         }
         private void Show(RoomState room) => Call(controller, "ShowRoomPanel", room, room.LocalPlayerId == room.HostPlayerId);
+
+        [UnityTest] public IEnumerator DiyExpansionShowsSeparateButtonAndRoomDetailsFromAnIsolatedPack()
+        {
+            // 仅隔离夹具：不修改玩家已安装的包，也不计作正常开局验收。
+            string dataRoot = Path.GetFullPath(Path.Combine("TestResults", "DIY-room-description-fixtures", Guid.NewGuid().ToString("N")));
+            string packRoot = Path.Combine(dataRoot, "Mods", "demo.room", "1.0.0");
+            Directory.CreateDirectory(packRoot);
+            string details = "详细说明：" + new string('详', 600);
+            var manifest = new JObject { ["format"] = "nomadcity.diy", ["schemaVersion"] = 1,
+                ["packId"] = "demo.room", ["version"] = "1.0.0", ["displayName"] = "内容包",
+                ["author"] = "夹具", ["description"] = "整包说明", ["contentApiVersion"] = 1,
+                ["requiredCapabilities"] = new JArray("diy.pack.v1"),
+                ["expansions"] = new JArray(
+                    new JObject { ["expansionId"] = "demo.room.visible", ["displayName"] = "示例扩展",
+                        ["description"] = "按钮简介", ["details"] = details, ["requires"] = new JArray("core") },
+                    new JObject { ["expansionId"] = "demo.room.hidden", ["displayName"] = "其他模式扩展",
+                        ["description"] = "其他模式简介", ["details"] = "其他模式详情", ["requires"] = new JArray("core"),
+                        ["applicableModes"] = new JArray("entrepreneur") }),
+                ["definitions"] = new JArray(), ["setupRecipes"] = new JArray() };
+            File.WriteAllText(Path.Combine(packRoot, "pack.json"), manifest.ToString(), new UTF8Encoding(false));
+            var found = DiyPackDiscovery.Scan(new DiyDataPaths(dataRoot));
+            Assert.That(found.Single().Status, Is.EqualTo(DiyDiscoveryStatus.Parsed), found.Single().Diagnostic);
+            var profile = DiyVersionProfile.Empty(); profile.BindUniqueDefaults(found);
+            var core = ExternalContentPack.Load(Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"));
+            var options = new DiyInstalledRepository(core, found, profile).GetOptions();
+            Call(panel, "SetGameplayOptions", options);
+            Call(panel, "Render", adapter.GetCurrentRoom(), 1);
+
+            var items = ((Array)Field(panel, "expansions")).Cast<object>().ToArray();
+            var item = items.Single(value => (string)value.GetType().GetField("Id").GetValue(value) == "demo.room.visible");
+            var labels = ButtonAt(item).GetComponentsInChildren<Text>(true);
+            Assert.That(labels[0].text, Is.EqualTo("示例扩展"));
+            Assert.That(labels[1].text, Is.EqualTo("按钮简介"));
+            Assert.That(adapter.State.Configuration.EnabledExpansionIds, Does.Not.Contain("demo.room.visible"));
+
+            var help = (GameObject)Field(panel, "helpPanel");
+            var original = help.GetComponentsInChildren<Text>(true).Single(text => text.name == "RoomHelpBody");
+            string originalText = original.text;
+            ((Button)Field(panel, "helpButton")).onClick.Invoke();
+            yield return null;
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Canvas.ForceUpdateCanvases();
+            var body = (Text)Field(panel, "helpExpansionDetails");
+            Assert.That(body.gameObject.activeInHierarchy, Is.True);
+            Assert.That(body.text, Is.EqualTo("示例扩展\n" + details));
+            Assert.That(body.text, Does.Not.Contain("其他模式详情"));
+            Assert.That(original.text, Is.EqualTo(originalText));
+            var scroll = help.GetComponentsInChildren<ScrollRect>(true).Single(value => value.content == body.transform.parent);
+            Assert.That(body.rectTransform.rect.height + 1f, Is.GreaterThanOrEqualTo(body.preferredHeight));
+            Assert.That(scroll.content.rect.height, Is.GreaterThan(scroll.viewport.rect.height));
+            scroll.verticalNormalizedPosition = 0;
+            Canvas.ForceUpdateCanvases();
+            Assert.That(scroll.verticalNormalizedPosition, Is.LessThan(0.01f));
+        }
 
         [UnityTest] public IEnumerator RepeatedRoomRenderingReusesContentButRechecksReadyAndConnectionState()
         {
@@ -353,6 +412,69 @@ namespace YC.Tests.PlayMode.ExpansionRules
             }
         }
 
+        [UnityTest] public IEnumerator WrappedSeatNamesScaleBothPanelsAndRecover()
+        {
+            var fixture = new GameplayPageAcceptanceFixture();
+            yield return fixture.Resolution(new Vector2Int(1920, 1080));
+            var body = (Component)Field(panel, "responsiveLayout");
+            var members = (RectTransform)Field(body, "memberPanel");
+            var settings = (RectTransform)Field(body, "settingsPanel");
+            var originalScale = members.localScale;
+            // 隔离测量席位文字换行后的实际高度，保留同一个房间视图往返验证。
+            var room = adapter.GetCurrentRoom();
+            var occupant = room.SeatSlots[0].Occupant;
+            var originalName = occupant.PlayerName;
+            occupant.PlayerName = new string('席', 90);
+            Show(room);
+            yield return GameplayPageAcceptanceFixture.Settle();
+            Assert.That(members.localScale.x, Is.LessThan(originalScale.x));
+            Assert.That(settings.localScale, Is.EqualTo(members.localScale));
+            var fitted = members.localScale;
+            yield return GameplayPageAcceptanceFixture.Settle();
+            Assert.That(members.localScale, Is.EqualTo(fitted));
+            occupant.PlayerName = originalName;
+            Show(room);
+            yield return GameplayPageAcceptanceFixture.Settle();
+            Assert.That(members.localScale, Is.EqualTo(originalScale));
+            Assert.That(settings.localScale, Is.EqualTo(originalScale));
+        }
+
+        [UnityTest] public IEnumerator IndependentListsOverflowInRoomPriorityOrder()
+        {
+            // 用实际场景的运行时实例隔离验证超量内容，正式房间验收另由独立程序完成。
+            var fixture = new GameplayPageAcceptanceFixture();
+            yield return fixture.Resolution(new Vector2Int(1280, 1024));
+            var maps = ButtonAt(Option("maps", 0)).GetComponentInParent<ScrollRect>();
+            var pack = ButtonAt(Option("expansions", 1));
+            var packs = pack.GetComponentInParent<ScrollRect>();
+            var mode = ButtonAt(Option("ruleModes", 0));
+            var modes = mode.GetComponentInParent<ScrollRect>();
+            var outer = maps.transform.parent.GetComponentInParent<ScrollRect>();
+            void Check(bool packsScroll, bool modesScroll)
+            {
+                Assert.That(outer.vertical || outer.horizontal || outer.verticalScrollbar.gameObject.activeInHierarchy, Is.False);
+                Assert.That(maps.verticalScrollbar.gameObject.activeInHierarchy, Is.True);
+                Assert.That(packs.verticalScrollbar.gameObject.activeInHierarchy, Is.EqualTo(packsScroll));
+                Assert.That(modes.verticalScrollbar.gameObject.activeInHierarchy, Is.EqualTo(modesScroll));
+            }
+            Check(false, false);
+            var initialMapHeight = maps.viewport.rect.height;
+            var description = pack.GetComponentsInChildren<Text>()[1];
+            var originalText = description.text;
+            description.text = new string('长', 600);
+            yield return GameplayPageAcceptanceFixture.Settle();
+            Check(true, false);
+            Assert.That(maps.viewport.rect.height, Is.LessThan(initialMapHeight), "扩展描述应先获得地图让出的空间");
+            description.text = originalText;
+            yield return GameplayPageAcceptanceFixture.Settle();
+            Check(false, false);
+            Assert.That(maps.viewport.rect.height, Is.EqualTo(initialMapHeight).Within(1f));
+            description.text = new string('长', 600);
+            for (var i = 0; i < 48; i++) UnityEngine.Object.Instantiate(mode, modes.content, false);
+            yield return GameplayPageAcceptanceFixture.Settle();
+            Check(true, true);
+        }
+
         [UnityTest] public IEnumerator ProductionSceneVisualMatrixAndLongExpansionScroll()
         {
             var capture = Type.GetType("YC.Presentation.Editor.GameplaySupplementalPageCapture, Assembly-CSharp-Editor", true);
@@ -393,8 +515,15 @@ namespace YC.Tests.PlayMode.ExpansionRules
             var narrowBody=panel.transform.Find("RoomBody").GetComponent<ScrollRect>();
             narrowBody.horizontalNormalizedPosition=1;
             var longOption=Option("expansions",1);var btn=ButtonAt(longOption);
-            btn.GetComponentInChildren<Text>().text = new string('长',150);
+            var description = btn.GetComponentsInChildren<Text>()[1];
+            var initialHeight = ((RectTransform)btn.transform).rect.height;
+            description.text = new string('长',150);
             Canvas.ForceUpdateCanvases(); yield return null;Canvas.ForceUpdateCanvases();
+            Assert.That(((RectTransform)btn.transform).rect.height, Is.GreaterThan(initialHeight));
+            Assert.That(description.rectTransform.rect.height + 1f, Is.GreaterThanOrEqualTo(description.preferredHeight));
+            // 普通长描述可能在重新分栏后完整显示；再用超过整个视口的描述检验列表滚动。
+            description.text = new string('长', 600);
+            yield return GameplayPageAcceptanceFixture.Settle();
             var expansionScroll=panel.GetComponentsInChildren<ScrollRect>(true);
             var scroll=Array.Find(expansionScroll,x=>x.name=="RoomExpansionScroll");
             Assert.That(scroll.content.rect.height, Is.GreaterThan(scroll.viewport.rect.height));

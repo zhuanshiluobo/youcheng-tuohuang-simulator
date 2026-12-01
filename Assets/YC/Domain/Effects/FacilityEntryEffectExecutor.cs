@@ -436,7 +436,7 @@ namespace YC.Domain.Effects
                 DefinitionVersion)
             {
                 ExecutionDoesNotRetainState = true,
-                Validator = ValidateSpec
+                NativeReadOnlySpecValidator = ValidateSpec
             });
         }
 
@@ -564,6 +564,7 @@ namespace YC.Domain.Effects
             string mode = Text(context.Node.NormalizedArguments, "paymentMode");
             var cost = mode == BuildFacilityService.PaymentModeFree ? new ResourceSet() : mode == BuildFacilityService.PaymentModeGold ? new ResourceSet { GoldVoucher = definition.GoldVoucherCost } : new FacilityBuildCostService().GetEffectiveResourceCostForInstances(context.State, player, definition,
                 context.Registry.FacilityBuildQueries.ResolveBuiltFacts(context.State, player.PlayerId, owner?.EffectId ?? context.Node.EffectId).ItemIds);
+            if (mode == "resources") FacilityBuildContract.ApplyDiscount(cost, owner);
             return ResourceEffectExecutor.ExecutePayment(context, cost, Object("paid", NormalizedValue.CreateBoolean(true)));
         }
         private static EffectStepResult ExecuteEntity(EffectExecutionContext context)
@@ -630,15 +631,15 @@ namespace YC.Domain.Effects
                 if (bound != null && (bound.Kind != NormalizedValueKind.Integer || bound.IntegerValue < 0 || definition.GoldVoucherCost > bound.IntegerValue))
                     return RejectInitial("facility_cost_above_limit");
                 var resources = new FacilityBuildCostService().GetEffectiveResourceCostForInstances(state, state.FindPlayer(node.PlayerId), definition, built.ItemIds);
+                FacilityBuildContract.ApplyDiscount(resources, node);
                 string requestedMode = Text(node.NormalizedArguments, "paymentMode", "auto");
                 bool free = requestedMode == BuildFacilityService.PaymentModeFree || reserve;
-                var preview = new EffectNodeRuntimeState { EffectId = StableIdFactory.Create("build-payment-preview",node.EffectId),
-                    ParentEffectId = node.EffectId, EffectTypeId = PaymentTypeId, PlayerId = node.PlayerId };
-                bool canPayResources = context.Registry.HasAbilityCatalog ? ResourcePaymentCostPreview.CanPay(state,context.Registry,preview,resources) :
-                    ResourceEffectExecutor.CanPayWithStoredMarkers(state,node.PlayerId,resources);
+                bool canPayResources = queries.CanPayBuildCost(state, node, item.ItemId, resources);
                 string mode = free ? BuildFacilityService.PaymentModeFree : preparedPayment != null ? requestedMode :
                     (requestedMode == BuildFacilityService.PaymentModeResources || requestedMode == BuildFacilityService.PaymentModeAuto) && canPayResources ? BuildFacilityService.PaymentModeResources :
                     requestedMode == BuildFacilityService.PaymentModeResources ? "" :
+                    FacilityBuildContract.HasPaymentOptions(node) && queries.CanPayBuildCost(state, node, item.ItemId,
+                        new ResourceSet { GoldVoucher = definition.GoldVoucherCost }, "gold") ? BuildFacilityService.PaymentModeGold :
                     BuildFacilityService.ResolvePaymentMode(state, state.FindPlayer(node.PlayerId), definition, resources, requestedMode);
                 if (mode.Length == 0) return RejectInitial("insufficient_resources");
                 var declaration = new CardZoneDefinition { LocalZoneId = "build_pending", ZoneTemplateId = "core.zone.effect_staging",

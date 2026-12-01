@@ -31,12 +31,12 @@ namespace YC.Tests.EditMode.ExpansionRules
             var missing = handler.Handle(f.State, new GameCommand { Kind = GameCommandKind.DispatchInfluence, PlayerId = 1 });
             Assert.That(missing.Succeeded, Is.False); Assert.That(missing.Validation.Reason, Is.EqualTo("dispatch_preselection_arguments_invalid"));
             Assert.That(RuleStateDigestService.Compute(f.State), Is.EqualTo(before));
-            var result = handler.Handle(f.State, new GameCommand { Kind = GameCommandKind.DispatchInfluence, PlayerId = 1, SourceId = f.InfluenceId, TargetId = Slot("pier") });
+            var result = handler.Handle(f.State, new GameCommand { Kind = GameCommandKind.DispatchInfluence, PlayerId = 1, SourceId = f.InfluenceId, TargetId = Slot("A-02") });
             Assert.That(result.Succeeded, Is.True, result.Validation.Reason);
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("pier"))); Assert.That(MoveEvents(f), Is.EqualTo(1));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-02"))); Assert.That(MoveEvents(f), Is.EqualTo(1));
             var restored = artifacts.Recover(f.State, "G1正式预选首次移动后第二次待答", f.Registry);
             Assert.That(restored.Succeeded, Is.True, restored.Diagnostic); f.State = observed = restored.State;
-            if (skip) Answer(f, null, true); else { Answer(f, f.InfluenceId); Answer(f, Slot("mine")); }
+            if (skip) Answer(f, null, true); else { Answer(f, f.InfluenceId); Answer(f, Slot("A-03")); }
             Assert.That(MoveEvents(f), Is.EqualTo(skip ? 1 : 2)); AssertSpentOnce(f);
         }
         [Test]
@@ -49,13 +49,13 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(moves.All(move => !move.AllowDecline), Is.True);
             Assert.That(Current(f).InteractionTypeId, Is.EqualTo(InfluenceDispatchActionEffectExecutor.SourceInteractionTypeId));
             Assert.That(Current(f).CandidateIds, Is.EquivalentTo(new[] { f.InfluenceId }));
-            Answer(f, f.InfluenceId); Answer(f, Slot("pier"));
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("pier")));
+            Answer(f, f.InfluenceId); Answer(f, Slot("A-02"));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-02")));
             Assert.That(Current(f).OwnerEffectId, Is.EqualTo(moves[1].EffectId));
             Assert.That(Current(f).CandidateIds, Does.Contain(f.InfluenceId), "规则不要求两次使用不同棋子");
             Assert.That(f.State.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
-            Answer(f, f.InfluenceId); Answer(f, Slot("mine"));
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("mine")));
+            Answer(f, f.InfluenceId); Answer(f, Slot("A-03"));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-03")));
             Assert.That(Parent(f).Status, Is.EqualTo(EffectNodeStatus.Completed));
             Assert.That(MoveEvents(f), Is.EqualTo(2));
             Assert.That(f.State.EffectRuntime.RuleEvents.Any(e => e.EventType == InfluenceEventTypeIds.InfluenceRemoved), Is.False);
@@ -68,10 +68,10 @@ namespace YC.Tests.EditMode.ExpansionRules
         [TestCase(true)]
         public void SkippingSecondSourceOrTargetPreservesFirstMovement(bool target)
         {
-            var f = Create(); Start(f); Answer(f, f.InfluenceId); Answer(f, Slot("pier"));
+            var f = Create(); Start(f); Answer(f, f.InfluenceId); Answer(f, Slot("A-02"));
             if (target) Answer(f, f.InfluenceId);
             Answer(f, null, true);
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("pier")));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-02")));
             Assert.That(Parent(f).Status, Is.EqualTo(EffectNodeStatus.Completed));
             Assert.That(Value(Moves(f, Parent(f))[1].NormalizedResult, "outcome").StringValue, Is.EqualTo("skipped"));
             Assert.That(MoveEvents(f), Is.EqualTo(1)); AssertSpentOnce(f);
@@ -84,10 +84,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             Answer(f, null, true);
             Assert.That(Current(f).OwnerEffectId, Is.Not.EqualTo(first));
             Assert.That(Current(f).InteractionTypeId, Is.EqualTo(InfluenceDispatchActionEffectExecutor.SourceInteractionTypeId));
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("quay")));
-            Answer(f, f.InfluenceId); Answer(f, Slot("mine"));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-01")));
+            Answer(f, f.InfluenceId); Answer(f, Slot("A-03"));
             Assert.That(Parent(f).Status, Is.EqualTo(EffectNodeStatus.Completed));
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("mine"))); AssertSpentOnce(f);
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-03"))); AssertSpentOnce(f);
         }
 
         [TestCase(false)]
@@ -95,19 +95,19 @@ namespace YC.Tests.EditMode.ExpansionRules
         public void TargetClaimedByAnAnswerResponseFailsWithoutUndoingEarlierMoves(bool afterFirst)
         {
             var f = Create(); Start(f);
-            if (afterFirst) { Answer(f, f.InfluenceId); Answer(f, Slot("pier")); }
+            if (afterFirst) { Answer(f, f.InfluenceId); Answer(f, Slot("A-02")); }
             Answer(f, f.InfluenceId);
             var targetRequestId = Current(f).GetStableInteractionId();
             f.Registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.claim_target", "InteractionAnswered", string.Empty, "test.claim_target",
                 context => Value(context.Event.Payload, "requestId")?.StringValue == targetRequestId
-                    ? new List<EffectSpec> { InfluenceEffectSpecFactory.PlaceInfluence(2, Slot("mine")) }
+                    ? new List<EffectSpec> { InfluenceEffectSpecFactory.PlaceInfluence(2, Slot("A-03")) }
                     : new List<EffectSpec>()));
-            Answer(f, Slot("mine"));
+            Answer(f, Slot("A-03"));
             var parent = Parent(f); var moves = Moves(f, parent);
             Assert.That(parent.Status, Is.EqualTo(EffectNodeStatus.Failed));
             Assert.That(parent.FailureReason, Is.EqualTo("occupiedslot"));
             Assert.That(moves[afterFirst ? 1 : 0].Status, Is.EqualTo(EffectNodeStatus.Failed));
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot(afterFirst ? "pier" : "quay")));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot(afterFirst ? "A-02" : "A-01")));
             Assert.That(MoveEvents(f), Is.EqualTo(afterFirst ? 1 : 0));
             if (afterFirst) AssertSpentOnce(f);
             else
@@ -141,13 +141,13 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(target.AllowDecline, Is.False);
             Assert.That(forcedEngine.TrySubmitInteraction(target.GetStableInteractionId(), 1, target.StateRevision,
                 NormalizedValue.CreateBoolean(false), out _), Is.False);
-            Assert.That(Item(forced).SlotId, Is.EqualTo(Slot("quay")));
+            Assert.That(Item(forced).SlotId, Is.EqualTo(Slot("A-01")));
         }
 
         [Test]
         public void SavedSecondTargetRequestResumesWithoutRepeatingFirstMovementOrBudget()
         {
-            var f = Create(); Start(f); Answer(f, f.InfluenceId); Answer(f, Slot("pier")); Answer(f, f.InfluenceId);
+            var f = Create(); Start(f); Answer(f, f.InfluenceId); Answer(f, Slot("A-02")); Answer(f, f.InfluenceId);
             var request = Current(f);
             var archive = HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(f.State));
             f.Registry = Registry(f.Service); f.Round = new RoundExecutionService(f.Registry);
@@ -156,8 +156,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             f.State = restored.State;
             Assert.That(new EffectTreeExecutor(f.State, f.Registry).RunUntilQuiescent().Faulted, Is.False);
             Assert.That(Current(f).GetStableInteractionId(), Is.EqualTo(request.GetStableInteractionId()));
-            Answer(f, Slot("mine"));
-            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("mine")));
+            Answer(f, Slot("A-03"));
+            Assert.That(Item(f).SlotId, Is.EqualTo(Slot("A-03")));
             Assert.That(MoveEvents(f), Is.EqualTo(2)); AssertSpentOnce(f);
         }
 
@@ -179,10 +179,8 @@ namespace YC.Tests.EditMode.ExpansionRules
 
         private static Fixture Create(bool place = true)
         {
-            var map = new GameMapDefinition { MapId = "test.dispatch", MinPlayers = 2, MaxPlayers = 4,
-                Regions = new List<MapRegionDefinition> { new MapRegionDefinition { RegionId = "harbor" } },
-                Locations = new[] { "quay", "pier", "mine" }.Select(name =>
-                    new MapLocationDefinition { LocationId = name, RegionId = "harbor", InfluenceSlotCount = 2, CanDockCity = true }).ToList() };
+            var map = StaticMapDefinitions.CreateThreePlayerMap();
+            var locations = new[] { "A-01", "A-02", "A-03" };
             var source = new GameState { GameId = "game.dispatch", MapId = map.MapId, ContentPackHash = "content.dispatch", Round = 2,
                 Phase = GamePhase.ActionRound1, CurrentPlayerId = 1, StartPlayerId = 1,
                 RuleConfiguration = new GameRuleConfiguration { MapId = map.MapId, PlayerCount = 2, ContentPackHash = "content.dispatch" },
@@ -190,13 +188,13 @@ namespace YC.Tests.EditMode.ExpansionRules
                     new PlayerState { PlayerId = 2, RemainingMainActionsThisTurn = 1 } } };
             var recipe = new List<ItemRecipeEntry> { new ItemRecipeEntry { EntryId = "supply", DefinitionId = "core.component.marker",
                 TypeId = "core.player_marker", Quantity = 8, PerPlayer = true, InitialZoneRole = "supply" } };
-            foreach (var location in map.Locations) recipe.Add(new ItemRecipeEntry { EntryId = "resource_" + location.LocationId,
+            foreach (var location in map.Locations.Where(value => locations.Contains(value.LocationId))) recipe.Add(new ItemRecipeEntry { EntryId = "resource_" + location.LocationId,
                 DefinitionId = "core.component.resource_point", TypeId = "core.resource_point_token", Quantity = 1, InitialZoneRole = "location/" + location.LocationId });
             var f = new Fixture { State = new ItemZoneStateFactory().CreateForSetup(source, map, recipe), Service = new InfluenceService(new MapQueryService(map)) };
-            f.State.Map.OpenLocationIds.AddRange(new[] { "quay", "pier", "mine" }); f.Registry = Registry(f.Service);
+            f.State.Map.OpenLocationIds.AddRange(locations); f.Registry = Registry(f.Service);
             if (place)
             {
-                var setup = new EffectTreeExecutor(f.State, f.Registry); string id = setup.CreateRoot(InfluenceEffectSpecFactory.PlaceInfluence(1, Slot("quay")));
+                var setup = new EffectTreeExecutor(f.State, f.Registry); string id = setup.CreateRoot(InfluenceEffectSpecFactory.PlaceInfluence(1, Slot("A-01")));
                 Assert.That(setup.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
                 Assert.That(setup.GetNode(id).Status, Is.EqualTo(EffectNodeStatus.Completed));
                 f.InfluenceId = Value(setup.GetNode(id).NormalizedResult, "influenceId").ReferenceId;

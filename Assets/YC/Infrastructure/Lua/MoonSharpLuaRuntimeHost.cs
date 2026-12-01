@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -8,6 +9,7 @@ using System.Text;
 using YC.Domain.Cards;
 using YC.Domain.Effects;
 using YC.Domain.Facilities;
+using ExpansionSetupFlow = YC.Domain.Rules.ExpansionSetupFlow;
 using YC.Domain.State;
 using MoonSharp.Interpreter;
 using MoonSharp.Interpreter.Interop;
@@ -315,6 +317,12 @@ namespace YC.Infrastructure.Lua
 
                 return DynValue.NewTable(gameData);
             }, "GameData.Get"));
+            gameDataApi.Set("GetMainlineOrigin", DynValue.NewCallback((_, args) =>
+            {
+                EnsureNoArguments(args, "GameData.GetMainlineOrigin");
+                guard.ThrowIfTimeExceeded();
+                return SnapshotToDynValue(script, context.FacadeSnapshot.MainlineOrigin, guard, "nmc_read_only_snapshot");
+            }, "GameData.GetMainlineOrigin"));
             gameDataApi.Set("GetRound", DynValue.NewCallback((_, args) =>
                 ReadInteger(args, context.FacadeSnapshot.Round, "GameData.GetRound", guard), "GameData.GetRound"));
             gameDataApi.Set("GetActionRound", DynValue.NewCallback((_, args) =>
@@ -465,6 +473,13 @@ namespace YC.Infrastructure.Lua
                 guard.ThrowIfTimeExceeded();
                 if (args.Count != 1 || args[0].Type != DataType.String) throw new ScriptRuntimeException("facility_lua_query_invalid");
                 return SnapshotToDynValue(script, FacilityLayerLuaCatalog.GetCityLayers(context.FacadeSnapshot.GlobalFacilities, args[0].String), guard, "nmc_read_only_snapshot");
+            }));
+            facilities.Set("IsDeclared", DynValue.NewCallback((_, args) => {
+                guard.ThrowIfTimeExceeded();
+                if (args.Count != 1 || args[0].Type != DataType.String) throw new ScriptRuntimeException("facility_lua_query_invalid");
+                string id = args[0].String;
+                return DynValue.NewBoolean(context.FacadeSnapshot.GlobalFacilities.Get("players").Properties.Any(p =>
+                    p.Value.Get("allItemIds").Items.Any(i => i.StringValue == id) && p.Value.Get("declaredItemIds").Items.Any(i => i.StringValue == id)));
             }));
             facilities.Set("GetTowerAdjacency", DynValue.NewCallback((_, args) => {
                 guard.ThrowIfTimeExceeded();
@@ -924,8 +939,11 @@ namespace YC.Infrastructure.Lua
             return proxy;
         }
 
-        public static IReadOnlyCollection<string> SupportedEffectConstructors => CreateRegisteredEffectConstructors().Keys.Concat(new[] { "WithPresentation", "WithContext" }).ToList().AsReadOnly();
+        public static IReadOnlyCollection<string> SupportedEffectConstructors => RegisteredEffectConstructors.Keys.Concat(new[] { "WithPresentation", "WithContext" }).ToList().AsReadOnly();
         public static IReadOnlyCollection<string> SupportedFlowConstructors => Array.AsReadOnly(new[] { "ChooseCarrierTokenPairReturn", "ChooseTransferCount", "ExchangeResource", "ChooseCityStyleMarkerReturn", "DispatchOperator", "ReplaceHandWithOperator", "UpgradeDistinctEnterprises", "UpgradeThenActivateEnterpriseSpecial", "ActivateAllEnterpriseSpecials", "UpgradeEnterpriseForAllPlayers", "ClearRouteAndPlaceRoad", "AcquireReward" });
+        private static readonly Dictionary<string, string> RegisteredEffectConstructors = CreateRegisteredEffectConstructors();
+        private static readonly ConcurrentDictionary<string, HashSet<string>> AllowedFieldsCache = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<string, HashSet<string>> SpecAllowedFieldsCache = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.Ordinal);
         private static Dictionary<string, string> CreateRegisteredEffectConstructors()
         {
             var registered = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -936,6 +954,7 @@ namespace YC.Infrastructure.Lua
                 { "Choice", LuaDomainEffectTypeIds.Choice },
                 { "Collect", ResourceCollectionEffectExecutor.TypeId },
                 { "ScheduleCleanupObligation", CleanupObligation.ScheduleType },
+                { "ProtectFromEntranceDiscard", ExpansionSetupFlow.ProtectFromDiscardTypeId },
                 { "MoveItem", ItemTransferEffectExecutor.TypeId },
                 { "ShuffleDeck", DeckShuffleEffectExecutor.TypeId },
                 { "ShuffleFacilityDeck", LuaDomainEffectTypeIds.ShuffleFacilityDeck },
@@ -973,6 +992,7 @@ namespace YC.Infrastructure.Lua
                 { "OperatePlayerMarker", CityStyleMarkerEffectType },
                 { "RevealEventCard", RevealEventCardEffectType },
                 { "CoverCharacterCard", CoverCardEffectType },
+                { "RotateFacilityCard", LuaDomainEffectTypeIds.RotateFacilityCard },
                 { "SetCharacterDoubleUseRule", LuaDomainEffectTypeIds.SetCharacterDoubleUseRule },
                 { "ConsumeCharacterDoubleUseSource", CharacterLifecycleService.ConsumeSourceTypeId },
                 { "PaymentSubstitution", ResourcePaymentSubstitutionEffectExecutor.TypeId },
@@ -989,7 +1009,7 @@ namespace YC.Infrastructure.Lua
         {
             Table effect = new Table(script);
             // 未完成宿主结算的规划 API 不对 Lua 暴露；持久化旧节点仍由 Registry 明确 fail-stop。
-            var constructors = CreateRegisteredEffectConstructors();
+            var constructors = RegisteredEffectConstructors;
 
             foreach (KeyValuePair<string, string> constructor in constructors)
             {
@@ -1079,7 +1099,7 @@ namespace YC.Infrastructure.Lua
             }
 
             Table input = args[0].Table;
-            HashSet<string> allowedFields = CreateAllowedFields(effectTypeId);
+            HashSet<string> allowedFields = GetAllowedFields(effectTypeId);
             string retiredType = ContentPrimitiveEffectExecutor.RetiredMarkerContractReason(effectTypeId, null);
             if (retiredType.Length > 0) throw new ScriptRuntimeException(retiredType);
             foreach (TablePair pair in input.Pairs)
@@ -1100,6 +1120,18 @@ namespace YC.Infrastructure.Lua
             return DynValue.NewTable(spec);
         }
 
+        private static HashSet<string> GetAllowedFields(string effectTypeId) =>
+            AllowedFieldsCache.GetOrAdd(effectTypeId ?? string.Empty, CreateAllowedFields);
+
+        private static HashSet<string> GetSpecAllowedFields(string effectTypeId) =>
+            SpecAllowedFieldsCache.GetOrAdd(effectTypeId ?? string.Empty, id =>
+            {
+                var fields = CreateAllowedFields(id);
+                fields.Add("kind");
+                fields.Add("effectTypeId");
+                return fields;
+            });
+
         private static HashSet<string> CreateAllowedFields(string effectTypeId)
         {
             if (effectTypeId == AbilityActionExecutor.DirectTypeId) return new HashSet<string>(new[] { "apiVersion", "player", "itemId", "actionId", "omitEntryCost", "omitEntryAfterEffects", "omitMainAction" }, StringComparer.Ordinal);
@@ -1114,6 +1146,7 @@ namespace YC.Infrastructure.Lua
 
         private static HashSet<string> CreateBaseAllowedFields(string effectTypeId)
         {
+            if (effectTypeId == ExpansionSetupFlow.ProtectFromDiscardTypeId) return new HashSet<string> { "itemIds" };
             if (effectTypeId == CarrierTokenPairReturnChoice.TypeId) return new HashSet<string>(new[] { "apiVersion", "player", "carrierItemId", "localZoneId", "operationProfileId" }, StringComparer.Ordinal);
             if (effectTypeId == TransferCountChoiceFlow.TypeId) return new HashSet<string>(new[] { "apiVersion", "player", "itemIds", "sourceZoneId", "destinationZoneId", "operationProfileId", "maximumCount", "unitCost", "allowDecline" }, StringComparer.Ordinal);
             if(effectTypeId==CityStyleMarkerReturnChoice.TypeId)return new HashSet<string>(new[]{"apiVersion","player"},StringComparer.Ordinal);
@@ -1127,8 +1160,9 @@ namespace YC.Infrastructure.Lua
             if (effectTypeId == LuaDomainEffectTypeIds.RollDice) return new HashSet<string>(new[] { "apiVersion", "player", "count", "sides" }, StringComparer.Ordinal);
             if (effectTypeId == ResourceCollectionEffectExecutor.TypeId) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "scope" };
             if (effectTypeId == OperatorDispatchFlow.TypeId) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "deckZoneId", "excludedReturnItemIds" };
-            if (effectTypeId == OperatorDispatchFlow.ReplaceTypeId) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player" };
-            if (effectTypeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "scope", "useId", "sourceItemId", "expiresActionRoundSequence" };
+            if (effectTypeId == OperatorDispatchFlow.ReplaceTypeId) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "allowDeclineForScore" };
+            if (effectTypeId == LuaDomainEffectTypeIds.RotateFacilityCard) return new HashSet<string>(StringComparer.Ordinal) { "player", "itemId" };
+            if (effectTypeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "scope", "useId", "sourceItemId", "expiresActionRoundSequence", "enabled" };
             if (effectTypeId == LuaDomainEffectTypeIds.PlaceRoad) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "routeId" };
             if (effectTypeId == LuaDomainEffectTypeIds.OperateToken) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "tokenItemId", "operation", "destinationLocationId", "operationProfileId" };
             if (YC.Domain.Enterprises.EnterpriseEffectExecutor.IsEnterpriseType(effectTypeId))
@@ -1345,12 +1379,13 @@ namespace YC.Infrastructure.Lua
                 }
 
                 List<string> ids;
-                if (!TryReadStringArray(table, "ids", out ids, out code, out diagnostic) || ids.Count == 0)
+                if (!TryReadStringArray(table, "ids", out ids, out code, out diagnostic) ||
+                    ids.Count == 0 && (operation != "Intersect" || table.Get("ids").Type != DataType.Table))
                 {
                     if (code == LuaFailureCode.None)
                     {
                         code = LuaFailureCode.InvalidEffectSpec;
-                        diagnostic = "CandidatePatch 必须包含非空 ids。";
+                        diagnostic = "CandidatePatch 需要 ids 数组，Add 和 Remove 至少需要一个候选。";
                     }
                     return false;
                 }
@@ -1444,7 +1479,7 @@ namespace YC.Infrastructure.Lua
             int depth,
             HashSet<Table> visited,
             out LuaFailureCode code,
-            out string diagnostic)
+            out string diagnostic, bool insideBuildPayment = false)
         {
             code = LuaFailureCode.None;
             diagnostic = string.Empty;
@@ -1534,8 +1569,15 @@ namespace YC.Infrastructure.Lua
                     continue;
                 }
 
-                if (!InspectTables(pair.Key, depth + 1, visited, out code, out diagnostic) ||
-                    !InspectTables(pair.Value, depth + 1, visited, out code, out diagnostic))
+                // 建设费用里的 Effect 数组与 handler 返回的 Effect 数组使用同一层级预算。
+                if (!insideBuildPayment && effectSpec && inspectedTable.Get("effectTypeId").String == FacilityEntryEffectTypeIds.Build &&
+                    pair.Key.Type == DataType.String && pair.Key.String == "alternativePayment")
+                {
+                    if (!InspectTables(pair.Value, -1, visited, out code, out diagnostic, true)) return false;
+                    continue;
+                }
+                if (!InspectTables(pair.Key, depth + 1, visited, out code, out diagnostic, insideBuildPayment) ||
+                    !InspectTables(pair.Value, depth + 1, visited, out code, out diagnostic, insideBuildPayment))
                 {
                     return false;
                 }
@@ -1602,9 +1644,7 @@ namespace YC.Infrastructure.Lua
                 return false;
             }
 
-            HashSet<string> allowedFields = CreateAllowedFields(effectTypeId);
-            allowedFields.Add("kind");
-            allowedFields.Add("effectTypeId");
+            HashSet<string> allowedFields = GetSpecAllowedFields(effectTypeId);
             string retiredType = ContentPrimitiveEffectExecutor.RetiredMarkerContractReason(effectTypeId, null);
             if (retiredType.Length > 0) { code = LuaFailureCode.InvalidEffectSpec; diagnostic = retiredType; return false; }
 
@@ -1653,16 +1693,34 @@ namespace YC.Infrastructure.Lua
             {
                 if (HasField(table, "apiVersion") || HasField(table, "targetMode"))
                 {
-                    var raw = ToNormalizedValue(DynValue.NewTable(table), 0, out code, out diagnostic);
+                    List<LuaEffectSpec> costs = null;
+                    var arguments = table;
+                    if (HasField(table, "alternativePayment"))
+                    {
+                        var option = table.Get("alternativePayment");
+                        if (option.Type != DataType.Table)
+                        { code = LuaFailureCode.InvalidEffectSpec; diagnostic = "build_alternative_payment_invalid"; return false; }
+                        if (!TryReadNestedEffectArray(option.Table.Get("effects"), context, "alternativePayment.effects", out costs, out code, out diagnostic)) return false;
+                        if (costs.Count == 0)
+                        { code = LuaFailureCode.InvalidEffectSpec; diagnostic = "build_alternative_payment_empty"; return false; }
+                        arguments = new Table(table.OwnerScript);
+                        foreach (var pair in table.Pairs)
+                            if (pair.Key.String != "alternativePayment") arguments.Set(pair.Key, pair.Value);
+                        var presentation = option.Table.Get("presentation");
+                        arguments.Set("alternativePayment", presentation.IsNil() ? DynValue.True : presentation);
+                    }
+                    var raw = ToNormalizedValue(DynValue.NewTable(arguments), 0, out code, out diagnostic);
                     if (raw == null) return false;
                     if (table.Get("player").Type != DataType.String || ParsePlayerKey(ReadString(table, "player", "")) != ParsePlayerKey(context.PlayerId))
                     { code = LuaFailureCode.InvalidTarget; diagnostic = "build_contract_player_invalid"; return false; }
                     NormalizeContractPlayerFields(raw, "player");
                     string invalid = FacilityBuildContract.ValidateArguments(raw);
                     if (invalid.Length > 0) { code = LuaFailureCode.InvalidEffectSpec; diagnostic = invalid; return false; }
-                    effect = LuaEffectSpec.FromArguments(effectTypeId, raw); return true;
+                    effect = costs == null ? LuaEffectSpec.FromArguments(effectTypeId, raw) :
+                        LuaEffectSpec.FromEffectGroups(effectTypeId, raw, new[] { costs });
+                    return true;
                 }
-                if (new[] { "allowDecline", "effectId", "includeStoredFacilities", "excludeRainbow", "maxGoldVoucherCost" }.Any(f => HasField(table, f)))
+                if (new[] { "allowDecline", "effectId", "includeStoredFacilities", "excludeRainbow", "maxGoldVoucherCost", "resourceDiscount", "paymentOptions", "alternativePayment" }.Any(f => HasField(table, f)))
                 { code = LuaFailureCode.InvalidEffectSpec; diagnostic = "build_contract_version_required"; return false; }
             }
             if (IsInfluenceEffectType(effectTypeId))
@@ -1826,7 +1884,8 @@ namespace YC.Infrastructure.Lua
             }
 
             int amount;
-            if (!TryReadBoundedInteger(table, "amount", 1, 100, out amount, out code, out diagnostic))
+            int maximumAmount = effectTypeId == GainResourceEffectType ? (int)NormalizedValue.MaxInteger : 100;
+            if (!TryReadBoundedInteger(table, "amount", 1, maximumAmount, out amount, out code, out diagnostic))
             {
                 return false;
             }
@@ -2314,6 +2373,7 @@ namespace YC.Infrastructure.Lua
 
         private static bool IsGenericEffectType(string effectTypeId)
         {
+            if (effectTypeId == ExpansionSetupFlow.ProtectFromDiscardTypeId) return true;
             if (effectTypeId == FacilitySelectionEffectExecutor.PanelTypeId) return true;
             if (effectTypeId == AbilityActionExecutor.DirectTypeId) return true;
             if (ContentTransactionEffectExecutor.IsType(effectTypeId)) return true;

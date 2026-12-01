@@ -2,12 +2,34 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
 namespace YC.Application.Sessions
 {
+    [Serializable]
+    public sealed class MatchSavePreviewPlayerDto
+    {
+        public int PlayerId;
+        public PlayerColor Color;
+        public string Name = string.Empty;
+        public ResourceSet Resources = new ResourceSet();
+    }
+
+    [Serializable]
+    public sealed class MatchSavePreviewDto
+    {
+        public int CurrentPlayerId = -1;
+        public int ActionRound;
+        public int EventDeckSeed;
+        public List<int> LaunchPlayerOrder = new List<int>();
+        public GameRuleConfiguration RuleConfiguration;
+        public GameplayRandomState RandomRuntime;
+        public List<MatchSavePreviewPlayerDto> Players = new List<MatchSavePreviewPlayerDto>();
+    }
+
     [Serializable]
     public sealed class MatchSaveSeat
     {
@@ -31,8 +53,9 @@ namespace YC.Application.Sessions
             private string archiveJson;
             private JObject archive;
             private bool archiveIsLocalProjection;
-            private string checkpointJson;
-            private JObject checkpoint;
+            private bool archiveIncludesPreview;
+            private string baselineJson;
+            private SimulationRecoveryBaselineDto baseline;
             private readonly bool reuseUnchangedValidation;
             private ValidatedHeader validated;
             private bool disposed;
@@ -47,7 +70,7 @@ namespace YC.Application.Sessions
             private sealed class ValidatedHeader
             {
                 private readonly MatchSaveData source;
-                private readonly string format, map, game, content, archive, continuation, checkpoint, privateCheckpoint;
+                private readonly string format, map, game, content, archive, continuation, baseline, checkpoint, previewJson;
                 private readonly int version, local, round;
                 private readonly long ticks;
                 private readonly LaunchMode mode;
@@ -59,8 +82,9 @@ namespace YC.Application.Sessions
                     source = data; format = data.Format; version = data.Version; ticks = data.SavedUtcTicks;
                     mode = data.Mode; localNetwork = data.LocalTestNetwork; local = data.LocalPlayerId; host = data.HostSteamId;
                     map = data.MapId; game = data.GameId; round = data.Round; content = data.ContentHash;
-                    archive = data.ArchiveJson; continuation = data.ContinuationJson; checkpoint = data.SimulationCheckpointJson;
-                    privateCheckpoint = data.PrivateCheckpointJson;
+                    archive = data.ArchiveJson; continuation = data.ContinuationJson;
+                    baseline = data.SimulationBaselineJson; checkpoint = data.SimulationCheckpointJson;
+                    previewJson = data.Preview == null ? null : JsonConvert.SerializeObject(data.Preview);
                     seats = data.Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId,
                         SteamId = s.SteamId, OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToArray();
                 }
@@ -70,8 +94,11 @@ namespace YC.Application.Sessions
                         mode != data.Mode || localNetwork != data.LocalTestNetwork || local != data.LocalPlayerId || host != data.HostSteamId ||
                         map != data.MapId || game != data.GameId || round != data.Round || content != data.ContentHash ||
                         !ReferenceEquals(archive, data.ArchiveJson) || !ReferenceEquals(continuation, data.ContinuationJson) ||
-                        !ReferenceEquals(checkpoint, data.SimulationCheckpointJson) || !ReferenceEquals(privateCheckpoint, data.PrivateCheckpointJson) ||
+                        !ReferenceEquals(baseline, data.SimulationBaselineJson) || !ReferenceEquals(checkpoint, data.SimulationCheckpointJson) ||
                         seats == null || data.Seats == null || seats.Length != data.Seats.Count)
+                        return false;
+                    string currentPreview = data.Preview == null ? null : JsonConvert.SerializeObject(data.Preview);
+                    if (!string.Equals(previewJson, currentPreview, StringComparison.Ordinal))
                         return false;
                     for (int i = 0; i < seats.Length; i++)
                     {
@@ -86,23 +113,25 @@ namespace YC.Application.Sessions
             internal MatchSaveTraceScope BeginStage(string stage) => MatchSaveTraceScope.Begin(trace, stage);
             internal void Point(string stage) => MatchSaveTraceScope.Point(trace, stage);
             internal void Source(int revision) => MatchSaveTraceScope.Source(trace, revision);
-            internal JObject ReadArchive(string json, bool localProjection)
+            internal JObject ReadArchive(string json, bool localProjection, bool includePreviewFields = false)
             {
-                if (!ReferenceEquals(archiveJson, json) || archiveIsLocalProjection != localProjection)
+                if (!ReferenceEquals(archiveJson, json) || archiveIsLocalProjection != localProjection ||
+                    (includePreviewFields && !archiveIncludesPreview))
                 {
-                    var parsed = ReadValidationArchive(json, localProjection);
+                    var parsed = ReadValidationArchive(json, localProjection, includePreviewFields);
                     archiveJson = json; archive = parsed; archiveIsLocalProjection = localProjection;
+                    archiveIncludesPreview = includePreviewFields;
                 }
                 return archive;
             }
-            internal JObject ReadCheckpoint(string json)
+            internal SimulationRecoveryBaselineDto ReadValidatedBaseline(string json)
             {
-                if (!ReferenceEquals(checkpointJson, json))
+                if (!ReferenceEquals(baselineJson, json))
                 {
-                    checkpoint = JObject.Parse(json, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                    checkpointJson = json;
+                    baseline = SimulationConfirmedRecoveryInstaller.ReadBaselineFromJson(json);
+                    baselineJson = json;
                 }
-                return checkpoint;
+                return OperationCommandCanonicalizer.SnapshotRecoveryBaseline(baseline);
             }
             public void Validate(MatchSaveData data)
             {
@@ -123,14 +152,14 @@ namespace YC.Application.Sessions
                 lock (gate)
                 {
                     Validate(data);
-                    if (data.Mode != LaunchMode.Host || !string.IsNullOrEmpty(data.PrivateCheckpointJson))
-                        throw new InvalidOperationException("此存档不包含旧版确定性模拟确认边界。");
-                    return SimulationConfirmedRecoveryInstaller.ReadBaselineFromParsedCheckpoint(ReadCheckpoint(data.SimulationCheckpointJson));
+                    if (data.Mode != LaunchMode.Host)
+                        throw new InvalidOperationException("此存档不包含联机确认边界。");
+                    return ReadValidatedBaseline(data.SimulationBaselineJson);
                 }
             }
             public void Dispose()
             {
-                lock (gate) { archiveJson = null; archive = null; checkpointJson = null; checkpoint = null;
+                lock (gate) { archiveJson = null; archive = null; baselineJson = null; baseline = null;
                     validated = null; archiveIsLocalProjection = false; trace = null; disposed = true; }
             }
         }
@@ -153,35 +182,11 @@ namespace YC.Application.Sessions
                 using var marker = validation?.BeginStage("save.prepare.local");
                 data.GameId = source.GameId; data.ContentHash = source.ContentPackHash; data.MapId = source.MapId; data.Round = source.Round;
                 if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
+                data.Preview = CreatePreviewFromState(source);
                 data.ArchiveJson = HostRecoveryService.SerializeArchive(capture.Archive);
                 data.ContinuationJson = SimulationConfirmedRecoveryInstaller.SerializeContinuation(capture.Continuation);
+                data.SimulationBaselineJson = null;
                 data.SimulationCheckpointJson = null;
-                if (validation == null) data.Validate(); else validation.Validate(data);
-                return data;
-            });
-        }
-
-        /// <summary>私密房主独占捕获；规则原包和随机密钥只写入本机，不能作为房间元数据。</summary>
-        public static Task<MatchSaveData> CreateFromPrivateCaptureAsync(MatchSaveData header, GameSessionRecoveryExport capture,
-            long epoch, int membership, ValidationScope validation = null)
-        {
-            if (header == null || capture?.Archive?.Snapshot?.State == null || header.Mode != LaunchMode.Host ||
-                header.GameId != capture.Archive.Snapshot.State.GameId || header.ContentHash != capture.Archive.Snapshot.State.ContentPackHash)
-                throw new ArgumentException("private_save_identity_invalid");
-            var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
-                Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
-                Seats = header.Seats?.Select(seat => seat == null ? null : new MatchSaveSeat { PlayerId = seat.PlayerId, SteamId = seat.SteamId,
-                    OperatorId = seat.OperatorId, PlayerName = seat.PlayerName, Color = seat.Color }).ToList() };
-            return Task.Run(() => {
-                var state = capture.Archive.Snapshot.State;
-                validation?.Source(state.EffectRuntime?.StateRevision ?? 0);
-                using var marker = validation?.BeginStage("save.prepare.private");
-                data.GameId = state.GameId; data.ContentHash = state.ContentPackHash; data.MapId = state.MapId; data.Round = state.Round;
-                if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
-                data.ArchiveJson = HostRecoveryService.SerializeArchive(capture.Archive);
-                data.ContinuationJson = SimulationConfirmedRecoveryInstaller.SerializeContinuation(capture.Continuation);
-                data.PrivateCheckpointJson = Newtonsoft.Json.JsonConvert.SerializeObject(PrivateHostCheckpoint.Create(state,
-                    data.LocalPlayerId, epoch, membership, data.ArchiveJson, data.ContinuationJson));
                 if (validation == null) data.Validate(); else validation.Validate(data);
                 return data;
             });
@@ -206,9 +211,11 @@ namespace YC.Application.Sessions
                 using var marker = validation?.BeginStage("save.prepare.window");
                 data.GameId = point.GameId; data.ContentHash = point.ContentHash; data.MapId = point.MapId; data.Round = point.Round;
                 if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
+                data.Preview = CreatePreviewFromState(checkpoint.Archive.Snapshot.State);
                 data.ArchiveJson = HostRecoveryService.SerializeArchive(checkpoint.Archive);
                 data.ContinuationJson = SimulationConfirmedRecoveryInstaller.SerializeContinuation(checkpoint.Continuation);
-                data.SimulationCheckpointJson = SimulationConfirmedRecoveryInstaller.SerializeCheckpoint(checkpoint);
+                data.SimulationBaselineJson = SimulationConfirmedRecoveryInstaller.SerializeBaseline(checkpoint.Baseline);
+                data.SimulationCheckpointJson = null;
                 if (validation == null) data.Validate(); else validation.Validate(data);
                 return data;
             }).ConfigureAwait(false);
@@ -236,15 +243,17 @@ namespace YC.Application.Sessions
                 using var marker = validation?.BeginStage("save.prepare.snapshot");
                 data.GameId = snapshot.GameId; data.ContentHash = snapshot.ContentHash; data.MapId = snapshot.MapId; data.Round = snapshot.Round;
                 if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
+                data.Preview = CreatePreviewFromState(checkpoint.Archive.Snapshot.State);
                 data.ArchiveJson = HostRecoveryService.SerializeArchive(checkpoint.Archive);
                 data.ContinuationJson = SimulationConfirmedRecoveryInstaller.SerializeContinuation(checkpoint.Continuation);
-                data.SimulationCheckpointJson = SimulationConfirmedRecoveryInstaller.SerializeCheckpoint(checkpoint);
+                data.SimulationBaselineJson = SimulationConfirmedRecoveryInstaller.SerializeBaseline(checkpoint.Baseline);
+                data.SimulationCheckpointJson = null;
                 if (validation == null) data.Validate(); else validation.Validate(data);
                 return data;
             }).ConfigureAwait(false);
         }
 
-        public const int CurrentVersion = 2;
+        public const int CurrentVersion = 3;
         public string Format = "YC.MatchSave";
         public int Version = CurrentVersion;
         public long SavedUtcTicks;
@@ -257,12 +266,119 @@ namespace YC.Application.Sessions
         public int Round;
         public string ContentHash;
         public List<MatchSaveSeat> Seats = new List<MatchSaveSeat>();
+        public MatchSavePreviewDto Preview;
         public string ArchiveJson;
         public string ContinuationJson;
+        public string SimulationBaselineJson;
         public string SimulationCheckpointJson;
-        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public string PrivateCheckpointJson;
         [NonSerialized] private JObject previewMetadata;
+        [NonSerialized] private string previewVerifiedArchiveJson;
+
+        public static MatchSavePreviewDto CreatePreviewFromState(GameState state)
+        {
+            if (state == null) return null;
+            var preview = new MatchSavePreviewDto
+            {
+                CurrentPlayerId = state.CurrentPlayerId,
+                ActionRound = state.ActionRound,
+                EventDeckSeed = state.EventDeckSeed,
+                LaunchPlayerOrder = state.LaunchPlayerOrder == null ? new List<int>() : new List<int>(state.LaunchPlayerOrder),
+                RuleConfiguration = state.RuleConfiguration?.Clone(),
+                RandomRuntime = state.RandomRuntime?.Clone(),
+                Players = new List<MatchSavePreviewPlayerDto>()
+            };
+            if (state.Players != null)
+            {
+                foreach (var player in state.Players)
+                {
+                    if (player == null) continue;
+                    preview.Players.Add(new MatchSavePreviewPlayerDto
+                    {
+                        PlayerId = player.PlayerId,
+                        Color = player.Color,
+                        Name = player.Name ?? string.Empty,
+                        Resources = new ResourceSet
+                        {
+                            Originium = player.Resources?.Originium ?? 0,
+                            OriginiumShard = player.Resources?.OriginiumShard ?? 0,
+                            Iron = player.Resources?.Iron ?? 0,
+                            PureOriginium = player.Resources?.PureOriginium ?? 0,
+                            GoldVoucher = player.Resources?.GoldVoucher ?? 0
+                        }
+                    });
+                }
+            }
+            return preview;
+        }
+
+        private static JObject ToPreviewJObject(MatchSaveData owner, MatchSavePreviewDto preview)
+        {
+            var players = new JArray();
+            if (preview.Players != null)
+            {
+                foreach (var player in preview.Players)
+                {
+                    players.Add(new JObject
+                    {
+                        ["PlayerId"] = player.PlayerId,
+                        ["Color"] = (int)player.Color,
+                        ["Name"] = player.Name ?? string.Empty,
+                        ["Resources"] = new JObject
+                        {
+                            ["Originium"] = player.Resources?.Originium ?? 0,
+                            ["OriginiumShard"] = player.Resources?.OriginiumShard ?? 0,
+                            ["Iron"] = player.Resources?.Iron ?? 0,
+                            ["PureOriginium"] = player.Resources?.PureOriginium ?? 0,
+                            ["GoldVoucher"] = player.Resources?.GoldVoucher ?? 0
+                        }
+                    });
+                }
+            }
+            return new JObject
+            {
+                ["ContentPackHash"] = owner.ContentHash,
+                ["GameId"] = owner.GameId,
+                ["MapId"] = owner.MapId,
+                ["Round"] = owner.Round,
+                ["CurrentPlayerId"] = preview.CurrentPlayerId,
+                ["ActionRound"] = preview.ActionRound,
+                ["EventDeckSeed"] = preview.EventDeckSeed,
+                ["LaunchPlayerOrder"] = new JArray(preview.LaunchPlayerOrder ?? new List<int>()),
+                ["RuleConfiguration"] = preview.RuleConfiguration == null ? JValue.CreateNull() : JToken.FromObject(preview.RuleConfiguration),
+                ["RandomRuntime"] = preview.RandomRuntime == null ? JValue.CreateNull() : JToken.FromObject(preview.RandomRuntime),
+                ["Players"] = players
+            };
+        }
+
+        public SimulationRecoveryBaselineDto ReadRecoveryBaseline()
+        {
+            if (Mode != LaunchMode.Host)
+                throw new InvalidOperationException("此存档不包含联机确认边界。");
+            if (!string.IsNullOrEmpty(SimulationBaselineJson))
+                return SimulationConfirmedRecoveryInstaller.ReadBaselineFromJson(SimulationBaselineJson);
+            throw new InvalidOperationException("联机存档缺少确认边界基线。");
+        }
+
+        public string GetOrBuildSimulationCheckpointJson()
+        {
+            if (Mode != LaunchMode.Host) return null;
+            if (!string.IsNullOrEmpty(SimulationCheckpointJson)) return SimulationCheckpointJson;
+            if (string.IsNullOrEmpty(SimulationBaselineJson) || string.IsNullOrEmpty(ArchiveJson) || string.IsNullOrEmpty(ContinuationJson))
+                throw new InvalidOperationException("联机存档缺少确认边界。");
+            using var text = new System.IO.StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            using (var writer = new JsonTextWriter(text) { Formatting = Formatting.None })
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("Baseline");
+                writer.WriteRawValue(SimulationBaselineJson);
+                writer.WritePropertyName("Archive");
+                writer.WriteRawValue(ArchiveJson);
+                writer.WritePropertyName("Continuation");
+                writer.WriteRawValue(ContinuationJson);
+                writer.WriteEndObject();
+            }
+            return text.ToString();
+        }
 
         // 文件正文是不可变字符串；独立复制可变的席位和预览树，供受控的短期读档缓存使用。
         public MatchSaveData CreateDetachedCopy()
@@ -270,6 +386,7 @@ namespace YC.Application.Sessions
             var copy = (MatchSaveData)MemberwiseClone();
             copy.Seats = Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId,
                 OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToList();
+            copy.Preview = Preview == null ? null : JsonConvert.DeserializeObject<MatchSavePreviewDto>(JsonConvert.SerializeObject(Preview));
             copy.previewMetadata = previewMetadata == null ? null : (JObject)previewMetadata.DeepClone();
             return copy;
         }
@@ -289,9 +406,14 @@ namespace YC.Application.Sessions
                 previewMetadata = metadata };
         }
         // 完整存档不缓存可变树；列表副本每次返回独立投影，不与调用方共享修改。
-        public JObject ReadArchiveMetadata() => ArchiveJson == null && previewMetadata != null
-            ? (JObject)previewMetadata.DeepClone()
-            : (JObject)LocalArchiveValidationProjection.Read(ArchiveJson, true)["Snapshot"]?["State"];
+        public JObject ReadArchiveMetadata()
+        {
+            if (ArchiveJson == null && previewMetadata != null)
+                return (JObject)previewMetadata.DeepClone();
+            if (Preview != null && ReferenceEquals(ArchiveJson, previewVerifiedArchiveJson))
+                return ToPreviewJObject(this, Preview);
+            return (JObject)LocalArchiveValidationProjection.Read(ArchiveJson, true)["Snapshot"]?["State"];
+        }
         public sealed class LaunchMetadata
         {
             public GameRuleConfiguration Configuration;
@@ -301,6 +423,16 @@ namespace YC.Application.Sessions
         }
         public LaunchMetadata ReadLaunchMetadata()
         {
+            if (Preview != null && ReferenceEquals(ArchiveJson, previewVerifiedArchiveJson))
+            {
+                return new LaunchMetadata
+                {
+                    Configuration = Preview.RuleConfiguration?.Clone(),
+                    EventDeckSeed = Preview.EventDeckSeed,
+                    RandomState = Preview.RandomRuntime?.Clone(),
+                    LaunchPlayerOrder = Preview.LaunchPlayerOrder == null ? new List<int>() : new List<int>(Preview.LaunchPlayerOrder)
+                };
+            }
             var state = ReadArchiveMetadata();
             return new LaunchMetadata { Configuration = state["RuleConfiguration"].ToObject<GameRuleConfiguration>(),
                 EventDeckSeed = (int)state["EventDeckSeed"], RandomState = state["RandomRuntime"].ToObject<GameplayRandomState>(),
@@ -311,8 +443,8 @@ namespace YC.Application.Sessions
         public GameplayRandomState RandomState => ReadArchiveMetadata()["RandomRuntime"].ToObject<GameplayRandomState>();
         public List<int> LaunchPlayerOrder => ReadArchiveMetadata()["LaunchPlayerOrder"].ToObject<List<int>>();
 
-        private static JObject ReadValidationArchive(string json, bool localProjection)
-            => localProjection ? LocalArchiveValidationProjection.Read(json) : JObject.Parse(json,
+        private static JObject ReadValidationArchive(string json, bool localProjection, bool includePreviewFields = false)
+            => localProjection ? LocalArchiveValidationProjection.Read(json, includePreviewFields) : JObject.Parse(json,
                 new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
 
         // 供本地和私密房主的ValidateCore及启动/列表元数据读取；完整语法和所有对象查重仍由逐token读取验证。
@@ -423,7 +555,6 @@ namespace YC.Application.Sessions
                         break;
                     case Shape.State:
                         if (metadata && (name == "CurrentPlayerId" || name == "ActionRound")) return Shape.Full;
-                        if (!metadata && name == "PrivateCommandLedger") return Shape.Full;
                         if (name == "Players") return Shape.Players;
                         if (name == "ContentPackHash" || name == "GameId" || name == "MapId" || name == "Round" ||
                             name == "RuleConfiguration" || name == "RandomRuntime" || name == "EventDeckSeed" ||
@@ -444,14 +575,16 @@ namespace YC.Application.Sessions
         public void Validate() => ValidateCore(null);
         private void ValidateCore(ValidationScope validation)
         {
+            previewVerifiedArchiveJson = null;
             if (Format != "YC.MatchSave" || Version != CurrentVersion)
                 throw new InvalidOperationException("不支持此存档版本；需要包含完整规则及联机续接状态的存档。");
             if (Mode != LaunchMode.Local && Mode != LaunchMode.Host || string.IsNullOrEmpty(ArchiveJson) ||
                 string.IsNullOrEmpty(ContinuationJson) || SavedUtcTicks <= 0 || SavedUtcTicks > DateTime.MaxValue.Ticks)
                 throw new InvalidOperationException("存档缺少完整的权威状态。");
-            bool privateProjection = Mode == LaunchMode.Host && !string.IsNullOrEmpty(PrivateCheckpointJson) && Newtonsoft.Json.JsonConvert.DefaultSettings == null;
-            bool compactProjection = (Mode == LaunchMode.Local || privateProjection) && Newtonsoft.Json.JsonConvert.DefaultSettings == null;
-            var root = validation == null ? ReadValidationArchive(ArchiveJson, compactProjection) : validation.ReadArchive(ArchiveJson, compactProjection);
+            bool compactProjection = Newtonsoft.Json.JsonConvert.DefaultSettings == null;
+            bool includePreviewFields = Preview != null;
+            var root = validation == null ? ReadValidationArchive(ArchiveJson, compactProjection, includePreviewFields)
+                : validation.ReadArchive(ArchiveJson, compactProjection, includePreviewFields);
             var state = root["Snapshot"]?["State"] as JObject;
             if (state == null || (int?)root["Snapshot"]?["SchemaVersion"] != HostSnapshotDto.CurrentSchemaVersion ||
                 (int?)root["Journal"]?["SchemaVersion"] != HostJournalDto.CurrentSchemaVersion ||
@@ -459,7 +592,7 @@ namespace YC.Application.Sessions
                 (string)root["Snapshot"]?["ContentHash"] != ContentHash || (string)state["ContentPackHash"] != ContentHash ||
                 (string)state["GameId"] != GameId || (string)state["MapId"] != MapId || (int?)state["Round"] != Round)
                 throw new InvalidOperationException("存档摘要与规则快照不一致。");
-            // 完整扫描一次归档；Local及私密Host仅物化校验读集，旧版联机保留完整树用于DeepEquals。
+            // 完整扫描一次归档；Local及Host均仅物化校验读集。
             var configuration = state["RuleConfiguration"].ToObject<GameRuleConfiguration>();
             // 此处只验证存档形状；正式恢复继续按锁定包重新装配并核对完整指纹。
             var randomState = state["RandomRuntime"].ToObject<GameplayRandomState>();
@@ -468,47 +601,67 @@ namespace YC.Application.Sessions
                     GameId, (int)state["EventDeckSeed"], out _))
                 throw new InvalidOperationException("存档的规则配置或随机状态无效。");
             var players = ((JArray)state["Players"]).Select(p => (int)p["PlayerId"]).OrderBy(id => id).ToArray();
+            var launchOrder = state["LaunchPlayerOrder"].ToObject<List<int>>();
             if (Seats == null || Seats.Any(s => s == null || s.PlayerId <= 0) ||
                 !Seats.Select(s => s.PlayerId).OrderBy(id => id).SequenceEqual(players) ||
                 Seats.Select(s => s.PlayerId).Distinct().Count() != Seats.Count || configuration.PlayerCount != Seats.Count ||
-                !players.Contains(LocalPlayerId) || !TurnOrderService.IsValidPlayerOrder(state["LaunchPlayerOrder"].ToObject<List<int>>(), players))
+                !players.Contains(LocalPlayerId) || !TurnOrderService.IsValidPlayerOrder(launchOrder, players))
                 throw new InvalidOperationException("存档席位与规则玩家不一致。");
             if (Seats.Select(s => s.Color).Distinct().Count() != Seats.Count ||
                 Seats.Any(s => (int?)((JArray)state["Players"]).Single(p => (int)p["PlayerId"] == s.PlayerId)["Color"] != (int)s.Color))
                 throw new InvalidOperationException("存档席位颜色与规则玩家不一致。");
+            if (Preview != null && !PreviewMatchesState(Preview, state, configuration, randomState, launchOrder))
+                throw new InvalidOperationException("存档预览摘要与规则快照不一致。");
             SimulationConfirmedRecoveryInstaller.ReadContinuation(ContinuationJson);
             if (Mode == LaunchMode.Host)
             {
-                bool privateSave = !string.IsNullOrEmpty(PrivateCheckpointJson);
-                if (privateSave != (randomState.AlgorithmVersion == GameplayRandomRuntime.PrivateAlgorithmVersion) ||
-                    privateSave == !string.IsNullOrEmpty(SimulationCheckpointJson) || Seats.Any(s => s.SteamId == 0) ||
-                    Seats.Select(s => s.SteamId).Distinct().Count() != Seats.Count ||
+                if (string.IsNullOrEmpty(SimulationBaselineJson) || !string.IsNullOrEmpty(SimulationCheckpointJson) ||
+                    Seats.Any(s => s.SteamId == 0) || Seats.Select(s => s.SteamId).Distinct().Count() != Seats.Count ||
                     !Seats.Any(s => s.PlayerId == LocalPlayerId && s.SteamId == HostSteamId))
                     throw new InvalidOperationException("联机存档缺少确认边界或操作者身份。");
                 if (LocalTestNetwork && (Seats.Any(s => string.IsNullOrEmpty(s.OperatorId)) || Seats.Select(s => s.OperatorId).Distinct().Count() != Seats.Count))
                     throw new InvalidOperationException("本地联机存档缺少原操作者身份。");
-                if (privateSave)
-                {
-                    var checkpoint = PrivateHostCheckpoint.Parse(PrivateCheckpointJson);
-                    if (privateProjection) checkpoint.ValidateProjected(this, state);
-                    else checkpoint.Validate(this, state);
-                }
-                else
-                {
-                    var checkpoint = validation == null ? JObject.Parse(SimulationCheckpointJson,
-                        new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error }) : validation.ReadCheckpoint(SimulationCheckpointJson);
-                    var baseline = SimulationConfirmedRecoveryInstaller.ReadBaselineFromParsedCheckpoint(checkpoint);
-                    if (baseline.GameId != GameId || baseline.ContentPackHash != ContentHash ||
-                        !JToken.DeepEquals(checkpoint["Archive"], root) ||
-                        !JToken.DeepEquals(checkpoint["Continuation"], JObject.Parse(ContinuationJson)))
-                        throw new InvalidOperationException("规则快照与联机确认边界不是同一保存点。");
-                    var options = OptionsFor(baseline, true, LocalPlayerId);
-                    OperationCommandCanonicalizer.ValidateRecoveryBaseline(options, baseline);
-                }
+                var baseline = validation == null ? SimulationConfirmedRecoveryInstaller.ReadBaselineFromJson(SimulationBaselineJson)
+                    : validation.ReadValidatedBaseline(SimulationBaselineJson);
+                if (baseline.GameId != GameId || baseline.ContentPackHash != ContentHash)
+                    throw new InvalidOperationException("规则快照与联机确认边界不是同一保存点。");
+                var options = OptionsFor(baseline, true, LocalPlayerId);
+                OperationCommandCanonicalizer.ValidateRecoveryBaseline(options, baseline);
             }
-            else if (!string.IsNullOrEmpty(SimulationCheckpointJson) || !string.IsNullOrEmpty(PrivateCheckpointJson) ||
-                randomState.AlgorithmVersion == GameplayRandomRuntime.PrivateAlgorithmVersion)
+            else if (!string.IsNullOrEmpty(SimulationCheckpointJson) || !string.IsNullOrEmpty(SimulationBaselineJson))
                 throw new InvalidOperationException("本地存档包含不适用的联机上下文。");
+            if (Preview != null) previewVerifiedArchiveJson = ArchiveJson;
+        }
+
+        private static bool PreviewMatchesState(MatchSavePreviewDto preview, JObject state, GameRuleConfiguration configuration,
+            GameplayRandomState randomState, List<int> launchOrder)
+        {
+            if (preview.CurrentPlayerId != ((int?)state["CurrentPlayerId"] ?? -1) ||
+                preview.ActionRound != ((int?)state["ActionRound"] ?? 0) ||
+                preview.EventDeckSeed != ((int?)state["EventDeckSeed"] ?? 0) ||
+                preview.LaunchPlayerOrder == null || !preview.LaunchPlayerOrder.SequenceEqual(launchOrder) ||
+                preview.RuleConfiguration == null || preview.RandomRuntime == null ||
+                JsonConvert.SerializeObject(preview.RuleConfiguration) != JsonConvert.SerializeObject(configuration) ||
+                JsonConvert.SerializeObject(preview.RandomRuntime) != JsonConvert.SerializeObject(randomState) ||
+                preview.Players == null || state["Players"] is not JArray rawPlayers || preview.Players.Count != rawPlayers.Count)
+                return false;
+            for (int i = 0; i < rawPlayers.Count; i++)
+            {
+                var p = preview.Players[i];
+                var raw = rawPlayers[i];
+                if (p == null || p.PlayerId != (int)raw["PlayerId"] || (int)p.Color != (int)raw["Color"] ||
+                    !string.Equals(p.Name ?? string.Empty, (string)raw["Name"] ?? string.Empty, StringComparison.Ordinal))
+                    return false;
+                var res = raw["Resources"];
+                if (p.Resources == null || res == null ||
+                    p.Resources.Originium != ((int?)res["Originium"] ?? 0) ||
+                    p.Resources.OriginiumShard != ((int?)res["OriginiumShard"] ?? 0) ||
+                    p.Resources.Iron != ((int?)res["Iron"] ?? 0) ||
+                    p.Resources.PureOriginium != ((int?)res["PureOriginium"] ?? 0) ||
+                    p.Resources.GoldVoucher != ((int?)res["GoldVoucher"] ?? 0))
+                    return false;
+            }
+            return true;
         }
 
         public static DeterministicSimulationSessionOptions OptionsFor(SimulationRecoveryBaselineDto baseline, bool host, int playerId)

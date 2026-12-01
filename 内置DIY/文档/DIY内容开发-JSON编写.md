@@ -109,6 +109,8 @@ DIY工作区/示例角色/
 | `entrepreneur_ability` / `entrepreneur_round` | 企业家能力与回合候选面；需要完整模式配套、选面和来源声明 |
 | `enterprise_board` | 加载器接受格式，但启用时明确拒绝；只作未启用定义，不能作为新玩法入口 |
 
+要给莱茵生命增加科室，使用 `contentType="department"`、`itemTypeId="core.board_card"`，在 `data.enterpriseRuntimeId` 填入与莱茵生命定义相同的运行时 ID，按正式科室定义填写 `rewards`。追加配方使用 `initialZoneRole="departments"`，可用 `enterprise_selected` 条件令科室随企业入场。初始化时从地图旁的科室区选择一块实际科室板放入企业的 `active_department` 子区域。切换时换回上一块板，地图旁同属该企业的实体构成可选集合。DIY 可用 `Effect.MoveItem` v4、`operation='transfer'` 和 `operationProfileId='core.board_card_transfer'` 搬动企业合作板或科室板，也可沿用 `core.department_board_transfer` 搬动科室板。企业选择结束后，未发出的板可从 `reserve` 取出，玩家自己弃选的企业板可从 `secret_retired` 取出。移空企业槽后，科室等级奖励暂时为空。
+
 企业和企业家现有实现不代表支持任意数量/组合。`ActiveContentCatalogBuilder` 仍校验部分正式扩展的企业、科室、干员、样式数量与必需替换项。追加该类内容可能需要独立引擎工作；不要删掉校验来伪装纯 JSON 接入。
 
 ## 4. 可配套的角色示例
@@ -310,12 +312,12 @@ end
 | `observedEvents` | 永续事件白名单，见下表 |
 | `observerSubjectPolicy` | 有事件时仅 `departed_owner/self`；无事件时为空 |
 | `eventResponseAttachments` | 事件→已登记响应挂载类型；DeferredPlayerResponse 仅 departed_owner 的 InfluenceRemoved/InfluenceReplaced |
-| `candidateKindFilter` | CandidateSetBuilding 要求 self 且使用正式设施建设候选类型；其他情况为空 |
+| `candidateKindFilter` | `CandidateSetBuilding` 要求 `self`，填写设施建设、影响力或企业的一个正式候选类型，见 [候选事件表](DIY内容开发-Event.md#7-候选集入口)。其他情况为空 |
 | `settlementActionId/titleKey/descriptionKey` | 既有角色结算来源入口；不能随意新增 action ID |
 | `settlement` | 段/插入/收尾入口声明，须引用已登记结算处理器 |
 | `presentation` | 已有能力/效果表现字段 |
 
-`abilities[].observedEvents` 当前仅允许：`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`CandidateSetBuilding`。它不是整套内核事件总表。
+`abilities[].observedEvents` 当前仅允许：`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`CandidateSetBuilding`。它不是整套内核事件总表。
 
 `settlement.entryKind` 为 `optional_insertion/cleanup_order`；`localId` 必须以 `abilityId + "."` 开头；必须有 availability handler，optional_insertion 还要有 offer handler；cleanup_order 的 `wholeEffectPolicy` 为 `optional/required`。
 
@@ -349,7 +351,7 @@ end
 | `completionPolicy` | `succeeded/terminal`；完成事件触发范围 |
 | `completedEffectTypes` | 观察 EffectCompleted 时必需的类型过滤；非空时要求 kind=event，不可递归观察来源执行器本身 |
 
-来源事件白名单比角色旧能力更广：`PlayerCleanupStarted, RoundStarted, RoundEnded, CharacterCardCovered, CharacterCoverCompleted, CharacterEffectCompleted, CharacterUseFinished, EffectCompleted, CollectionStarted, OperatorDispatchStarting, CityMoveCompleted, InfluenceRemoved, InfluenceReplaced, FacilityPlaced, FinalScoringStarted, CandidateSetBuilding`。仍须满足来源类型、区域和权限。
+来源事件白名单比角色旧能力更广：`PlayerCleanupStarted, RoundStarted, RoundEnded, CharacterCardCovered, CharacterCoverCompleted, CharacterEffectCompleted, CharacterUseStarting, CharacterUseFinished, EffectCompleted, CollectionStarted, OperatorDispatchStarting, CityMoveCompleted, InfluenceRemoved, InfluenceReplaced, FacilityPlaced, FinalScoringStarted, CandidateSetBuilding`。仍须满足来源类型、区域和权限。
 
 ### 6.2 行动字段
 
@@ -496,7 +498,7 @@ core 2.2.0 的事件 `data` 使用 `eventChoiceSchemaVersion: 1` 和唯一的 `c
 
 正式开局配方 `operatorDrawCount` 是干员特派的基础抽牌数量，默认 2，合法范围为整数 1～99。内置感染者配方设为 3；其 `setupRecipeComposition[].overrides` 明确包含 operatorDrawCount。基础配方的 `minimumOperatorDrawByPlayerCount` 可按人数提供最低值，内置双人局为 3。最终合并值随本局冻结，Flow.DispatchOperator v2 在运行时读取该值，不另行按扩展名强制覆盖。
 
-这是正式开局配方字段，不属于仅允许追加事件牌的 DIY append-recipe 格式。DIY 模式／扩展可通过 `ruleBindings` 绑定 `OperatorDispatchStarting`；内容能力可在 `observedEvents` 声明该事件，角色能力仍须满足 persistent 与 observerSubjectPolicy 等既有约束。该事件采用纯补丁返回 `{drawCountDelta=整数}`，不返回 Effect，不消费使用次数，不挂接响应子树；增减值范围 -99～99，合并后最终数量必须为 1～99。DIY 绑定使用 `diy.rule_bindings.dispatch.v1`，禁止 completion；角色订阅要求 self，禁止为此事件配置 eventResponseAttachments。完整字段及示例见 [Event 干员特派前置事件](DIY内容开发-Event.md#46-干员特派前置事件)和 [Lua API 的 Flow 接口](DIY内容开发-Lua%20API.md#10-flow包含业务的组合流程)。
+这是正式开局配方字段，DIY 实体追加配方只登记开局条目。DIY 模式／扩展可通过 `ruleBindings` 绑定 `OperatorDispatchStarting`；内容能力可在 `observedEvents` 声明该事件，角色能力仍须满足 persistent 与 observerSubjectPolicy 等既有约束。该事件采用纯补丁返回 `{drawCountDelta=整数}`，不返回 Effect，不消费使用次数，不挂接响应子树；增减值范围 -99～99，合并后最终数量必须为 1～99。DIY 绑定使用 `diy.rule_bindings.dispatch.v1`，禁止 completion；角色订阅要求 self，禁止为此事件配置 eventResponseAttachments。完整字段及示例见 [Event 干员特派前置事件](DIY内容开发-Event.md#46-干员特派前置事件)和 [Lua API 的 Flow 接口](DIY内容开发-Lua%20API.md#10-flow包含业务的组合流程)。
 
 ## 9. 共享 Lua 模块冻结
 

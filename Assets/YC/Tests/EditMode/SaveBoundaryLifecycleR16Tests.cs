@@ -49,7 +49,7 @@ namespace YC.Tests.EditMode
                 "后续窗口推进把原保存点替换成当前状态");
             var header=R16Header(checkpoint,point.LocalPlayerId);
             var data=MatchSaveData.CreateFromWindowSavePointAsync(header,point).GetAwaiter().GetResult();data.Validate();
-            Require(SimulationConfirmedRecoveryInstaller.ReadBaseline(data.SimulationCheckpointJson).ConfirmedGlobalSequence==4&&data.Version==2,
+            Require(data.ReadRecoveryBaseline().ConfirmedGlobalSequence==4&&data.Version==MatchSaveData.CurrentVersion,
                 "正式存档未保留原确认边界/原格式");
 #if YC_WINDOW_EXECUTION_OFFLINE
             OfflinePersistenceProbe?.Invoke(data,queue,point);

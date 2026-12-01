@@ -21,9 +21,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             "apiVersion", NormalizedValue.CreateInteger(2), "qualification", Object(
                 "kind", NormalizedValue.CreateString("minimum_balance"),
                 "resourceTypes", Strings(new[] { "originium", "originium_shard", "iron" })));
-        private static LuaInvocationResult Invoke(string fields)
+        private static LuaInvocationResult Invoke(string fields, int amount = 4)
         {
-            string source = "return function(ctx) return {Effect.GainResource({recipient=ctx.playerId,resourceType='iron',amount=4," + fields + "})} end";
+            string source = "return function(ctx) return {Effect.GainResource({recipient=ctx.playerId,resourceType='iron',amount=" + amount + "," + fields + "})} end";
             var script = new LuaScriptDefinition("content.minimum_gain", "ability.minimum_gain", "handler.minimum_gain", "1.0.0", source, LuaContentHasher.ComputeSha256(source));
             return new MoonSharpLuaRuntimeHost().Invoke(script, new LuaInvocationContext("minimum_gain.event", "test", "p1", 0, "1.0.0", 2, 0, 0));
         }
@@ -49,13 +49,33 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test]
         public void LuaAndCompilerPreserveQualificationWithoutDroppingIt()
         {
-            var invocation = Invoke("apiVersion=2,qualification={kind='minimum_balance',resourceTypes={'originium','originium_shard','iron'}}");
+            var invocation = Invoke("apiVersion=2,qualification={kind='minimum_balance',resourceTypes={'originium','originium_shard','iron'}}", 101);
             Assert.That(invocation.IsSuccess, Is.True, invocation.Diagnostic);
             Assert.That(new LuaEffectSpecCompiler().TryCompile(invocation, new LuaEffectCompilationContext { PlayerId = 1 }, out var specs, out var fault), Is.True, fault?.Diagnostic);
             Assert.That(Number(specs[0].NormalizedArguments, "apiVersion"), Is.EqualTo(2));
             Assert.That(Text(Value(specs[0].NormalizedArguments, "qualification"), "kind"), Is.EqualTo("minimum_balance"));
             f.State.FindPlayer(1).Resources.Iron = 1;
-            f.Run(specs[0]); Assert.That(f.State.FindPlayer(1).Resources.Iron, Is.EqualTo(5));
+            f.Run(specs[0]); Assert.That(f.State.FindPlayer(1).Resources.Iron, Is.EqualTo(102));
+        }
+
+        [Test]
+        public void OrdinaryLuaGainsCanAccumulateToMaximumBalance()
+        {
+            const int amount = (int)NormalizedValue.MaxInteger;
+            int startingBalance = int.MaxValue - 2 * amount;
+            f.State.FindPlayer(1).Resources.Iron = startingBalance;
+            var invocation = Invoke("", amount);
+            Assert.That(invocation.IsSuccess, Is.True, invocation.Diagnostic);
+            Assert.That(new LuaEffectSpecCompiler().TryCompile(invocation, new LuaEffectCompilationContext { PlayerId = 1 }, out var specs, out var fault), Is.True, fault?.Diagnostic);
+
+            Assert.That(f.Run(specs[0]).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(f.State.FindPlayer(1).Resources.Iron, Is.EqualTo(startingBalance + amount));
+            Assert.That(f.Run(specs[0]).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(f.State.FindPlayer(1).Resources.Iron, Is.EqualTo(int.MaxValue));
+
+            var overflow = f.Run(ResourceEffectSpecFactory.Gain(1, ResourceType.Iron, 1));
+            Assert.That(overflow.FailureReason, Is.EqualTo("resource_gain_overflow"));
+            Assert.That(f.State.FindPlayer(1).Resources.Iron, Is.EqualTo(int.MaxValue));
         }
 
         [TestCase("apiVersion=1,qualification={kind='minimum_balance',resourceTypes={'iron','originium'}}")]

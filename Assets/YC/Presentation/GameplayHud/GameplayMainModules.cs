@@ -64,6 +64,7 @@ namespace YC.Presentation
             ownCityTitleRichText = cityTitle.supportRichText;
         }
         [SerializeField] private RectTransform cityRegion;
+        [SerializeField] private UiAspectContentLayout cityArtworkLayout;
         [SerializeField] private RawImage cityBoardArtwork;
         [SerializeField] private UiOpponentDetailInput playerCityLayout;
         [SerializeField] private Sprite detailToggleCollapsed;
@@ -220,7 +221,7 @@ namespace YC.Presentation
                 opponentPortraits == null || opponentPortraits.Length != 3 || Array.Exists(opponentPortraits, button => button == null) ||
                 opponentAvatars == null || opponentAvatars.Length != 3 || Array.Exists(opponentAvatars, avatar => avatar == null || !avatar.IsConfigured) ||
                 cityTitle == null || viewedCityReturnHint == null || cityInspectionInput == null ||
-                cityRegion == null || cityBoardArtwork == null || playerCityLayout == null ||
+                cityRegion == null || cityArtworkLayout == null || cityBoardArtwork == null || playerCityLayout == null ||
                 detailToggleCollapsed == null || detailToggleExpanded == null ||
                 detailToggleDown == null || detailToggleUp == null ||
                 coveredPile == null || !coveredPile.IsConfigured ||
@@ -293,6 +294,7 @@ namespace YC.Presentation
                     if (player == null || player.PlayerId == localPlayerId) continue;
                     if (nextOpponent >= opponentData.Length) break;
                     RenderOpponent(nextOpponent++, player.PlayerId, player.Name, player.Color,
+                        EntrepreneurPortraits.ForPlayer(state, visible, player.PlayerId, player.Color),
                         player.Score, player.Resources, player.InfluenceSupply, player.HandCardCount,
                         player.DeclaredCityStyleIds == null ? 0 : player.DeclaredCityStyleIds.Count);
                 }
@@ -305,6 +307,7 @@ namespace YC.Presentation
                     if (player == null || player.PlayerId == localPlayerId) continue;
                     if (nextOpponent >= opponentData.Length) break;
                     RenderOpponent(nextOpponent++, player.PlayerId, player.Name, player.Color,
+                        EntrepreneurPortraits.ForPlayer(state, visible, player.PlayerId, player.Color),
                         player.Score, player.Resources, player.InfluenceSupply,
                         player.HandCardIds == null ? 0 : player.HandCardIds.Count,
                         player.DeclaredCityStyles == null ? 0 : player.DeclaredCityStyles.Count);
@@ -320,6 +323,8 @@ namespace YC.Presentation
             }
             for (var i = 0; i < opponentSeatGaps.Length; i++)
                 opponentSeatGaps[i].SetActive(i < nextOpponent - 1);
+            var playerCount = visible?.Players?.Count ?? state?.Players?.Count ?? 0;
+            cityArtworkLayout.SetFitAvailableSpace(playerCount >= 2);
             var localScore = 0;
             var hasLocalSupply = false;
             if (visible != null && visible.Players != null)
@@ -361,7 +366,7 @@ namespace YC.Presentation
         }
 
         private void RenderOpponent(int slot, int playerId, string name,
-            YC.Domain.Rules.PlayerColor color, int score, ResourceSet resources,
+            YC.Domain.Rules.PlayerColor color, Texture portrait, int score, ResourceSet resources,
             int influenceSupply, int handCount, int styleCount)
         {
             if (opponentIds[slot] != playerId)
@@ -370,7 +375,7 @@ namespace YC.Presentation
                 detailCounts[slot] = 0;
             }
             opponentIds[slot] = playerId;
-            if (opponentAvatars != null && slot < opponentAvatars.Length) opponentAvatars[slot]?.BindPlayer(playerId);
+            if (opponentAvatars != null && slot < opponentAvatars.Length) opponentAvatars[slot]?.BindPlayer(playerId, portrait);
             opponentSeats[slot].gameObject.SetActive(true);
             opponentData[slot].SetActive(true);
             opponentName[slot].text = string.IsNullOrEmpty(name)

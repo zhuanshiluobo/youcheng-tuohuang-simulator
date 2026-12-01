@@ -73,7 +73,7 @@ namespace YC.Presentation
             if(state?.Invoke()==null)return;
             if(region==null){region=Instantiate(regionPrefab, PageHost, false);region.SetClose(CloseRegion);}
             regionGameId=state().GameId;regionViewer=viewer();
-            RenderRegion(); Present(region.gameObject);
+            RenderRegion(); Present(region.gameObject, InvalidateRegion);
         }
         public void OpenGameBox()
         {
@@ -81,7 +81,7 @@ namespace YC.Presentation
             if(visible==null)return;
             if(box==null){box=Instantiate(gameBoxPrefab, PageHost, false);box.Configure(CloseGameBox,InspectPile);}
             browser?.Hide(); eventBrowser?.Hide(); inspectedKind=null;
-            openedViewer=viewer();openedGameId=visible.GameId;box.RenderVisible(visible,registry.CardVisualCatalog);Present(box.gameObject);
+            openedViewer=viewer();openedGameId=visible.GameId;box.RenderVisible(visible,registry.CardVisualCatalog);Present(box.gameObject, InvalidateGameBox);
         }
         public void Refresh()
         {
@@ -227,11 +227,11 @@ namespace YC.Presentation
         {
             browser?.Hide(); eventBrowser?.Hide(); inspectedKind=null;
             if(box!=null && openedViewer==viewer())
-            {box.RenderVisible(VisibleGameBoxView(),registry.CardVisualCatalog);Present(box.gameObject);}
+            {box.RenderVisible(VisibleGameBoxView(),registry.CardVisualCatalog);Present(box.gameObject, InvalidateGameBox);}
         }
         private RectTransform PageHost => GetComponent<GameplayInteractionHudView>().Frame.ContentRect;
-        private static void Present(GameObject page)
-        { if(GameplayHudFrame.Active!=null)GameplayHudFrame.Active.ShowInformationPage(page);else page.SetActive(true); }
+        private static void Present(GameObject page, Action dismissForFold)
+        { if(GameplayHudFrame.Active!=null)GameplayHudFrame.Active.ShowInformationPage(page,dismissForFold);else page.SetActive(true); }
         private static void CloseInformation(GameObject page)
         { if(GameplayHudFrame.Active!=null)GameplayHudFrame.Active.CloseInformationPage(page);else page.SetActive(false); }
         private void OnDestroy()

@@ -91,6 +91,27 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void OperatorSelfSelectionCanDeclineFromTheCardPageWithoutChoosingACard()
+        {
+            var state = CreateState();
+            var fixture = CreateCoordinator(state);
+            var request = new InteractionRequest {
+                InteractionId = "operator-self-selection", InteractionTypeId = "operator.replace.choose",
+                PromptKey = "operator.replace.choose", Status = "open", Visibility = "owner", AnsweringPlayerId = 1,
+                MinSelections = 1, MaxSelections = 1, AllowDecline = true, AnswerSchema = "candidate_id",
+                CandidateIds = new List<string> { "texas", "liskarm" }
+            };
+            state.EffectRuntime.InteractionRequests.Add(request);
+            var commands = new List<YC.Domain.Commands.GameCommand>();
+            var renderer = CreateGenericRenderer(state, fixture.Dialog, commands);
+            renderer.Render(InteractionRequestProjector.ProjectForPlayer(request, 1));
+            ClickButton(GetOverlay(fixture.Dialog), "Cancel Selection");
+            Assert.That(commands, Has.Count.EqualTo(1));
+            Assert.That(commands[0].Parameters[YC.Application.Interactions.AnswerInteractionCommandHandler.AnswerValueParameter], Is.EqualTo("false"));
+            renderer.Clear();
+        }
+
+        [Test]
         public void ActiveCharacterRequest_ReopensLostSelectionWithoutSubmittingOrLosingDraft()
         {
             var state = CreateState();
@@ -749,6 +770,48 @@ namespace YC.Tests.EditMode
             Assert.That(commands, Has.Count.EqualTo(1));
             Assert.That(commands[0].OptionIds, Is.EqualTo(new[] { "sale|" + resourceId + "|1" }));
             Assert.That(state.FindPlayer(1).Resources.Get(resource), Is.EqualTo(1), "UI 不提前扣库存。");
+            renderer.Clear();
+        }
+
+        [TestCase("current", 1)]
+        [TestCase("replaced", 0)]
+        [TestCase("closed", 0)]
+        [TestCase("older_view", 0)]
+        [TestCase("unpublished_revision", 0)]
+        public void ExecutionChoiceUsesThePublishedRequestRevision(string change, int expected)
+        {
+            var state = CreateState();
+            state.GameId = "company-choice";
+            state.EffectRuntime.StateRevision = 3528;
+            var request = new InteractionRequest
+            {
+                InteractionId = "company-branch", SourceNodeId = "company-source", OwnerEffectId = "company-owner",
+                CandidateSetId = "company-options", CandidateSetVersion = 1, StateRevision = change == "unpublished_revision" ? 3525 : 3528,
+                InteractionTypeId = "effect.choice.execute", AnswerSchema = "candidate_id", Status = "open",
+                Visibility = "owner", AnsweringPlayerId = 1, MinSelections = 1, MaxSelections = 1,
+                CandidateIds = new List<string> { "place", "move" }
+            };
+            state.EffectRuntime.InteractionRequests.Add(request);
+            var projection = InteractionRequestProjector.ProjectForPlayer(request, 1);
+            var view = GameStateViewProjector.ProjectForPlayer(state, 1);
+            var fixture = CreateCoordinator(state);
+            var commands = new List<YC.Domain.Commands.GameCommand>();
+            var renderer = CreateGenericRenderer(state, fixture.Dialog, commands);
+            renderer.GetType().GetProperty("GetVisibleState").SetValue(renderer, new Func<GameStateView>(() => view));
+            renderer.GetType().GetProperty("GetVisibleRequests").SetValue(renderer,
+                new Func<IReadOnlyList<InteractionRequest>>(() => VisibleInteractionRequestSource.Read(state, view, 1)));
+            renderer.Render(projection);
+            var row = FindChild(GetOverlay(fixture.Dialog), "Character Effect Option 0");
+            Assert.That(row, Is.Not.Null);
+            var effectRow = row.GetComponent(Type.GetType("YC.Presentation.UiEffectRowView, Assembly-CSharp", true));
+            var execute = ((Button)effectRow.GetType().GetProperty("StatusButton").GetValue(effectRow)).onClick;
+            if (change == "replaced") view.Interactions.Single().CandidateSetVersion++;
+            if (change == "closed") view.Interactions.Clear();
+            if (change == "older_view") view.StateRevision = 3524;
+            execute.Invoke();
+            execute.Invoke();
+            Assert.That(commands.Count, Is.EqualTo(expected));
+            if (expected == 1) Assert.That(commands[0].OptionIds, Is.EqualTo(new[] { "place" }));
             renderer.Clear();
         }
 

@@ -19,6 +19,7 @@ using YC.Domain.Scoring;
 using YC.Domain.SpecialActions;
 using YC.Domain.State;
 using YC.Infrastructure.Lua;
+using YC.Infrastructure.Multiplayer;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -123,9 +124,10 @@ namespace YC.Presentation
             var restoreMetadata = restore?.ReadLaunchMetadata();
             var eventDeckSeed = restoreMetadata?.EventDeckSeed ?? GetEventDeckSeed(launchContext);
             var eventDeckService = new EventDeckService(eventDeckSeed);
-            var localPlayerId = restore?.LocalPlayerId ?? ResolveLocalPlayerId(launchContext);
-
-            var players = restore != null ? restore.Seats.ConvertAll(s => s.ToSeat()) : launchContext == null ? null : launchContext.Players;
+            // 菜单单独读取存档时沿用保存者。联机进图时按本次房间的席位恢复视角和操作权限。
+            bool useSavedSeats = restore != null && launchContext?.ResumeInfo == null;
+            var localPlayerId = useSavedSeats ? restore.LocalPlayerId : ResolveLocalPlayerId(launchContext);
+            var players = useSavedSeats ? restore.Seats.ConvertAll(s => s.ToSeat()) : launchContext?.Players;
             var configuration = restoreMetadata?.Configuration ?? launchContext?.RuleConfiguration?.Clone() ?? new GameRuleConfiguration
             { MapId = mapQuery.Map.MapId, PlayerCount = players == null || players.Count == 0 ? 1 : players.Count };
             configuration.PlayerStageSchedulingMode = launchMode == LaunchMode.Local
@@ -144,11 +146,8 @@ namespace YC.Presentation
                 throw new System.IO.InvalidDataException("玩法文案目录语法错误：" + source + ":" + error.TextKey + "@" + error.Position + "：" + error.Message, error);
             }
             configuration.ContentPackHash = activeCatalog.ContentPackHash;
-            // 房间种子可由所有成员读取。采用新准备合同的房主另持私密随机状态，
-            // 从装配第一步起即使用它；客户端继续等待本人视图，不获得该密钥。
-            bool privateHostStart = restore == null && launchMode == LaunchMode.Host && activeCatalog.SetupRecipe.Preparation != null;
-            var initialRandom = privateHostStart ? launchContext.GetOrCreateHostPrivateRandom() :
-                restoreMetadata?.RandomState ?? launchContext.InitialRandomState;
+            // 联机各端使用相同的随机状态和命令序列，各自在本地执行规则。
+            var initialRandom = restoreMetadata?.RandomState ?? launchContext.InitialRandomState;
             var state = useRightCardSmokeState
                 ? RightCardSmokeStateFactory.CreateInitialState(
                     launchMode,
@@ -306,9 +305,9 @@ namespace YC.Presentation
                     recovered.State.MapId != restore.MapId || recovered.State.EventDeckSeed != eventDeckSeed ||
                     Newtonsoft.Json.JsonConvert.SerializeObject(recovered.State.RuleConfiguration) != Newtonsoft.Json.JsonConvert.SerializeObject(configuration))
                     throw new System.InvalidOperationException("存档恢复身份不一致。");
-                if (restore.Mode == LaunchMode.Host && string.IsNullOrEmpty(restore.PrivateCheckpointJson))
+                if (restore.Mode == LaunchMode.Host)
                 {
-                    var baseline = validation == null ? SimulationConfirmedRecoveryInstaller.ReadBaseline(restore.SimulationCheckpointJson) : validation.ReadRecoveryBaseline(restore);
+                    var baseline = validation == null ? restore.ReadRecoveryBaseline() : validation.ReadRecoveryBaseline(restore);
                     OperationCommandCanonicalizer.ValidateRecoveryBaseline(MatchSaveData.OptionsFor(baseline, true, localPlayerId), baseline, recovered.State);
                 }
                 var continuation = SimulationConfirmedRecoveryInstaller.ReadContinuation(restore.ContinuationJson);
@@ -324,13 +323,19 @@ namespace YC.Presentation
             {
                 if (session.State.RuleConfiguration != null && !string.IsNullOrEmpty(session.State.RuleConfiguration.ContentPackHash))
                     effectRegistry.ContentPackHash = session.State.RuleConfiguration.ContentPackHash;
+                using var timing = NetworkExecutionObservation.OwnerTimingEnabled
+                    ? new NetworkExecutionObservation.EntranceTiming(session.State.GameId, launchMode, localPlayerId, session.State.EffectRuntime?.StateRevision ?? -1)
+                    : null;
                 var entrance = roundExecutionService.StartEntrance(session.State);
+                if (timing != null) timing.Succeeded = entrance.IsValid;
                 if (!entrance.IsValid) throw new System.InvalidOperationException(entrance.Reason);
             }
-            if (privateHostStart) session.BeginPrivateCommandAuthority(false);
-            else if (restore?.Mode == LaunchMode.Host && !string.IsNullOrEmpty(restore.PrivateCheckpointJson))
-                session.BeginPrivateCommandAuthority(true);
-
+            else if (deferRuleInitialization && NetworkExecutionObservation.OwnerTimingEnabled)
+            {
+                NetworkExecutionObservation.Event("simulation.entrance_deferred", new NetworkExecutionObservation.Context {
+                    GameId = session.State.GameId, Mode = launchMode.ToString(), PlayerId = localPlayerId, Slot = -1, Frame = -1,
+                    Revision = session.State.EffectRuntime?.StateRevision ?? -1 });
+            }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             if (launchContext != null && launchMode == LaunchMode.Host)
                 NetworkGameValidationDriver.BindHostRecoverySession(session, effectRegistry);

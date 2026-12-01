@@ -9,7 +9,6 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using YC.Application.Sessions;
-using YC.Domain.Rules;
 
 namespace YC.Tests.EditMode
 {
@@ -43,98 +42,9 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void PrivateCheckpointHashKeepsUtf8IdentityWithoutFullArchiveByteArray()
-        {
-            var method = typeof(PrivateHostCheckpoint).GetMethod("Hash", BindingFlags.NonPublic | BindingFlags.Static);
-            Assert.That(method, Is.Not.Null);
-            foreach (string value in new[] { "", "中文与换行\n", new string('a', 4095) + "😀后续",
-                new string('x', 4095) + "\ud800后续", new string('z', 4096) + "\udc00结束", new string('中', 32780) })
-            {
-                using var sha = SHA256.Create();
-                string expected = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", "").ToLowerInvariant();
-                Assert.That((string)method.Invoke(null, new object[] { value }), Is.EqualTo(expected));
-            }
-            string archive = new string('中', 2_000_000);
-            method.Invoke(null, new object[] { "预热" });
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            method.Invoke(null, new object[] { archive });
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.LessThan(archive.Length), "不应再分配整份归档大小的 UTF-8 数组。");
-        }
-
-        [Test]
-        public void OptionalPrivateSaveValidationComparesProjectedAndFullTreeAllocations()
-        {
-            var args = Environment.GetCommandLineArgs();
-            int index = Array.IndexOf(args, "-ycPrivateMemorySaveFile");
-            if (index < 0) Assert.Ignore("仅显式提供隔离联机存档时运行内存对照。");
-            string file = Path.GetFullPath(args[index + 1]);
-            string allowed = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "TestResults")) + Path.DirectorySeparatorChar;
-            Assert.That(file.StartsWith(allowed, StringComparison.OrdinalIgnoreCase), Is.True);
-            string beforeHash = FileDigest(file);
-            var envelope = JObject.Parse(File.ReadAllText(file));
-            var data = JsonConvert.DeserializeObject<MatchSaveData>((string)envelope["Payload"]);
-            envelope = null;
-            Assert.That(data.Mode, Is.EqualTo(LaunchMode.Host));
-            Assert.That(data.PrivateCheckpointJson, Is.Not.Empty);
-            var original = JsonConvert.DefaultSettings;
-            object Measure(bool projected)
-            {
-                JsonConvert.DefaultSettings = projected ? null : () => new JsonSerializerSettings();
-                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
-                long allocated = GC.GetAllocatedBytesForCurrentThread();
-                long heap = UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong();
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                data.Validate();
-                clock.Stop();
-                return new { Projected = projected, Seconds = clock.Elapsed.TotalSeconds,
-                    AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocated,
-                    HeapBefore = heap, HeapAfter = UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong() };
-            }
-            try
-            {
-                var full = Measure(false); var compact = Measure(true);
-                TestContext.WriteLine("私密房主隔离存档校验对照：" + JsonConvert.SerializeObject(new { full, compact,
-                    Scope = "同档同进程先完整树后投影；受控GC，累计分配不等于工作集或玩家实际峰值" }));
-                Assert.That(FileDigest(file), Is.EqualTo(beforeHash));
-            }
-            finally { JsonConvert.DefaultSettings = original; }
-        }
-
-        [Test]
-        public void OptionalPrivateHostFixtureReadPreservesCheckpointAndSource()
-        {
-            var args = Environment.GetCommandLineArgs();
-            int index = Array.IndexOf(args, "-ycPrivateMemorySaveFile");
-            if (index < 0) Assert.Ignore("仅显式提供项目内隔离联机存档时执行读取对照。");
-            string file = Path.GetFullPath(args[index + 1]);
-            string allowed = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "TestResults")) + Path.DirectorySeparatorChar;
-            Assert.That(file.StartsWith(allowed, StringComparison.OrdinalIgnoreCase), Is.True);
-            Assert.That(Path.GetFileName(file), Is.EqualTo("auto-1.json"));
-            string before = FileDigest(file);
-            var store = Store(Path.GetDirectoryName(file));
-            var current = Read(store, 3);
-            Assert.That(current.Mode, Is.EqualTo(LaunchMode.Host));
-            Assert.That(current.PrivateCheckpointJson, Is.Not.Empty);
-            var previous = JsonConvert.DefaultSettings;
-            try
-            {
-                JsonConvert.DefaultSettings = () => new JsonSerializerSettings();
-                var baseline = Read(store, 3);
-                Assert.That(current.GameId, Is.EqualTo(baseline.GameId));
-                Assert.That(current.ContentHash, Is.EqualTo(baseline.ContentHash));
-                Assert.That(current.ArchiveJson, Is.EqualTo(baseline.ArchiveJson));
-                Assert.That(current.ContinuationJson, Is.EqualTo(baseline.ContinuationJson));
-                Assert.That(current.PrivateCheckpointJson, Is.EqualTo(baseline.PrivateCheckpointJson));
-            }
-            finally { JsonConvert.DefaultSettings = previous; }
-            Assert.That(FileDigest(file), Is.EqualTo(before), "原隔离存档不可改变。");
-        }
-
-        [Test]
         public void ReadKeepsIntegrityChecksAndRejectsDamagedEnvelope()
         {
-            var save = CreateCurrentPrivateHostSave();
+            var save = MatchSaveResumeTests.Save();
             var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "MemoryReadFixture-r1", "integrity-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var store = Store(root);
@@ -189,7 +99,7 @@ namespace YC.Tests.EditMode
         [Test]
         public void CanonicalStreamingReadMatchesFullParserAndFallsBackForOtherFormats()
         {
-            var save = CreateCurrentPrivateHostSave();
+            var save = MatchSaveResumeTests.Save();
             save.Seats[0].PlayerName = new string('中', 4095) + "😀\"\\\t玩家 {\"ArchiveJson\":\"假\"}";
             var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "MemoryReadFixture-r1", "canonical-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -265,7 +175,7 @@ namespace YC.Tests.EditMode
         [Test]
         public void PreviewListKeepsDisplayAndValidationWithoutRetainingArchiveOrChangingRead()
         {
-            var save = CreateCurrentPrivateHostSave();
+            var save = MatchSaveResumeTests.Save();
             var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "MemoryReadFixture-r1", "preview-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var store = Store(root);
@@ -278,7 +188,8 @@ namespace YC.Tests.EditMode
             Assert.That(preview.ContentHash, Is.EqualTo(save.ContentHash));
             Assert.That(preview.ArchiveJson, Is.Null);
             Assert.That(preview.ContinuationJson, Is.Null);
-            Assert.That(preview.PrivateCheckpointJson, Is.Null);
+            Assert.That(preview.SimulationBaselineJson, Is.Null);
+            Assert.That(preview.SimulationCheckpointJson, Is.Null);
             Assert.That(JToken.DeepEquals(preview.ReadArchiveMetadata(), save.ReadArchiveMetadata()), Is.True);
             preview.ReadArchiveMetadata()["CurrentPlayerId"] = -123;
             Assert.That(JToken.DeepEquals(preview.ReadArchiveMetadata(), save.ReadArchiveMetadata()), Is.True,
@@ -348,7 +259,7 @@ namespace YC.Tests.EditMode
         [Test]
         public void ResumeCapacityChecksOnlyNecessaryAutomaticSlotsAndStillRejectsFullOrBrokenSlots()
         {
-            var save = CreateCurrentPrivateHostSave();
+            var save = MatchSaveResumeTests.Save();
             var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "MemoryReadFixture-r1", "capacity-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var store = Store(root);
@@ -382,7 +293,7 @@ namespace YC.Tests.EditMode
         [Test]
         public void ResumeObservationNeverTrustsChangedFileOrAnotherStore()
         {
-            var save = CreateCurrentPrivateHostSave();
+            var save = MatchSaveResumeTests.Save();
             var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "MemoryReadFixture-r1", "observation-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var store = Store(root);
@@ -424,18 +335,5 @@ namespace YC.Tests.EditMode
             Assert.That(rejected.InnerException, Is.TypeOf<IOException>(), "摘要不能跨存储目录使用。");
         }
 
-        // 使用当前私密房主合同构造隔离存档，避免旧模拟检查点与私密随机状态混搭。
-        private static MatchSaveData CreateCurrentPrivateHostSave()
-        {
-            var session = DeterministicSimulationCoordinatorTests.CreateFormalSessions(out _, true)[0];
-            var state = session.State;
-            var capture = session.ExportConfirmedRecoveryPoint(session.EnableConfirmedRecoveryCapture());
-            var header = new MatchSaveData { Mode = LaunchMode.Host, LocalPlayerId = 3, HostSteamId = 103,
-                GameId = state.GameId, ContentHash = state.ContentPackHash,
-                Seats = state.Players.Select(player => new MatchSaveSeat { PlayerId = player.PlayerId,
-                    PlayerName = player.Name, Color = player.Color, SteamId = (ulong)(100 + player.PlayerId),
-                    OperatorId = "operator-" + player.PlayerId }).ToList() };
-            return MatchSaveData.CreateFromPrivateCaptureAsync(header, capture, 1, 1).GetAwaiter().GetResult();
-        }
     }
 }

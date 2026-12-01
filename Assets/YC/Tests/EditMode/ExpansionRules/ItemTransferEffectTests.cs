@@ -34,17 +34,23 @@ namespace YC.Tests.EditMode.ExpansionRules
             if (observed != null) artifacts.WriteLabeledText("当前真实状态", JsonConvert.SerializeObject(observed));
             artifacts.Finish();
         }
-        private static GameState State(int facilities = 9, string entryDefinition = null, int characters = 2, bool publicShape = false, bool validMapIdentity = false)
+        private static GameState State(int facilities = 9, string entryDefinition = null, int characters = 2, bool publicShape = false, bool validMapIdentity = false, IEnumerable<ItemRecipeEntry> extraItems = null)
         {
             var map = new GameMapDefinition { MapId = validMapIdentity ? StaticMapDefinitions.ThreePlayerMapId : "test.transfer_map", MinPlayers = 2, MaxPlayers = 4,
                 Regions = new List<MapRegionDefinition> { new MapRegionDefinition { RegionId = "harbor_region" } },
                 Locations = new List<MapLocationDefinition> { new MapLocationDefinition { LocationId = "harbor", RegionId = "harbor_region", CanDockCity = true, InfluenceSlotCount = 2 } } };
+            if (extraItems?.Any(e => e.TypeId == "core.road_token") == true)
+            {
+                map.Locations.Add(new MapLocationDefinition { LocationId = "depot", RegionId = "harbor_region", CanDockCity = true });
+                map.Routes.Add(new MapRouteDefinition { RouteId = "harbor-depot", RegionId = "harbor_region", FromLocationId = "harbor", ToLocationId = "depot" });
+            }
             var source = new GameState { GameId = "game.transfer", MapId = map.MapId, ContentPackHash = "content.transfer", RuleConfiguration = new GameRuleConfiguration { MapId = map.MapId, PlayerCount = 2, ContentPackHash = "content.transfer" },
                 Players = new List<PlayerState> { new PlayerState { PlayerId = 1, Name = "甲", Resources = new ResourceSet { GoldVoucher = 100, Originium = 100, OriginiumShard = 100, Iron = 100 } }, new PlayerState { PlayerId = 2, Name = "乙" } } };
             source.Round = 1; source.ActionRound = 1; source.Phase = GamePhase.ActionRound1; source.CurrentPlayerId = source.StartPlayerId = 1;
             source.RandomRuntime = GameplayRandomRuntime.Create(source.GameId);
             var recipe = new List<ItemRecipeEntry> { new ItemRecipeEntry { EntryId = "initial_characters", DefinitionId = "texas", TypeId = "core.basic_character_card", Quantity = characters, PerPlayer = true, InitialZoneRole = "hand" },
                 new ItemRecipeEntry { EntryId = "supply", DefinitionId = "component.marker", TypeId = "core.player_marker", Quantity = 4, PerPlayer = true, InitialZoneRole = "supply" } };
+            if (extraItems != null) recipe.AddRange(extraItems);
             if (publicShape) recipe.Add(new ItemRecipeEntry { EntryId = "public_shapes", DefinitionId = "infected.character.flowing_shape_alpha", TypeId = "core.generated_character_card", Quantity = 1, InitialZoneRole = "flowing_shapes" });
             for (int index = 0; index < facilities; index++) recipe.Add(new ItemRecipeEntry { EntryId = "facility_" + index, DefinitionId = index == 0 && entryDefinition != null ? entryDefinition : "building_" + (index + 1).ToString("000"), TypeId = "core.facility_card", Quantity = 1, InitialZoneRole = "facility_deck" });
             return observed = new ItemZoneStateFactory().CreateForSetup(source, map, recipe);

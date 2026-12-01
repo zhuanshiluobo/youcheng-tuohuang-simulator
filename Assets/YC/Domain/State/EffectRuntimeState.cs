@@ -244,6 +244,32 @@ namespace YC.Domain.State
             return TryValidate(0, ref elementCount, out reason);
         }
 
+        public static bool HasValidRawJson(Newtonsoft.Json.Linq.JObject value, int depth = 0)
+        {
+            if (depth > MaxDepth || value?["Kind"]?.Type != Newtonsoft.Json.Linq.JTokenType.Integer) return false;
+            foreach (var prop in value.Properties())
+                if (prop.Name != nameof(Kind) && prop.Name != nameof(BooleanValue) && prop.Name != nameof(IntegerValue) &&
+                    prop.Name != nameof(StringValue) && prop.Name != nameof(ReferenceType) && prop.Name != nameof(ReferenceId) &&
+                    prop.Name != nameof(Items) && prop.Name != nameof(Properties))
+                    return false;
+            int kind = (int)value["Kind"];
+            if (kind == (int)NormalizedValueKind.Null) return true;
+            if (kind == (int)NormalizedValueKind.Boolean) return value["BooleanValue"]?.Type == Newtonsoft.Json.Linq.JTokenType.Boolean;
+            if (kind == (int)NormalizedValueKind.Integer) return value["IntegerValue"]?.Type == Newtonsoft.Json.Linq.JTokenType.Integer;
+            if (kind == (int)NormalizedValueKind.String) return value["StringValue"]?.Type == Newtonsoft.Json.Linq.JTokenType.String;
+            if (kind == (int)NormalizedValueKind.StableReference)
+                return value["ReferenceType"]?.Type == Newtonsoft.Json.Linq.JTokenType.String &&
+                       value["ReferenceId"]?.Type == Newtonsoft.Json.Linq.JTokenType.String;
+            if (kind == (int)NormalizedValueKind.Array)
+                return value["Items"] is Newtonsoft.Json.Linq.JArray items &&
+                       items.All(item => item is Newtonsoft.Json.Linq.JObject obj && HasValidRawJson(obj, depth + 1));
+            if (kind != (int)NormalizedValueKind.Object || !(value["Properties"] is Newtonsoft.Json.Linq.JArray properties)) return false;
+            return properties.All(entry => entry is Newtonsoft.Json.Linq.JObject obj &&
+                obj.Properties().All(p => p.Name == nameof(NormalizedValueEntry.Name) || p.Name == nameof(NormalizedValueEntry.Value)) &&
+                obj["Name"]?.Type == Newtonsoft.Json.Linq.JTokenType.String &&
+                obj["Value"] is Newtonsoft.Json.Linq.JObject child && HasValidRawJson(child, depth + 1));
+        }
+
         public string ToDeterministicString()
         {
             string reason;
@@ -501,6 +527,8 @@ namespace YC.Domain.State
     {
         object IStateCloneShell.CloneStateShell() => MemberwiseClone();
         public YC.Domain.Items.ItemMoveInputNormalizationV1 ItemMoveInput;
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public List<EffectSpecRuntimeState> BuildPaymentEffects;
         public List<YC.Domain.Effects.AllocationOptionV1> AllocationOptions;
         public YC.Domain.Effects.AllocationStateV1 AllocationV1;
         public string DepartureBatchId = "";
@@ -572,6 +600,8 @@ namespace YC.Domain.State
     {
         object IStateCloneShell.CloneStateShell() => MemberwiseClone();
         public YC.Domain.Items.ItemMoveInputNormalizationV1 ItemMoveInput;
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public List<EffectSpecRuntimeState> BuildPaymentEffects;
         public List<YC.Domain.Effects.AllocationOptionV1> AllocationOptions;
         public YC.Domain.Effects.RequiredEffectOutcome RequiredOutcome;
         public YC.Domain.Effects.EffectExecutionBinding ExecutionBinding;
@@ -606,6 +636,7 @@ namespace YC.Domain.State
                 ItemMoveInput = GameStateCloneService.DeepClone(ItemMoveInput),
                 PersistentSourceFacts = GameStateCloneService.DeepClone(PersistentSourceFacts),
                 Settlement = GameStateCloneService.DeepClone(Settlement),
+                BuildPaymentEffects = GameStateCloneService.DeepClone(BuildPaymentEffects),
                 AllocationOptions = YC.Domain.Effects.AllocationEffects.CloneOptions(AllocationOptions),
                 Presentation = GameplayPresentationNormalizer.Clone(Presentation),
                 EffectTypeId = EffectTypeId,
@@ -920,7 +951,7 @@ namespace YC.Domain.State
                 schedulingProof.Value.Matches(state) && runtime.TryValidateSchedulingStatusDelta(schedulingProof.Value,out _);
             using var statusDiagnostic=schedulingDelta ? GameStateCloneService.MeasureDiagnostic("kernel.validation.status_delta") : default;
             if(!schedulingDelta) ValidateCommitPreconditions(runtime, allowPausedFault);
-            int previousJournalCount = runtime.Journal.Count;
+            int previousJournalCount = runtime.RuleJournalEntries.Count;
             int previousRevision = runtime.StateRevision;
             int previousNextSequence = runtime.NextCommitSequence;
             if (YC.Domain.Items.ItemZoneLegacyProjection.IsActive(state))
@@ -998,7 +1029,7 @@ namespace YC.Domain.State
 
             runtime.StateRevision = nextRevision;
             runtime.NextCommitSequence = checked(lastSequence + 1);
-            runtime.Journal.AddRange(committedEntries);
+            runtime.AppendOwnedRuleJournal(committedEntries);
 
             RuleCommit result = new RuleCommit
             {
@@ -1059,9 +1090,10 @@ namespace YC.Domain.State
             int previousRevision,
             int previousNextSequence)
         {
-            if (previousNextSequence != (long)previousJournalCount + 1 ||
+            int baseSequence = runtime.Compaction?.CompactedJournalSequence ?? 0;
+            if (previousNextSequence != (long)baseSequence + previousJournalCount + 1 ||
                 commit.Entries.Count == 0 ||
-                runtime.Journal.Count != (long)previousJournalCount + commit.Entries.Count ||
+                runtime.RuleJournalEntries.Count != (long)previousJournalCount + commit.Entries.Count ||
                 runtime.StateRevision != (long)previousRevision + 1 ||
                 runtime.NextCommitSequence != (long)previousNextSequence + commit.Entries.Count ||
                 commit.StateRevision != runtime.StateRevision ||
@@ -1069,10 +1101,11 @@ namespace YC.Domain.State
                 commit.LastCommitSequence != runtime.NextCommitSequence - 1 ||
                 string.IsNullOrEmpty(commit.CommitId)) return false;
 
-            for (int i = previousJournalCount; i < runtime.Journal.Count; i++)
+            var journal = runtime.RuleJournalEntries;
+            for (int i = previousJournalCount; i < journal.Count; i++)
             {
-                RuleJournalEntry entry = runtime.Journal[i];
-                if (entry == null || entry.CommitSequence != (long)i + 1 ||
+                RuleJournalEntry entry = journal[i];
+                if (entry == null || entry.CommitSequence != (long)baseSequence + i + 1 ||
                     entry.StateRevision != runtime.StateRevision ||
                     !string.Equals(entry.CommitId, commit.CommitId, StringComparison.Ordinal) ||
                     (entry.Payload != null && !entry.Payload.IsValid())) return false;
@@ -1162,11 +1195,11 @@ namespace YC.Domain.State
         public List<RuleEvent> RuleEvents = new List<RuleEvent>();
         public List<DispatchReceipt> DispatchReceipts = new List<DispatchReceipt>();
         public List<ContinuationBinding> ContinuationBindings = new List<ContinuationBinding>();
-        public List<RuleJournalEntry> Journal = new List<RuleJournalEntry>();
         public string LastFaultCode = string.Empty;
         public string LastFaultMessage = string.Empty;
         public int StepCount;
         public List<EffectDiagnosticRuntimeState> Diagnostics = new List<EffectDiagnosticRuntimeState>();
+        public RuntimeCompactionWatermark Compaction;
 
         public bool IsValid()
         {
@@ -1202,7 +1235,7 @@ namespace YC.Domain.State
 
             if (EffectNodes == null || MainNodes == null || Blockers == null ||
                 InteractionRequests == null || CandidateResolutions == null || RuleEvents == null ||
-                DispatchReceipts == null || ContinuationBindings == null || Journal == null || Diagnostics == null || DeferredResponses == null)
+                DispatchReceipts == null || ContinuationBindings == null || RuleJournalEntries == null || Diagnostics == null || DeferredResponses == null)
             {
                 reason = "运行状态集合不能为 null。";
                 return false;
@@ -1211,50 +1244,11 @@ namespace YC.Domain.State
             using (GameStateCloneService.MeasureDiagnostic("runtime.deferred"))
             if (!TryValidateDeferredResponseStructure(out reason)) return false;
 
-            int expectedSequence = 1;
-            int previousRevision = 0;
-            string previousCommitId = string.Empty;
             using (GameStateCloneService.MeasureDiagnostic("runtime.journal"))
-            for (int i = 0; i < Journal.Count; i++)
-            {
-                RuleJournalEntry entry = Journal[i];
-                if (entry == null || entry.CommitSequence != expectedSequence ||
-                    entry.StateRevision <= 0 ||
-                    entry.StateRevision < previousRevision ||
-                    entry.StateRevision > previousRevision + 1 ||
-                    string.IsNullOrEmpty(entry.CommitId))
-                {
-                    reason = "运行日志序号或 revision 不连续。";
-                    return false;
-                }
+                if (!TryValidateRuleJournal(out reason)) return false;
 
-                if (entry.StateRevision == previousRevision &&
-                    !string.Equals(entry.CommitId, previousCommitId, StringComparison.Ordinal))
-                {
-                    reason = "同一 revision 的运行日志必须属于同一 commit。";
-                    return false;
-                }
-
-                if (entry.Payload != null && !entry.Payload.IsValid())
-                {
-                    reason = "运行日志包含非法归一化 payload。";
-                    return false;
-                }
-
-                previousRevision = entry.StateRevision;
-                previousCommitId = entry.CommitId;
-                expectedSequence++;
-            }
-
-            if (NextCommitSequence != expectedSequence ||
-                (Journal.Count == 0 && StateRevision != 0) ||
-                (Journal.Count > 0 && StateRevision != previousRevision))
-            {
-                reason = "nextCommitSequence 或空日志与 stateRevision 不一致。";
-                return false;
-            }
-
-            HashSet<string> nodeIds = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> nodeIds = new HashSet<string>(EffectNodes.Count, StringComparer.Ordinal);
+            var scratchIds = new HashSet<string>(StringComparer.Ordinal);
             using (GameStateCloneService.MeasureDiagnostic("runtime.nodes"))
             for (int i = 0; i < EffectNodes.Count; i++)
             {
@@ -1267,34 +1261,58 @@ namespace YC.Domain.State
 
                 if (!YC.Domain.Items.ItemMoveInputNormalization.TryValidate(node.EffectTypeId,node.NormalizedArguments,node.ItemMoveInput,out reason)) return false;
 
-                if (node != null && ((node.ContinuationData == null || node.ContinuationData.Kind != NormalizedValueKind.Object || !node.ContinuationData.IsValid()) ||
-                                     (node.NormalizedArguments != null && !node.NormalizedArguments.IsValid()) ||
-                                     (node.NormalizedResult != null && !node.NormalizedResult.IsValid()) ||
-                                     node.ChildEffectIds == null || node.BlockerIds == null || node.ChildSchedulingGroups == null ||
-                                     node.NestedEffects == null || node.NestedGroupSizes == null ||
-                                     node.PositionChanges == null || node.ShuffleInputItemIds == null || node.EnterpriseArrivalReceipts == null || node.FrozenEnterpriseSpecials == null ||
-                                     !TryValidateNestedSpecs(node.NestedEffects, node.NestedGroupSizes, out reason)))
+                if ((node.ContinuationData == null || node.ContinuationData.Kind != NormalizedValueKind.Object || !node.ContinuationData.IsValid()) ||
+                    (node.NormalizedArguments != null && !node.NormalizedArguments.IsValid()) ||
+                    (node.NormalizedResult != null && !node.NormalizedResult.IsValid()) ||
+                    node.ChildEffectIds == null || node.BlockerIds == null || node.ChildSchedulingGroups == null ||
+                    node.NestedEffects == null || node.NestedGroupSizes == null ||
+                    node.PositionChanges == null || node.ShuffleInputItemIds == null || node.EnterpriseArrivalReceipts == null || node.FrozenEnterpriseSpecials == null ||
+                    !TryValidateNestedSpecs(node.NestedEffects, node.NestedGroupSizes, out reason))
                 {
                     if (reason != YC.Domain.Items.ItemMoveInputNormalization.InvalidProvenance) reason = "Effect 节点包含非法归一化参数或结果。";
                     return false;
                 }
-                foreach (var change in node.PositionChanges)
+                for (int pi = 0; pi < node.PositionChanges.Count; pi++)
+                {
+                    var change = node.PositionChanges[pi];
                     if (change == null || string.IsNullOrWhiteSpace(change.ItemId) || change.From == null || change.To == null || string.IsNullOrWhiteSpace(change.From.ZoneId) || string.IsNullOrWhiteSpace(change.To.ZoneId))
                     { reason = "移牌位置结果损坏。"; return false; }
-                if ((node.ShuffleInputItemIds.Count != 0 || node.ShuffleInputItemIds.GetType() != typeof(List<string>)) &&
-                    (node.ShuffleInputItemIds.Exists(string.IsNullOrWhiteSpace) || new HashSet<string>(node.ShuffleInputItemIds, StringComparer.Ordinal).Count != node.ShuffleInputItemIds.Count))
-                { reason = "洗牌输入集合损坏。"; return false; }
-                if ((node.EnterpriseArrivalReceipts.Count != 0 || node.EnterpriseArrivalReceipts.GetType() != typeof(List<YC.Domain.Enterprises.EnterpriseArrivalReceipt>)) &&
-                    (node.EnterpriseArrivalReceipts.Any(receipt => receipt == null || string.IsNullOrWhiteSpace(receipt.EventId) || string.IsNullOrWhiteSpace(receipt.EnterpriseItemId) || receipt.PlayerId <= 0 ||
-                    receipt.OldLevel < 0 || receipt.OldLevel > 5 || receipt.NewLevel < 0 || receipt.NewLevel > 5 || Math.Abs(receipt.NewLevel - receipt.OldLevel) != 1) ||
-                    node.EnterpriseArrivalReceipts.Select(receipt => receipt.EventId).Distinct().Count() != node.EnterpriseArrivalReceipts.Count))
-                { reason = "企业到达收据损坏。"; return false; }
-                if ((node.FrozenEnterpriseSpecials.Count != 0 || node.FrozenEnterpriseSpecials.GetType() != typeof(List<YC.Domain.Enterprises.FrozenEnterpriseSpecial>)) &&
-                    (node.FrozenEnterpriseSpecials.Any(selection => selection?.Candidate == null || string.IsNullOrWhiteSpace(selection.EnterpriseDefinitionId) || selection.UnlockedByPlayerId <= 0 ||
-                    string.IsNullOrWhiteSpace(selection.Candidate.CandidateId) || string.IsNullOrWhiteSpace(selection.Candidate.EnterpriseItemId) || string.IsNullOrWhiteSpace(selection.Candidate.SpecialId) ||
-                    selection.Candidate.CurrentLevel < 0 || selection.Candidate.CurrentLevel > 5 || selection.Candidate.EffectiveLevelCeiling < selection.Candidate.CurrentLevel || selection.Candidate.EffectiveLevelCeiling > 5) ||
-                    node.FrozenEnterpriseSpecials.Select(selection => selection.Candidate.CandidateId).Distinct().Count() != node.FrozenEnterpriseSpecials.Count))
-                { reason = "企业特效冻结快照损坏。"; return false; }
+                }
+                if (node.ShuffleInputItemIds.Count != 0 || node.ShuffleInputItemIds.GetType() != typeof(List<string>))
+                {
+                    scratchIds.Clear();
+                    for (int si = 0; si < node.ShuffleInputItemIds.Count; si++)
+                    {
+                        var shuffleId = node.ShuffleInputItemIds[si];
+                        if (string.IsNullOrWhiteSpace(shuffleId) || !scratchIds.Add(shuffleId))
+                        { reason = "洗牌输入集合损坏。"; return false; }
+                    }
+                }
+                if (node.EnterpriseArrivalReceipts.Count != 0 || node.EnterpriseArrivalReceipts.GetType() != typeof(List<YC.Domain.Enterprises.EnterpriseArrivalReceipt>))
+                {
+                    scratchIds.Clear();
+                    for (int ri = 0; ri < node.EnterpriseArrivalReceipts.Count; ri++)
+                    {
+                        var receipt = node.EnterpriseArrivalReceipts[ri];
+                        if (receipt == null || string.IsNullOrWhiteSpace(receipt.EventId) || string.IsNullOrWhiteSpace(receipt.EnterpriseItemId) || receipt.PlayerId <= 0 ||
+                            receipt.OldLevel < 0 || receipt.OldLevel > 5 || receipt.NewLevel < 0 || receipt.NewLevel > 5 || Math.Abs(receipt.NewLevel - receipt.OldLevel) != 1 ||
+                            !scratchIds.Add(receipt.EventId))
+                        { reason = "企业到达收据损坏。"; return false; }
+                    }
+                }
+                if (node.FrozenEnterpriseSpecials.Count != 0 || node.FrozenEnterpriseSpecials.GetType() != typeof(List<YC.Domain.Enterprises.FrozenEnterpriseSpecial>))
+                {
+                    scratchIds.Clear();
+                    for (int fi = 0; fi < node.FrozenEnterpriseSpecials.Count; fi++)
+                    {
+                        var selection = node.FrozenEnterpriseSpecials[fi];
+                        if (selection?.Candidate == null || string.IsNullOrWhiteSpace(selection.EnterpriseDefinitionId) || selection.UnlockedByPlayerId <= 0 ||
+                            string.IsNullOrWhiteSpace(selection.Candidate.CandidateId) || string.IsNullOrWhiteSpace(selection.Candidate.EnterpriseItemId) || string.IsNullOrWhiteSpace(selection.Candidate.SpecialId) ||
+                            selection.Candidate.CurrentLevel < 0 || selection.Candidate.CurrentLevel > 5 || selection.Candidate.EffectiveLevelCeiling < selection.Candidate.CurrentLevel || selection.Candidate.EffectiveLevelCeiling > 5 ||
+                            !scratchIds.Add(selection.Candidate.CandidateId))
+                        { reason = "企业特效冻结快照损坏。"; return false; }
+                    }
+                }
             }
 
             if (!TryValidateChildScheduling(out reason)) return false;
@@ -1343,10 +1361,32 @@ namespace YC.Domain.State
                 return false;
             }
 
-            HashSet<string> blockerIds = new HashSet<string>(StringComparer.Ordinal);
-            var knownInteractionIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var request in InteractionRequests)
-                if (request != null) knownInteractionIds.Add(request.GetStableInteractionId());
+            HashSet<string> blockerIds = new HashSet<string>(Blockers.Count, StringComparer.Ordinal);
+            var knownInteractionIds = new HashSet<string>(InteractionRequests.Count, StringComparer.Ordinal);
+            var requestCandidateIds = new HashSet<string>(StringComparer.Ordinal);
+            using (GameStateCloneService.MeasureDiagnostic("runtime.requests"))
+            for (int i = 0; i < InteractionRequests.Count; i++)
+            {
+                InteractionRequest request = InteractionRequests[i];
+                string stableId = request?.GetStableInteractionId();
+                if (request == null || string.IsNullOrEmpty(stableId) ||
+                    (request.Status != "open" && request.Status != "answered" &&
+                     request.Status != "cancelled" && request.Status != "invalidated") ||
+                    request.StateRevision < 0 || request.AnsweredAtRevision < 0 ||
+                    request.MinSelections < 0 || request.MaxSelections < request.MinSelections ||
+                    request.CandidateIds == null || !HasUniqueIds(request.CandidateIds, requestCandidateIds) ||
+                    (request.PromptParameters != null && !request.PromptParameters.IsValid()) ||
+                    (request.NormalizedAnswer != null && !request.NormalizedAnswer.IsValid()))
+                {
+                    reason = "InteractionRequest 为空或答案非法。";
+                    return false;
+                }
+                if (!knownInteractionIds.Add(stableId))
+                {
+                    reason = "InteractionRequest ID 重复。";
+                    return false;
+                }
+            }
             using (GameStateCloneService.MeasureDiagnostic("runtime.blockers"))
             for (int i = 0; i < Blockers.Count; i++)
             {
@@ -1377,6 +1417,7 @@ namespace YC.Domain.State
                 }
             }
 
+            HashSet<string> eventIds = new HashSet<string>(RuleEvents.Count, StringComparer.Ordinal);
             using (GameStateCloneService.MeasureDiagnostic("runtime.events"))
             for (int i = 0; i < RuleEvents.Count; i++)
             {
@@ -1388,34 +1429,9 @@ namespace YC.Domain.State
                     reason = "RuleEvent 为空或 payload 非法。";
                     return false;
                 }
-            }
-
-            var requestCandidateIds = new HashSet<string>(StringComparer.Ordinal);
-            using (GameStateCloneService.MeasureDiagnostic("runtime.requests"))
-            for (int i = 0; i < InteractionRequests.Count; i++)
-            {
-                InteractionRequest request = InteractionRequests[i];
-                if (request == null || string.IsNullOrEmpty(request.GetStableInteractionId()) ||
-                    (request.Status != "open" && request.Status != "answered" &&
-                     request.Status != "cancelled" && request.Status != "invalidated") ||
-                    request.StateRevision < 0 || request.AnsweredAtRevision < 0 ||
-                    request.MinSelections < 0 || request.MaxSelections < request.MinSelections ||
-                    request.CandidateIds == null || !HasUniqueIds(request.CandidateIds, requestCandidateIds) ||
-                    (request.PromptParameters != null && !request.PromptParameters.IsValid()) ||
-                    (request.NormalizedAnswer != null && !request.NormalizedAnswer.IsValid()))
+                if (!string.IsNullOrEmpty(ruleEvent.EventId) && !eventIds.Add(ruleEvent.EventId))
                 {
-                    reason = "InteractionRequest 为空或答案非法。";
-                    return false;
-                }
-            }
-
-            HashSet<string> interactionIds = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < InteractionRequests.Count; i++)
-            {
-                InteractionRequest request = InteractionRequests[i];
-                if (request != null && !interactionIds.Add(request.GetStableInteractionId()))
-                {
-                    reason = "InteractionRequest ID 重复。";
+                    reason = "RuleEvent ID 重复。";
                     return false;
                 }
             }
@@ -1439,24 +1455,13 @@ namespace YC.Domain.State
                 }
             }
 
-            HashSet<string> eventIds = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < RuleEvents.Count; i++)
-            {
-                if (RuleEvents[i] != null &&
-                    (!string.IsNullOrEmpty(RuleEvents[i].EventId) && !eventIds.Add(RuleEvents[i].EventId)))
-                {
-                    reason = "RuleEvent ID 重复。";
-                    return false;
-                }
-            }
-
-            HashSet<string> receiptKeys = new HashSet<string>(StringComparer.Ordinal);
+            var receiptKeys = new HashSet<(string eventId, string subscriptionId)>();
             for (int i = 0; i < DispatchReceipts.Count; i++)
             {
                 DispatchReceipt receipt = DispatchReceipts[i];
                 if (receipt == null || string.IsNullOrEmpty(receipt.EventId) ||
                     string.IsNullOrEmpty(receipt.SubscriptionId) ||
-                    !receiptKeys.Add(receipt.EventId + "\u001f" + receipt.SubscriptionId) ||
+                    !receiptKeys.Add((receipt.EventId, receipt.SubscriptionId)) ||
                     receipt.AttachedEffectIds == null)
                 {
                     reason = "分发收据为空、缺少键或重复。";

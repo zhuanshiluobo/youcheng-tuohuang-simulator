@@ -31,6 +31,8 @@ namespace YC.Presentation
         [SerializeField] private RectTransform mapVisibleBounds;
         [SerializeField] private RectTransform mainSurface;
         [SerializeField] private RectTransform mainRegions;
+        [SerializeField] private RectTransform focusedMapColumn;
+        [SerializeField] private RectTransform[] mapAndSupplyParts;
         [SerializeField] private HorizontalLayoutGroup columnsLayout;
         [SerializeField] private HorizontalLayoutGroup topContentLayout;
         [SerializeField] private UiMapSurroundLayout mapSurroundLayout;
@@ -98,6 +100,10 @@ namespace YC.Presentation
         private Vector2 lastSurfaceSize;
         private Canvas contentCanvas;
         private GameObject visiblePage;
+        private Transform normalMapColumn;
+        private enum FoldTarget { None, Main, Stage, Effect }
+        private FoldTarget displayedFoldTarget;
+        public bool MainRegionsFolded => focusedMapColumn != null && focusedMapColumn.gameObject.activeSelf;
         private GameObject stagePage;
         private bool stagePageFoldable;
         private bool stagePageSuspended;
@@ -155,6 +161,8 @@ namespace YC.Presentation
         }
         private PageReturnContext actionPage, informationReturn;
         private GameObject informationPage;
+        private Action dismissInspection;
+        private GameObject informationOverlay;
         private bool informationNavigation;
         internal Action<FacilityBuildDialogView> InspectCityStylesRequested;
         internal Action<GameObject> InspectFacilitySupplyRequested;
@@ -165,7 +173,7 @@ namespace YC.Presentation
         public static GameplayHudFrame Active => active;
         public static bool InformationInputBlockedThisFrame => active != null && active.informationReturnedFrame == Time.frameCount;
         public static bool EffectInputSuspended => active != null && (InformationInputBlockedThisFrame ||
-            active.informationNavigation || active.effectSuspended && (!active.mapInteractionActive || active.visiblePage != null));
+            active.ViewingInformation || active.effectSuspended && (!active.mapInteractionActive || active.visiblePage != null));
         public RectTransform ContentRect => contentRect;
         public Canvas BarCanvas => barCanvas;
         public RectTransform TopBar => topBar;
@@ -192,6 +200,10 @@ namespace YC.Presentation
             Require(nameof(contentRect), contentRect); Require(nameof(mapRegion), mapRegion);
             Require(nameof(mapViewport), mapViewport); Require(nameof(mapVisibleBounds), mapVisibleBounds);
             Require(nameof(mainSurface), mainSurface); Require(nameof(mainRegions), mainRegions);
+            Require(nameof(focusedMapColumn), focusedMapColumn);
+            RequireArray(nameof(mapAndSupplyParts), mapAndSupplyParts, 4);
+            if (mapAndSupplyParts != null && mapAndSupplyParts.Any(part => part == null))
+                missing.Add(nameof(mapAndSupplyParts) + " 包含空引用");
             Require(nameof(columnsLayout), columnsLayout); Require(nameof(topContentLayout), topContentLayout);
             Require(nameof(mapSurroundLayout), mapSurroundLayout); Require(nameof(citySlotsLayout), citySlotsLayout);
             Require(nameof(topBarContent), topBarContent); Require(nameof(bottomBarContent), bottomBarContent);
@@ -249,6 +261,7 @@ namespace YC.Presentation
         private void Awake()
         {
             active = this;
+            if (mapRegion != null) normalMapColumn = mapRegion.parent;
             CaptureSummaryDefaults();
             Canvas.willRenderCanvases += ReadCompletedLayout;
             if (contentRect != null) contentCanvas = contentRect.GetComponentInParent<Canvas>();
@@ -324,6 +337,7 @@ namespace YC.Presentation
         {
             if (!informationNavigation && stagePage != null && !stagePageSuspended && (visiblePage == null || !visiblePage.activeSelf))
                 ShowPage(stagePage, false);
+            if (displayedFoldTarget != CurrentFoldTarget) UpdateFoldButton();
             if (barCanvas != null && (lastScreenWidth != Screen.width || lastScreenHeight != Screen.height ||
                 lastSafeArea != Screen.safeArea || lastScaleFactor != barCanvas.scaleFactor ||
                 (mainSurface != null && lastSurfaceSize != mainSurface.rect.size) ||
@@ -340,9 +354,8 @@ namespace YC.Presentation
             var viewer = publicState?.ViewerPlayerId ?? -1;
             if (navigationGameId != game || navigationViewer != viewer)
             {
-                informationReturn = actionPage = null;
-                informationPage = null;
-                informationNavigation = false;
+                actionPage = null;
+                EndInformationNavigation();
                 navigationGameId = game;
                 navigationViewer = viewer;
             }
@@ -969,7 +982,9 @@ namespace YC.Presentation
             return page.activeInHierarchy;
         }
 
-        public void ShowInformationPage(GameObject page)
+        public void ShowInformationPage(GameObject page) => ShowInformationPage(page, null);
+
+        internal void ShowInformationPage(GameObject page, Action dismissForFold)
         {
             if (page == null) return;
             if (!informationNavigation)
@@ -1021,7 +1036,16 @@ namespace YC.Presentation
                 informationNavigation = true;
             }
             informationPage = page;
+            dismissInspection = dismissForFold;
             ShowPage(page, false);
+        }
+
+        private void EndInformationNavigation()
+        {
+            informationReturn = null;
+            informationPage = null;
+            dismissInspection = null;
+            informationNavigation = false;
         }
 
         /// <summary>用户关闭资料导航时返回；失效清理用 AbandonInformationPage，内部转页用 ReleasePage。</summary>
@@ -1030,9 +1054,7 @@ namespace YC.Presentation
             if (page == null) return;
             if (!informationNavigation || informationPage != page) { ReleasePage(page); return; }
             var saved = informationReturn;
-            informationReturn = null;
-            informationPage = null;
-            informationNavigation = false;
+            EndInformationNavigation();
             informationReturnedFrame = Time.frameCount;
             ReleasePage(page);
             if (saved?.Page == null || saved.IsCurrent?.Invoke() != true) return;
@@ -1058,9 +1080,7 @@ namespace YC.Presentation
             var abandonedCurrentInformation = page != null && informationPage == page;
             if (abandonedCurrentInformation)
             {
-                informationReturn = null;
-                informationPage = null;
-                informationNavigation = false;
+                EndInformationNavigation();
             }
             ReleasePage(page);
             // 新请求可能已在资料页后登记；关闭资料时交回该页，不改变用户主动收起的状态。
@@ -1100,9 +1120,7 @@ namespace YC.Presentation
             if (informationNavigation && actionPage?.Page == page && !effectPage)
             {
                 // 新行动明确替换资料页；失效的旧返回上下文不能把新草稿隐藏。
-                informationReturn = null;
-                informationPage = null;
-                informationNavigation = false;
+                EndInformationNavigation();
             }
             if (stagePageFoldable && visiblePage == stagePage && page != stagePage)
                 SuspendStagePage();
@@ -1183,7 +1201,17 @@ namespace YC.Presentation
 
         public void ResumeEffectPage()
         {
-            if (effectSuspended) ToggleEffectPage();
+            if (!effectSuspended || !CanFoldEffectPage || ViewingInformation) return;
+            var page = suspendedEffectPage;
+            var request = currentRequestId;
+            CloseVisiblePage();
+            if (!effectSuspended || !CanFoldEffectPage || suspendedEffectPage != page || currentRequestId != request) return;
+            visiblePage = page;
+            effectSuspended = false;
+            mapInteractionActive = false;
+            page.SetActive(true);
+            RestorePageFocus(page, suspendedEffectFocus);
+            UpdateFoldButton();
         }
 
         // 正文可随同一请求的效果页暂时隐藏；请求或页面改变后不得恢复旧文档。
@@ -1207,33 +1235,91 @@ namespace YC.Presentation
 
         private void ToggleEffectPage()
         {
-            if (informationNavigation) return;
-            if (!CanFoldEffectPage && stagePageFoldable && stagePage != null)
+            var target = CurrentFoldTarget;
+            if (target == FoldTarget.Main)
+            {
+                TrySetMainRegionsFolded(!MainRegionsFolded);
+            }
+            else if (target == FoldTarget.Stage)
             {
                 if (!stagePageSuspended) SuspendStagePage();
                 else
                 {
+                    var page = stagePage;
+                    LeaveInformationForFold();
                     CloseVisiblePage();
-                    ShowStagePage(stagePage);
-                    RestorePageFocus(stagePage, suspendedStageFocus);
+                    if (page == null || stagePage != page || !stagePageFoldable || !stagePageSuspended) return;
+                    ShowStagePage(page);
+                    RestorePageFocus(page, suspendedStageFocus);
                 }
-                return;
             }
-            if (string.IsNullOrEmpty(currentRequestId) || suspendedEffectPage == null ||
-                currentRequestId != suspendedRequestId) return;
-            if (!effectSuspended)
+            else if (target == FoldTarget.Effect)
             {
-                SuspendEffectForInformation();
-                return;
+                if (effectSuspended)
+                {
+                    var page = suspendedEffectPage;
+                    var request = currentRequestId;
+                    LeaveInformationForFold();
+                    if (suspendedEffectPage == page && currentRequestId == request) ResumeEffectPage();
+                }
+                else SuspendEffectForInformation();
             }
-            if (suspendedEffectPage != null && currentRequestId != suspendedRequestId) return;
-            CloseVisiblePage();
-            visiblePage = suspendedEffectPage;
-            effectSuspended = false;
-            mapInteractionActive = false;
-            if (suspendedEffectPage != null) suspendedEffectPage.SetActive(true);
-            RestorePageFocus(suspendedEffectPage, suspendedEffectFocus);
+        }
+
+        // 存档等独立窗口保留其下方的页面；关窗后仍由原页面管理返回。
+        internal void ShowInformationOverlay(GameObject overlay)
+        {
+            informationOverlay = overlay;
+            if (stagePageFoldable && stagePage != null && visiblePage == stagePage) SuspendStagePage();
+            SuspendEffectForInformation();
             UpdateFoldButton();
+        }
+
+        private bool ViewingInformation => informationNavigation ||
+            informationOverlay != null && informationOverlay.activeInHierarchy;
+
+        private void LeaveInformationForFold()
+        {
+            if (!ViewingInformation) return;
+            var page = informationPage;
+            var dismiss = dismissInspection;
+            var overlay = informationOverlay;
+            informationOverlay = null;
+            EndInformationNavigation();
+            informationReturnedFrame = Time.frameCount;
+            if (overlay != null) overlay.SetActive(false);
+            // 卡面或牌堆子页可覆盖资料根页。直接展开结算时一并离开，略过普通关窗的返回回调。
+            if (page == null) return;
+            if (dismiss != null) dismiss();
+            else if (page != visiblePage) HidePage(page);
+        }
+
+        internal bool TrySetMainRegionsFolded(bool folded)
+        {
+            if (MainRegionsFolded == folded || !MainMapAvailable || ViewingInformation ||
+                visiblePage != null && visiblePage.activeInHierarchy) return false;
+            // 保留原地图、供应堆及展开详情实例，其他模块继续由原布局和当前对局决定显隐。
+            if (folded) focusedMapColumn.gameObject.SetActive(true);
+            else mainRegions.gameObject.SetActive(true);
+            ArrangeMapAndSupply(folded);
+            if (folded) mainRegions.gameObject.SetActive(false);
+            else focusedMapColumn.gameObject.SetActive(false);
+            mapViewportDirty = true;
+            UpdateFoldButton();
+            return true;
+        }
+
+        internal void ArrangeMapAndSupply(bool focused)
+        {
+            var mapParent = focused ? focusedMapColumn : normalMapColumn;
+            var supplyParent = focused || GameplayModuleLayout.UsesReferenceAspect ? mapParent : mainRegions.parent;
+            for (int i = 0; i < mapAndSupplyParts.Length; i++)
+            {
+                var part = mapAndSupplyParts[i];
+                var parent = part == mapRegion ? mapParent : supplyParent;
+                if (part.parent != parent) part.SetParent(parent, false);
+                if (part.GetSiblingIndex() != i) part.SetSiblingIndex(i);
+            }
         }
 
         private void SuspendStagePage()
@@ -1290,12 +1376,35 @@ namespace YC.Presentation
         private bool CanFoldEffectPage => !string.IsNullOrEmpty(currentRequestId) && suspendedEffectPage != null &&
                                           currentRequestId == suspendedRequestId;
 
+        private bool MainMapAvailable => focusedMapColumn != null && mapRegion != null && mapRegion.gameObject.activeInHierarchy;
+        private FoldTarget CurrentFoldTarget
+        {
+            get
+            {
+                bool stageAvailable = stagePageFoldable && stagePage != null;
+                bool hasPage = visiblePage != null && visiblePage.activeInHierarchy;
+                if (hasPage && !ViewingInformation)
+                {
+                    if (CanFoldEffectPage && visiblePage == suspendedEffectPage) return FoldTarget.Effect;
+                    if (stageAvailable && visiblePage == stagePage) return FoldTarget.Stage;
+                }
+                if (effectSuspended && CanFoldEffectPage) return FoldTarget.Effect;
+                if (stagePageSuspended && stageAvailable) return FoldTarget.Stage;
+                if (ViewingInformation || hasPage) return FoldTarget.None;
+                if (CanFoldEffectPage) return FoldTarget.Effect;
+                if (stageAvailable) return FoldTarget.Stage;
+                return MainMapAvailable ? FoldTarget.Main : FoldTarget.None;
+            }
+        }
+
         private void UpdateFoldButton()
         {
-            var effectPageAvailable = CanFoldEffectPage;
-            var canRestore = effectPageAvailable || (stagePageFoldable && stagePage != null);
-            var suspended = effectPageAvailable ? effectSuspended : stagePageSuspended;
-            if (foldButton != null) foldButton.interactable = canRestore && !informationNavigation;
+            var target = CurrentFoldTarget;
+            displayedFoldTarget = target;
+            var canRestore = target != FoldTarget.None;
+            var suspended = target == FoldTarget.Main ? MainRegionsFolded :
+                target == FoldTarget.Effect ? effectSuspended : stagePageSuspended;
+            if (foldButton != null) foldButton.interactable = canRestore;
             if (foldButtonText != null)
                 foldButtonText.text = canRestore
                     ? (suspended ? foldSuspendedText : foldVisibleText)

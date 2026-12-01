@@ -31,7 +31,15 @@ namespace YC.Tests.EditMode
             current = null; artifacts = IsolatedTestArtifacts.BeginCase();
             string installed = Path.Combine(Directory.GetCurrentDirectory(), "Assets/StreamingAssets/Content/core");
             const string script = "lua/characters/operator.dorothy.tactic.lua";
-            string historical = File.ReadAllText(Path.Combine(installed,script)).Replace("StoreRemovedInfluence({ apiVersion = 2", "StoreRemovedInfluence({ apiVersion = 1");
+            // v1 用两个具名分支记录收纳与归还；新版内容通过可取消的单分支选择记录归还。
+            string historical = File.ReadAllText(Path.Combine(installed, script)).Replace("return function(ctx)", @"return function(ctx)
+    if ctx.eventType == 'InfluenceRemoved' or ctx.eventType == 'InfluenceReplaced' then
+        return {Effect.Choice({player=ctx.playerId, interactionType='effect.choice.execute', branches={
+            {id='store', effects={Effect.StoreRemovedInfluence({apiVersion=1, player=ctx.playerId,
+                cardInstanceId=ctx.payload.cardInstanceRef, localZoneId='markers', influenceItemId=ctx.payload.influenceId})}},
+            {id='decline', effects={}}
+        }})}
+    end");
             contentRoot = artifacts.CopyContent(installed, "旧v1离场协议兼容输入", new Dictionary<string,string>{{script,historical}});
             artifacts.WriteLabeledText("旧协议兼容边界", "本夹具不注册新版来源目录。隔离构造 v1 影响力帧并使用 Store v1 私有正文；只验旧协议在途恢复，不计当前内容协议验收。");
         }
@@ -87,7 +95,7 @@ namespace YC.Tests.EditMode
                 CardId = State.ItemZones.Items.Single(item => item.DefinitionId == dorothy.DefinitionId && item.ControllerSubject.PlayerId == 1).ItemId;
                 RunRoot(EffectSpec.Create(CharacterCoverEffectExecutor.EffectTypeId, playerId: 1)); Answer(Open(CharacterCoverEffectExecutor.InteractionTypeId), CardId);
                 RunRoot(CharacterLifecycleService.CreateUseSpec(1, CardId, "tactic"));
-                Answer(State.EffectRuntime.InteractionRequests.Single(request => request.Status == "open" && request.InteractionTypeId == ContentPrimitiveEffectExecutor.QuantityInteractionTypeId), loaded.ToString(CultureInfo.InvariantCulture));
+                Answer(Open(), loaded.ToString(CultureInfo.InvariantCulture));
                 foreach (var request in State.EffectRuntime.InteractionRequests.Where(request => request.Status == "open").ToList())
                     Answer(request, request.CandidateIds.Contains("finish") ? "finish" : request.CandidateIds.First());
                 Assert.That(CharacterLifecycleService.IsSubscriptionActive(State, CardId, "operator.dorothy.tactic"), Is.True);
@@ -130,9 +138,9 @@ namespace YC.Tests.EditMode
                 var actualEvent = State.EffectRuntime.RuleEvents.Single(e => e.EventType == signal && e.SourceEffectId == root);
                 var use = State.EffectRuntime.AbilitySourceUses.Single(u => u.AbilityId == ability && u.TriggerEventId == actualEvent.EventId);
                 Assert.That(use.SourceRef.AuthorizedPlayerId, Is.EqualTo(1)); Assert.That(use.SourceRef.ItemId, Is.EqualTo(CardId));
-                var nodes = State.EffectRuntime.EffectNodes.Where(n => n.EffectTypeId == ItemTransferEffectExecutor.TypeId && Number(n.NormalizedArguments, "apiVersion") == 3 &&
+                var nodes = State.EffectRuntime.EffectNodes.Where(n => n.EffectTypeId == ItemTransferEffectExecutor.TypeId && ItemMovementV4.IsV4(n.EffectTypeId, n.NormalizedArguments) &&
                     InfluenceDepartureProtocol.IsWithin(State, n.EffectId, use.OwnerEffectId)).ToList();
-                Assert.That(nodes.Count, Is.EqualTo(1), "必须真正到达该来源use下的api3工作节点，而非只创建消费者父节点。");
+                Assert.That(nodes.Count, Is.EqualTo(1), "必须真正到达该来源use下的实际转移工作节点，而非只创建消费者父节点。");
                 artifacts.WriteLabeledText("合法事件消费者与实际token工作节点", JsonConvert.SerializeObject(new { currentPlayer, actualEvent, use, node = nodes.Single() }));
                 return nodes.Single().EffectId;
             }

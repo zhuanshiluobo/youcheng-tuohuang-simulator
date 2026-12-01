@@ -49,9 +49,6 @@ namespace YC.Tests.EditMode.ExpansionRules
             var withPlan = GameStateCloneService.DeepClone(session.State);
             withPlan.SetupRecipe.Preparation = new PreparationFlowPlan { ModeId = withPlan.RuleConfiguration.RuleModeId };
             Assert.That(RuleStateDigestService.Compute(withPlan), Is.Not.EqualTo(baseline.RuleStateDigest));
-            var withLedger = GameStateCloneService.DeepClone(withPlan);
-            withLedger.PrivateCommandLedger = new PrivateCommandLedger { GameId = withLedger.GameId, ContentPackHash = withLedger.ContentPackHash };
-            Assert.That(RuleStateDigestService.Compute(withLedger), Is.Not.EqualTo(RuleStateDigestService.Compute(withPlan)));
             Assert.That(Hash(source), Is.EqualTo(expectedHash));
         }
     }

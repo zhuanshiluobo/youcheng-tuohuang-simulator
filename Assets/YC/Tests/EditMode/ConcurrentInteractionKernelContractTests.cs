@@ -7,6 +7,7 @@ using YC.Application.Interactions;
 using YC.Application.Sessions;
 using YC.Domain.Commands;
 using YC.Domain.Effects;
+using YC.Domain.Events;
 using YC.Domain.Interactions;
 using YC.Domain.Items;
 using YC.Domain.Maps;
@@ -210,6 +211,54 @@ namespace YC.Tests.EditMode
             command.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
             command.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "true";
             return command;
+        }
+
+        [Test]
+        public void FreshRequestIsBoundToTheLastInternalCommitWhenPublished()
+        {
+            var state = CreateState();
+            var registry = CreateRegistry();
+            var action = new OpenChoiceThenCommitHandler(registry);
+            var session = new GameSession(state);
+            session.RegisterHandler(action);
+            session.RegisterHandler(new AnswerInteractionCommandHandler(registry));
+
+            var opened = session.Submit(new GameCommand { Kind = GameCommandKind.EndAction, PlayerId = 1 });
+            Assert.That(opened.Succeeded, Is.True, opened.Validation.Reason);
+            var request = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open");
+            Assert.That(action.CreatedAtRevision, Is.LessThan(state.EffectRuntime.StateRevision));
+            Assert.That(request.StateRevision, Is.EqualTo(state.EffectRuntime.StateRevision));
+
+            var stale = BooleanAnswer(request, 1);
+            stale.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] =
+                action.CreatedAtRevision.ToString(CultureInfo.InvariantCulture);
+            string before = RuleStateDigestService.Compute(state);
+            Assert.That(session.Submit(stale).Validation.ErrorCode, Is.EqualTo(CommandErrorCode.StateRevisionMismatch));
+            Assert.That(RuleStateDigestService.Compute(state), Is.EqualTo(before));
+            var accepted = session.Submit(BooleanAnswer(request, 1));
+            Assert.That(accepted.Succeeded, Is.True, accepted.Validation.Reason);
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(r => r.Status == "open"), Is.False);
+        }
+
+        private sealed class OpenChoiceThenCommitHandler : IGameCommandHandler
+        {
+            private readonly EffectRegistry registry;
+            public int CreatedAtRevision { get; private set; }
+            public OpenChoiceThenCommitHandler(EffectRegistry registry) => this.registry = registry;
+            public bool CanHandle(GameCommand command) => command.Kind == GameCommandKind.EndAction;
+
+            public CommandResult Handle(GameState state, GameCommand command)
+            {
+                var executor = new EffectTreeExecutor(state, registry);
+                var root = executor.CreateRoot(EffectSpec.Create(ChoiceType, playerId: 1));
+                Run(executor);
+                CreatedAtRevision = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open").StateRevision;
+                RuleCommit.Apply(state, command.CommandId, new RuleJournalEntry
+                {
+                    Kind = RuleJournalEntryKind.Command, EntityId = root, Detail = "test_following_commit"
+                });
+                return CommandResult.SuccessResult(new List<GameEvent>(), string.Empty);
+            }
         }
 
         [Test]

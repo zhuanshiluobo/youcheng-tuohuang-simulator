@@ -18,6 +18,9 @@ namespace YC.Application.Sessions
         public ulong NetworkClientId;
         public string OperatorId = string.Empty; // 本地测试后端的稳定用户标识，不是连接票据。
         public string PlayerName = string.Empty;
+        // 仅房间展示，固定 32×32 RGBA 缩略图，不作为身份或存档字段。
+        [Newtonsoft.Json.JsonIgnore]
+        public string RoomAvatar;
         public PlayerColor Color;
         public bool LobbyMemberPresent;
         public bool TransportConnected;

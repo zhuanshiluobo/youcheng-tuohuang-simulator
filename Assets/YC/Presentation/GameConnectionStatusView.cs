@@ -63,8 +63,7 @@ namespace YC.Presentation
             var transport = MirrorCommandTransport.Instance;
             bool connected = launch.Mode == LaunchMode.Host ? runtime != null && runtime.IsHost : runtime != null && runtime.IsClientTransportConnected;
             bool reconnecting = launch.Mode == LaunchMode.Client && runtime != null && runtime.IsReconnectingClient;
-            bool recovering = transport != null && (transport.IsRecoveringConfirmedPrefix ||
-                transport.UsesPrivateTransport && connected && !transport.IsPrivateRoomReady);
+            bool recovering = transport != null && transport.IsRecoveringConfirmedPrefix;
             bool waiting = transport != null && transport.IsCoordinatedReconnectPending;
             var room = OnlineRoomServiceProvider.GetActive()?.GetCurrentRoom();
             var rows = ConnectionStatusProjection.Read(launch.Mode, launch.LocalPlayerId, launch.GameId, launch.Players,

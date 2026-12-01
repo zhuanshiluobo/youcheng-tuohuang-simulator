@@ -54,6 +54,7 @@ namespace YC.Presentation
             public string DispatchTitle = "干员特派", DispatchPrompt = "候选仅本人可见；请选择接受或放弃。";
             public string DispatchReturnPrompt = "选择要换出的牌；换出的牌将公开放回游戏盒。";
             public string ReplacePrompt = "选择干员和要交换的手牌。";
+            public string OperatorDeclineScoreLabel = "放弃并获得 1 分";
             public string RetainTitle = "保留基础角色", RetainPrompt = "只保留5张基础角色；未保留的牌秘密回盒。干员与流形不占此限额。";
             public string DiscardTitle, DiscardPrompt, DiscardConfirmLabel, LegacyKeepUnsupported;
             public string OptionalInfluenceTitle, OptionalInfluencePrompt, SkipInitialInfluenceLabel;
@@ -172,6 +173,7 @@ namespace YC.Presentation
         private GameStateView renderedSnapshot;
         private int stripPresentationGeneration = -1;
         private GameStateView detailSnapshot;
+        private string cooperationSignature;
         private readonly Dictionary<(string Game, string Definition, string Item, int Viewer, int Revision, string Department, int? Level, string Presentation), GameplayTextRef[]> enterpriseDetails =
             new Dictionary<(string, string, string, int, int, string, int?, string), GameplayTextRef[]>();
         private Tuple<string, int, int, string> enterpriseDetailsSnapshot;
@@ -244,6 +246,7 @@ namespace YC.Presentation
                 mapCompanyTokenTemplate != null && mapCompanyTokenTemplate.targetGraphic != null && mapGavialTokenTemplate != null && mapGavialTokenTemplate.sprite != null &&
                 quickActionHost != null && quickActionTemplate != null && cooperationNames != null && cooperationNames.Length >= 2 && cooperationOpenButton != null &&
                 cooperationScroll != null && cooperationContent != null && cooperationContentLayout != null && cooperationScroll.content == cooperationContent &&
+                cooperationRegionLayout != null && cooperationGap != null && cardPileRowLayout != null &&
                 cooperationGrades != null && cooperationGrades.Length == cooperationNames.Length * 6 &&
                 cooperationNames.All(value => value != null) && cooperationGrades.All(value => value != null) &&
                 cooperationNames.All(value => value.transform.parent != null && value.transform.parent.parent == cooperationContent) &&
@@ -326,6 +329,14 @@ namespace YC.Presentation
             var zone = view.ItemZones.Zones.Find(value => value.Zone.ZoneId == item?.ZoneId)?.Zone;
             if (zone?.TemplateId == "core.zone.enterprise_display")
             {
+                if (definitionId == "infected.enterprise.maylander_foundation")
+                {
+                    var pool = view.ItemZones.Zones.Find(z => z.Zone.TemplateId == "core.zone.reward_pool" && z.Zone.LocalZoneId == "awards");
+                    if (pool != null)
+                        board.RemainingAwardDefinitions = view.ItemZones.Items
+                            .Where(i => i.ZoneId == pool.Zone.ZoneId && i.TypeId == "core.award_card" && !string.IsNullOrEmpty(i.DefinitionId))
+                            .OrderBy(i => i.ItemId, StringComparer.Ordinal).Select(i => i.DefinitionId).ToArray();
+                }
                 board.SupportsDepartmentBrowsing = definitions?.FindEnterprise(definitionId)?.DepartmentRewardPolicy == "active_department";
                 board.PlayerIds = view.Players.Select(player => player.PlayerId).ToArray();
                 board.PlayerColors = view.Players.Select(player => (int)player.Color).ToArray();
@@ -345,7 +356,7 @@ namespace YC.Presentation
                 var departmentDefinition = definitions?.FindDepartment(department?.DefinitionId);
                 var companyDefinition = definitions?.FindEnterprise(definitionId);
                 if (department != null && departmentDefinition != null && companyDefinition != null &&
-                    departmentDefinition.EnterpriseRuntimeId == companyDefinition.RuntimeId && IsIn(view, department, "core.zone.department_display"))
+                    departmentDefinition.EnterpriseRuntimeId == companyDefinition.RuntimeId)
                     board.ActiveDepartment = new EnterpriseDepartmentProjection
                     {
                         ItemId = department.ItemId, VisualKey = Board(department.DefinitionId)?.VisualKey ?? department.DefinitionId,
@@ -712,9 +723,39 @@ namespace YC.Presentation
 
         private void RefreshCooperation(GameStateView view)
         {
+            var expansions = view.RuleConfiguration?.EnabledExpansionIds;
+            bool enabledInGame = expansions == null || expansions.Contains("enterprise");
+            if (!enabledInGame)
+            {
+                if (cooperationSignature == "disabled") return;
+                cooperationSignature = "disabled";
+                cooperationRegionLayout.gameObject.SetActive(false);
+                cooperationGap.SetActive(false);
+                ClearCooperationRows();
+                return;
+            }
+            var items = view.ItemZones.Items.Where(item => IsIn(view, item, "core.zone.enterprise_display")).ToList();
+            var sig = new System.Text.StringBuilder();
+            sig.Append(view.GameId).Append('|').Append(view.ContentPackHash).Append('|')
+                .Append(GameplayModuleLayout.UsesReferenceAspect ? 'R' : 'W').Append('|').Append(items.Count);
+            for (var p = 0; p < view.Players.Count; p++)
+                sig.Append(',').Append((int)view.Players[p].Color);
+            var boards = new List<(string Label, string VisualKey, int[] PlayerLevels)>(items.Count);
+            for (var i = 0; i < items.Count; i++)
+            {
+                var board = ProjectCooperationBoard(view, items[i].ItemId, items[i].DefinitionId);
+                boards.Add(board);
+                sig.Append(';').Append(items[i].ItemId).Append(':').Append(board.Label).Append(':').Append(board.VisualKey);
+                for (var p = 0; p < board.PlayerLevels.Length; p++)
+                    sig.Append(',').Append(board.PlayerLevels[p]);
+            }
+            string nextSig = sig.ToString();
+            if (nextSig == cooperationSignature) return;
+            cooperationSignature = nextSig;
+            cooperationRegionLayout.gameObject.SetActive(true);
+            cooperationGap.SetActive(true);
             cooperationOpenButton.onClick.RemoveListener(OpenPublicEnterprises);
             cooperationOpenButton.onClick.AddListener(OpenPublicEnterprises);
-            var items = view.ItemZones.Items.Where(item => IsIn(view, item, "core.zone.enterprise_display")).ToList();
             if (cooperationEmpty != null) cooperationEmpty.SetActive(items.Count == 0);
             cooperationLevelHeaders.SetActive(items.Count > 0);
             var visibleRows = PrepareCooperationRows(items.Count);
@@ -724,7 +765,7 @@ namespace YC.Presentation
                 var row = visibleRows[i];
                 row.Root.SetActive(exists);
                 if (!exists) continue;
-                var board = ProjectBoard(view, items[i].ItemId, items[i].DefinitionId);
+                var board = boards[i];
                 row.Name.text = board.Label;
                 row.Logo.sprite = enterpriseArtwork.Logo(board.VisualKey);
                 row.Logo.enabled = row.Logo.sprite != null;
@@ -739,6 +780,24 @@ namespace YC.Presentation
                     row.EmptySlots[level].SetActive(mask == 0);
                 }
             }
+        }
+
+        private (string Label, string VisualKey, int[] PlayerLevels) ProjectCooperationBoard(
+            GameStateView view, string itemId, string definitionId)
+        {
+            var metadata = Board(definitionId);
+            var levels = new int[view.Players.Count];
+            for (var p = 0; p < view.Players.Count; p++)
+            {
+                var player = view.Players[p];
+                var track = view.ItemZones.Zones.Find(value => value.Zone.ParentKind == ZoneParentKind.Item &&
+                    value.Zone.ParentId == itemId && value.Zone.LocalZoneId == "cooperation_" + player.PlayerId)?.Zone;
+                var marker = track == null ? null : view.ItemZones.Items.Find(value =>
+                    value.ZoneId == track.ZoneId && value.OwnerSubject.PlayerId == player.PlayerId);
+                levels[p] = marker != null && marker.SlotId.StartsWith("level_", StringComparison.Ordinal) &&
+                    int.TryParse(marker.SlotId.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out int level) ? level : -1;
+            }
+            return (Name(definitionId), metadata?.VisualKey ?? definitionId, levels);
         }
         private UiEffectRowView GetRow(RectTransform host, string id)
         {
@@ -768,14 +827,15 @@ namespace YC.Presentation
             {
                 foreach (var mode in use.Modes)
                     parts.Add(string.Format(copy.ModeFormat, ModeName(mode.Mode), SkillType(mode.SkillType),
-                        mode.SubscriptionActive ? copy.SubscriptionActive : use.CompletedModes.Contains(mode.Mode) ? copy.Completed : string.Empty));
+                        mode.SkillType == "persistent" && zone?.TemplateId == "core.zone.character_persistent" ? copy.SubscriptionActive : use.CompletedModes.Contains(mode.Mode) ? copy.Completed : string.Empty));
                 if (!use.Finished) parts.Add(use.ModeOrder.Count == 0 ? copy.ModeOrderPending : string.Format(copy.ProgressFormat, use.CompletedModes.Count, use.ModeOrder.Count));
             }
             else if (modes != null)
             {
                 var definition = GetCharacterDefinition(item.DefinitionId);
                 foreach (var id in new[] { definition?.StrategyAbilityId, definition?.TacticAbilityId })
-                    if (id != null && modes.TryGetValue(id, out var mode)) parts.Add(string.Format(copy.ModeFormat, ModeName(mode.Mode), SkillType(mode.SkillType), string.Empty));
+                    if (id != null && modes.TryGetValue(id, out var mode)) parts.Add(string.Format(copy.ModeFormat, ModeName(mode.Mode), SkillType(mode.SkillType),
+                        mode.SkillType == "persistent" && zone?.TemplateId == "core.zone.character_persistent" ? copy.SubscriptionActive : string.Empty));
             }
             foreach (var storage in view.ItemZones.Zones.Where(value => value.Zone.ParentKind == ZoneParentKind.Item && value.Zone.ParentId == item.ItemId &&
                 (value.Zone.TemplateId == "core.zone.card_cube_storage" || value.Zone.TemplateId == "core.zone.card_facility_storage")))
@@ -1011,7 +1071,7 @@ namespace YC.Presentation
 
         private EnterpriseSelectionProjection BuildPublicEnterpriseProjection(GameStateView view)
         {
-            var items = view.ItemZones.Items.Where(value => IsIn(view, value, "core.zone.enterprise_display") || IsIn(view, value, "core.zone.department_display") &&
+            var items = view.ItemZones.Items.Where(value => IsIn(view, value, "core.zone.enterprise_display") ||
                 view.ItemZones.Relations.Any(relation => relation.RelationTypeId == EnterpriseStateQuery.ActiveDepartmentRelation && relation.TargetItemId == value.ItemId)).ToList();
             var boards = items.Select(item => ProjectBoard(view, item.ItemId, item.DefinitionId)).ToArray();
             for (int i = 0; i < boards.Length; i++)
@@ -1343,6 +1403,11 @@ namespace YC.Presentation
         {
             if (shuttingDown) return;
             if (getPlayer != null && renderedPlayer != getPlayer()) Clear();
+            if (displayedCooperationCount >= 0)
+            {
+                if (cooperationReferenceAspect != GameplayModuleLayout.UsesReferenceAspect) ApplyCooperationLayout(GameplayModuleLayout.UsesReferenceAspect);
+                else UpdateCooperationScroll();
+            }
             PositionMapTokens();
         }
         private void OnDestroy() { BeginShutdown(); Clear(); if (preparationPreview != null) Destroy(preparationPreview.gameObject); if (publicBoards != null) Destroy(publicBoards.gameObject); if (publicDepartments != null) Destroy(publicDepartments.gameObject); if (cardViewer != null) Destroy(cardViewer.gameObject); if (entrepreneurViewer != null) Destroy(entrepreneurViewer.gameObject); }

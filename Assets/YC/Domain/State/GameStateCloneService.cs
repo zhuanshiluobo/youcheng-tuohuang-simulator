@@ -17,6 +17,7 @@ namespace YC.Domain.State
     {
         [ThreadStatic] private static CloneTimingScope currentTimingScope;
         [ThreadStatic] private static int timingOperationDepth;
+        internal static bool HasTimingObserver => currentTimingScope != null;
         public static DiagnosticTimingScope MeasureDiagnostic(string phase) => new DiagnosticTimingScope(phase);
         public static DiagnosticTimingScope MeasureDiagnostic(string phase, string detail) =>
             currentTimingScope == null ? default : new DiagnosticTimingScope(phase + "." + detail);
@@ -109,12 +110,14 @@ namespace YC.Domain.State
             private readonly CloneTimingScope scope;
             private readonly string phase;
             private readonly long started;
+            private readonly long startBytes;
 
             public CloneTimingOperation(string phase, bool isGameState)
             {
                 scope = isGameState && timingOperationDepth == 0 ? currentTimingScope : null;
                 this.phase = scope == null ? null : phase;
                 started = scope == null ? 0 : Stopwatch.GetTimestamp();
+                startBytes = scope == null ? -1 : EffectStepTiming.BeginWorldBytes();
                 if (scope != null)
                 {
                     timingOperationDepth++;
@@ -128,7 +131,9 @@ namespace YC.Domain.State
                 try
                 {
                     scope.Trace(phase, false);
-                    scope.Record(phase, Stopwatch.GetTimestamp() - started);
+                    long elapsed = Stopwatch.GetTimestamp() - started;
+                    EffectStepTiming.RecordWorldOperation(phase, elapsed, startBytes);
+                    scope.Record(phase, elapsed);
                 }
                 finally { timingOperationDepth--; }
             }
@@ -214,6 +219,9 @@ namespace YC.Domain.State
             }
 
             Type type = value.GetType();
+            if (value is CommittedRuleJournal journal)
+                return IsFullHistoricalCopyRequested ? (object)journal.Detach() : journal;
+            if (type == typeof(List<RuleJournalEntry>)) return CloneKnownList((List<RuleJournalEntry>)value, path, activeReferences);
             if (type == typeof(NormalizedValue) && NormalizedShape.Value) return CloneNormalized((NormalizedValue)value, path, activeReferences);
             if (type == typeof(NormalizedValueEntry) && NormalizedShape.Value) return CloneNormalizedEntry((NormalizedValueEntry)value, path, activeReferences);
             if (type == typeof(List<NormalizedValue>)) return CloneDtoList((List<NormalizedValue>)value, path, activeReferences);
@@ -417,6 +425,14 @@ namespace YC.Domain.State
             }
 
             Type type = source.GetType();
+            if (source is CommittedRuleJournal journal)
+            {
+                if (target?.GetType() == typeof(List<RuleJournalEntry>) || IsFullHistoricalCopyRequested)
+                    return CopyKnownList(target as List<RuleJournalEntry>, journal.Detach(), path, visited, cloneReferences);
+                return journal;
+            }
+            if (type == typeof(List<RuleJournalEntry>))
+                return CopyKnownList(target as List<RuleJournalEntry>, (List<RuleJournalEntry>)source, path, visited, cloneReferences);
             if (type == typeof(NormalizedValue) && NormalizedShape.Value) return CopyNormalized(target as NormalizedValue, (NormalizedValue)source, path, visited, cloneReferences);
             if (type == typeof(NormalizedValueEntry) && NormalizedShape.Value) return CopyNormalizedEntry(target as NormalizedValueEntry, (NormalizedValueEntry)source, path, visited, cloneReferences);
             if (type == typeof(List<NormalizedValue>)) return CopyDtoList(target as List<NormalizedValue>, (List<NormalizedValue>)source, path, visited, cloneReferences);
@@ -582,6 +598,15 @@ namespace YC.Domain.State
 
             Type leftType = left.GetType();
             Type rightType = right.GetType();
+            if (left is CommittedRuleJournal || right is CommittedRuleJournal)
+            {
+                if (left is not IReadOnlyList<RuleJournalEntry> a || right is not IReadOnlyList<RuleJournalEntry> b ||
+                    left is not CommittedRuleJournal && leftType != typeof(List<RuleJournalEntry>) ||
+                    right is not CommittedRuleJournal && rightType != typeof(List<RuleJournalEntry>) || a.Count != b.Count) return false;
+                for (int i = 0; i < a.Count; i++)
+                    if (!AreEquivalentValue(a[i], b[i], typeof(RuleJournalEntry), visited, ignoreEffectRuntime, false)) return false;
+                return true;
+            }
             if (leftType != rightType) return false;
             if(leftType==typeof(NormalizedValue) && NormalizedShape.Value)return EquivalentNormalized((NormalizedValue)left,(NormalizedValue)right,visited,ignoreEffectRuntime);
             if(leftType==typeof(NormalizedValueEntry) && NormalizedShape.Value)return EquivalentNormalizedEntry((NormalizedValueEntry)left,(NormalizedValueEntry)right,visited,ignoreEffectRuntime);

@@ -27,6 +27,7 @@ namespace YC.Domain.Enterprises
             if (selected.Count == count) return EffectStepResult.Completed(Object("changed", NormalizedValue.CreateBoolean(true))).WithFlowStage("finished");
             var query = new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions);
             var candidates = query.GetEnterpriseItemIds(context.State).Where(id => !selected.Contains(id) && query.CanUpgrade(context.State, node.PlayerId, id)).ToList();
+            candidates = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Upgrade, candidates);
             if (candidates.Count < count - selected.Count) return EffectStepResult.Failed("insufficient_distinct_enterprises");
             if (node.FlowStage == "choose_enterprise")
             {

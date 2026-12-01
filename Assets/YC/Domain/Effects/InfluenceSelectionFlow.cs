@@ -96,7 +96,29 @@ namespace YC.Domain.Effects
             var parent=context.State.EffectRuntime.EffectNodes.Find(n=>n.EffectId==context.Node.ParentEffectId);
             if(parent==null || IsEventChild(context.State,context.Node.EffectId) || !IsSelection(parent.EffectTypeId,parent.NormalizedArguments))return ids;
             var service=context.Registry.InfluenceService ?? new InfluenceService(new MapQueryService(StaticMapDefinitions.Resolve(context.State.MapId)));
-            FilterByScope(context.State,service,ids,Scope(parent));return ids;
+            FilterByScope(context.State, service, ids, Scope(parent));
+            var args = parent.NormalizedArguments;
+            if (Value(args, "candidateIds") != null)
+            {
+                var scope = ReadStrings(args, "candidateIds");
+                ids.RemoveAll(id => !scope.Contains(id));
+            }
+            if (Text(args, "distinctPolicy") == "subject")
+            {
+                var processed = ReadStrings(parent.ContinuationData, "processedSubjectKeys");
+                if (processed.Count > 0) ids.RemoveAll(id => processed.Contains(InfluenceSubjectQuery.GetSubjectKey(new ItemZoneQuery().FindItem(context.State, id).OwnerSubject)));
+            }
+            if (Text(args, "distinctPolicy") == "instance" && !Flag(args, "requireCompleteSelection"))
+            {
+                var selected = ReadStrings(parent.ContinuationData, "selectedItemIds");
+                // 末项是正在执行的本次选择；只排除之前已经使用的实例。
+                if (selected.Count > 1)
+                {
+                    selected.RemoveAt(selected.Count - 1);
+                    ids.RemoveAll(selected.Contains);
+                }
+            }
+            return ids;
         }
         internal static bool ParentDistinctSubjects(EffectExecutionContext context,IEnumerable<string> targets)
         {
@@ -213,7 +235,7 @@ namespace YC.Domain.Effects
                 var processed=Text(args,"distinctPolicy")=="subject"?children.Take(index).SelectMany(c=>ReadStrings(c.NormalizedResult,"originalSubjectKeys")).Distinct(StringComparer.Ordinal).ToList():new List<string>();
                 if(!ReadStrings(node.ContinuationData,"processedSubjectKeys").SequenceEqual(processed))return false;
             }
-            if(node.Status==EffectNodeStatus.Completed && (Value(node.NormalizedResult,"completedCount")?.Kind!=NormalizedValueKind.Integer || Value(node.NormalizedResult,"completedCount").IntegerValue!=(complete?count:index)))return false;
+            if(node.Status==EffectNodeStatus.Completed && (Value(node.NormalizedResult,"completedCount")?.Kind!=NormalizedValueKind.Integer || Value(node.NormalizedResult,"completedCount").IntegerValue!=(complete?count:Number(node.ContinuationData,"completedCount",index))))return false;
             reason="";return true;
         }
         internal static EffectStepResult Execute(EffectExecutionContext context, InfluenceService influenceService)
@@ -230,7 +252,7 @@ namespace YC.Domain.Effects
             var children=context.ChildNodes.Where(n=>!IsEventChild(context.State,n.EffectId)).ToList();var childIds=children.Select(c=>c.EffectId).ToList();
             int removed=context.State.EffectRuntime.InfluenceDepartures.Count(d=>childIds.Contains(d.SourceEffectId));
             if(result.PendingOutcome==EffectPendingOutcome.Failed)
-                result=EffectStepResult.Failed(result.FailureReason,Object("completedCount",NormalizedValue.CreateInteger(Number(context.Node.ContinuationData,"nextIndex")),
+                result=EffectStepResult.Failed(result.FailureReason,Object("completedCount",NormalizedValue.CreateInteger(Number(context.Node.ContinuationData,"completedCount",Number(context.Node.ContinuationData,"nextIndex"))),
                     "requestedCount",NormalizedValue.CreateInteger(Number(context.Node.NormalizedArguments,"count",1)),
                     "actualRemovedCount",NormalizedValue.CreateInteger(removed),"changed",NormalizedValue.CreateBoolean(removed>0 || children.Any(c=>Flag(c.NormalizedResult,"changed")))));
             else
@@ -267,6 +289,7 @@ namespace YC.Domain.Effects
             if (!new[] { "", "resource_points", "routes" }.Contains(scope)) return EffectStepResult.Failed("influence_scope_invalid");
             if (Flag(args, "requireCompleteSelection")) return CompleteInfluenceSelection(context, service, operation, filter, count, required, scope);
             int index = ItemTransferEffectExecutor.Number(node.ContinuationData, "nextIndex");
+            int completed = Number(node.ContinuationData, "completedCount", index);
             var processed = ItemTransferEffectExecutor.Value(node.ContinuationData, "processedSubjectKeys")?.Items?.Select(value => value.StringValue).ToList() ?? new List<string>();
             var selected = ItemTransferEffectExecutor.Value(node.ContinuationData, "selectedItemIds")?.Items?.Select(value => value.StringValue).ToList() ?? new List<string>();
             var excluded = ItemTransferEffectExecutor.Value(args, "excludedSubjectKeys")?.Items?.Select(value => value.StringValue).ToList() ?? new List<string>();
@@ -278,6 +301,8 @@ namespace YC.Domain.Effects
                 if (Text(args, "distinctPolicy") == "subject")
                     foreach (var key in ItemTransferEffectExecutor.Value(child.NormalizedResult, "originalSubjectKeys")?.Items ?? new List<NormalizedValue>())
                         if (!processed.Contains(key.StringValue)) processed.Add(key.StringValue);
+                if (operation != "replace" || Text(child.NormalizedResult, "outcome") == "replaced") completed++;
+                if (operation == "replace") Set(node, "completedCount", NormalizedValue.CreateInteger(completed));
                 index++;
                 ItemTransferEffectExecutor.Set(node, "nextIndex", NormalizedValue.CreateInteger(index));
                 ItemTransferEffectExecutor.Set(node, "processedSubjectKeys", ItemTransferEffectExecutor.Strings(processed));
@@ -290,6 +315,7 @@ namespace YC.Domain.Effects
                     .Select(item => InfluenceIdentity.GetStableId(context.State, item)).ToList();
             FilterByScope(context.State, service, ids, scope);
             if (Text(args, "distinctPolicy") == "instance") ids.RemoveAll(selected.Contains);
+            ids = InfluenceEffectExecutor.FilterSubjectCandidates(context, ids);
             var candidates = new List<string>();
             bool entityMovement = operation == "move" && ids.Count > 0 && ItemZoneLegacyProjection.IsActive(context.State);
             var movementSlots = entityMovement ? map.Map.Locations.SelectMany(location => Enumerable.Range(0,Math.Max(0,location.InfluenceSlotCount))
@@ -301,19 +327,24 @@ namespace YC.Domain.Effects
                 if (operation != "move") { candidates.Add(id); continue; }
                 if(entityMovement)
                 {
-                    foreach(var slot in service.GetLegalMovementSlotsInOrder(context.State,id,movementSlots))candidates.Add("move|"+id+"|"+slot);
+                    var slots = service.GetLegalMovementSlotsInOrder(context.State, id, movementSlots);
+                    foreach (var slot in context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.MoveDestination, slots, id))
+                        candidates.Add("move|" + id + "|" + slot);
                     continue;
                 }
                 var placement = service.FindInfluence(context.State, id);
+                var legacySlots = new List<string>();
                 foreach (var location in map.Map.Locations)
-                    for (int slot = 0; slot < location.InfluenceSlotCount; slot++) AddMoveCandidate(candidates, context, service, id, InfluenceService.GetLocationSlotId(location.LocationId, slot), placement);
+                    for (int slot = 0; slot < location.InfluenceSlotCount; slot++) AddMoveCandidate(legacySlots, context, service, id, InfluenceService.GetLocationSlotId(location.LocationId, slot), placement);
                 foreach (var route in map.Map.Routes)
-                    for (int slot = 0; slot < route.InfluenceSlotCount; slot++) AddMoveCandidate(candidates, context, service, id, InfluenceService.GetRouteSlotId(route.RouteId, slot), placement);
+                    for (int slot = 0; slot < route.InfluenceSlotCount; slot++) AddMoveCandidate(legacySlots, context, service, id, InfluenceService.GetRouteSlotId(route.RouteId, slot), placement);
+                foreach (var slot in context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.MoveDestination, legacySlots, id))
+                    candidates.Add("move|" + id + "|" + slot);
             }
             candidates.Sort(StringComparer.Ordinal);
             if (index >= count || candidates.Count == 0)
-                return index < required ? EffectStepResult.Failed("insufficient_items") : EffectStepResult.Completed(ItemTransferEffectExecutor.Object(
-                    "changed", NormalizedValue.CreateBoolean(index > 0), "completedCount", NormalizedValue.CreateInteger(index),
+                return completed < required ? EffectStepResult.Failed("insufficient_items") : EffectStepResult.Completed(ItemTransferEffectExecutor.Object(
+                    "changed", NormalizedValue.CreateBoolean(index > 0), "completedCount", NormalizedValue.CreateInteger(completed),
                     "reasonCode", NormalizedValue.CreateString(index == 0 ? "no_candidates" : "limit_reached"), "originalSubjectKeys", ItemTransferEffectExecutor.Strings(processed)));
             if (node.FlowStage == "awaiting")
             {
@@ -368,6 +399,7 @@ namespace YC.Domain.Effects
             FilterByScope(context.State, service, candidates, scope);
             var allowedIds = Value(node.NormalizedArguments, "candidateIds");
             if (allowedIds != null) candidates.RemoveAll(id => !allowedIds.Items.Any(v => v.StringValue == id));
+            candidates = InfluenceEffectExecutor.FilterSubjectCandidates(context, candidates);
             if (node.FlowStage == "")
             { if (AvailableCount(context.State, candidates, node.NormalizedArguments) < count) return EffectStepResult.Failed("insufficient_items"); }
             else if (node.FlowStage == "choose_complete")
@@ -442,7 +474,7 @@ namespace YC.Domain.Effects
             bool legal = ItemZoneLegacyProjection.IsActive(context.State)
                 ? service.ValidateItemPlacement(context.State, new ItemZoneQuery().FindItem(context.State, itemId).OwnerSubject, slotId).Succeeded
                 : placement?.PlayerId == context.Node.PlayerId && service.CanMove(context.State, context.Node.PlayerId, itemId, slotId).IsValid;
-            if (legal) candidates.Add("move|" + itemId + "|" + slotId);
+            if (legal) candidates.Add(slotId);
         }
     }
 }

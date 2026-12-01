@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using YC.Domain.Commands;
+using YC.Domain.Effects;
 using YC.Domain.Influence;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
@@ -37,6 +38,7 @@ namespace YC.Presentation.Workflows
         private string dispatchCommandId = string.Empty;
         private DeployDraft dispatchDraft;
         private DeployDraft submittedDispatchDraft;
+        public EffectRegistry CandidateRegistry { private get; set; }
         public Func<int> ObservedStateRevision { private get; set; }
         public string SourceInfluenceId { get; private set; } = string.Empty;
         public string SourceSlotId { get; private set; } = string.Empty;
@@ -414,11 +416,24 @@ namespace YC.Presentation.Workflows
         private string FindDispatchSource(string slot)
         {
             var state = context.CurrentState;
-            return state?.Map?.Influences.FirstOrDefault(value => value.PlayerId == context.LocalPlayerId && value.SlotId == slot &&
-                influenceService.GetLegalMovementSlotIds(state, value.InfluenceId).Any(target => influenceService.CanMove(state, context.LocalPlayerId, value.InfluenceId, target).IsValid))?.InfluenceId;
+            var item = state?.Map?.Influences.FirstOrDefault(value => value.PlayerId == context.LocalPlayerId && value.SlotId == slot);
+            return item != null && DispatchSources(state).Contains(item.InfluenceId) && DispatchDestinations(state, item.InfluenceId).Count > 0 ? item.InfluenceId : null;
         }
         private bool CanDispatchTo(string slot) => !string.IsNullOrEmpty(SourceInfluenceId) &&
-            influenceService.CanMove(context.CurrentState, context.LocalPlayerId, SourceInfluenceId, slot).IsValid;
+            DispatchSources(context.CurrentState).Contains(SourceInfluenceId) && DispatchDestinations(context.CurrentState, SourceInfluenceId).Contains(slot);
+
+        private IReadOnlyList<string> DispatchSources(GameState state)
+        {
+            var ids = state.Map.Influences.Where(value => value.PlayerId == context.LocalPlayerId).Select(value => value.InfluenceId).ToList();
+            return PreviewCandidates(state, context.LocalPlayerId, OperationCandidateQuery.MoveSource, ids);
+        }
+
+        private IReadOnlyList<string> DispatchDestinations(GameState state, string source)
+        {
+            var slots = influenceService.GetLegalMovementSlotIds(state, source)
+                .Where(slot => influenceService.CanMove(state, context.LocalPlayerId, source, slot).IsValid).ToList();
+            return PreviewCandidates(state, context.LocalPlayerId, OperationCandidateQuery.MoveDestination, slots, source);
+        }
         private void SelectDispatchSlot(string slot)
         {
             if (IsDispatchSubmissionInFlight) return;
@@ -438,12 +453,13 @@ namespace YC.Presentation.Workflows
             if (!IsDeployDraftCurrent(dispatchDraft) || IsDispatchSubmissionInFlight) return result;
             if (IsSelectingDispatchSource)
             {
-                foreach (var source in context.CurrentState.Map.Influences.Where(value => value.PlayerId == context.LocalPlayerId))
-                    if (FindDispatchSource(source.SlotId) != null) AddSlotHighlight(result, source.SlotId, WorkflowHighlightSemantic.DispatchSource, true);
+                var sources = DispatchSources(context.CurrentState);
+                foreach (var source in context.CurrentState.Map.Influences.Where(value => sources.Contains(value.InfluenceId)))
+                    if (DispatchDestinations(context.CurrentState, source.InfluenceId).Count > 0) AddSlotHighlight(result, source.SlotId, WorkflowHighlightSemantic.DispatchSource, true);
             }
             else if (IsSelectingDispatchTarget)
-                foreach (var slot in influenceService.GetLegalMovementSlotIds(context.CurrentState, SourceInfluenceId))
-                    if (CanDispatchTo(slot)) AddSlotHighlight(result, slot, WorkflowHighlightSemantic.DispatchTarget, true);
+                foreach (var slot in DispatchDestinations(context.CurrentState, SourceInfluenceId))
+                    AddSlotHighlight(result, slot, WorkflowHighlightSemantic.DispatchTarget, true);
             return result;
         }
         private void PresentDispatchTargets()
@@ -519,18 +535,35 @@ namespace YC.Presentation.Workflows
         {
             if (!CanInteractWithDeploy()) return;
             var highlights = new List<WorkflowHighlight>();
-            foreach (var slotId in influenceService.GetLegalPlacementSlotIds(context.CurrentState, deployDraft.PlayerId))
+            foreach (var slotId in DeployCandidates(context.CurrentState, deployDraft.PlayerId))
                 AddSlotHighlight(highlights, slotId, WorkflowHighlightSemantic.DeployTarget, true);
             view.SetHighlights(highlights);
             RefreshPreview();
             view.RefreshActionPanel();
         }
 
+        private IReadOnlyList<string> DeployCandidates(GameState state, int playerId)
+        {
+            return PreviewCandidates(state, playerId, OperationCandidateQuery.Place, influenceService.GetLegalPlacementSlotIds(state, playerId));
+        }
+
+        private IReadOnlyList<string> PreviewCandidates(GameState state, int playerId, string kind, IReadOnlyList<string> legal, string source = "")
+        {
+            if (CandidateRegistry?.OperationCandidates.Has(kind) != true) return legal;
+            bool placing = kind == OperationCandidateQuery.Place;
+            var preview = new EffectNodeRuntimeState {
+                EffectTypeId = placing ? InfluenceEffectTypeIds.PlaceInfluence : InfluenceEffectTypeIds.MoveInfluence, PlayerId = playerId,
+                NormalizedArguments = ItemTransferEffectExecutor.Object("causeKind", NormalizedValue.CreateString(placing ? InfluenceCauseKinds.Direct : InfluenceCauseKinds.MoveCity))
+            };
+            return CandidateRegistry.OperationCandidates.Apply(state, preview, playerId, kind, legal, source);
+        }
+
         private bool CanDeployTo(string slotId)
         {
             var state = context.CurrentState;
             return state != null &&
-                   influenceService.CanPlace(state, context.LocalPlayerId, slotId).IsValid;
+                   influenceService.CanPlace(state, context.LocalPlayerId, slotId).IsValid &&
+                   (CandidateRegistry?.OperationCandidates.Has(OperationCandidateQuery.Place) != true || DeployCandidates(state, context.LocalPlayerId).Contains(slotId));
         }
 
         private string FindFirstLocationSlot(string locationId, Func<string, bool> predicate)

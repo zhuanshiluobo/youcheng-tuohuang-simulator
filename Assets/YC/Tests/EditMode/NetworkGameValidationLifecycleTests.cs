@@ -748,7 +748,8 @@ namespace YC.Tests.EditMode
 
         private static void ReceiveValidationRecoveryControl(object transport,SimulationRecoveryNoticeDto notice)
         {
-            var parts=(System.Collections.IEnumerable)Call(transport,"ProtocolParts","confirmed-recovery",notice,(string)Get(transport,"clientConnectionToken"));
+            var options = (DeterministicSimulationSessionOptions)Get(transport, "simulationOptions");
+            var parts=(System.Collections.IEnumerable)Call(transport,"ProtocolParts","confirmed-recovery",notice,(string)Get(transport,"clientConnectionToken"),options.LocalPlayerId);
             foreach(var part in parts)Call(transport,"ReceiveRecoveryHostControl",part);
         }
 

@@ -7,7 +7,7 @@ namespace YC.Domain.State
     public static partial class GameStateCloneService
     {
         // 两个封闭DTO占历史图的大多数节点。形状不符就回原元数据路径；不按Kind省略闲置字段。
-        private static readonly Lazy<bool> NormalizedShape = new Lazy<bool>(() =>
+        internal static readonly Lazy<bool> NormalizedShape = new Lazy<bool>(() =>
             HasShape(typeof(NormalizedValue), new Dictionary<string, Type> {
                 {nameof(NormalizedValue.Kind),typeof(NormalizedValueKind)}, {nameof(NormalizedValue.BooleanValue),typeof(bool)},
                 {nameof(NormalizedValue.IntegerValue),typeof(long)}, {nameof(NormalizedValue.StringValue),typeof(string)},
@@ -26,6 +26,49 @@ namespace YC.Domain.State
                 count++;
             }
             return count == expected.Count;
+        }
+
+        private static readonly Func<NormalizedValue, NormalizedValue, bool, bool> ComparePayloadItem = IdenticalNormalizedValue;
+        private static readonly Func<NormalizedValueEntry, NormalizedValueEntry, bool, bool> ComparePayloadProperty = IdenticalNormalizedEntry;
+
+#if YC_CROSSPLAY_TABLET && YC_QA_GENERIC_PAYLOAD_COMPARISON
+        private static bool UseTypedNormalizedComparison => false;
+#else
+        private static bool UseTypedNormalizedComparison => NormalizedShape.Value;
+#endif
+
+        private static bool IdenticalNormalizedField(NormalizedValue left, NormalizedValue right, bool readOnly)
+        {
+            if (UseTypedNormalizedComparison) return IdenticalNormalizedValue(left, right, readOnly);
+            return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(NormalizedValue));
+        }
+
+        // 两个 DTO 都是密封类。进入时已确认持久字段形状，递归时直接比较值、空项和属性顺序。
+        private static bool IdenticalNormalizedValue(NormalizedValue left, NormalizedValue right, bool readOnly)
+        {
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            return left.Kind == right.Kind && left.BooleanValue == right.BooleanValue && left.IntegerValue == right.IntegerValue &&
+                ReferenceEquals(left.StringValue, right.StringValue) && ReferenceEquals(left.ReferenceType, right.ReferenceType) &&
+                ReferenceEquals(left.ReferenceId, right.ReferenceId) &&
+                IdenticalNormalizedChildren(left.Items, right.Items, readOnly, ComparePayloadItem) &&
+                IdenticalNormalizedChildren(left.Properties, right.Properties, readOnly, ComparePayloadProperty);
+        }
+
+        private static bool IdenticalNormalizedEntry(NormalizedValueEntry left, NormalizedValueEntry right, bool readOnly)
+        {
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            return ReferenceEquals(left.Name, right.Name) && IdenticalNormalizedValue(left.Value, right.Value, readOnly);
+        }
+
+        private static bool IdenticalNormalizedChildren<T>(List<T> left, List<T> right, bool readOnly, Func<T, T, bool, bool> compare)
+        {
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            if (left.GetType() != typeof(List<T>) || right.GetType() != typeof(List<T>))
+                return readOnly && HaveIdenticalReadOnlyFields(left, right);
+            if (left.Count != right.Count) return false;
+            for (int i = 0; i < left.Count; i++)
+                if (!compare(left[i], right[i], readOnly)) return false;
+            return true;
         }
 
         private static NormalizedValue CloneNormalized(NormalizedValue source, DiagnosticPath path, HashSet<object> active)
@@ -73,7 +116,30 @@ namespace YC.Domain.State
             EnterReference(source,path,active);
             try
             {
-                for(int i=0;i<source.Count;i++) clone.Add((T)CloneValue(source[i],typeof(T),path.AtIndex(i),active));
+                // 两种元素都是密封类，列表内只需确认一次字段布局。每个子节点仍独立复制并沿用原环检查。
+                if (NormalizedShape.Value && source is List<NormalizedValueEntry> properties)
+                {
+                    var target = (List<NormalizedValueEntry>)(object)clone;
+                    for (int i = 0; i < properties.Count; i++)
+                    {
+                        var entry = properties[i];
+                        target.Add(entry == null ? null : CloneNormalizedEntry(entry, path.AtIndex(i), active));
+                    }
+                }
+                else if (NormalizedShape.Value && source is List<NormalizedValue> values)
+                {
+                    var target = (List<NormalizedValue>)(object)clone;
+                    for (int i = 0; i < values.Count; i++)
+                    {
+                        var value = values[i];
+                        target.Add(value == null ? null : CloneNormalized(value, path.AtIndex(i), active));
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < source.Count; i++)
+                        clone.Add((T)CloneValue(source[i], typeof(T), path.AtIndex(i), active));
+                }
                 return clone;
             }
             finally { active.Remove(source); }

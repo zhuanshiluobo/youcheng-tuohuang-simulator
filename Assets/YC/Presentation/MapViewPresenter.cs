@@ -171,6 +171,17 @@ namespace YC.Presentation
             get { return highlightedLocationIds.Count; }
         }
 
+        public bool HasAnyInteractiveHighlight
+        {
+            get
+            {
+                if (view == null) return false;
+                foreach (var button in view.Buttons)
+                    if (button != null && button.IsInteractive) return true;
+                return false;
+            }
+        }
+
         public bool ContainsHighlightedLocation(string locationId)
         {
             return highlightedLocationIds.Contains(locationId);

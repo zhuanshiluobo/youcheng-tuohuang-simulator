@@ -491,9 +491,7 @@ namespace YC.Presentation.Workflows
             if (player?.DeclaredCityStyles != null && ItemZoneLegacyProjection.IsActive(state))
             {
                 // 叠放后只判断当前顶层实例；底层历史宣告不能占用新设施。
-                var usedInstances = new HashSet<string>(player.DeclaredCityStyles
-                    .Where(declaration => declaration?.UsedFacilityIds != null)
-                    .SelectMany(declaration => declaration.UsedFacilityIds), StringComparer.Ordinal);
+                var usedInstances = YC.Domain.Facilities.FacilityLayerQuery.DeclaredItemIds(state, playerId);
                 foreach (var placement in state.Map.Facilities.Where(placement => placement.PlayerId == playerId &&
                     !string.IsNullOrEmpty(placement.ContentInstanceId) && usedInstances.Contains(placement.ContentInstanceId)))
                     usedSlotIndexes.Add(placement.CityBoardSlotIndex);

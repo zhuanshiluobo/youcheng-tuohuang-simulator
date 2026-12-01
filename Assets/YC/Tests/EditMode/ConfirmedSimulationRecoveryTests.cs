@@ -52,11 +52,12 @@ namespace YC.Tests.EditMode
                 var channel = Activator.CreateInstance(channelType, identity, installer, null, new[] { 1, 2, 3 });
                 channelType.GetMethod("BindClientConnection").Invoke(channel, new object[] { "saved-peer" });
                 object receipt = null;
-                foreach (var part in SimulationCheckpointTransfer.Encode(identity, save.SimulationCheckpointJson).Split())
+                string checkpointJson = save.GetOrBuildSimulationCheckpointJson();
+                foreach (var part in SimulationCheckpointTransfer.Encode(identity, checkpointJson).Split())
                     receipt = channelType.GetMethod("ReceivePart").Invoke(channel, new object[] { "saved-peer", part.Envelope, part.Offset, part.Payload });
                 Assert.That(receipt.GetType().GetProperty("Status").GetValue(receipt).ToString(), Is.EqualTo("Installed"));
                 var state = cold[i].State;
-                Assert.That(installer.TryInstall(checkpoint.Baseline.CheckpointId, save.SimulationCheckpointJson, out var result), Is.True);
+                Assert.That(installer.TryInstall(checkpoint.Baseline.CheckpointId, checkpointJson, out var result), Is.True);
                 Assert.That(result.AlreadyInstalled, Is.True);
                 Assert.That(ReferenceEquals(state, cold[i].State), Is.True);
                 group.Sessions[i] = cold[i]; group.Coordinators[i] = installer.Coordinator;

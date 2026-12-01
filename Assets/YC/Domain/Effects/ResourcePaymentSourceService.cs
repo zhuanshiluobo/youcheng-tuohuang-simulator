@@ -29,6 +29,7 @@ namespace YC.Domain.Effects
         public static void Register(EffectRegistry registry)
         {
             if (Registered.TryGetValue(registry, out _)) return;
+            ItemTransferEffectExecutor.Register(registry);
             registry.RegisterAbilityQueryContract(QueryKind, (query, source, items) =>
             {
                 foreach (var value in items.Items) if (!TryRead(value, source, null, out _, out var reason)) return reason;
@@ -60,7 +61,8 @@ namespace YC.Domain.Effects
             if (state == null || registry == null || owner == null || !PaymentResources.Valid(gross)) throw new ArgumentException("payment_query_invalid");
             BindCostQueries(state, registry);
             if (owner.Payment?.AllowsSubstitution == false || owner.Payment == null && Value(owner.NormalizedArguments, "allowSubstitution")?.Kind == NormalizedValueKind.Boolean && !Flag(owner.NormalizedArguments, "allowSubstitution")) return Array.Empty<PaymentSourceRule>();
-            if (!registry.HasAbilityCatalog || !registry.ContainsAbilityDeclaration(d => d.Kind == "ruleQuery" && d.QueryKinds.Contains(QueryKind))) return Array.Empty<PaymentSourceRule>();
+            var result = FacilityBuildContract.PaymentOptions(state, owner, registry);
+            if (!registry.HasAbilityCatalog || !registry.ContainsAbilityDeclaration(d => d.Kind == "ruleQuery" && d.QueryKinds.Contains(QueryKind))) return result;
             Register(registry);
             string build = BuildIdentity(state, owner); string purpose = build.Length > 0 ? "build" : owner.Payment?.SourceKind ?? "pay";
             var facts = Object("paymentId", NormalizedValue.CreateString(owner.EffectId), "paymentGeneration", NormalizedValue.CreateInteger(owner.Payment?.PaymentGeneration ?? 1),
@@ -70,7 +72,6 @@ namespace YC.Domain.Effects
                 FactsDigest = StableIdFactory.Create("payment-facts", facts.ToDeterministicString(), state.EffectRuntime.StateRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 ContentVersion = registry.ContentPackHash, MapId = state.MapId, StateRevision = state.EffectRuntime.StateRevision,
                 SubjectPlayerId = owner.PlayerId, Purpose = purpose, Facts = facts };
-            var result = new List<PaymentSourceRule>();
             // 返回合同原本就只接收本人来源。先限定真实授权来源，避免为其余玩家
             // 构建完整Lua快照并执行随后必定丢弃的响应；全局QueryRules语义保持。
             var responses = new List<AbilityRuleQueryResult>();
@@ -207,7 +208,7 @@ namespace YC.Domain.Effects
             rule = null; reason = "payment_source_rule_invalid";
             string[] keys = { "ruleId", "purposeKind", "allowedResourceTypes", "maxUnits", "quotaGroupId", "quotaLimit", "quotaScope", "unitResourceCost", "itemCost", "insertion" };
             if (value?.Kind != NormalizedValueKind.Object || !value.IsValid() || value.Properties.Any(p => !keys.Contains(p.Name)) || value.Properties.Select(p => p.Name).Distinct().Count() != value.Properties.Count ||
-                source == null || string.IsNullOrEmpty(Text(value, "ruleId")) || string.IsNullOrEmpty(Text(value, "quotaGroupId")) ||
+                source == null || Text(value, "ruleId") == FacilityBuildContract.AlternativePaymentRule || string.IsNullOrEmpty(Text(value, "ruleId")) || string.IsNullOrEmpty(Text(value, "quotaGroupId")) ||
                 !new[] { "payment", "build", "pay", "condition", "city_move" }.Contains(Text(value, "purposeKind")) || !new[] { "payment", "build" }.Contains(Text(value, "quotaScope"))) return false;
             bool Count(string name) => Value(value, name)?.Kind == NormalizedValueKind.Integer && Value(value, name).IntegerValue >= 1 && Value(value, name).IntegerValue <= 99;
             var types = Value(value, "allowedResourceTypes");

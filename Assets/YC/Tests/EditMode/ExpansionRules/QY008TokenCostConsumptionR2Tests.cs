@@ -28,7 +28,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             if (state != null) artifacts.WriteLabeledText("008-R2调用端隔离最终状态", JsonConvert.SerializeObject(state, Formatting.Indented));
             artifacts.Finish(); state = null; carriers.Clear(); zones.Clear(); selected.Clear();
         }
-        private void Setup(int firstCount = 3, int limit = 2, bool sharedQuota = false, string selectionPolicy = "equivalent", bool discardFirstCarrier = false)
+        private void Setup(int firstCount = 3, int limit = 2, bool sharedQuota = false, string selectionPolicy = "equivalent", bool discardFirstCarrier = false, bool mixedProfiles = false)
         {
             var map = StaticMapDefinitions.CreateThreePlayerMap(); const string hash = "qy008.token-cost.r2.isolated";
             var source = new GameState { GameId = "qy008.r2." + Guid.NewGuid().ToString("N"), MapId = map.MapId, ContentPackHash = hash,
@@ -81,7 +81,7 @@ namespace YC.Tests.EditMode.ExpansionRules
                         "quotaGroupId", NormalizedValue.CreateString(sharedQuota ? "shared" : "source_" + index), "quotaLimit", NormalizedValue.CreateInteger(limit), "quotaScope", NormalizedValue.CreateString("payment"),
                         "unitResourceCost", PaymentResources.Write(index == 0 ? new ResourceSet { GoldVoucher = 1 } : new ResourceSet()),
                         "itemCost", Object("localZoneId", NormalizedValue.CreateString("markers"), "countPerUnit", NormalizedValue.CreateInteger(1), "destinationKind", NormalizedValue.CreateString("original_supply"),
-                            "operationProfileId", NormalizedValue.CreateString("core.cube_storage"), "selectionPolicy", NormalizedValue.CreateString(selectionPolicy))) })));
+                            "operationProfileId", NormalizedValue.CreateString(mixedProfiles && index == 1 ? "core.player_marker_storage" : "core.cube_storage"), "selectionPolicy", NormalizedValue.CreateString(selectionPolicy))) })));
             }
             registry.FreezeAbilityCatalog(abilities); state.ContentDefinitions.AbilitySources = registry.AbilityDeclarations.ToList();
             Assert.That(new ItemZoneQuery().TryValidate(state, out string reason), Is.True, reason);
@@ -153,12 +153,15 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(ItemMovementV4.TryValidateState(bad, node, out _), Is.False);
             Assert.That(AbilityActionExecutor.HasCommittedTokenTransfer(bad, node), Is.False);
         }
-        [Test] public void TwoTokenSourcesAndResourceSurchargesCommitOnceAndRecoverTheirExactRequests()
+        [TestCase(false)] [TestCase(true)]
+        public void TwoTokenSourcesAndResourceSurchargesCommitOnceAndRecoverTheirExactRequests(bool mixedProfiles)
         {
-            Setup(); var owner = Open(); TwoDrafts(owner); string before = JsonConvert.SerializeObject(state);
+            Setup(mixedProfiles: mixedProfiles); var owner = Open(); TwoDrafts(owner); string before = JsonConvert.SerializeObject(state);
             Assert.That(ResourcePaymentPlanService.TryBuild(state, registry, owner, out var plan, out string reason), Is.True, reason);
             Assert.That(plan.TokenPlans.Count, Is.EqualTo(2)); Assert.That(plan.FinalCost.GoldVoucher, Is.EqualTo(2));
             Assert.That(JsonConvert.SerializeObject(state), Is.EqualTo(before)); Pay(); owner = Engine.GetNode(owner.EffectId);
+            var move = state.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == owner.EffectId && n.EffectTypeId == TypeId);
+            Assert.That(move.PositionChanges.Select(change => change.ItemId), Is.EquivalentTo(owner.Payment.SourceDrafts.SelectMany(d => d.SelectedItemIds)));
             Assert.That(owner.Payment.SourceReceipts.Count, Is.EqualTo(2)); Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(98));
             foreach (var receipt in owner.Payment.SourceReceipts)
             {
@@ -201,11 +204,34 @@ namespace YC.Tests.EditMode.ExpansionRules
             }
             Assert.That(new ItemZoneQuery().TryValidate(state, out reason), Is.True, reason);
             owner.Payment.IsCommitRequested = true; string before = JsonConvert.SerializeObject(state);
-            var error = Assert.Throws<InvalidOperationException>(() => ResourcePaymentPlanService.Apply(Context(owner), plan));
-            Assert.That(error.Message, Is.EqualTo(failure == "source_exit" ? "payment_substitution_source_changed" : "destination_capacity_exceeded"));
+            var step = ResourcePaymentPlanService.Commit(Context(owner), Object());
+            Assert.That(step.PendingOutcome, Is.EqualTo(EffectPendingOutcome.Failed));
+            Assert.That(step.FailureReason, Is.EqualTo(failure == "source_exit" ? "payment_substitution_source_changed" : "destination_capacity_exceeded"));
             Assert.That(JsonConvert.SerializeObject(state), Is.EqualTo(before)); Assert.That(owner.Payment.SourceReceipts, Is.Empty);
             Assert.That(owner.Payment.IsCommitted, Is.False);
         }
+        [TestCase(true)] [TestCase(false)]
+        public void CostChangedAfterMovementWasPlannedDoesNotConsumeTheOtherCosts(bool resourceChanged)
+        {
+            Setup(); var owner = Open(); TwoDrafts(owner);
+            var engine = Engine;
+            var request = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open");
+            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), 1, request.StateRevision, NormalizedValue.CreateString("pay"), out string reason), Is.True, reason);
+            while (!state.EffectRuntime.EffectNodes.Any(n => n.ParentEffectId == owner.EffectId && n.CommonItemMovementV4 != null))
+                Assert.That(engine.Advance(), Is.True, state.EffectRuntime.LastFaultMessage);
+
+            if (resourceChanged) state.FindPlayer(1).Resources.GoldVoucher = 0;
+            else state.ItemZones.Items.Single(i => i.ItemId == selected[1][0]).ZoneId = FindZone(state, "reserve").ZoneId;
+            string inventoryBefore = JsonConvert.SerializeObject(state.ItemZones);
+            int vouchersBefore = state.FindPlayer(1).Resources.GoldVoucher;
+            Pump(); owner = engine.GetNode(owner.EffectId);
+            Assert.That(owner.Status, Is.EqualTo(EffectNodeStatus.Failed));
+            Assert.That(owner.Payment.IsCommitted, Is.False);
+            Assert.That(owner.Payment.SourceReceipts, Is.Empty);
+            Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(vouchersBefore));
+            Assert.That(JsonConvert.SerializeObject(state.ItemZones), Is.EqualTo(inventoryBefore));
+        }
+
         [Test] public void PurePlanFromAnotherSourceIsNotAnExecutionGrantOnThisPayment()
         {
             Setup(); var owner = Open(); Assert.That(Draft(owner, 0, new ResourceSet { Originium = 2 }, selected[0].Take(2).ToList(), out string reason), Is.True, reason);
@@ -217,9 +243,29 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test] public void EmptyCarrierExitKeepsItsOwnPositionEvidenceWithoutInvalidatingPaidTokenReceipt()
         {
             Setup(firstCount: 2, discardFirstCarrier: true); var owner = Open(new ResourceSet { Originium = 2 });
-            Assert.That(Draft(owner, 0, new ResourceSet { Originium = 2 }, selected[0], out string reason), Is.True, reason); Pay(); owner = Engine.GetNode(owner.EffectId);
+            Assert.That(Draft(owner, 0, new ResourceSet { Originium = 2 }, selected[0], out string reason), Is.True, reason);
+            string paymentId = owner.EffectId;
+            registry.RegisterEventHandler(new EffectEventHandlerRegistration("fixture.observe_payment_move", "EffectCompleted", "*", "fixture.observe_payment_move",
+                ctx => ctx.OwnerNode.ParentEffectId == paymentId ? new[] { ResourceEffectSpecFactory.GainScore(1, 1) } : Array.Empty<EffectSpec>())
+                { EffectTypeFilter = TypeId });
+            var request = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open");
+            var engine = Engine;
+            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), 1, request.StateRevision, NormalizedValue.CreateString("pay"), out reason), Is.True, reason);
+            while (!engine.GetNode(owner.EffectId).Payment.IsCommitted)
+                Assert.That(engine.Advance(), Is.True, state.EffectRuntime.LastFaultMessage);
+            var recovered = artifacts.Recover(state, "替代费用已扣除待载体离场", registry);
+            Assert.That(recovered.Succeeded, Is.True, recovered.Diagnostic);
+            state = recovered.State; Pump(); owner = Engine.GetNode(owner.EffectId);
+            var move = state.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == owner.EffectId && n.EffectTypeId == TypeId);
+            Assert.That(move.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(move.PositionChanges.Select(change => change.ItemId), Is.EquivalentTo(selected[0]));
+            var exit = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == TypeId && n.PositionChanges.Any(change => change.ItemId == carriers[0]));
+            Assert.That(InfluenceDepartureProtocol.IsWithin(state, exit.EffectId, move.EffectId), Is.True);
             Assert.That(state.ItemZones.Items.Single(i => i.ItemId == carriers[0]).ZoneId, Is.EqualTo(FindZone(state, "discard", 1).ZoneId));
-            Assert.That(owner.PositionChanges.Count, Is.EqualTo(3)); Assert.That(owner.Payment.SourceReceipts.Single().TokenTransfer.Result.MovedCount, Is.EqualTo(2));
+            Assert.That(owner.PositionChanges, Is.Empty);
+            Assert.That(state.FindPlayer(1).Score, Is.EqualTo(1), "移动完成响应只结算一次");
+            Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(98));
+            Assert.That(owner.Payment.SourceReceipts.Single().TokenTransfer.Result.MovedCount, Is.EqualTo(2));
             Assert.That(ResourcePaymentRecovery.TryValidate(state, registry, out reason), Is.True, reason);
         }
         [TestCase("same")] [TestCase("state")] [TestCase("owner")]

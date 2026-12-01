@@ -25,6 +25,7 @@ namespace YC.Domain.Cards
         // 物理背面的内容配置；实例转交不改变这项配置。
         public string BackVisualKey = string.Empty;
         public bool IsExternalDefinition;
+        public System.Collections.Generic.List<CharacterModeDefinition> PersistentModes;
         public string ConfiguredStrategyAbilityId = string.Empty;
         public string ConfiguredTacticAbilityId = string.Empty;
         public CharacterCardEffectKind StrategyEffect;

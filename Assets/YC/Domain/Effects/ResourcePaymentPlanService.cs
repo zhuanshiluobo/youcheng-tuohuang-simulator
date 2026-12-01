@@ -2,15 +2,19 @@ using YC.Domain.Rules;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using YC.Domain.Cards;
 using YC.Domain.Items;
 using YC.Domain.State;
+using static YC.Domain.Effects.ItemTransferEffectExecutor;
 
 namespace YC.Domain.Effects
 {
     public static class ResourcePaymentPlanService
     {
         public static bool TryBuild(GameState state, EffectRegistry registry, EffectNodeRuntimeState owner, out PaymentCommitPlan plan, out string reason)
+            => TryBuild(state, registry, owner, true, out plan, out reason);
+
+        private static bool TryBuild(GameState state, EffectRegistry registry, EffectNodeRuntimeState owner, bool previewItemMoves,
+            out PaymentCommitPlan plan, out string reason)
         {
             plan = null; reason = "payment_plan_invalid"; var p = owner?.Payment;
             if (p?.PaymentProtocolVersion != 2 || p.SelectedSubstitution != null || p.IsCommitted || p.PaymentId != owner.EffectId || p.OwnerEffectId != owner.EffectId || p.PlayerId != owner.PlayerId || p.Preparation?.IsCancelled == true || p.Phase == "cancelled" ||
@@ -25,7 +29,7 @@ namespace YC.Domain.Effects
             var totals = new ResourceSet(); var sourceCost = new ResourceSet();
             foreach (var d in p.SourceDrafts.Where(d => d.Status != "withdrawn"))
             {
-                if (!p.AllowsSubstitution || d.Status != "valid" || d.PaymentId != p.PaymentId || d.PaymentGeneration != p.PaymentGeneration || !keys.Add(ResourcePaymentSourceService.Key(d.Rule)) ||
+                if (!p.AllowsSubstitution || d.Status != "valid" || !ResourcePaymentInsertionService.HasPaidBuildCost(state, owner, d.Rule) || d.PaymentId != p.PaymentId || d.PaymentGeneration != p.PaymentGeneration || !keys.Add(ResourcePaymentSourceService.Key(d.Rule)) ||
                     !PaymentResources.Valid(d.Allocation) || d.SelectedItemIds == null) { reason = "payment_source_draft_invalid"; return false; }
                 var rule = rules.SingleOrDefault(r => ResourcePaymentSourceService.Key(r) == ResourcePaymentSourceService.Key(d.Rule));
                 if (rule == null || ResourcePaymentSourceService.Fingerprint(rule) != ResourcePaymentSourceService.Fingerprint(d.Rule)) { reason = "payment_substitution_source_changed"; return false; }
@@ -61,7 +65,7 @@ namespace YC.Domain.Effects
             }
             catch (OverflowException) { reason = "payment_cost_overflow"; return false; }
             if (state.FindPlayer(p.PlayerId)?.Resources.CanPay(result.FinalCost) != true) { reason = "insufficient_resource"; return false; }
-            if (result.TokenPlans.Count == 0) { plan = result; reason = ""; return true; }
+            if (!previewItemMoves || result.TokenPlans.Count == 0) { plan = result; reason = ""; return true; }
             // 所有物品费用在同一副本顺序预演，包含容量及载体政策，失败不提交前半笔。
             var preview = GameStateCloneService.DeepClone(state); var node = preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == owner.EffectId);
             node.Payment.IsCommitRequested = true; // 只在预演副本进入消费合同，不更改真实请求。
@@ -69,32 +73,85 @@ namespace YC.Domain.Effects
             catch (InvalidOperationException invalid) { reason = invalid.Message; return false; }
             plan = result; reason = ""; return true;
         }
+        internal const string ItemCostStage = "paying_items";
+        internal const string ItemCostChild = "paymentItemMovementId";
+        internal const string ItemCostBatch = "payment_transfer_batch";
+
         public static EffectStepResult Commit(EffectExecutionContext c, NormalizedValue result)
         {
-            var p = c.Node.Payment;
-            if (p?.IsCommitted == true) return EffectStepResult.Completed(c.Node.NormalizedResult?.Clone() ?? NormalizedValue.CreateNull()).WithFlowStage("payment_finished");
-            if (!TryBuild(c.State, c.Registry, c.Node, out var plan, out var reason))
+            var owner = c.Node;
+            if (owner.FlowStage == ItemCostStage)
+            {
+                var move = c.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == Text(owner.ContinuationData, ItemCostChild));
+                if (move?.Status == EffectNodeStatus.Failed || move?.Status == EffectNodeStatus.Faulted)
+                    return EffectStepResult.Failed(move.FailureReason);
+                if (move?.Status != EffectNodeStatus.Completed) return EffectStepResult.NoProgress("等待替代物移动结算。");
+                if (!owner.Payment.IsCommitted) throw new InvalidOperationException("payment_item_cost_receipt_missing");
+            }
+            if (owner.Payment.IsCommitted) return EffectStepResult.Completed(result).WithFlowStage("payment_finished");
+            if (!TryBuild(c.State, c.Registry, owner, out var plan, out var reason))
             {
                 if (reason == "insufficient_resource" && ResourcePaymentPreparationService.TryRetryInsufficientConfirmation(c, out var retry)) return retry;
                 return EffectStepResult.Failed(reason);
             }
-            var zones = plan.TokenPlans.SelectMany(t => t.Request.Transfers).Select(t => t.ExpectedSource.ZoneId).Distinct().ToList();
-            var ids = plan.TokenPlans.SelectMany(t => t.Request.Transfers).SelectMany(t => t.ItemIds).ToList();
-            if (ids.Count > 0 && CharacterLifecycleService.TryAwaitDeferredDependencies(c, new DeferredDependencyQuery { DependencyKind = DeferredDependencyKind.ExactItemUse, ItemIds = ids }))
-                return CharacterLifecycleService.DeferredDependencyWait();
-            if (CharacterLifecycleService.TryAwaitEmptyCarrierExits(c, zones, ids)) return CharacterLifecycleService.DeferredDependencyWait();
-            Apply(c, plan); return EffectStepResult.Completed(result).WithFlowStage("payment_finished");
+            if (plan.TokenPlans.Count > 0)
+            {
+                var move = new EffectSpec(TypeId, MovementArguments(plan)) { PlayerId = owner.PlayerId,
+                    DefinitionVersion = TransferDefinitionVersion, Visibility = GameStateVisibilityPolicy.Owner, StableKey = ItemCostChild };
+                Set(owner, ItemCostChild, NormalizedValue.CreateString(MovementId(owner, owner.ChildEffectIds.Count)));
+                return EffectStepResult.Continue(ItemCostStage).AddChild(move);
+            }
+            RecordPayment(c, owner, plan, null);
+            return EffectStepResult.Completed(result).WithFlowStage("payment_finished");
         }
-        public static void Apply(EffectExecutionContext c, PaymentCommitPlan plan)
+
+        internal static string MovementId(EffectNodeRuntimeState owner, int index) => StableIdFactory.Create("effect", owner.EffectId,
+            "child", "child_effect", index.ToString(System.Globalization.CultureInfo.InvariantCulture), TypeId, ItemCostChild);
+
+        private static NormalizedValue MovementArguments(PaymentCommitPlan plan)
         {
-            if (c.Node.Payment?.PaymentId != plan.PaymentId || c.Node.Payment.PaymentGeneration != plan.Generation || !c.Node.Payment.IsCommitRequested || c.Node.Payment.IsCommitted) throw new InvalidOperationException("payment_commit_plan_stale");
-            if (!TryBuild(c.State, c.Registry, c.Node, out var validated, out var reason) || !PaymentResources.Same(validated.FinalCost, plan.FinalCost)) throw new InvalidOperationException(reason.Length > 0 ? reason : "payment_commit_plan_changed");
-            plan = validated;
-            var work = GameStateCloneService.DeepClone(c.State);
-            var workContext = new EffectExecutionContext(work, work.EffectRuntime.EffectNodes.Single(n => n.EffectId == c.Node.EffectId), c.Registry, EffectRuntimeLimits.Default);
-            var transfers = new ItemTransferService().RelocateTokenBatches(workContext, plan.TokenPlans.Select(t => t.Request).ToList());
-            var p = workContext.Node.Payment;
-            if (!work.FindPlayer(p.PlayerId).Resources.TryPay(plan.FinalCost)) throw new InvalidOperationException("payment_balance_changed_during_commit");
+            if (plan.TokenPlans.Count == 1) return plan.TokenPlans[0].Arguments.Clone();
+            var legs = plan.TokenPlans.Select(t => {
+                var leg = t.Arguments.Clone();
+                leg.Properties.RemoveAll(p => p.Name == "apiVersion" || p.Name == "operation" || p.Name == "player");
+                return leg;
+            }).ToList();
+            bool standardBatch = legs.Select(l => Text(l, "operationProfileId")).Distinct().Count() == 1 &&
+                legs.Sum(l => (long)Number(l, "requiredCount")) <= MaximumTokenCount;
+            string operation = standardBatch ? "transfer_batch" : ItemCostBatch;
+            return Object("apiVersion", NormalizedValue.CreateInteger(4), "player", Value(plan.TokenPlans[0].Arguments, "player").Clone(),
+                "operation", NormalizedValue.CreateString(operation), "transfers", NormalizedValue.CreateArray(legs),
+                "expectedOrders", NormalizedValue.CreateArray(new List<NormalizedValue>()));
+        }
+
+        internal static EffectNodeRuntimeState ItemCostOwner(GameState state, EffectNodeRuntimeState move)
+        {
+            var owner = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == move.ParentEffectId);
+            return owner?.Payment != null && Text(owner.ContinuationData, ItemCostChild) == move.EffectId ? owner : null;
+        }
+
+        internal static EffectStepResult ExecuteItemCost(EffectExecutionContext c, EffectNodeRuntimeState owner)
+        {
+            if (owner.Payment.IsCommitted) return ItemMovementV4.Execute(c);
+            if (!owner.Payment.IsCommitRequested || owner.FlowStage != ItemCostStage) return EffectStepResult.Failed("payment_commit_plan_stale");
+            if (c.Node.CommonItemMovementV4 == null && c.Node.ItemMovementV4 == null) return ItemMovementV4.Execute(c);
+            // 绑定后的实际移动会整批检查并提交，只有界面报价需要另行预演物品移动。
+            if (!TryBuild(c.State, c.Registry, owner, false, out var plan, out string reason)) return EffectStepResult.Failed(reason);
+            if (plan.TokenPlans.Count == 0 || !MovementArguments(plan).HasSameCanonicalValue(c.Node.NormalizedArguments))
+                return EffectStepResult.Failed("payment_commit_plan_changed");
+
+            // 移动物品与扣除余款共用内核的这次工作副本。离场和完成响应可以等待，已提交的费用不会再次消费。
+            var step = ItemMovementV4.Execute(c);
+            var receipt = c.Node.CommonItemMovementV4?.Receipt ?? c.Node.ItemMovementV4?.Receipt;
+            if (receipt != null) RecordPayment(c, ItemCostOwner(c.State, c.Node), plan, receipt);
+            return step;
+        }
+
+        private static void RecordPayment(EffectExecutionContext c, EffectNodeRuntimeState owner, PaymentCommitPlan plan, TransferReceiptV4 movement)
+        {
+            var p = owner.Payment;
+            if (!p.IsCommitRequested || p.IsCommitted || !c.State.FindPlayer(p.PlayerId).Resources.TryPay(plan.FinalCost))
+                throw new InvalidOperationException("payment_balance_changed_during_commit");
             foreach (var d in plan.Drafts)
             {
                 var receipt = new PaymentSourceReceipt { PaymentId = plan.PaymentId, PaymentGeneration = plan.Generation, BuildIdentity = plan.BuildIdentity, Rule = d.Rule, Allocation = d.Allocation.Clone(),
@@ -104,18 +161,18 @@ namespace YC.Domain.Effects
                 if (token != null)
                 {
                     receipt.TokenArguments = token.Arguments.Clone();
-                    receipt.TokenTransfer = GameStateCloneService.DeepClone(transfers.Single(t => t.Request.OperationId == token.Request.OperationId));
-                    receipt.OriginalSupplyZoneIds = receipt.ItemIds.Select(id => work.ItemZones.Items.Single(i => i.ItemId == id).OriginalSupplyZoneId).ToList();
-                    receipt.PositionChanges = GameStateCloneService.DeepClone(receipt.TokenTransfer.Result.PositionChanges);
+                    var changes = receipt.ItemIds.Select(id => movement.Result.PositionChanges.Single(change => change.ItemId == id)).ToList();
+                    var moved = new ItemTransferResult { Changed = true, MovedCount = changes.Count, MovedItemIds = receipt.ItemIds.ToList(), PositionChanges = changes };
+                    receipt.TokenTransfer = ItemTransferService.TokenCommit(token.Request, moved);
+                    receipt.OriginalSupplyZoneIds = receipt.ItemIds.Select(id => c.State.ItemZones.Items.Single(i => i.ItemId == id).OriginalSupplyZoneId).ToList();
+                    receipt.PositionChanges = GameStateCloneService.DeepClone(changes);
                 }
                 p.SourceReceipts.Add(receipt);
             }
             p.FinalCost = plan.FinalCost.Clone(); p.IsCommitted = true; p.IsCommitRequested = false; p.Phase = "committed";
-            p.FinalReceipt = new PaymentFinalReceipt { ReceiptId = StableIdFactory.Create("payment-receipt", plan.PaymentId), ContentHash = c.Registry.ContentPackHash, DefinitionVersion = c.Node.DefinitionVersion,
+            p.FinalReceipt = new PaymentFinalReceipt { ReceiptId = StableIdFactory.Create("payment-receipt", plan.PaymentId), ContentHash = c.Registry.ContentPackHash, DefinitionVersion = owner.DefinitionVersion,
                 CostReceiptPolicyVersion = ResourcePaymentSourceService.TokenCostContractVersion,
                 Demand = GameStateCloneService.DeepClone(p.Demand), SelectedAllocation = p.SelectedAllocation.Clone(), GrossCost = p.PaymentCost.Clone(), FinalCost = plan.FinalCost.Clone(), SourceReceiptIds = p.SourceReceipts.Select(r => r.ReceiptId).ToList() };
-            CharacterLifecycleService.ExitEmptyCarriers(workContext, plan.TokenPlans.SelectMany(t => t.Request.Transfers).Select(t => t.ExpectedSource.ZoneId));
-            GameStateCloneService.CopyTo(c.State, work);
         }
     }
 }

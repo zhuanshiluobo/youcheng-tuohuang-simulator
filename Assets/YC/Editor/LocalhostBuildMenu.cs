@@ -161,6 +161,12 @@ namespace YC.Editor
                 options = buildOptions
             };
 
+            if (Environment.GetCommandLineArgs().Contains("-ycEosAcceptance"))
+            {
+                if (buildOptions != BuildOptions.None || !Environment.GetCommandLineArgs().Contains("-ycEosDefault"))
+                    throw new BuildFailedException("EOS 发行验收需要使用默认 EOS 后端的 Release 构建。");
+                options.extraScriptingDefines = new[] { "YC_EOS_ACCEPTANCE" };
+            }
             var report = BuildPipeline.BuildPlayer(options);
             if (report.summary.result != BuildResult.Succeeded)
             {
@@ -168,6 +174,12 @@ namespace YC.Editor
                     "Localhost simulator build failed with result " + report.summary.result + ".");
             }
 
+            if (Environment.GetCommandLineArgs().Contains("-ycEosDefault"))
+            {
+                var streamingAssets = Path.Combine(outputDirectory, Path.GetFileNameWithoutExtension(OutputFileName) + "_Data", "StreamingAssets");
+                Directory.CreateDirectory(streamingAssets);
+                File.WriteAllText(Path.Combine(streamingAssets, "eos-default.txt"), "EOS");
+            }
             Debug.Log(successMessage + ": " + outputPath);
         }
     }

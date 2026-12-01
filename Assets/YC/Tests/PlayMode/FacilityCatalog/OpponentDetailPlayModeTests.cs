@@ -21,7 +21,7 @@ namespace YC.Tests.PlayMode
         {
             foreach (var sceneName in new[] { "SampleScene", "ThreePlayerScene" })
             {
-                yield return ClearLaunchContext();
+                yield return GameplayHudFramePlayModeTests.PrepareLaunchContext(sceneName);
                 yield return SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Single);
                 for (var i = 0; i < 8; i++) yield return null;
                 var modules = UnityEngine.Object.FindObjectOfType(
@@ -86,7 +86,7 @@ namespace YC.Tests.PlayMode
         {
             foreach (var sceneName in new[] { "SampleScene", "ThreePlayerScene" })
             {
-                yield return ClearLaunchContext();
+                yield return GameplayHudFramePlayModeTests.PrepareLaunchContext(sceneName);
                 yield return SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Single);
                 for (var i = 0; i < 8; i++) yield return null;
                 var modules = UnityEngine.Object.FindObjectOfType(
@@ -222,7 +222,7 @@ namespace YC.Tests.PlayMode
         {
             foreach (var sceneName in new[] { "SampleScene", "ThreePlayerScene" })
             {
-                yield return ClearLaunchContext();
+                yield return GameplayHudFramePlayModeTests.PrepareLaunchContext(sceneName);
                 yield return SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Single);
 #if UNITY_EDITOR
                 SetGameViewSize(new Vector2Int(1920,1080));
@@ -292,18 +292,20 @@ namespace YC.Tests.PlayMode
 
                 // 直接改变实际内容容器的可用矩形，验证布局不依赖 Awake 缓存。
                 // 应用窗口的真实多尺寸截图由独立采集入口核验，此处不把 Editor SetResolution 当作成功证据。
-                var originalMin = main.offsetMin; var originalMax = main.offsetMax;
+                // 供应堆和主模块共用外层可用区域。直接改内部布局项会被父布局立即还原。
+                var available = (RectTransform)main.parent;
+                var originalMin = available.offsetMin; var originalMax = available.offsetMax;
                 try
                 {
-                    main.offsetMin += new Vector2(0f, 160f); main.offsetMax += new Vector2(-300f, 0f);
-                    Layout(main);
+                    available.offsetMin += new Vector2(0f, 160f); available.offsetMax += new Vector2(-300f, 0f);
+                    Layout(available);
                     Assert.That(ScreenRect(city.parent as RectTransform).height,
                         Is.LessThan(ScreenRect(content).height), "测试必须实际缩小玩家列的可用高度");
                     AssertBounds(city, artwork, content, bottom, artworkRatio, sceneName + " 受限列缩小");
                     AssertSlots(buildView, artwork);
                     // 该输入会迫使标题压缩，旧分配方式在此把展开明细分配成零高。
-                    main.offsetMin += new Vector2(0f, Mathf.Max(0f, main.rect.height - 400f));
-                    Layout(main);
+                    available.offsetMin += new Vector2(0f, Mathf.Max(0f, main.rect.height - 400f));
+                    Layout(available);
                     Assert.That(scroll.viewport.rect.height, Is.GreaterThanOrEqualTo(lastRow.rect.height),
                         "低高度仍须保留可读的明细视口，不能只保留已激活的零高面板");
                     scroll.verticalNormalizedPosition = 0f;
@@ -319,7 +321,7 @@ namespace YC.Tests.PlayMode
                 }
                 finally
                 {
-                    main.offsetMin = originalMin; main.offsetMax = originalMax; Layout(main);
+                    available.offsetMin = originalMin; available.offsetMax = originalMax; Layout(available);
                 }
                 AssertBounds(city, artwork, content, bottom, artworkRatio, sceneName + " 恢复");
                 var restored = ScreenRect(city);
@@ -335,7 +337,7 @@ namespace YC.Tests.PlayMode
         {
             foreach (var sceneName in new[] { "SampleScene", "ThreePlayerScene" })
             {
-                yield return ClearLaunchContext();
+                yield return GameplayHudFramePlayModeTests.PrepareLaunchContext(sceneName);
                 yield return SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Single);
                 for (var i = 0; i < 8; i++) yield return null;
                 var modules = UnityEngine.Object.FindObjectOfType(
@@ -749,14 +751,6 @@ namespace YC.Tests.PlayMode
                 min = Vector2.Min(min, point); max = Vector2.Max(max, point);
             }
             return Rect.MinMaxRect(min.x, min.y, max.x, max.y);
-        }
-        private static IEnumerator ClearLaunchContext()
-        {
-            var type = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
-            var context = type.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static).GetValue(null) as Component;
-            if (context == null) yield break;
-            UnityEngine.Object.Destroy(context.gameObject);
-            yield return null;
         }
         private static object Field(object owner, string name) => owner.GetType().GetField(name,
             BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner);

@@ -47,6 +47,45 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void RecoveryMetadataHashKeepsThePreviousEncodingAndAcceptsLongHistory()
+        {
+            var baseline = new SimulationRecoveryBaselineDto { GameId = "fixture", SourceSimulationEpoch = 1, SimulationEpoch = 2,
+                MembershipVersion = 1, ConfirmedGlobalSequence = 0, CommandPrefixDigest = OperationCommandCanonicalizer.EmptyPrefixDigest,
+                ContentPackHash = "fixture-content", RuleDigestVersion = RuleStateDigestService.DigestVersion, RuleStateDigest = new string('0', 64),
+                FrozenPlayerIds = new List<int> { 1, 2 }, RequiredReplicaIds = new List<string> { "player.1", "player.2" },
+                NextSubmissionSequences = new Dictionary<int, long> { [1] = 1, [2] = 1 } };
+            // 向量使用独立 Python struct/hashlib 按原小端编码生成。
+            Assert.That(OperationCommandCanonicalizer.CanonicalRecoveryMetadataDigest(baseline),
+                Is.EqualTo("2f1cf6f401a8132e1b7f49cd74b3a238117d02108222c7eff120e64e40ba2d34"));
+            for (int i = 1; i <= 4097; i++)
+                baseline.ConfirmedCommands.Add(new SimulationConfirmedCommandReceiptDto { SourceSimulationEpoch = 1,
+                    ClientSubmissionSequence = i, ProposalDigest = new string('a', 64), OrderedDigest = new string('b', 64),
+                    Outcome = new OperationCommandOutcomeDto { CommandId = "history-" + i, PlayerId = 1, GlobalCommandSequence = i,
+                        OperationWindowId = "main", WindowCommandSequence = i, Succeeded = true, Reason = new string('x', 400) } });
+            var digest = OperationCommandCanonicalizer.CanonicalRecoveryMetadataDigest(baseline);
+            Assert.That(digest, Has.Length.EqualTo(64));
+            Assert.That(OperationCommandCanonicalizer.CanonicalRecoveryMetadataDigest(baseline), Is.EqualTo(digest));
+        }
+
+        [Test]
+        public void ProductionCommandHistoryContinuesPastPrevious4096LimitAndRejectsDuplicate()
+        {
+            var options = new DeterministicSimulationSessionOptions();
+            var sequencer = new OrderedCommandSequencer("ordering-match", 1, 1, options.MaximumLogCommands,
+                maximumRegisteredWindows: options.MaximumRegisteredWindows);
+            sequencer.RegisterWindow(Window("main", 1));
+            var first = Proposal(1, 1, "long-match-1");
+            for (int i = 1; i <= 4097; i++)
+            {
+                var proposal = i == 1 ? first : Proposal(1, i, "long-match-" + i.ToString(CultureInfo.InvariantCulture));
+                var admitted = sequencer.AdmitProposal(1, proposal);
+                Assert.That(admitted.Status, Is.EqualTo(OperationAdmissionStatus.Accepted), admitted.Reason);
+            }
+            Assert.That(sequencer.LastSequencedSequence, Is.EqualTo(4097));
+            Assert.That(sequencer.AdmitProposal(1, first).Status, Is.EqualTo(OperationAdmissionStatus.Duplicate));
+        }
+
+        [Test]
         public void MultipleSourcesAndWindowsInterleaveWithoutAllocatingMissingSubmission()
         {
             var sequencer = Sequencer(Window("main", 1), Window("company", 2), Window("side", 3));

@@ -24,16 +24,17 @@ namespace YC.Application.Sessions
         public long GlobalSequence { get; }
         public bool IsTerminal { get; }
         public IReadOnlyList<string> ClosedWindowIds { get; }
-        internal SimulationWindowSavePoint(GameSessionRecoveryPoint point, SimulationRecoveryBaselineDto metadata,
+        internal SimulationWindowSavePoint(SimulationPublishedCheckpoint checkpoint,
             DeterministicSimulationSessionOptions options, IEnumerable<string> closed, bool terminal)
         {
-            checkpoint = new SimulationPublishedCheckpoint(point, metadata, options);
+            this.checkpoint = checkpoint;
+            var point = checkpoint.Point;
             GameId = options.GameId; ContentHash = options.ContentPackHash; LocalPlayerId = options.LocalPlayerId;
-            SimulationEpoch = options.SimulationEpoch; GlobalSequence = metadata.ConfirmedGlobalSequence;
+            SimulationEpoch = options.SimulationEpoch; GlobalSequence = checkpoint.ConfirmedSequence;
             MapId = point.CapturedState.MapId; Round = point.CapturedState.Round; IsTerminal = terminal;
             ClosedWindowIds = closed.OrderBy(id => id, StringComparer.Ordinal).Distinct().ToList().AsReadOnly();
             Id = WindowExecutionCodec.Hash("yc.formal-window-save.v1", GameId, SimulationEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                GlobalSequence.ToString(System.Globalization.CultureInfo.InvariantCulture), metadata.CommandPrefixDigest, terminal ? "terminal" : "window_end", WindowExecutionCodec.Hash(ClosedWindowIds.ToArray()));
+                GlobalSequence.ToString(System.Globalization.CultureInfo.InvariantCulture), checkpoint.PrefixDigest, terminal ? "terminal" : "window_end", WindowExecutionCodec.Hash(ClosedWindowIds.ToArray()));
             stable = EffectTreeExecutor.IsStableForSave(point.CapturedState);
         }
         internal void Confirm() { confirmed = true; }
@@ -78,21 +79,34 @@ namespace YC.Application.Sessions
             var frozen = session.ReadLatestBackgroundRecoveryPoint();
             if (command == null || frozen.CommandId != command.Command.CommandId)
                 throw new InvalidOperationException("window_save_capture_missing");
-            var prefix = replica.CreateValidationPrefix(0, fence);
-            var metadata = new SimulationRecoveryBaselineDto { GameId = options.GameId, SourceSimulationEpoch = options.SimulationEpoch,
-                MembershipVersion = options.MembershipVersion, ConfirmedGlobalSequence = fence, CommandPrefixDigest = prefix.PrefixDigest,
-                ContentPackHash = options.ContentPackHash, RuleDigestVersion = RuleStateDigestService.DigestVersion,
-                FrozenPlayerIds = new List<int>(options.FrozenPlayerIds), RequiredReplicaIds = new List<string>(options.RequiredReplicaIds),
-                ConfirmedCommands = replica.ReadConfirmedReceipts(fence) };
-            foreach (int player in options.FrozenPlayerIds) metadata.NextSubmissionSequences.Add(player, 1);
-            foreach (var receipt in metadata.ConfirmedCommands) metadata.NextSubmissionSequences[receipt.Outcome.PlayerId] = receipt.ClientSubmissionSequence + 1;
+            string prefixDigest;
+            Func<List<SimulationConfirmedCommandReceiptDto>> exportReceipts;
+            if (IsBackgroundExecutionEnabled)
+            {
+                var history = replica.CapturePublishedHistory(fence, checkpointStateRevision);
+                prefixDigest = history.PrefixDigest;
+                exportReceipts = history.ExportConfirmedReceipts;
+            }
+            else
+            {
+                if (!replica.TryReadAppliedPrefix(fence, out prefixDigest))
+                    throw new InvalidOperationException("confirmed_prefix_missing");
+                var receipts = replica.ReadConfirmedReceipts(fence);
+                exportReceipts = () => receipts.Select(OperationCommandCanonicalizer.SnapshotConfirmedReceipt).ToList();
+            }
+            var windowFacts = new List<SimulationWindowFactDto>(windows.Count);
             foreach (var w in windows.Values)
             {
                 var progress = replica.ReadWindowProgress(w.Descriptor.OperationWindowId);
-                metadata.Windows.Add(new SimulationWindowFactDto { Window = w.Descriptor, AvailablePlayerIds = new List<int>(w.Available), IsClosed = !w.Open,
-                    FinalCommandSequence = progress.LastWindowCommandSequence, CommandCount = progress.CommandCount, WindowPrefixDigest = progress.PrefixDigest });
+                // 窗口登记描述在加入账本后固定，可用席位和进度则由此处按保存边界捕获。
+                windowFacts.Add(new SimulationWindowFactDto
+                {
+                    Window = w.Descriptor, AvailablePlayerIds = w.Available.ToList(), IsClosed = !w.Open,
+                    FinalCommandSequence = progress.LastWindowCommandSequence, CommandCount = progress.CommandCount, WindowPrefixDigest = progress.PrefixDigest
+                });
             }
-            pendingWindowSaves.Add(fence, new SimulationWindowSavePoint(frozen, metadata, options, closed, terminal));
+            var checkpoint = new SimulationPublishedCheckpoint(frozen, options, fence, prefixDigest, windowFacts, exportReceipts);
+            pendingWindowSaves.Add(fence, new SimulationWindowSavePoint(checkpoint, options, closed, terminal));
         }
         private void PublishWindowSavePoints()
         {

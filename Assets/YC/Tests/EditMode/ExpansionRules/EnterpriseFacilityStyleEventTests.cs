@@ -304,50 +304,40 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(new CityStylePatternMatcher().MatchSelected(state, 1, CityStyleDatabase.Get(state, id), slots).Succeeded, Is.False);
         }
         [Test]
-        public void CommercialResourceChoicePrecedesRestrictedImmediateActionAndConsumesOnlyOuterBudget()
+        public void CommercialResourceChoiceGrantsRestrictedBudgetAfterTheSpecialAction()
         {
             var state = State(out var registry); var marker = Declare(state, registry, StyleIds[2]);
             state.FindPlayer(1).Resources = new ResourceSet { GoldVoucher = 100, Originium = 100, Iron = 100, OriginiumShard = 100, PureOriginium = 100 };
             int gold = state.FindPlayer(1).Resources.GoldVoucher; Activate(state, registry, marker);
             Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { "GoldVoucher", "Originium", "Iron", "OriginiumShard" }));
             Answer(state, registry, "GoldVoucher"); Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold + 4));
-            Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { "build", "explore", "move_city" }));
+            Assert.That(Open(state), Is.Null);
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
-            state = Restore(state, registry); Answer(state, registry, "build");
-            while (Open(state) != null)
-            {
-                var request = Open(state);
-                if (request.InteractionTypeId == FacilitySelectionEffectExecutor.NormalBuildInteractionType)
-                {
-                    string selected = request.CandidateIds.First();
-                    string source = state.ItemZones.Items.Single(item => item.ItemId == selected).ZoneId;
-                    var engine = new EffectTreeExecutor(state, registry);
-                    Assert.That(engine.TryPrepareEffectBuildPayment(1, request.OwnerEffectId, request.GetStableInteractionId(),
-                        request.CandidateSetId, request.CandidateSetVersion, selected,
-                        Object("paymentMode", NormalizedValue.CreateString("gold"), "expectedSourceZoneId", NormalizedValue.CreateString(source)),
-                        state.EffectRuntime.StateRevision, Guid.NewGuid().ToString("N"), out string reason), Is.True, reason);
-                    Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
-                }
-                else Answer(state, registry, request.CandidateIds.First());
-            }
-            Assert.That(state.EffectRuntime.EffectNodes.Any(node => (node.EffectTypeId == FacilityEntryEffectTypeIds.Build && !FacilityBuildContract.IsSelection(node.EffectTypeId, node.NormalizedArguments)) && node.Status == EffectNodeStatus.Completed), Is.True);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.Zero); Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(1));
+            state = Restore(state, registry);
+            var budget = new MainActionBudgetService();
+            Assert.That(budget.ValidateCanSpend(state, 1, "build").IsValid, Is.True);
+            Assert.That(budget.ValidateCanSpend(state, 1, "explore").IsValid, Is.True);
+            Assert.That(budget.ValidateCanSpend(state, 1, "move_city").IsValid, Is.True);
+            Assert.That(budget.ValidateCanSpend(state, 1, "deploy").IsValid, Is.False);
+            Assert.That(budget.ValidateCanSpendSpecial(state, 1).IsValid, Is.False);
         }
         [Test]
-        public void ImmediateMainActionRejectsSpecialActionInjection()
+        public void CommercialGrantDoesNotConsumeAnExistingStandardBudgetForANonSpecialAction()
         {
             var state = State(out var registry);
             var marker = Declare(state, registry, StyleIds[2]);
             state.FindPlayer(1).Resources = new ResourceSet { GoldVoucher = 100, Originium = 100, Iron = 100, OriginiumShard = 100, PureOriginium = 100 };
+            var budget = new MainActionBudgetService();
+            budget.GrantAdditionalMainActions(state, 1, 1);
             Activate(state, registry, marker); Answer(state, registry, "GoldVoucher");
-            var request = Open(state);
-            Assert.That(request.CandidateIds, Is.EquivalentTo(new[] { "build", "explore", "move_city" }));
-            var command = YC.Application.Interactions.EffectInteractionCommands.Answer(
-                YC.Domain.Interactions.InteractionRequestProjector.ProjectForPlayer(request, 1), 1, new[] { "special" });
-            var result = new YC.Application.Interactions.AnswerInteractionCommandHandler(registry).Handle(state, command);
-            Assert.That(result.Succeeded, Is.False);
-            Assert.That(Open(state).GetStableInteractionId(), Is.EqualTo(request.GetStableInteractionId()));
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(Open(state), Is.Null);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2));
+            Assert.That(budget.ValidateCanSpendSpecial(state, 1).IsValid, Is.True);
+            budget.SpendCompletedMainAction(state, 1, "build");
+            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
+            Assert.That(budget.ValidateCanSpendSpecial(state, 1).IsValid, Is.True);
         }
         [Test]
         public void SecurityAllowsSameBranchTwiceAndLocksCharactersForWholeActionRound()

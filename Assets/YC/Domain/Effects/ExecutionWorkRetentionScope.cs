@@ -21,26 +21,32 @@ namespace YC.Domain.Effects
         private readonly ExecutionWorkRetentionScope previous;
         private GameState work;
         private GameStateCloneService.JournalPublicationProof journalProof;
-        private bool escaped, closed, unverifiedWrites;
+        private bool escaped, closed, unverifiedWrites, eventPrefixInvalidated;
         internal bool CanRecycle => !escaped && !closed;
         internal bool CanTrustIndependentWrites => CanRecycle && !unverifiedWrites;
         internal ExecutionWorkRetentionScope(GameState work) : this(work, null, false) { }
-        internal ExecutionWorkRetentionScope(GameState work, GameState committed, bool preservesJournalPrefix)
+        internal ExecutionWorkRetentionScope(GameState work, GameState committed, bool preservesJournalPrefix,
+            bool preservesRuleEventPrefix = false)
         {
             this.work = work; previous = current; current = this;
-            if (preservesJournalPrefix) journalProof = GameStateCloneService.CaptureJournalPublicationProof(work, committed);
+            if (preservesJournalPrefix) journalProof = GameStateCloneService.CaptureJournalPublicationProof(work, committed, preservesRuleEventPrefix);
         }
         internal static IDisposable BeginJournalPublication(GameState work, GameState committed)
         {
             for (var scope=current;scope!=null;scope=scope.previous)
                 if (ReferenceEquals(scope.work,work) && scope.CanTrustIndependentWrites && scope.journalProof.MatchesBeforeCopy(work,committed))
-                    return GameStateCloneService.BeginJournalPrefixCopy(scope.journalProof);
+                    return GameStateCloneService.BeginJournalPrefixCopy(scope.journalProof, !scope.eventPrefixInvalidated);
             return null;
         }
         internal static void InvalidateAllJournalProofs()
         {
             for(var scope=current;scope!=null;scope=scope.previous)
                 scope.journalProof=default;
+        }
+        internal static void InvalidateEventPrefixProofs()
+        {
+            for (var scope = current; scope != null; scope = scope.previous)
+                scope.eventPrefixInvalidated = true;
         }
         internal static IDisposable DisableRecycling() => new DisableScope();
         private sealed class DisableScope : IDisposable
@@ -62,9 +68,9 @@ namespace YC.Domain.Effects
         {
             // 回调即使收到另一份预览，也可能经先前持有的引用改动发布目标。
             InvalidateAllJournalProofs();
-            if(work==null)return;
+            // 未知规格校验器没有单独的状态参数，但可以改写其收到的规格字段。
             for(var scope=current;scope!=null;scope=scope.previous)
-                if(ReferenceEquals(scope.work,work))scope.unverifiedWrites=true;
+                if(work==null || ReferenceEquals(scope.work,work))scope.unverifiedWrites=true;
         }
         internal static void Expose(GameState work,[System.Runtime.CompilerServices.CallerMemberName] string reason="")
         {

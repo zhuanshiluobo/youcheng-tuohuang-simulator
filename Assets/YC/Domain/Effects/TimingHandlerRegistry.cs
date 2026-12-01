@@ -33,7 +33,7 @@ namespace YC.Domain.Effects
                             RoundNumber = context.State.Round, ScopedPlayerId = source.PlayerId
                         });
                     return new List<EffectSpec>();
-                }) { EffectTypeFilter = sourceType });
+                }) { EffectTypeFilter = sourceType }.WithNonRetainedStateContract(() => true));
             registry.RegisterEventHandler(new EffectEventHandlerRegistration(
                 key, "PlayerCleanupStarted", "*", key, context =>
                 {

@@ -8,10 +8,14 @@ namespace YC.PlayerJourney
         public string Id;
         public bool Highlighted;
 
-        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD"),
+         System.Diagnostics.Conditional("YC_EOS_ACCEPTANCE"), System.Diagnostics.Conditional("YC_CROSSPLAY_TABLET")]
         public static void Attach(GameObject target, string id, bool highlighted = false)
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if YC_EOS_ACCEPTANCE
+            if (EosAcceptanceRun.Root == null) return;
+#endif
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
             if (target == null) return;
             var marker = target.GetComponent<PlayerAutomationId>() ?? target.AddComponent<PlayerAutomationId>();
             marker.Id = id; marker.Highlighted = highlighted;

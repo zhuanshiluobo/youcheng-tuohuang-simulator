@@ -166,6 +166,17 @@ namespace YC.Presentation
 #endif
             }
         }
+        private static string PackagedCoreRoot
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return AndroidPackagedContent.Prepare();
+#else
+                return Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core");
+#endif
+            }
+        }
         public static string DefaultPresentationRegistryRoot => Path.Combine(UserContentDataRoot, "Presentation");
         private static readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
         private static readonly Dictionary<string, Sprite> sprites = new Dictionary<string, Sprite>(StringComparer.Ordinal);
@@ -228,7 +239,7 @@ namespace YC.Presentation
             {
                 if (pack == null)
                 {
-                    ConfigureRegistered(Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"), DefaultPresentationRegistryRoot);
+                    ConfigureRegistered(PackagedCoreRoot, DefaultPresentationRegistryRoot);
                 }
                 return pack;
             }
@@ -329,7 +340,7 @@ namespace YC.Presentation
             Reset(); pack = ExternalContentPack.Current;
             coreRoot = Path.GetFullPath(contentRoot); registryRoot = Path.GetFullPath(presentationRegistryRoot);
         }
-        public static void Reload() => ConfigureRegistered(coreRoot ?? Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core"),
+        public static void Reload() => ConfigureRegistered(coreRoot ?? PackagedCoreRoot,
             registryRoot ?? DefaultPresentationRegistryRoot);
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void Reset()

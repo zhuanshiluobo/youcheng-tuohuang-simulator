@@ -286,6 +286,22 @@ namespace YC.Infrastructure.Lua
         }
         internal void DeferGlobalFacilities(Func<LuaSnapshotValue> build) => globalFacilitiesFactory=build??throw new ArgumentNullException(nameof(build));
         public LuaSnapshotValue GlobalScoring { get; set; } = LuaSnapshotValue.Null;
+        private LuaSnapshotValue mainlineOrigin = LuaSnapshotValue.Null;
+        [NonSerialized] private Func<LuaSnapshotValue> mainlineOriginFactory;
+        public LuaSnapshotValue MainlineOrigin
+        {
+            get
+            {
+                if (mainlineOriginFactory != null)
+                {
+                    mainlineOrigin = mainlineOriginFactory();
+                    mainlineOriginFactory = null;
+                }
+                return mainlineOrigin;
+            }
+            internal set { mainlineOrigin = value; mainlineOriginFactory = null; }
+        }
+        internal void DeferMainlineOrigin(Func<LuaSnapshotValue> build) => mainlineOriginFactory = build;
         private LuaSnapshotValue globalMap=LuaSnapshotValue.Object(null);
         [NonSerialized] private Func<LuaSnapshotValue> globalMapFactory;
         public LuaSnapshotValue GlobalMap
@@ -307,9 +323,9 @@ namespace YC.Infrastructure.Lua
         // 构造器只在Dispatcher的本次同步Invoke内有效；不把GameState引用留给后续调用或缓存。
         internal int DeferredQueryMask => (globalFacilitiesFactory!=null?1:0) | (globalMapFactory!=null?2:0) | (globalContentFactory!=null?4:0);
         internal void MaterializeDeferredQueries()
-        {var facilities=GlobalFacilities;var map=GlobalMap;var content=GlobalContent;}
+        {var facilities=GlobalFacilities;var map=GlobalMap;var content=GlobalContent;var origin=MainlineOrigin;}
         internal void ReleaseDeferredQueries()
-        {globalFacilitiesFactory=null;globalMapFactory=null;globalContentFactory=null;}
+        {globalFacilitiesFactory=null;globalMapFactory=null;globalContentFactory=null;mainlineOriginFactory=null;}
 
         public static LuaFacadeSnapshot FromInvocation(
             string playerId,
@@ -800,10 +816,18 @@ namespace YC.Infrastructure.Lua
 
     public static class LuaContentHasher
     {
+        private const int MaxCacheEntries = 1024;
+        private const int MaxCachedSourceLength = 32 * 1024;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> HashCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+
         public static string ComputeSha256(string source)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
+            if (source.Length <= MaxCachedSourceLength && HashCache.TryGetValue(source, out string cached))
+                return cached;
 
+            string computed;
             using (SHA256 sha256 = SHA256.Create())
             {
                 byte[] bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(source));
@@ -813,8 +837,15 @@ namespace YC.Infrastructure.Lua
                     builder.Append(bytes[i].ToString("x2"));
                 }
 
-                return builder.ToString();
+                computed = builder.ToString();
             }
+
+            if (source.Length <= MaxCachedSourceLength)
+            {
+                if (HashCache.Count >= MaxCacheEntries) HashCache.Clear();
+                HashCache.TryAdd(source, computed);
+            }
+            return computed;
         }
     }
 }

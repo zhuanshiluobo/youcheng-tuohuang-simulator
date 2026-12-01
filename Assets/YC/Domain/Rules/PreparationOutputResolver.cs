@@ -109,6 +109,13 @@ namespace YC.Domain.Rules
                     currentRule.ExtraRandom = ReadCount("extraRandomCount");
                     currentRule.FinalCount = currentRule.PlayerCount * currentRule.Keep + currentRule.ExtraRandom + resultPlan.Fixed.Count(item => !item.RequireConfirmation);
                 }
+                if (plan.EnterpriseChanges != null)
+                {
+                    var definitions = state.ContentDefinitions.EnterpriseDefinitionIds;
+                    var available = state.SetupRecipe.Entries.Where(entry => entry.Condition.Kind != "entrepreneur_selected" &&
+                        definitions.Contains(entry.DefinitionId)).Select(entry => entry.DefinitionId);
+                    PreparationEnterpriseChange.Apply(resultPlan, plan.EnterpriseChanges, available);
+                }
                 resultPlan.Validate();
                 effective = resultPlan; diagnostic = string.Empty; return true;
             }

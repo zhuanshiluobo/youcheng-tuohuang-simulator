@@ -42,6 +42,12 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             var cardId = GetParameter(command, CardIdParameter);
             if (string.IsNullOrEmpty(cardId))
@@ -49,7 +55,7 @@ namespace YC.Application.Gameplay
                 cardId = command.TargetId;
             }
 
-            if (TryHandleUnifiedCover(state, command, cardId, out var unifiedResult))
+            if (TryHandleUnifiedCover(state, command, cardId, out var unifiedResult, commandOwnsWork))
             {
                 return unifiedResult;
             }
@@ -72,7 +78,8 @@ namespace YC.Application.Gameplay
             GameState state,
             GameCommand command,
             string cardId,
-            out CommandResult result)
+            out CommandResult result,
+            bool commandOwnsWork = false)
         {
             result = null;
             int playerId = command.PlayerId;
@@ -188,7 +195,7 @@ namespace YC.Application.Gameplay
                 return true;
             }
 
-            var report = executor.RunUntilQuiescent();
+            var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted)
             {
                 result = CommandResult.Invalid(ValidationResult.Failure(
@@ -197,7 +204,7 @@ namespace YC.Application.Gameplay
                 return true;
             }
 
-            var advance = roundService.Advance(state);
+            var advance = commandOwnsWork ? roundService.AdvanceInCommandWork(state) : roundService.Advance(state);
             if (!advance.IsValid)
             {
                 result = CommandResult.Invalid(advance);

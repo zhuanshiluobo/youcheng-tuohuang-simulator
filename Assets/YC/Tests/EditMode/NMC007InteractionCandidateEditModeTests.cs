@@ -13,6 +13,24 @@ namespace YC.Tests.EditMode
     public sealed class NMC007InteractionCandidateEditModeTests
     {
         [Test]
+        public void CandidatePipeline_LaterPatchSeesTheCurrentSetAndCanRestoreAPoolMember()
+        {
+            var policies = new CandidatePolicyRegistry();
+            var draft = NewDraft("candidate-two-policies", "influence.remove.target", "A");
+            policies.Register(new CandidatePolicyRegistration("first", draft.CandidateKind, ctx => new List<CandidatePatch> {
+                new CandidatePatch { Operation = CandidatePatchOperation.Intersect, CandidateIds = new List<string>() } }));
+            policies.Register(new CandidatePolicyRegistration("second", draft.CandidateKind, ctx =>
+            {
+                Assert.That(ctx.Draft.CurrentIds, Is.Empty);
+                Assert.That(ctx.Draft.CandidatePoolIds, Is.EquivalentTo(new[] { "A" }));
+                return new List<CandidatePatch> { new CandidatePatch { Operation = CandidatePatchOperation.Add, CandidateIds = new List<string> { "A" } } };
+            }));
+            var resolved = new CandidateSetResolver().Resolve(draft, policies);
+            Assert.That(resolved.Succeeded, Is.True, resolved.Diagnostic);
+            Assert.That(resolved.FinalCandidateIds, Is.EquivalentTo(new[] { "A" }));
+        }
+
+        [Test]
         public void CandidatePipeline_AppliesStablePoliciesAndPreservesHardPool()
         {
             var policies = new CandidatePolicyRegistry();

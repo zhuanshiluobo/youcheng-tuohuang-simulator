@@ -63,7 +63,7 @@ namespace YC.Application.Sessions
             {
                 if (value == null || value.Type == JTokenType.Null) return true;
                 if (value is not JObject binding || !Required(binding, "ProtocolVersion", JTokenType.Integer) ||
-                    !JToken.DeepEquals(binding["ProtocolVersion"], new JValue(1)) || !Required(binding, "SourceRef", JTokenType.Object) ||
+                    (!JToken.DeepEquals(binding["ProtocolVersion"], 1) && !JToken.DeepEquals(binding["ProtocolVersion"], 2)) || !Required(binding, "SourceRef", JTokenType.Object) ||
                     new[] { "ContentPackHash", "TriggerEventId", "SubscriptionId", "HandlerId", "HandlerHash", "HandlerVersion", "ActivationEffectId", "UseId", "SourceDigest" }
                         .Any(name => !Required(binding, name, JTokenType.String))) return false;
                 var source = (JObject)binding["SourceRef"];
@@ -87,13 +87,26 @@ namespace YC.Application.Sessions
 
         private static bool HasCurrentStateProtocol(JObject state)
         {
-            return state?["EntitySchemaVersion"]?.Type == JTokenType.Integer &&
-                (int)state["EntitySchemaVersion"] == GameProtocolVersions.Entity &&
-                state["EffectRuntime"] is JObject runtime && runtime["SchemaVersion"]?.Type == JTokenType.Integer &&
-                (int)runtime["SchemaVersion"] == GameProtocolVersions.Runtime &&
-                state["InfluenceLocks"] is JArray && state["ItemZones"] is JObject zones &&
-                zones["FacilityLayerVersion"]?.Type == JTokenType.Integer &&
-                state.Property("RandomRuntime") != null && HasCurrentCandidateProofs(runtime);
+            if (state?["EntitySchemaVersion"]?.Type != JTokenType.Integer ||
+                (int)state["EntitySchemaVersion"] != GameProtocolVersions.Entity ||
+                state["EffectRuntime"] is not JObject runtime || runtime["SchemaVersion"]?.Type != JTokenType.Integer ||
+                (int)runtime["SchemaVersion"] != GameProtocolVersions.Runtime ||
+                state["InfluenceLocks"] is not JArray || state["ItemZones"] is not JObject zones ||
+                zones["FacilityLayerVersion"]?.Type != JTokenType.Integer ||
+                state.Property("RandomRuntime") == null || !HasCurrentCandidateProofs(runtime))
+                return false;
+            var compaction = runtime["Compaction"];
+            if (compaction != null && compaction.Type != JTokenType.Null)
+            {
+                if (compaction is not JObject c ||
+                    c["ProtocolVersion"]?.Type != JTokenType.Integer || (int)c["ProtocolVersion"] != 1 ||
+                    c["CompactedThroughRound"]?.Type != JTokenType.Integer ||
+                    c["CompactedJournalSequence"]?.Type != JTokenType.Integer ||
+                    c["CompactedJournalRevision"]?.Type != JTokenType.Integer ||
+                    c["CompactedJournalCommitId"]?.Type != JTokenType.String)
+                    return false;
+            }
+            return true;
         }
     }
 }

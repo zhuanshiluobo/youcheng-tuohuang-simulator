@@ -13,7 +13,7 @@ using System.Linq;
 
 namespace YC.Application.Sessions
 {
-    /// <summary>Host 本地持久化快照；该 DTO 严禁进入 Mirror/客户端消息。</summary>
+    /// <summary>完整规则快照；用于存档，以及联机副本初始化与恢复。</summary>
     [Serializable]
     public sealed class HostSnapshotDto
     {
@@ -31,8 +31,8 @@ namespace YC.Application.Sessions
     }
 
     /// <summary>
-    /// Host-only append journal。schema4/5仅在每次完整追加的末条保存StateAfter；
-    /// schema2/3仍按原逐条checkpoint读取。严禁进入网络或客户端投影。
+    /// 追加日志。schema4/5仅在每次完整追加的末条保存StateAfter；
+    /// schema2/3仍按原逐条checkpoint读取。
     /// </summary>
     [Serializable]
     public sealed class HostJournalEntryDto
@@ -109,50 +109,13 @@ namespace YC.Application.Sessions
             MissingMemberHandling = MissingMemberHandling.Error,
             // 显式集合以快照原值为准；缺省字段仍保留 DTO 初始化语义。
             ObjectCreationHandling = ObjectCreationHandling.Replace,
-            Converters = new List<JsonConverter> { new LegacyPositionListConverter() }
+            Converters = new List<JsonConverter> { new LegacyPositionListConverter(), new NormalizedValueJsonConverter() }
         };
 
         public static string SerializeArchive(HostSessionArchiveDto archive)
         {
             if (archive == null) throw new ArgumentNullException(nameof(archive));
             return JsonConvert.SerializeObject(archive, ArchiveSettings);
-        }
-
-        // 仅供私密房主保存点核验规则摘要；正式恢复仍须执行 RecoverJson 的完整校验。
-        internal static GameState ReadRawStateForPrivateCheckpoint(JObject state) =>
-            state?.ToObject<GameState>(JsonSerializer.Create(ArchiveSettings));
-
-        // 调用方必须先完整读取并检查JSON语法及所有重复属性；这里只避免把整份历史同时物化成JToken树。
-        internal static GameState ReadPrivateCheckpointStateFromArchive(string archiveJson)
-        {
-            using var text = new System.IO.StringReader(archiveJson);
-            using var reader = new JsonTextReader(text);
-            bool NextContent()
-            {
-                while (reader.Read()) if (reader.TokenType != JsonToken.Comment) return true;
-                return false;
-            }
-            if (!NextContent() || reader.TokenType != JsonToken.StartObject)
-                throw new JsonSerializationException("私密归档不是JSON对象。");
-            while (NextContent() && reader.TokenType != JsonToken.EndObject)
-            {
-                if (reader.TokenType != JsonToken.PropertyName) throw new JsonSerializationException("私密归档属性无效。");
-                string name = (string)reader.Value;
-                if (!NextContent()) throw new JsonSerializationException("私密归档属性值缺失。");
-                if (name != "Snapshot") { reader.Skip(); continue; }
-                if (reader.TokenType != JsonToken.StartObject) throw new JsonSerializationException("私密归档快照无效。");
-                while (NextContent() && reader.TokenType != JsonToken.EndObject)
-                {
-                    if (reader.TokenType != JsonToken.PropertyName) throw new JsonSerializationException("私密快照属性无效。");
-                    string snapshotName = (string)reader.Value;
-                    if (!NextContent()) throw new JsonSerializationException("私密快照属性值缺失。");
-                    if (snapshotName == "State")
-                        return JsonSerializer.Create(ArchiveSettings).Deserialize<GameState>(reader);
-                    reader.Skip();
-                }
-                break;
-            }
-            throw new JsonSerializationException("私密归档缺少状态。");
         }
 
         /// <summary>
@@ -223,6 +186,12 @@ namespace YC.Application.Sessions
                     return Fault(null, LegacyPendingUnsupported, pendingDiagnostic);
                 foreach (var state in states)
                 {
+                    if (registry?.ContentDefinitions?.Characters != null &&
+                        state?["ContentDefinitions"]?["Characters"] is JArray savedCharacters &&
+                        savedCharacters.OfType<JObject>().Any(card => card["PersistentModes"]?.Type == JTokenType.Null &&
+                            registry.ContentDefinitions.Characters.Any(definition => definition?.CardId == (string)card["CardId"] &&
+                                definition?.TemplateId == (string)card["TemplateId"] && definition?.PersistentModes != null)))
+                        return Fault(null, SnapshotInvalid, "content_snapshot_mismatch");
                     if (state == null) return Fault(null, ItemZoneStateMigrator.Unsupported, "缺少 StateAfter。");
                     if (!TryValidateRetiredCardMarkerRawState(state, out string retiredMarkerReason)) return Fault(null, SnapshotInvalid, retiredMarkerReason);
                     if (!HasCurrentStateProtocol(state)) return Fault(null, SnapshotInvalid, "host_state_protocol_or_required_fields_missing");
@@ -232,7 +201,6 @@ namespace YC.Application.Sessions
                     if (!HasRawPersistentSourceFacts(state, out string persistentFactsReason)) return Fault(null, SnapshotInvalid, persistentFactsReason);
                     if (!YC.Domain.Rules.EntrepreneurRecovery.HasRawFields(state)) return Fault(null, SnapshotInvalid, "entrepreneur_selection.v1:raw_fields_missing");
                     if (!HasRawPreparationFields(state)) return Fault(null, SnapshotInvalid, "preparation_flow.v1:raw_fields_missing");
-                    if (!PrivateCommandLedgerPolicy.HasRawFields(state)) return Fault(null, SnapshotInvalid, "private_command_ledger.v1:raw_fields_missing");
                     if (!UsageTrackRecovery.HasRawFields(state)) return Fault(null, SnapshotInvalid, "usage_tracks.v2:raw_fields_missing_or_legacy_naming");
                     if (!YC.Domain.Items.ItemMovementV4.HasRawFields(state)) return Fault(null, SnapshotInvalid, ItemMovementV4.ContractVersion+":raw_fields_missing");
                     if (!InfluenceDepartureCompletion.HasRawFields(state)) return Fault(null, SnapshotInvalid, "departure_completion:raw_fields_missing");
@@ -296,7 +264,7 @@ namespace YC.Application.Sessions
                             if (((JArray)entities["Items"]).Any(item => (string)item["TypeId"] == "infected.influence_lock_token")) return Fault(null, SnapshotInvalid, "锁定指示物缺少原始绑定与到期记录。");
                             state["InfluenceLocks"] = new JArray();
                         }
-                        if (state["InfluenceLocks"] is not JArray locks || locks.Any(item => new[] { "LockId", "SourceItemId", "BoundCityItemId", "ExpiresBeforeActionRoundSequence", "Active" }.Any(field => item[field] == null)))
+                        if (state["InfluenceLocks"] is not JArray locks || locks.Any(item => new[] { "LockId", "SourceItemId", "ExpiresBeforeActionRoundSequence", "Active" }.Any(field => item[field] == null)))
                             return Fault(null, SnapshotInvalid, "锁定指示物的绑定或到期字段不完整。");
                         if (!HasCharacterLifecycleFields(state, entities)) return Fault(null, SnapshotInvalid, "角色生命周期缺少原始实例、模式、盖牌槽或消费字段，不能默认补齐。");
                         if (state["EffectRuntime"]?["EffectNodes"] is JArray nodes && nodes.Any(node => node["ContinuationData"] == null))
@@ -488,21 +456,7 @@ namespace YC.Application.Sessions
         }
 
         internal static bool HasRawNormalizedFields(JObject value, int depth)
-        {
-            if (depth > NormalizedValue.MaxDepth || value?["Kind"]?.Type != JTokenType.Integer) return false;
-            int kind = value["Kind"].Value<int>();
-            if (kind == (int)NormalizedValueKind.Null) return true;
-            if (kind == (int)NormalizedValueKind.Boolean) return value["BooleanValue"]?.Type == JTokenType.Boolean;
-            if (kind == (int)NormalizedValueKind.Integer) return value["IntegerValue"]?.Type == JTokenType.Integer;
-            if (kind == (int)NormalizedValueKind.String) return value["StringValue"]?.Type == JTokenType.String;
-            if (kind == (int)NormalizedValueKind.StableReference)
-                return value["ReferenceType"]?.Type == JTokenType.String && value["ReferenceId"]?.Type == JTokenType.String;
-            if (kind == (int)NormalizedValueKind.Array)
-                return value["Items"] is JArray items && items.All(item => item is JObject obj && HasRawNormalizedFields(obj, depth + 1));
-            if (kind != (int)NormalizedValueKind.Object || !(value["Properties"] is JArray properties)) return false;
-            return properties.All(entry => entry is JObject obj && obj["Name"]?.Type == JTokenType.String &&
-                obj["Value"] is JObject child && HasRawNormalizedFields(child, depth + 1));
-        }
+            => NormalizedValue.HasValidRawJson(value, depth);
 
         private static bool TryValidateRouteTollState(GameState state, out string diagnostic)
         {
@@ -756,7 +710,7 @@ namespace YC.Application.Sessions
             if (lists.Any(name => state[name] is not JArray)) return false;
             return ((JArray)state["CharacterUses"]).All(use => Fields(use, "UseId", "OwnerEffectId", "CardInstanceId", "ExecutingPlayerId", "ActionRoundSequence", "ModeOrder", "CompletedModes", "DoubleUseGranted", "SourceConsumed", "Finished", "DoubleUseSourceItemId", "FinishDestinationZoneId", "Modes") &&
                 (((int?)use["SelectionProtocolVersion"] ?? 1) < 3 || Fields(use, "SkippedModes", "StopCommandId", "StoppedActivationEffectId")) &&
-                use["ModeOrder"] is JArray && use["CompletedModes"] is JArray && use["Modes"] is JArray modes && modes.All(mode => Fields(mode, "Mode", "AbilityId", "SkillType", "Activated", "SubscriptionActive", "SettlementActionId", "TitleKey", "DescriptionKey"))) &&
+                use["ModeOrder"] is JArray && use["CompletedModes"] is JArray && use["Modes"] is JArray modes && modes.All(mode => Fields(mode, "Mode", "AbilityId", "SkillType", "Activated", "SettlementActionId", "TitleKey", "DescriptionKey"))) &&
                 ((JArray)state["CharacterCoverSlots"]).All(slot => Fields(slot, "SlotId", "CardInstanceId", "SourceEffectId", "PlayerId", "BlockedActionRoundSequence", "AcceptedTypeId", "Reusable", "AllowedActionRounds")) &&
                 ((JArray)state["FacilityCharacterBindings"]).All(binding => Fields(binding, "BindingId", "CharacterItemId", "FacilityItemId", "SourceEffectId", "ControllerPlayerId", "Active")) &&
                 ((JArray)state["CharacterActionRoundPermissions"]).All(permission => Fields(permission, "PlayerId", "ExpiresActionRoundSequence", "SourceEffectId"));
@@ -777,7 +731,23 @@ namespace YC.Application.Sessions
         }
         private sealed class HostFieldContractResolver : DefaultContractResolver
         {
-            protected override List<MemberInfo> GetSerializableMembers(Type objectType) => objectType.GetFields(BindingFlags.Instance | BindingFlags.Public).Where(field => !field.IsNotSerialized).Cast<MemberInfo>().ToList();
+            protected override IList<JsonProperty> CreateProperties(Type type, MemberSerialization serialization)
+            {
+                var fields = base.CreateProperties(type, serialization);
+                if (type == typeof(YC.Domain.Cards.CharacterModeContract))
+                    fields.Add(new JsonProperty { PropertyName = "SubscriptionActive", PropertyType = typeof(bool), Ignored = true });
+                return fields;
+            }
+
+            protected override List<MemberInfo> GetSerializableMembers(Type objectType)
+            {
+                var fields = objectType.GetFields(BindingFlags.Instance | BindingFlags.Public)
+                    .Where(field => !field.IsNotSerialized).Cast<MemberInfo>().ToList();
+                if (objectType == typeof(EffectRuntimeState))
+                    fields.Insert(fields.FindIndex(field => field.Name == nameof(EffectRuntimeState.LastFaultCode)),
+                        objectType.GetProperty(nameof(EffectRuntimeState.Journal)));
+                return fields;
+            }
             protected override JsonProperty CreateProperty(MemberInfo member, MemberSerialization serialization)
             {
                 var property = base.CreateProperty(member, serialization);
@@ -787,7 +757,103 @@ namespace YC.Application.Sessions
                     if (member.Name == nameof(CityStyleDeclarationState.LegacyMarkerArea)) property.PropertyName = "MarkerArea";
                     if (member.Name == nameof(CityStyleDeclarationState.LegacyRemainingSpecialActionUses)) property.PropertyName = "RemainingSpecialActionUses";
                 }
+                if (member.DeclaringType == typeof(EffectRuntimeState) && member.Name == nameof(EffectRuntimeState.Compaction))
+                    property.ShouldSerialize = instance => ((EffectRuntimeState)instance).Compaction != null;
                 return property;
+            }
+        }
+        private sealed class NormalizedValueJsonConverter : JsonConverter
+        {
+            public override bool CanConvert(Type objectType) => objectType == typeof(NormalizedValue);
+
+            public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
+            {
+                if (value == null) { writer.WriteNull(); return; }
+                var v = (NormalizedValue)value;
+                writer.WriteStartObject();
+                writer.WritePropertyName(nameof(NormalizedValue.Kind));
+                writer.WriteValue((int)v.Kind);
+                switch (v.Kind)
+                {
+                    case NormalizedValueKind.Boolean:
+                        writer.WritePropertyName(nameof(NormalizedValue.BooleanValue));
+                        writer.WriteValue(v.BooleanValue);
+                        break;
+                    case NormalizedValueKind.Integer:
+                        writer.WritePropertyName(nameof(NormalizedValue.IntegerValue));
+                        writer.WriteValue(v.IntegerValue);
+                        break;
+                    case NormalizedValueKind.String:
+                        writer.WritePropertyName(nameof(NormalizedValue.StringValue));
+                        writer.WriteValue(v.StringValue ?? string.Empty);
+                        break;
+                    case NormalizedValueKind.StableReference:
+                        writer.WritePropertyName(nameof(NormalizedValue.ReferenceType));
+                        writer.WriteValue(v.ReferenceType ?? string.Empty);
+                        writer.WritePropertyName(nameof(NormalizedValue.ReferenceId));
+                        writer.WriteValue(v.ReferenceId ?? string.Empty);
+                        break;
+                    case NormalizedValueKind.Array:
+                        writer.WritePropertyName(nameof(NormalizedValue.Items));
+                        serializer.Serialize(writer, v.Items);
+                        break;
+                    case NormalizedValueKind.Object:
+                        writer.WritePropertyName(nameof(NormalizedValue.Properties));
+                        serializer.Serialize(writer, v.Properties);
+                        break;
+                }
+                writer.WriteEndObject();
+            }
+
+            public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+            {
+                if (reader.TokenType == JsonToken.Null) return null;
+                if (reader.TokenType != JsonToken.StartObject)
+                    throw new JsonSerializationException("NormalizedValue 必须为 JSON 对象。");
+                var result = new NormalizedValue();
+                bool hasKind = false;
+                while (reader.Read())
+                {
+                    if (reader.TokenType == JsonToken.EndObject) break;
+                    if (reader.TokenType == JsonToken.Comment) continue;
+                    if (reader.TokenType != JsonToken.PropertyName)
+                        throw new JsonSerializationException("NormalizedValue 属性结构无效。");
+                    string name = (string)reader.Value;
+                    if (!reader.Read()) throw new JsonSerializationException("NormalizedValue 属性值缺失。");
+                    switch (name)
+                    {
+                        case nameof(NormalizedValue.Kind):
+                            hasKind = true;
+                            result.Kind = (NormalizedValueKind)Convert.ToInt32(reader.Value, System.Globalization.CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(NormalizedValue.BooleanValue):
+                            result.BooleanValue = Convert.ToBoolean(reader.Value, System.Globalization.CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(NormalizedValue.IntegerValue):
+                            result.IntegerValue = Convert.ToInt64(reader.Value, System.Globalization.CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(NormalizedValue.StringValue):
+                            result.StringValue = reader.Value == null ? null : (string)reader.Value;
+                            break;
+                        case nameof(NormalizedValue.ReferenceType):
+                            result.ReferenceType = reader.Value == null ? null : (string)reader.Value;
+                            break;
+                        case nameof(NormalizedValue.ReferenceId):
+                            result.ReferenceId = reader.Value == null ? null : (string)reader.Value;
+                            break;
+                        case nameof(NormalizedValue.Items):
+                            result.Items = reader.TokenType == JsonToken.Null ? null : serializer.Deserialize<List<NormalizedValue>>(reader);
+                            break;
+                        case nameof(NormalizedValue.Properties):
+                            result.Properties = reader.TokenType == JsonToken.Null ? null : serializer.Deserialize<List<NormalizedValueEntry>>(reader);
+                            break;
+                        default:
+                            throw new JsonSerializationException("NormalizedValue 包含未知属性：" + name);
+                    }
+                }
+                if (!hasKind || !Enum.IsDefined(typeof(NormalizedValueKind), result.Kind))
+                    throw new JsonSerializationException("NormalizedValue 缺少有效的 Kind。");
+                return result;
             }
         }
         private sealed class LegacyPositionListConverter : JsonConverter
@@ -897,7 +963,7 @@ namespace YC.Application.Sessions
                 throw new InvalidOperationException(JournalConflict + "：原journal尾部缺少批末checkpoint。");
             int lastSequence = GetLastCommitSequence(previousState.EffectRuntime);
             var pending = new List<HostJournalEntryDto>();
-            IList<RuleJournalEntry> source = committedState.EffectRuntime.Journal;
+            var source = committedState.EffectRuntime.RuleJournalEntries;
             for (int i = 0; i < source.Count; i++)
             {
                 RuleJournalEntry entry = source[i];
@@ -957,10 +1023,10 @@ namespace YC.Application.Sessions
                 if (!ownedArchive) archive = GameStateCloneService.DeepClone(archive);
                 // 归档作为 DTO 整体克隆时，内部 GameState 不会经过顶层克隆的投影绑定。
                 // 在独立恢复图上重建只读实体投影，使预检读取实际城市位置及其他派生位置；不改原档或权威实体。
-                ItemZoneLegacyProjection.Bind(archive.Snapshot.State);
+                PrepareOwnedCheckpoint(archive.Snapshot.State, registry);
                 if (archive.Journal?.Entries != null)
                     foreach (var entry in archive.Journal.Entries)
-                        ItemZoneLegacyProjection.Bind(entry?.StateAfter);
+                        PrepareOwnedCheckpoint(entry?.StateAfter, registry);
             }
             catch (Exception exception)
             {
@@ -1083,6 +1149,12 @@ namespace YC.Application.Sessions
                 registry?.ContentDefinitions?.EnterpriseDefinitionIds != null && registry.ContentPackHash == recovered.ContentPackHash)
                 recovered.ContentDefinitions.EnterpriseDefinitionIds = new List<string>(registry.ContentDefinitions.EnterpriseDefinitionIds);
 
+            if (registry?.CharacterAbilityContracts.Count > 0 && registry.ContentPackHash == recovered.ContentPackHash && recovered.ContentDefinitions != null)
+                foreach (var card in recovered.ContentDefinitions.Characters.Where(card => card.PersistentModes == null))
+                    card.PersistentModes = new[] { card.StrategyAbilityId, card.TacticAbilityId }
+                        .Where(registry.CharacterAbilityContracts.ContainsKey).Select(id => registry.CharacterAbilityContracts[id])
+                        .Where(mode => mode.SkillType == "persistent").Select(mode => mode.ToDefinition()).ToList();
+
             // 只迁移旧v2尚未回答的中间页；全部归档验证通过后在恢复副本上正常推进。
             if (registry != null && recovered.CharacterUses.Any(use => use.SelectionProtocolVersion == 2 && !use.Finished &&
                 recovered.EffectRuntime.InteractionRequests.Any(request => request.OwnerEffectId == use.OwnerEffectId && request.Status == "open" &&
@@ -1188,7 +1260,9 @@ namespace YC.Application.Sessions
                 !GameplayRandomRuntime.IsContinuation(previousState.RandomRuntime, checkpoint.RandomRuntime, previousState.EventDeckSeed))) return false;
             var previousRuntime = previousState?.EffectRuntime;
             var runtime = checkpoint?.EffectRuntime;
-            if (previousRuntime?.Journal == null || runtime?.Journal == null || runtime.DispatchReceipts == null ||
+            var previousJournal = previousRuntime?.RuleJournalEntries;
+            var journal = runtime?.RuleJournalEntries;
+            if (previousJournal == null || journal == null || runtime.DispatchReceipts == null ||
                 checkpoint.GameId != previousState.GameId) return false;
             var launchOrder = checkpoint.LaunchPlayerOrder != null && checkpoint.LaunchPlayerOrder.Count > 0
                 ? checkpoint.LaunchPlayerOrder : new TurnOrderService().GetLaunchPlayerOrder(checkpoint).ToList();
@@ -1205,16 +1279,31 @@ namespace YC.Application.Sessions
             int previousSequence = GetLastCommitSequence(previousRuntime);
             int lastSequence = batch.Count == 0 ? previousSequence : batch[batch.Count - 1].CommitSequence;
             int revision = batch.Count == 0 ? previousRuntime.StateRevision : batch[batch.Count - 1].StateRevision;
-            if (runtime.StateRevision != revision || GetLastCommitSequence(runtime) != lastSequence ||
-                runtime.NextCommitSequence != lastSequence + 1 ||
-                runtime.Journal.Count != previousRuntime.Journal.Count + batch.Count) return false;
-            for (int i = 0; i < previousRuntime.Journal.Count; i++)
-                if (!SameRuleJournalEntry(previousRuntime.Journal[i], runtime.Journal[i])) return false;
+            int prevWatermarkSeq = previousRuntime.Compaction?.CompactedJournalSequence ?? 0;
+            int currWatermarkSeq = runtime.Compaction?.CompactedJournalSequence ?? 0;
+            bool compactedInBatch = currWatermarkSeq > prevWatermarkSeq;
+            if (currWatermarkSeq < prevWatermarkSeq ||
+                runtime.StateRevision != revision || GetLastCommitSequence(runtime) != lastSequence ||
+                runtime.NextCommitSequence != lastSequence + 1) return false;
+            if (!compactedInBatch)
+            {
+                if (journal.Count != previousJournal.Count + batch.Count) return false;
+                // 有用户 JSON 转换器时，通过可写隔离副本复核，转换器接触不到共享历史。
+                var comparePrevious = JsonConvert.DefaultSettings == null ? previousJournal : previousRuntime.Journal;
+                var compareCurrent = JsonConvert.DefaultSettings == null ? journal : runtime.Journal;
+                for (int i = 0; i < comparePrevious.Count; i++)
+                    if (!SameRuleJournalEntry(comparePrevious[i], compareCurrent[i])) return false;
+            }
+            else
+            {
+                if (currWatermarkSeq > lastSequence || journal.Count != lastSequence - currWatermarkSeq) return false;
+            }
             if (previousRuntime.DispatchReceipts == null) return false;
             foreach (var acceptedReceipt in previousRuntime.DispatchReceipts)
             {
                 var currentReceipt = runtime.DispatchReceipts.Find(item => item != null &&
                     item.ReceiptId == acceptedReceipt?.ReceiptId);
+                if (compactedInBatch && currentReceipt == null) continue;
                 if (acceptedReceipt == null || currentReceipt == null ||
                     JsonConvert.SerializeObject(acceptedReceipt, ArchiveSettings) !=
                     JsonConvert.SerializeObject(currentReceipt, ArchiveSettings))
@@ -1225,15 +1314,20 @@ namespace YC.Application.Sessions
             }
 
             int previousRevision = previousRuntime.StateRevision;
-            string previousCommitId = previousRuntime.Journal.Count == 0 ? string.Empty :
-                previousRuntime.Journal[previousRuntime.Journal.Count - 1]?.CommitId;
+            string previousCommitId = previousJournal.Count == 0
+                ? (previousRuntime.Compaction?.CompactedJournalCommitId ?? string.Empty)
+                : previousJournal[previousJournal.Count - 1]?.CommitId;
             for (int i = 0; i < batch.Count; i++)
             {
                 var entry = batch[i];
                 if (!HasBatchJournalMetadata(entry) || entry.CommitSequence != previousSequence + i + 1 ||
                     entry.StateRevision < previousRevision || entry.StateRevision > previousRevision + 1 ||
-                    entry.StateRevision == previousRevision && entry.CommitId != previousCommitId ||
-                    !SameJournalMetadata(runtime.Journal[previousRuntime.Journal.Count + i], entry)) return false;
+                    entry.StateRevision == previousRevision && entry.CommitId != previousCommitId) return false;
+                if (entry.CommitSequence > currWatermarkSeq)
+                {
+                    int journalIndex = compactedInBatch ? entry.CommitSequence - currWatermarkSeq - 1 : previousJournal.Count + i;
+                    if (!SameJournalMetadata(journal[journalIndex], entry)) return false;
+                }
                 if (!string.IsNullOrEmpty(entry.ContentHash) && entry.ContentHash != (contentHash ?? string.Empty))
                 {
                     diagnostic = ContentHashMismatch + "：批次记录内容哈希不一致。";
@@ -1314,7 +1408,7 @@ namespace YC.Application.Sessions
             }
             EffectRuntimeState runtime = entry.StateAfter.EffectRuntime;
             if (runtime.StateRevision != entry.StateRevision ||
-                !runtime.Journal.Exists(item => item != null && item.CommitSequence == entry.CommitSequence &&
+                !runtime.RuleJournalEntries.Any(item => item != null && item.CommitSequence == entry.CommitSequence &&
                     item.CommitId == entry.CommitId && item.EntityId == entry.EntityId))
             {
                 diagnostic = "journal checkpoint 与记录的 commit/entity 不一致。";
@@ -1454,8 +1548,6 @@ namespace YC.Application.Sessions
             if (state["GameId"]?.Type != JTokenType.String || state["EventDeckSeed"]?.Type != JTokenType.Integer ||
                 state["RandomRuntime"] is not JObject random || random["GameId"]?.Type != JTokenType.String ||
                 random["AlgorithmVersion"]?.Type != JTokenType.String || random["Streams"] is not JArray streams) return false;
-            if ((string)random["AlgorithmVersion"] == GameplayRandomRuntime.PrivateAlgorithmVersion &&
-                random["PrivateKeyHex"]?.Type != JTokenType.String) return false;
             return streams.All(stream => stream is JObject && stream["StreamId"]?.Type == JTokenType.String &&
                 stream["State"]?.Type == JTokenType.Integer && stream["WordsConsumed"]?.Type == JTokenType.Integer &&
                 stream["RequestsConsumed"]?.Type == JTokenType.Integer);
@@ -1489,6 +1581,26 @@ namespace YC.Application.Sessions
                     Fields(i["VersionRef"], "ContractVersion", "ContentPackHash", "DefinitionVersion", "HandlerHash", "ExecutorVersion"));
         }
 
+        private static void PrepareOwnedCheckpoint(GameState state, EffectRegistry registry)
+        {
+            ItemZoneLegacyProjection.Bind(state);
+            var characters = state?.ContentDefinitions?.Characters;
+            var catalog = registry?.ContentDefinitions?.Characters;
+            if (characters == null || catalog == null || string.IsNullOrEmpty(registry.ContentPackHash) ||
+                state.ContentPackHash != registry.ContentPackHash) return;
+
+            // 旧档没有角色的静态持续模式清单。只在独立恢复图上，从同内容包的同一角色还原此字段。
+            // 已经保存的模式逐项交给后续冻结目录校验，实例订阅、使用记录与其他静态字段均来自原档。
+            foreach (var card in characters)
+            {
+                if (card == null || card.PersistentModes != null) continue;
+                var definition = catalog.Find(candidate => candidate != null &&
+                    candidate.CardId == card.CardId && candidate.TemplateId == card.TemplateId);
+                if (definition?.PersistentModes != null)
+                    card.PersistentModes = GameStateCloneService.DeepClone(definition.PersistentModes);
+            }
+        }
+
         private static bool TryValidateHostState(GameState state, EffectRegistry registry, out string diagnostic,
             IReadOnlyList<int> launchOrderOverride = null, bool requireDeferredRegistry = true, bool validateFrozenCatalog = true)
         {
@@ -1502,7 +1614,6 @@ namespace YC.Application.Sessions
             if (state.Players == null || state.Players.Any(player => !MainActionBudgetService.HasValidBatches(player)))
             { diagnostic = "main_action_budget_invalid"; return false; }
             if (!state.EffectRuntime.TryValidate(out diagnostic)) return false;
-            if (!PrivateCommandLedgerPolicy.TryValidate(state, out diagnostic)) return false;
             if (!CleanupObligation.TryValidate(state,registry,out diagnostic)) return false;
             if (!AbilityActionRecovery.TryValidateAbilityActions(state, registry, out diagnostic)) return false;
             if (!YC.Domain.Cards.CharacterLifecycleService.TryValidatePersistentSourceFacts(state, registry, out diagnostic)) return false;
@@ -1644,7 +1755,6 @@ namespace YC.Application.Sessions
                 if (!TryValidateCoverSpecs(node.NestedEffects, out diagnostic)) return false;
                 if (!TryValidateResourceVersion(node.EffectTypeId, node.DefinitionVersion, node.NormalizedArguments, out diagnostic)) return false;
                 if (!ResourcePaymentInsertionService.ValidateItemSelectionSaved(state, node)) { diagnostic = "payment_insertion_item_choice_invalid"; return false; }
-                if (!GenericLuaEffectExecutor.ValidateSavedImmediateMainAction(state, node)) { diagnostic = "immediate_main_action_state_invalid"; return false; }
                 if (!OrdinarySpecialActionChoice.ValidateSaved(state, node)) { diagnostic = "ordinary_special_choice_state_invalid"; return false; }
                 if (!ImmediateSpecialActionFlow.ValidateSaved(state, node)) { diagnostic = "immediate_special_state_invalid"; return false; }
                 if (!CarrierTokenPairReturnChoice.ValidateSaved(state, node)) { diagnostic = "carrier_pair_choice_state_invalid"; return false; }
@@ -1791,9 +1901,10 @@ namespace YC.Application.Sessions
 
         private static int GetLastCommitSequence(EffectRuntimeState runtime)
         {
-            if (runtime == null || runtime.Journal == null || runtime.Journal.Count == 0) return 0;
-            return runtime.Journal[runtime.Journal.Count - 1] == null
-                ? 0 : runtime.Journal[runtime.Journal.Count - 1].CommitSequence;
+            var journal = runtime?.RuleJournalEntries;
+            if (journal != null && journal.Count > 0)
+                return journal[journal.Count - 1]?.CommitSequence ?? 0;
+            return runtime?.Compaction?.CompactedJournalSequence ?? 0;
         }
 
         private static HostRecoveryResult Fault(GameState source, string faultCode, string diagnostic)

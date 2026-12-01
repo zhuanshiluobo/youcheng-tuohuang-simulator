@@ -209,7 +209,7 @@ namespace YC.Presentation
         }
 
         public CityStyleDeclarationPreviewView InstantiateCityStyleDeclarationPreview(RectTransform parent,
-            CityStyleDeclarationPreviewView reusable = null)
+            CityStyleDeclarationPreviewView reusable = null, Action dismissForFold = null)
         {
             if (parent == null)
             {
@@ -227,7 +227,7 @@ namespace YC.Presentation
                     instance = UnityEngine.Object.Instantiate(cityStyleDeclarationPreviewPrefab, target, false);
             else Workflows.UiRegressionMetrics.Note("declare.page_reused", instance.name);
             instance.transform.SetAsLastSibling();
-            if (frame != null) frame.ShowInformationPage(instance.gameObject);
+            if (frame != null) frame.ShowInformationPage(instance.gameObject, dismissForFold);
             else instance.gameObject.SetActive(true);
             return instance;
         }

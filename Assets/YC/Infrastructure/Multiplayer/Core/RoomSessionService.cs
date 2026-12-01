@@ -13,24 +13,28 @@ namespace YC.Infrastructure.Multiplayer
         private readonly Func<IOnlineRoomService> createNetworkService;
         private RoomState localRoom;
         private IOnlineRoomService network;
+        private string announcedGameId;
         private int generation;
         private bool disposed;
         public bool IsOnline { get; private set; }
         public bool IsChangingNetworking { get; private set; }
         public bool SupportsLocalPlayers => !IsOnline && !IsChangingNetworking;
         public bool SupportsFriendInvites => IsOnline && network != null && network.SupportsFriendInvites;
-        public bool HasPendingLobbyJoinRequest => network != null && network.HasPendingLobbyJoinRequest;
+        private readonly LobbyJoinRequestInbox invites;
+        public bool HasPendingLobbyJoinRequest => invites?.HasPending == true || (network != null && network.HasPendingLobbyJoinRequest);
         public event Action<RoomState> RoomUpdated;
         public event Action<RoomState> GameStarted;
         public event Action RoomDisbanded;
         public event Action<string> ErrorOccurred;
         public event Action<string> LobbyJoinRequested;
 
-        public RoomSessionService(IRoomContentCapabilityProvider content, Func<IOnlineRoomService> createNetworkService)
+        public RoomSessionService(IRoomContentCapabilityProvider content, Func<IOnlineRoomService> createNetworkService, LobbyJoinRequestInbox invites = null)
         {
             this.content = content ?? throw new ArgumentNullException(nameof(content));
             this.createNetworkService = createNetworkService ?? throw new ArgumentNullException(nameof(createNetworkService));
             authority = new RoomConfigurationService(content, localPlayers: true);
+            this.invites = invites;
+            if (invites != null) invites.LobbyJoinRequested += ForwardLobbyJoin;
         }
 
         public void Initialize() => ThrowIfDisposed();
@@ -127,9 +131,14 @@ namespace YC.Infrastructure.Multiplayer
                 network = CreateNetwork();
                 var joined = await network.JoinRoomAsync(roomId, playerName);
                 EnsureCurrent(operation);
+                // 首次认证之后，房主可能在 JoinRoomAsync 的续体执行前已经开局。
+                var latest = network.GetCurrentRoom();
+                if (latest != null && latest.RoomId == joined.RoomId && latest.StateRevision >= joined.StateRevision)
+                    joined = latest;
                 IsOnline = true;
                 IsChangingNetworking = false;
                 RoomUpdated?.Invoke(joined.Clone());
+                if (joined.HasStarted && operation == generation) ForwardStart(joined.Clone());
                 return joined.Clone();
             }
             catch
@@ -151,7 +160,12 @@ namespace YC.Infrastructure.Multiplayer
             return service;
         }
         private void ForwardRoom(RoomState room) { if (IsOnline && !IsChangingNetworking) RoomUpdated?.Invoke(room); }
-        private void ForwardStart(RoomState room) { if (IsOnline && !IsChangingNetworking) GameStarted?.Invoke(room); }
+        private void ForwardStart(RoomState room)
+        {
+            if (!IsOnline || IsChangingNetworking || room == null || room.GameId == announcedGameId) return;
+            announcedGameId = room.GameId;
+            GameStarted?.Invoke(room);
+        }
         private void ForwardDisbanded() { if (IsOnline && !IsChangingNetworking) RoomDisbanded?.Invoke(); }
         private void ForwardError(string error) { if (!IsChangingNetworking) ErrorOccurred?.Invoke(error); }
         private void ForwardLobbyJoin(string id) => LobbyJoinRequested?.Invoke(id);
@@ -205,6 +219,7 @@ namespace YC.Infrastructure.Multiplayer
         public bool TryConsumePendingLobbyJoinRequest(out string lobbyId)
         {
             lobbyId = string.Empty;
+            if (invites != null && invites.TryConsume(out lobbyId)) return true;
             return network != null && network.TryConsumePendingLobbyJoinRequest(out lobbyId);
         }
         public RoomState GetCurrentRoom() => IsOnline ? network?.GetCurrentRoom() : localRoom?.Clone();
@@ -218,6 +233,7 @@ namespace YC.Infrastructure.Multiplayer
         }
         private void ReleaseNetwork()
         {
+            announcedGameId = null;
             var previous = network;
             network = null;
             if (previous == null) return;
@@ -228,7 +244,12 @@ namespace YC.Infrastructure.Multiplayer
             previous.LobbyJoinRequested -= ForwardLobbyJoin;
             previous.Dispose();
         }
-        public void Dispose() { if (disposed) return; Shutdown(); disposed = true; }
+        public void Dispose()
+        {
+            if (disposed) return;
+            if (invites != null) invites.LobbyJoinRequested -= ForwardLobbyJoin;
+            Shutdown(); disposed = true;
+        }
         private void EnsureCurrent(int operation)
         { if (disposed || operation != generation) throw new OperationCanceledException(); }
         private void ThrowIfDisposed() { if (disposed) throw new ObjectDisposedException(nameof(RoomSessionService)); }

@@ -14,6 +14,26 @@ namespace YC.Domain.State
         internal static IDisposable BeginUniqueCopyTarget(GameState state, bool provenUnique)
             => new UniqueCopyTargetScope(provenUnique ? state : null);
 
+        public static IDisposable BeginUniqueCopyTargetScope(GameState state)
+            => BeginUniqueCopyTarget(state, state != null);
+
+        internal static bool IsProvenUniqueCopyTarget(GameState state)
+            => !IsSchedulingCopyVerificationEnabled && state != null &&
+               uniqueCopyTarget != null && ReferenceEquals(uniqueCopyTarget.State, state);
+
+        internal static void PublishPreparedState(GameState target, GameState source)
+        {
+            if (uniqueCopyTarget != null && ReferenceEquals(uniqueCopyTarget.State, target))
+            {
+                CopyTo(target, source);
+                return;
+            }
+            using var check = MeasureDiagnostic("kernel.publication.outside_run");
+            bool unique = HasUniqueMutableReferences(target);
+            using var scope = BeginUniqueCopyTarget(target, unique);
+            CopyTo(target, source);
+        }
+
         private sealed class UniqueCopyTargetScope : IDisposable
         {
             internal GameState State;

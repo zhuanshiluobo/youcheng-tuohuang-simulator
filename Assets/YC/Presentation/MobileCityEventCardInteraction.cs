@@ -82,6 +82,7 @@ namespace YC.Presentation
                 characterCardEffectChoiceDialog, highlights => workflowView.SetHighlights(highlights),
                 () => workflowView.ClearHighlights(), SubmitPendingEffectCommand, SetPrompt);
             influenceEffectInteraction.GetVisibleRequests = GetVisibleInteractionRequests;
+            influenceEffectInteraction.HasActiveHighlights = () => mapView != null && mapView.HasAnyInteractiveHighlight;
             influenceEffectInteraction.Copy = gameplayInteractionHud.ExpansionUi.Copy;
             influenceEffectInteraction.ExpansionUi = gameplayInteractionHud.ExpansionUi;
             interactionRequestRouter.Register(influenceEffectInteraction);

@@ -22,6 +22,8 @@ namespace YC.Application.Sessions
                 foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
                 {
                     var entry = value[field.Name];
+                    if (entry == null && type == typeof(PreparationFlowPlan) && field.Name == nameof(PreparationFlowPlan.EnterpriseChanges))
+                        continue;
                     if (entry == null || entry.Type == JTokenType.Null && !nullable.Contains(field.Name)) return false;
                     if (entry.Type == JTokenType.Null) continue;
                     if (field.FieldType == typeof(string) && entry.Type != JTokenType.String ||
@@ -44,7 +46,9 @@ namespace YC.Application.Sessions
                     token["Arguments"] is not JObject arguments || !HasRawNormalizedFields(arguments, 0)) return false;
                 return token["Completion"].Type == JTokenType.Null || Fields(token["Completion"], typeof(PreparationCompletionDeclaration));
             }
-            if (!Fields(plan, typeof(PreparationFlowPlan), "Enterprise", "CityStyles") ||
+            if (plan["EnterpriseChanges"] is JArray changes && !changes.All(change =>
+                Fields(change, typeof(PreparationEnterpriseChange), "ReplacementId"))) return false;
+            if (!Fields(plan, typeof(PreparationFlowPlan), "Enterprise", "CityStyles", "EnterpriseChanges") ||
                 !(plan["BeforeDistribution"] as JArray).All(Step) ||
                 !(plan["BetweenDistributionAndConfirmation"] as JArray).All(Step) ||
                 !(plan["AfterConfirmation"] as JArray).All(Step) ||

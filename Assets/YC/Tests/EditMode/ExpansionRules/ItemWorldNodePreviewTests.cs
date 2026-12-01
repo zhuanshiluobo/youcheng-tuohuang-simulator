@@ -66,6 +66,17 @@ namespace YC.Tests.EditMode.ExpansionRules
             IEnumerator<T> IEnumerable<T>.GetEnumerator(){Callback?.Invoke();return base.GetEnumerator();}
             IEnumerator IEnumerable.GetEnumerator(){Callback?.Invoke();return base.GetEnumerator();}
         }
+        [Test]
+        public void BorrowedHistoryAndWritablePlayerCannotShareEvenAnEmptyList()
+        {
+            using var fixture = new PaymentTestFixture();
+            var source = Source(fixture);
+            var player = source.FindPlayer(1);
+            player.UsedSpecialActionIdsThisRound = source.EffectRuntime.EffectNodes[0].ChildEffectIds;
+            var preview = Preview(source, out _);
+            Assert.That(preview.EffectRuntime.EffectNodes[1], Is.Not.SameAs(source.EffectRuntime.EffectNodes[1]));
+            Assert.That(preview.FindPlayer(1).UsedSpecialActionIdsThisRound, Is.Not.SameAs(player.UsedSpecialActionIdsThisRound));
+        }
         [TestCase(false)][TestCase(true)]
         public void BorrowedDerivedCollectionsIncludingUnusedNormalizedContainersCannotAcquireQualification(bool unused)
         {

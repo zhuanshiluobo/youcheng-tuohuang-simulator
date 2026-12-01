@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using YC.Application.Sessions;
 
 namespace YC.Infrastructure.Multiplayer
@@ -57,8 +58,18 @@ namespace YC.Infrastructure.Multiplayer
             if (!hostAttempted)
             {
                 hostAttempted = true;
-                try { hostTransfer = SimulationCheckpointTransfer.Encode(identity, createHostArchive()); }
-                catch (Exception exception) when (!(exception is OutOfMemoryException)) { hostFault = "checkpoint_host_archive_failed:" + exception.Message; }
+                string rawArchive = null;
+                try
+                {
+                    rawArchive = createHostArchive();
+                    hostTransfer = SimulationCheckpointTransfer.Encode(identity, rawArchive);
+                }
+                catch (Exception exception) when (!(exception is OutOfMemoryException))
+                {
+                    hostFault = "checkpoint_host_archive_failed:" + exception.Message;
+                    int utf8Bytes = string.IsNullOrEmpty(rawArchive) ? 0 : Encoding.UTF8.GetByteCount(rawArchive);
+                    UnityEngine.Debug.LogError($"[CheckpointChannel] 房主准备检查点失败: checkpointId={identity.CheckpointId}, fault={hostFault}, archiveChars={rawArchive?.Length ?? 0}, utf8Bytes={utf8Bytes}, maxDecoded={SimulationCheckpointTransfer.MaximumDecodedBytes}");
+                }
             }
             if (hostTransfer == null) { faultCode = hostFault; return false; }
             return true;

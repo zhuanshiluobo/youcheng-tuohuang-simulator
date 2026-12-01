@@ -89,6 +89,9 @@ namespace YC.Domain.Rules
             return roundExecutionService.EndCurrentPlayerWindow(state, playerId);
         }
 
+        internal ValidationResult EndCompletedActionInCommandWork(GameState state, int playerId)
+            => roundExecutionService.EndCurrentPlayerWindowInCommandWork(state, playerId);
+
         public void ResetActionFlags(GameState state)
         {
             roundExecutionService.ResetActionFlags(state);

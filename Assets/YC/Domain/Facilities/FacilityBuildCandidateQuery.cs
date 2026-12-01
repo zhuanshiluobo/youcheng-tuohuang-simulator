@@ -80,11 +80,11 @@ namespace YC.Domain.Facilities
                 throw new ArgumentException("build_selection_arguments_invalid");
             var items = state.ItemZones.Items.ToDictionary(item => item.ItemId, StringComparer.Ordinal);
             var zones = state.ItemZones.Zones.ToDictionary(zone => zone.ZoneId, StringComparer.Ordinal);
-            var active = state.CharacterUses.SelectMany(use => use.Modes.Where(mode => mode.SkillType == "persistent" && mode.Activated && mode.SubscriptionActive)
-                .Select(mode => new { use.CardInstanceId, mode.AbilityId })).Distinct().Where(mode =>
-                    items.TryGetValue(mode.CardInstanceId, out var card) && card.ControllerSubject.Kind == ItemSubjectKind.Player && card.ControllerSubject.PlayerId == playerId &&
-                    zones.TryGetValue(card.ZoneId, out var zone) && zone.TemplateId == "core.zone.character_persistent").ToList();
-            var activeCarriers = new HashSet<string>(active.Select(mode => mode.CardInstanceId), StringComparer.Ordinal);
+            var carriers = items.Values.Where(card => card.ControllerSubject.Kind == ItemSubjectKind.Player && card.ControllerSubject.PlayerId == playerId &&
+                zones[card.ZoneId].TemplateId == "core.zone.character_persistent").ToList();
+            var active = carriers.SelectMany(card => CharacterLifecycleService.PersistentModes(state, card)
+                .Select(mode => new { CardInstanceId = card.ItemId, mode.AbilityId }));
+            var activeCarriers = new HashSet<string>(carriers.Select(card => card.ItemId), StringComparer.Ordinal);
             var grants = Queries.ResolveAuthorizedSources(state, playerId, options.SourceZone, sourceEffectId, options.SourceKey);
             if (grants.GroupBy(g => g.ItemId).Any(g => g.Select(v => v.SourceKey).Distinct(StringComparer.Ordinal).Count() > 1))
                 throw new InvalidOperationException("facility_build_source_conflict");
@@ -134,8 +134,7 @@ namespace YC.Domain.Facilities
             if (zone?.TemplateId != "core.zone.card_facility_storage" || zone.ParentKind != ZoneParentKind.Item) return false;
             var card = state.ItemZones.Items.Find(item => item.ItemId == zone.ParentId);
             return card?.ControllerSubject.Kind == ItemSubjectKind.Player && card.ControllerSubject.PlayerId == playerId &&
-                state.ItemZones.Zones.Find(value => value.ZoneId == card.ZoneId)?.TemplateId == "core.zone.character_persistent" &&
-                state.CharacterUses.Any(use => use.CardInstanceId == card.ItemId && use.Modes.Any(mode => mode.SkillType == "persistent" && mode.Activated && mode.SubscriptionActive));
+                state.ItemZones.Zones.Find(value => value.ZoneId == card.ZoneId)?.TemplateId == "core.zone.character_persistent";
         }
     }
 }

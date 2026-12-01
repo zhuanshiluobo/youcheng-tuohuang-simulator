@@ -15,14 +15,7 @@ namespace YC.Tests.PlayMode
         [UnityTest]
         public IEnumerator SuspendedEffect_StaysHiddenOnRefreshAndMovesToCurrentStep()
         {
-            var contextType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
-            var context = contextType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)
-                .GetValue(null) as Component;
-            if (context != null)
-            {
-                UnityEngine.Object.Destroy(context.gameObject);
-                yield return null;
-            }
+            yield return GameplayHudFramePlayModeTests.PrepareLaunchContext();
             yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
             yield return null;
             var type = Type.GetType("YC.Presentation.GameplayHudFrame, Assembly-CSharp", true);
@@ -32,9 +25,10 @@ namespace YC.Tests.PlayMode
             var fold = (Button)type.GetProperty("FoldButton").GetValue(frame);
             var routed = type.GetMethod("HandleRequestRouted",
                 BindingFlags.Instance | BindingFlags.NonPublic);
+            int firstRevision = (int)Field(frame, "currentRevision") + 1;
             var first = new InteractionRequestProjection
             {
-                InteractionId = "request-1", OwnerEffectId = "effect-a", StateRevision = 10,
+                InteractionId = "request-1", OwnerEffectId = "effect-a", StateRevision = firstRevision,
                 Status = "open", MinSelections = 1, MaxSelections = 1
             };
             routed.Invoke(frame, new object[] { first });
@@ -43,12 +37,12 @@ namespace YC.Tests.PlayMode
             Assert.That(pageA.activeSelf, Is.True);
             fold.onClick.Invoke();
             Assert.That(pageA.activeSelf, Is.False);
-            first.StateRevision = 11;
+            first.StateRevision++;
             routed.Invoke(frame, new object[] { first });
             Assert.That(pageA.activeSelf, Is.False, "同一请求刷新不得自动弹回");
             var next = new InteractionRequestProjection
             {
-                InteractionId = "request-2", OwnerEffectId = "effect-a", StateRevision = 12,
+                InteractionId = "request-2", OwnerEffectId = "effect-a", StateRevision = first.StateRevision + 1,
                 Status = "open", MinSelections = 1, MaxSelections = 2
             };
             routed.Invoke(frame, new object[] { next });

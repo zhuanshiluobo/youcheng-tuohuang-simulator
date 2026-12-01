@@ -101,7 +101,7 @@ namespace YC.Domain.Rules
             if (OperatorDrawCount < 1 || OperatorDrawCount > YC.Domain.Cards.OperatorDispatchFlow.MaximumDrawCount || SchemaVersion != 1 || Mechanisms == null || Mechanisms.Any(string.IsNullOrWhiteSpace) ||
                 Mechanisms.Distinct(StringComparer.Ordinal).Count() != Mechanisms.Count || RequiredMechanisms == null ||
                 RequiredMechanisms.Any(string.IsNullOrWhiteSpace) || RequiredMechanisms.Distinct(StringComparer.Ordinal).Count() != RequiredMechanisms.Count ||
-                InitialBasicCharacterCount < BasicCharacterKeepCount || BasicCharacterKeepCount != 5 ||
+                InitialBasicCharacterCount < 0 || BasicCharacterKeepCount != 5 ||
                 MaxRetainedBasicCharacterCount != 5 || Entries == null || Entries.Any(e => e == null || string.IsNullOrWhiteSpace(e.EntryId) ||
                 string.IsNullOrWhiteSpace(e.DefinitionId) || string.IsNullOrWhiteSpace(e.InitialZoneRole) || e.Quantity <= 0 || e.Condition == null ||
                 e.ApplicableMapIds == null || e.ApplicableMapIds.Any(id => id != StaticMapDefinitions.ThreePlayerMapId && id != StaticMapDefinitions.FourPlayerMapId) ||

@@ -31,7 +31,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         [SetUp] public void SetupMapAndProductionRegistry()
         {
             artifacts=IsolatedTestArtifacts.BeginCase(); current=null; legacyDestinationFixture=false;
-            map = new GameMapDefinition { MapId = "test.influence_map", MinPlayers = 2, MaxPlayers = 4,
+            map = new GameMapDefinition { MinPlayers = 2, MaxPlayers = 4,
                 Regions = new List<MapRegionDefinition> { new MapRegionDefinition { RegionId = "harbor" }, new MapRegionDefinition { RegionId = "upland" } },
                 Locations = new List<MapLocationDefinition> {
                     new MapLocationDefinition { LocationId = "quay", RegionId = "harbor", CanDockCity = true, InfluenceSlotCount = 2 },
@@ -51,6 +51,8 @@ namespace YC.Tests.EditMode.ExpansionRules
         }
         private GameState State(int players = 2)
         {
+            if (string.IsNullOrEmpty(map.MapId))
+                map.MapId = players == 4 ? StaticMapDefinitions.FourPlayerMapId : StaticMapDefinitions.ThreePlayerMapId;
             var source = new GameState { GameId = "game.influence", MapId = map.MapId, ContentPackHash = "content.influence", Round = 1, ActionRound = 1,
                 RuleConfiguration = new GameRuleConfiguration { MapId = map.MapId, PlayerCount = players, ContentPackHash = "content.influence" },
                 ContentDefinitions = new GameContentDefinitions { Components = new List<ComponentContentDefinition> { new ComponentContentDefinition { DefinitionId = "infected.component.company_marker", TypeId = "infected.company_marker", QuantityPolicy = "finite", CubeAppearance = new CubeAppearanceDeclaration { Color = new CubeColorDeclaration { Mode = "fixed", Name = "Orange", Rgb = "D97000" } } } } } };
@@ -122,6 +124,28 @@ namespace YC.Tests.EditMode.ExpansionRules
             }, EffectExecutorKind.IntrinsicFlow, "v1"));
             registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.capture", eventType, "", "test.capture", context => new List<EffectSpec> {
                 EffectSpec.Create("test.influence.destination", Object("itemId", NormalizedValue.CreateString(Value(context.Event.Payload, "affectedItemIds").Items[0].StringValue)), 1) }));
+        }
+
+        [TestCase("core.player_marker", false)]
+        [TestCase("core.player_marker", true)]
+        [TestCase("entrepreneur.gang_marker", false)]
+        [TestCase("entrepreneur.gang_marker", true)]
+        [TestCase("infected.company_marker", false)]
+        [TestCase("infected.company_marker", true)]
+        public void ExhaustedPlacementCompletesWithoutChoosingOrPlacing(string type, bool fixedSlot)
+        {
+            var state = State();
+            var owner = type == "infected.company_marker" ? new RuleSubjectReference {
+                SubjectType = "company", InstanceId = "stonehoove_security", DefinitionId = "stonehoove_security", PlayerId = -1 } : null;
+            var stock = state.ItemZones.Items.Where(i => i.TypeId == type && (owner != null || i.OwnerSubject.PlayerId == 1)).ToList();
+            string storage = StoreZone(state);
+            foreach (var cube in stock) SetPosition(state, cube.ItemId, storage);
+            var node = Run(state, InfluenceEffectSpecFactory.PlaceInfluence(1, fixedSlot ? "location:mine:0" : "", ownerSubject: owner, itemTypeId: type));
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Text(node.NormalizedResult, "reasonCode"), Is.EqualTo("insufficient_supply"));
+            Assert.That(Value(node.NormalizedResult, "changed").BooleanValue, Is.False);
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(r => r.OwnerEffectId == node.EffectId), Is.False);
+            Assert.That(state.EffectRuntime.RuleEvents.Any(e => e.EventType == InfluenceEventTypeIds.InfluencePlaced), Is.False);
         }
 
         [Test] public void PlacementUsesRealSupplyItemAndOneEvent()
@@ -304,10 +328,31 @@ namespace YC.Tests.EditMode.ExpansionRules
             var state = State(); string original = CompanyPlace(state, "mine");
             for (int index = 0; index < 8; index++) Place(state, 1, "route:channel_" + index + ":0");
             var node = Run(state, InfluenceEffectSpecFactory.ReplaceInfluence(1, original));
+            var placement = state.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == node.EffectId && n.EffectTypeId == InfluenceEffectTypeIds.PlaceInfluence);
+            Assert.That(placement.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Text(placement.NormalizedResult, "reasonCode"), Is.EqualTo("insufficient_supply"));
             Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("removed_only")); Assert.That(Value(node.NormalizedResult, "replacedItemIds").Items, Is.Empty);
             Assert.That(Value(node.NormalizedResult, "removedItemIds").Items.Single().StringValue, Is.EqualTo(original)); Assert.That(state.EffectRuntime.RuleEvents.Count(item => item.EventType == InfluenceEventTypeIds.InfluenceRemoved), Is.EqualTo(1));
             Assert.That(state.EffectRuntime.RuleEvents.Any(item => item.EventType == InfluenceEventTypeIds.InfluenceReplaced), Is.False);
         }
+        [TestCase(0)]
+        [TestCase(1)]
+        public void SelectedReplacementWithEmptySupplyCountsOnlyTheRemoval(int required)
+        {
+            var state = State();
+            string original = PlacedId(Place(state, 2, "location:mine:0"));
+            var storage = StoreZone(state);
+            foreach (var item in state.ItemZones.Items.Where(i => i.TypeId == "core.player_marker" && i.OwnerSubject.PlayerId == 1))
+                SetPosition(state, item.ItemId, storage);
+            var rootId = Run(state, Select("replace", "opponent", 1, required)).EffectId;
+            Answer(state, original);
+            var root = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == rootId);
+            Assert.That(root.Status, Is.EqualTo(required == 0 ? EffectNodeStatus.Completed : EffectNodeStatus.Failed));
+            Assert.That(Number(root.NormalizedResult, "actualRemovedCount"), Is.EqualTo(1));
+            Assert.That(Number(root.NormalizedResult, "completedCount"), Is.Zero);
+            Assert.That(Value(root.NormalizedResult, "changed").BooleanValue, Is.True);
+        }
+
         [Test] public void DuplicateDestinationAndLaterCardExitDoNotRemoveAgain()
         {
             var state = State(); string zone = StoreZone(state), id = CompanyPlace(state, "mine"); RegisterDestinationResponse(InfluenceEventTypeIds.InfluenceRemoved, zone);

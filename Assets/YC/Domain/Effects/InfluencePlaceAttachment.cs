@@ -7,6 +7,8 @@ using YC.Domain.Items;
 using YC.Domain.State;
 using static YC.Domain.Effects.ItemTransferEffectExecutor;
 
+[assembly: InternalsVisibleTo("YC.Infrastructure.Lua")]
+
 namespace YC.Domain.State
 {
     [Serializable] public sealed class InfluencePlaceMapping
@@ -61,13 +63,26 @@ namespace YC.Domain.Effects
     public sealed partial class EffectRegistry
     {
         [ThreadStatic] private static bool useFullResponsePreviewDigests;
-        public static IDisposable UseFullResponsePreviewDigestsForDiagnostics() => new FullResponsePreviewDigestScope();
-        private sealed class FullResponsePreviewDigestScope : IDisposable
+        [ThreadStatic] private static bool useDetachedResponsePreview;
+        public static IDisposable UseFullResponsePreviewDigestsForDiagnostics() => new DetachedResponsePreviewScope(fullDigests: true);
+        public static IDisposable UseDetachedResponsePreviewForDiagnostics() => new DetachedResponsePreviewScope(fullDigests: false);
+        private sealed class DetachedResponsePreviewScope : IDisposable
         {
-            private readonly bool previous = useFullResponsePreviewDigests;
+            private readonly bool previousDigests = useFullResponsePreviewDigests;
+            private readonly bool previousDetached = useDetachedResponsePreview;
             private bool closed;
-            internal FullResponsePreviewDigestScope() { useFullResponsePreviewDigests = true; }
-            public void Dispose() { if (closed) return; closed = true; useFullResponsePreviewDigests = previous; }
+            internal DetachedResponsePreviewScope(bool fullDigests)
+            {
+                useDetachedResponsePreview = true;
+                useFullResponsePreviewDigests |= fullDigests;
+            }
+            public void Dispose()
+            {
+                if (closed) return;
+                closed = true;
+                useDetachedResponsePreview = previousDetached;
+                useFullResponsePreviewDigests = previousDigests;
+            }
         }
         private readonly Dictionary<string, Func<GameState, AbilitySourceRef, NormalizedValue, InfluencePlaceRewrite>> influencePlaceHandlers = new Dictionary<string, Func<GameState, AbilitySourceRef, NormalizedValue, InfluencePlaceRewrite>>(StringComparer.Ordinal);
         public void RegisterInfluencePlaceHandler(string handlerRef, Func<GameState, AbilitySourceRef, NormalizedValue, InfluencePlaceRewrite> handler)
@@ -113,17 +128,30 @@ namespace YC.Domain.Effects
             if (spec.PlayerId != source.AuthorizedPlayerId || spec.NormalizedArguments.ToDeterministicString() !=
                 AbilitySourceEffectExecutor.Create(source, observer.Event, handler, false, state.Round).NormalizedArguments.ToDeterministicString())
                 throw new InvalidOperationException("response_preview_source_invalid");
-            var view = GameStateCloneService.DeepClone(state);
+            snapshotDepartureBodies.TryGetValue(handler, out var snapshotBody);
+            bool useSnapshot = snapshotBody != null && !useDetachedResponsePreview && HasAbilityCatalog &&
+                (observer.Event.EventType == InfluenceEventTypeIds.InfluenceRemoved || observer.Event.EventType == InfluenceEventTypeIds.InfluenceReplaced);
+            bool borrow = useSnapshot && state.EffectRuntime.SchemaVersion == EffectRuntimeState.CurrentSchemaVersion &&
+                ItemZoneLegacyProjection.IsActive(state) && state.Map?.Influences?.IsReadOnly == true &&
+                ExecutionWorkRetentionScope.IsTracking(state);
+            var view = borrow ? state : GameStateCloneService.DeepClone(state);
+            // 两条路径均复核唯一事件和 owner。普通回调始终取得可丢弃的独立图。
             var trigger = view.EffectRuntime.RuleEvents.Single(e => e.EventId == observer.Event.EventId);
             var call = new AbilityActionCallContext { State = view, OwnerNode = view.EffectRuntime.EffectNodes.Single(n => n.EffectId == trigger.OwnerNodeId),
                 SourceRef = GameStateCloneService.DeepClone(source), Arguments = Object() };
-            // 独立保留全部字段；快速匹配失败仍计算原完整摘要，保持日志文案等摘要排除项的语义。
-            using var baseline = useFullResponsePreviewDigests ? null : GameStateCloneService.CaptureReadOnlyQueryBaseline(view);
+            // 普通回调的原基线和摘要合同保持独立。
+            using var baseline = useSnapshot || useFullResponsePreviewDigests ? null : GameStateCloneService.CaptureReadOnlyQueryBaseline(view);
             string before = useFullResponsePreviewDigests ? RuleStateDigestService.Compute(view) : null;
             eventResponsePreviews.Add(call, new EventResponsePreview { Trigger = trigger, HandlerId = handler, HandlerHash = HandlerHash(handler) });
             try
             {
                 // 只构造并丢弃返回式，不建立执行器、请求或收据。
+                if (useSnapshot)
+                {
+                    using var sample = GameStateCloneService.MeasureDiagnostic("response.preview.lua_snapshot");
+                    using var borrowed = borrow ? GameStateCloneService.MeasureDiagnostic("response.preview.borrowed_work") : default;
+                    return snapshotBody(call).Count > 0;
+                }
                 var body = ConstructAbilityBody(handler, call);
                 using (GameStateCloneService.MeasureDiagnostic("response.preview.read_only_guard"))
                 if (baseline != null && baseline.HasIdenticalFieldsTo(view))
@@ -175,19 +203,39 @@ namespace YC.Domain.Effects
             if (state.EffectRuntime.InfluencePlaceMappings.Count == 0) {reason="";return true;}
             // 只属于这次完整校验。旧实现为每条历史映射、每个放置节点逐级Find全表，
             // 在后期变成映射数×节点数×祖先深度×全表长度；同次用首匹配索引保持Find语义。
-            var nodes = new Dictionary<string,EffectNodeRuntimeState>(StringComparer.Ordinal);
+            var nodes = new Dictionary<string, EffectNodeRuntimeState>(state.EffectRuntime.EffectNodes.Count, StringComparer.Ordinal);
+            HashSet<string> duplicateNodeIds = null;
             var placeNodes = new List<EffectNodeRuntimeState>();
-            foreach(var node in state.EffectRuntime.EffectNodes)
+            foreach (var node in state.EffectRuntime.EffectNodes)
             {
-                if(node.EffectId!=null && !nodes.ContainsKey(node.EffectId))nodes.Add(node.EffectId,node);
-                if(node.EffectTypeId==InfluenceEffectTypeIds.PlaceInfluence)placeNodes.Add(node);
+                if (node == null) continue;
+                if (node.EffectId != null)
+                {
+                    if (!nodes.ContainsKey(node.EffectId)) nodes.Add(node.EffectId, node);
+                    else (duplicateNodeIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(node.EffectId);
+                }
+                if (node.EffectTypeId == InfluenceEffectTypeIds.PlaceInfluence) placeNodes.Add(node);
             }
-            var ids = new HashSet<string>();
+            var itemsById = new Dictionary<string, string>(state.ItemZones.Items.Count, StringComparer.Ordinal);
+            HashSet<string> duplicateItemIds = null;
+            for (int i = 0; i < state.ItemZones.Items.Count; i++)
+            {
+                var item = state.ItemZones.Items[i];
+                if (item?.ItemId == null) continue;
+                if (!itemsById.ContainsKey(item.ItemId)) itemsById.Add(item.ItemId, item.DefinitionId);
+                else (duplicateItemIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(item.ItemId);
+            }
+            var ids = new HashSet<string>(state.EffectRuntime.InfluencePlaceMappings.Count, StringComparer.Ordinal);
             foreach (var m in state.EffectRuntime.InfluencePlaceMappings)
             {
                 if (m == null || m.ProtocolVersion != 1 || m.LogicalOperationId != m.ActualRootEffectId || !ids.Add(m.LogicalOperationId) || m.OriginalSpec?.EffectTypeId != InfluenceEffectTypeIds.PlaceInfluence ||
                     m.Sources == null || m.HandlerHashes == null || m.Sources.Count == 0 || m.Sources.Count != m.HandlerHashes.Count || m.ResultContract != "place_result" || m.PermissionContract != "inherit_original") return false;
-                var root = state.EffectRuntime.EffectNodes.SingleOrDefault(n => n.EffectId == m.ActualRootEffectId && n.ParentEffectId == m.ParentEffectId && n.PlayerId == m.OriginalSpec.PlayerId);
+                EffectNodeRuntimeState root;
+                if (duplicateNodeIds != null && duplicateNodeIds.Contains(m.ActualRootEffectId))
+                    root = state.EffectRuntime.EffectNodes.SingleOrDefault(n => n != null && n.EffectId == m.ActualRootEffectId && n.ParentEffectId == m.ParentEffectId && n.PlayerId == m.OriginalSpec.PlayerId);
+                else
+                    root = m.ActualRootEffectId != null && nodes.TryGetValue(m.ActualRootEffectId, out var foundRoot) &&
+                        foundRoot.ParentEffectId == m.ParentEffectId && foundRoot.PlayerId == m.OriginalSpec.PlayerId ? foundRoot : null;
                 if (root == null || root.SourceId != m.OriginalSpec.SourceId || m.Sources.Select(s=>s?.SourceKey).Distinct().Count()!=m.Sources.Count) return false;
                 var leaves=EffectDescendantQuery.SelectFromExistingIndex(placeNodes,nodes,root.EffectId);
                 try
@@ -206,8 +254,12 @@ namespace YC.Domain.Effects
                 {
                     var source=m.Sources[i];
                     if(source==null || source.AuthorizedPlayerId!=m.OriginalSpec.PlayerId || source.RuleOwnerItemId!=source.ItemId ||
-                        source.SourceKey!=StableIdFactory.Create("ability-source",source.ItemId,source.AbilityId,source.ActiveFaceId,source.DeclarationVersion,source.AuthorizedPlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture)) ||
-                        !state.ItemZones.Items.Any(item=>item.ItemId==source.ItemId && item.DefinitionId==source.DefinitionId) || m.HandlerHashes[i].Length==0) return false;
+                        source.SourceKey!=StableIdFactory.Create("ability-source",source.ItemId,source.AbilityId,source.ActiveFaceId,source.DeclarationVersion,source.AuthorizedPlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                        return false;
+                    bool hasItem = duplicateItemIds != null && duplicateItemIds.Contains(source.ItemId)
+                        ? state.ItemZones.Items.Any(item => item.ItemId == source.ItemId && item.DefinitionId == source.DefinitionId)
+                        : source.ItemId != null && itemsById.TryGetValue(source.ItemId, out var defId) && defId == source.DefinitionId;
+                    if (!hasItem || m.HandlerHashes[i].Length == 0) return false;
                     if(registry!=null)
                     {
                         var declaration=registry.SelectSingleOrDefaultAbilityDeclaration(d=>d.AbilityId==source.AbilityId && d.DefinitionId==source.DefinitionId);
@@ -295,23 +347,123 @@ namespace YC.Domain.Effects
             foreach (var child in spec.Children.Concat(spec.NestedEffectGroups.SelectMany(g => g))) ClearReplacementContinuations(child);
         }
         private static string PlaceSemanticSignature(EffectSpec spec) => spec.EffectTypeId + ":" + spec.PlayerId + ":" + spec.AllowDecline + ":" + spec.DecisionPlayerId + ":" + (spec.Presentation == null ? "" : YC.Domain.Presentation.GameplayPresentationNormalizer.ToNormalized(spec.Presentation).ToDeterministicString()) + ":" + spec.NormalizedArguments.ToDeterministicString() + "[" + string.Join(",", spec.NestedEffectGroups.Select(g => string.Join(";", g.Select(PlaceSemanticSignature)))) + "]";
+        private static readonly HashSet<string> ChoiceAllowedProperties = new HashSet<string>(new[]
+        {
+            "options", "promptKey", "interactionType", "player", "minSelections", "maxSelections"
+        }, StringComparer.Ordinal);
+
         internal static void ValidatePlaceReplacement(EffectSpec original, EffectSpec replacement)
         {
             if (replacement.PlayerId != original.PlayerId || replacement.Children.Count > 0) throw new InvalidOperationException("influence_place_rewrite_permission_denied");
             if (replacement.EffectTypeId == LuaDomainEffectTypeIds.Choice)
             {
                 if (replacement.AllowDecline || replacement.NestedEffectGroups.Count < 1 || replacement.NestedEffectGroups.Any(g => g.Count != 1) ||
-                    Text(replacement.NormalizedArguments, "interactionType") != "effect.choice.execute" || replacement.NormalizedArguments.Properties.Any(p => !new[] { "options", "promptKey", "interactionType", "player", "minSelections", "maxSelections" }.Contains(p.Name)) ||
-                    Number(replacement.NormalizedArguments, "minSelections", 1) != 1 || Number(replacement.NormalizedArguments, "maxSelections", 1) != 1) throw new InvalidOperationException("influence_place_choice_invalid");
+                    Text(replacement.NormalizedArguments, "interactionType") != "effect.choice.execute" ||
+                    replacement.NormalizedArguments.Properties.Any(p => !ChoiceAllowedProperties.Contains(p.Name)) ||
+                    Number(replacement.NormalizedArguments, "minSelections", 1) != 1 || Number(replacement.NormalizedArguments, "maxSelections", 1) != 1)
+                    throw new InvalidOperationException("influence_place_choice_invalid");
                 foreach (var child in replacement.NestedEffectGroups.SelectMany(g => g)) ValidatePlaceReplacement(original, child);
                 return;
             }
             if (replacement.EffectTypeId != InfluenceEffectTypeIds.PlaceInfluence || replacement.NestedEffectGroups.Count > 0 || replacement.AllowDecline != original.AllowDecline) throw new InvalidOperationException("influence_place_leaf_required");
-            var args = replacement.NormalizedArguments.Clone(); var prior = original.NormalizedArguments.Clone();
-            string originalType = Text(prior, "itemTypeId"), newType = Text(args, "itemTypeId");
+            string originalType = Text(original.NormalizedArguments, "itemTypeId"), newType = Text(replacement.NormalizedArguments, "itemTypeId");
             if (newType.Length == 0 || originalType.Length > 0 && originalType != newType) throw new InvalidOperationException("influence_place_type_required");
-            args.Properties.RemoveAll(p => p.Name == "itemTypeId"); prior.Properties.RemoveAll(p => p.Name == "itemTypeId");
-            if (PlacementInvariantArguments(args).ToDeterministicString() != PlacementInvariantArguments(prior).ToDeterministicString()) throw new InvalidOperationException("influence_place_original_parameters_changed");
+            if (!ArePlacementInvariantArgumentsEqual(original.NormalizedArguments, replacement.NormalizedArguments))
+                throw new InvalidOperationException("influence_place_original_parameters_changed");
+        }
+
+        private static bool ArePlacementInvariantArgumentsEqual(NormalizedValue left, NormalizedValue right)
+        {
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            if (left.Kind != NormalizedValueKind.Object || right.Kind != NormalizedValueKind.Object)
+                return left.HasSameCanonicalValue(right);
+            int li = 0, ri = 0;
+            var lp = left.Properties;
+            var rp = right.Properties;
+            while (true)
+            {
+                while (li < lp.Count && lp[li].Name == "itemTypeId") li++;
+                while (ri < rp.Count && rp[ri].Name == "itemTypeId") ri++;
+                if (li >= lp.Count || ri >= rp.Count) return li >= lp.Count && ri >= rp.Count;
+                var a = lp[li++];
+                var b = rp[ri++];
+                if (a.Name != b.Name) return false;
+                if (a.Name == "ownerSubject")
+                {
+                    if (!AreSubjectsInvariantEqual(a.Value, b.Value)) return false;
+                }
+                else if (a.Name == "influenceSource")
+                {
+                    if (!AreSourcesInvariantEqual(a.Value, b.Value)) return false;
+                }
+                else if (!a.Value.HasSameCanonicalValue(b.Value)) return false;
+            }
+        }
+
+        private static bool AreSubjectsInvariantEqual(NormalizedValue left, NormalizedValue right)
+        {
+            if (left?.Kind != NormalizedValueKind.Object || right?.Kind != NormalizedValueKind.Object)
+                return left == null ? right == null : right != null && left.HasSameCanonicalValue(right);
+            bool leftPlayer = Text(left, "subjectType") == "player";
+            bool rightPlayer = Text(right, "subjectType") == "player";
+            int li = 0, ri = 0;
+            var lp = left.Properties;
+            var rp = right.Properties;
+            while (true)
+            {
+                while (li < lp.Count && leftPlayer && lp[li].Name == "definitionId" && lp[li].Value.StringValue == "") li++;
+                while (ri < rp.Count && rightPlayer && rp[ri].Name == "definitionId" && rp[ri].Value.StringValue == "") ri++;
+                if (li >= lp.Count || ri >= rp.Count) return li >= lp.Count && ri >= rp.Count;
+                var a = lp[li++];
+                var b = rp[ri++];
+                if (a.Name != b.Name || !a.Value.HasSameCanonicalValue(b.Value)) return false;
+            }
+        }
+
+        private static bool AreSourcesInvariantEqual(NormalizedValue left, NormalizedValue right)
+        {
+            if (left?.Kind != NormalizedValueKind.Object || right?.Kind != NormalizedValueKind.Object)
+                return left == null ? right == null : right != null && left.HasSameCanonicalValue(right);
+            string leftKind = Text(left, "kind");
+            string rightKind = Text(right, "kind");
+            if (leftKind != rightKind) return false;
+            var lp = left.Properties;
+            var rp = right.Properties;
+            bool leftHasSourceId = Value(left, "sourceId") != null;
+            bool rightHasSourceId = Value(right, "sourceId") != null;
+            if (leftHasSourceId && rightHasSourceId && lp.Count == rp.Count)
+            {
+                for (int i = 0; i < lp.Count; i++)
+                {
+                    if (lp[i].Name != rp[i].Name) return false;
+                    if (lp[i].Name == "subject")
+                    {
+                        if (!AreSubjectsInvariantEqual(lp[i].Value, rp[i].Value)) return false;
+                    }
+                    else if (lp[i].Name == "sourceId")
+                    {
+                        string ls = Text(left, "sourceId"); if (ls.Length == 0) ls = leftKind;
+                        string rs = Text(right, "sourceId"); if (rs.Length == 0) rs = rightKind;
+                        if (ls != rs) return false;
+                    }
+                    else if (!lp[i].Value.HasSameCanonicalValue(rp[i].Value)) return false;
+                }
+                return true;
+            }
+            var lCopy = left.Clone();
+            var rCopy = right.Clone();
+            void NormalizeSubject(NormalizedValue subj)
+            {
+                if (subj?.Kind == NormalizedValueKind.Object && Text(subj, "subjectType") == "player")
+                    subj.Properties.RemoveAll(p => p.Name == "definitionId" && p.Value.StringValue == "");
+            }
+            NormalizeSubject(Value(lCopy, "subject"));
+            NormalizeSubject(Value(rCopy, "subject"));
+            if (!leftHasSourceId || Text(lCopy, "sourceId").Length == 0)
+                YC.Domain.Influence.InfluenceDestinationResolver.Set(lCopy, "sourceId", NormalizedValue.CreateString(leftKind));
+            if (!rightHasSourceId || Text(rCopy, "sourceId").Length == 0)
+                YC.Domain.Influence.InfluenceDestinationResolver.Set(rCopy, "sourceId", NormalizedValue.CreateString(rightKind));
+            return lCopy.HasSameCanonicalValue(rCopy);
         }
         private static void ProjectLogicalPlaceResult(GameState work, EffectNodeRuntimeState node)
         {

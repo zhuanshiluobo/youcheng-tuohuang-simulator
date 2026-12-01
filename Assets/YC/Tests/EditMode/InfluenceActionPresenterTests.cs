@@ -1,4 +1,7 @@
 using System.Collections.Generic;
+using System.Linq;
+using YC.Domain.Effects;
+using YC.Domain.Interactions;
 using NUnit.Framework;
 using YC.Domain.Commands;
 using YC.Domain.Events;
@@ -12,6 +15,36 @@ namespace YC.Tests.EditMode
 {
     public sealed class InfluenceActionPresenterTests
     {
+        [Test]
+        public void CandidatePolicyFiltersDeployAndDispatchBeforeSubmittingTheCommand()
+        {
+            var f = CreateFixture();
+            var state = f.Context.State;
+            state.Players[0].RemainingMainActionsThisTurn = 1;
+            state.Map.Influences[0].InfluenceId = "source-a";
+            state.Map.Influences[1].InfluenceId = "source-b";
+            var registry = new EffectRegistry();
+            void Exclude(string kind, string id) => registry.OperationCandidates.Policies.Register(new CandidatePolicyRegistration(kind, kind,
+                ctx => new List<CandidatePatch> { new CandidatePatch { Operation = CandidatePatchOperation.Remove,
+                    CandidateIds = ctx.Draft.CurrentIds.Where(candidate => candidate == id).ToList() } }));
+            Exclude(OperationCandidateQuery.Place, f.DeployTarget);
+            Exclude(OperationCandidateQuery.MoveSource, "source-a");
+            Exclude(OperationCandidateQuery.MoveDestination, f.FirstTarget);
+            f.Presenter.CandidateRegistry = registry;
+            f.Presenter.BeginDeploy();
+            Assert.That(f.View.Highlights.Select(h => h.TargetId), Does.Not.Contain(f.DeployTarget));
+            f.Presenter.SelectSlot(f.DeployTarget); f.Presenter.SelectSlot(f.DeployTarget);
+            Assert.That(f.CommandPort.LastCommand, Is.Null);
+            f.Presenter.Cancel(); f.Presenter.BeginDispatch();
+            Assert.That(f.View.Highlights.Select(h => h.TargetId), Is.EquivalentTo(new[] { f.SecondSource }));
+            f.Presenter.SelectSlot(f.SecondSource);
+            Assert.That(f.View.Highlights.Select(h => h.TargetId), Does.Not.Contain(f.FirstTarget));
+            f.Presenter.SelectSlot(f.FirstTarget);
+            Assert.That(f.CommandPort.LastCommand, Is.Null);
+            f.Presenter.SelectSlot(f.SecondTarget);
+            Assert.That(f.CommandPort.LastCommand.TargetId, Is.EqualTo(f.SecondTarget));
+        }
+
         [Test]
         public void DeployAndDispatchInteractions_ExposeMutuallyExclusivePresenterStages()
         {

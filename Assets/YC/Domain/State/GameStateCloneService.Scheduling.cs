@@ -58,7 +58,7 @@ namespace YC.Domain.State
 
         private static bool VisitPublicationShape(object value, HashSet<object> seen)
         {
-            if (value == null) return true;
+            if (value == null || value is CommittedRuleJournal) return true;
             if (requireNativeItemWorldReferences && !IsNativeItemWorldReference(value.GetType())) return false;
             // 经字段形状核验的封闭DTO直接遍历全部可变引用；不按Kind忽略闲置集合。
             if (NormalizedShape.Value)
@@ -121,7 +121,7 @@ namespace YC.Domain.State
             reusableUniquenessReferences=null;
             bool Visit(object value)
             {
-                if(value==null)return true;
+                if(value==null || value is CommittedRuleJournal)return true;
                 if(value is NormalizedValue normalized && NormalizedShape.Value && HasNoNormalizedChildren(normalized))
                     return seen.Add(normalized) && (normalized.Items==null || seen.Add(normalized.Items)) &&
                         (normalized.Properties==null || seen.Add(normalized.Properties));
@@ -163,7 +163,7 @@ namespace YC.Domain.State
                 to.SchemaVersion!=EffectRuntimeState.CurrentSchemaVersion || from.SchemaVersion!=to.SchemaVersion ||
                 to.Status!=EffectRuntimeStatus.Active || from.Status!=EffectRuntimeStatus.Active ||
                 from.StateRevision!=(long)to.StateRevision+1 || from.NextCommitSequence!=(long)to.NextCommitSequence+1 ||
-                from.StepCount!=(long)to.StepCount+1 || from.Journal.Count!=(long)to.Journal.Count+1 ||
+                from.StepCount!=(long)to.StepCount+1 || from.RuleJournalEntries.Count!=(long)to.RuleJournalEntries.Count+1 ||
                 from.EffectNodes.Count!=to.EffectNodes.Count || from.MainNodes.Count!=to.MainNodes.Count ||
                 from.Blockers.Count!=to.Blockers.Count || from.InteractionRequests.Count!=to.InteractionRequests.Count ||
                 from.RuleEvents.Count!=to.RuleEvents.Count || from.DispatchReceipts.Count!=to.DispatchReceipts.Count ||
@@ -178,7 +178,9 @@ namespace YC.Domain.State
             using var timing=new CloneTimingOperation("handler.copy.status",true);
             GameState reference=null;
             if(verifySchedulingCopies){reference=DeepClone(target);CopyTo(reference,source);}
-            var tail=from.Journal[from.Journal.Count-1].Clone();
+            var journal = from.RuleJournalEntries;
+            var sharedJournal = to.FindSharedSchedulingAppend(from, out var priorJournal);
+            var tail = sharedJournal == null ? journal[journal.Count - 1].Clone() : null;
             var visited=RentComparisonPairs();
             try
             {
@@ -193,7 +195,7 @@ namespace YC.Domain.State
             for(int i=0;i<to.RuleEvents.Count;i++){to.RuleEvents[i].StateRevision=from.RuleEvents[i].StateRevision;to.RuleEvents[i].CommitSequence=from.RuleEvents[i].CommitSequence;}
             for(int i=0;i<to.DispatchReceipts.Count;i++)to.DispatchReceipts[i].CommitSequence=from.DispatchReceipts[i].CommitSequence;
             for(int i=0;i<target.ItemZones.Items.Count;i++)target.ItemZones.Items[i].SlotId=source.ItemZones.Items[i].SlotId;
-            to.Journal.Add(tail);
+            to.PublishSchedulingAppend(priorJournal, sharedJournal, tail);
             YC.Domain.Items.ItemZoneLegacyProjection.Bind(target);
             if(reference!=null && !AreEquivalent(target,reference))throw new InvalidOperationException("纯调度发布与原完整复制结果不一致。");
             return true;

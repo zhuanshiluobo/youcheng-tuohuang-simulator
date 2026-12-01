@@ -13,13 +13,16 @@ namespace YC.Infrastructure.Lua
     public static class DiyRuleBindingCatalog
     {
         public const string Version = "diy.rule_bindings.v7";
+        internal static bool SupportsCandidateKind(string kind) => kind == YC.Domain.Movement.CityDestinationQueryService.CandidateKind ||
+            kind == YC.Domain.Facilities.FacilityBuildCandidateQuery.CandidateKind || OperationCandidateQuery.Supports(kind);
         internal static bool SupportsPatchEvent(string eventType) => eventType == YC.Domain.Cards.OperatorDispatchFlow.StartingEvent;
         internal static bool SupportsEffectEvent(string eventType)
         {
             switch (eventType)
             {
+                case YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent:
                 case "PlayerCleanupStarted": case "RoundStarted": case "RoundEnded":
-                case "CharacterCardCovered": case "CharacterCoverCompleted": case "CharacterUseFinished":
+                case "CharacterUseStarting": case "CharacterCardCovered": case "CharacterCoverCompleted": case "CharacterUseFinished":
                 case "CollectionStarted": case "CityMoveCompleted": case "FacilityPlaced": case "FinalScoringStarted":
                     return true;
                 default: return false;
@@ -59,7 +62,7 @@ namespace YC.Infrastructure.Lua
                         throw new InvalidDataException("diy_rule_binding_candidate_invalid");
                     var policies = kind == YC.Domain.Movement.CityDestinationQueryService.CandidateKind ? registry.CityDestinationCandidatePolicies :
                         kind == YC.Domain.Facilities.FacilityBuildCandidateQuery.CandidateKind ? registry.FacilityBuildCandidates.GameplayCandidatePolicies :
-                        throw new InvalidDataException("diy_rule_binding_candidate_invalid");
+                        OperationCandidateQuery.Supports(kind) ? registry.OperationCandidates.Policies : throw new InvalidDataException("diy_rule_binding_candidate_invalid");
                     string candidateSignature = StableIdFactory.Create("diy-rule-binding-candidate-signature", kind, body.EntryId,
                         body.DefinitionVersion, body.ContentHash);
                     var registeredCandidates = Bindings.GetOrCreateValue(registry);

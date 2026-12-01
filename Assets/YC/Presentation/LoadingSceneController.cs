@@ -515,8 +515,7 @@ namespace YC.Presentation
             bool recoveringConnection = transport.IsAwaitingLocalSimulationConnectionRecovery;
             bool failed = !string.IsNullOrEmpty(transport.InitialLoadingFailure) ||
                 !recoveringConnection && snapshot != null && (snapshot.IsStopped || snapshot.RequiresRecovery);
-            bool boundaryReady = transport.UsesPrivateTransport ? transport.IsPrivateRoomReady :
-                !recoveringConnection && GameplayLoadingProgress.HasConfirmedSimulationState(snapshot, gameplayGameId);
+            bool boundaryReady = !recoveringConnection && GameplayLoadingProgress.HasConfirmedSimulationState(snapshot, gameplayGameId);
             gameplayProgress.ObserveNetwork(transport.InitialLoadingReceivedBytes, transport.InitialLoadingTotalBytes,
                 transport.InitialLoadingReadyPlayerCount, transport.InitialLoadingPlayerCount,
                 transport.IsInitialLoadingStateInstalled, gameplayController.IsStartupSimulationReady, boundaryReady, failed);

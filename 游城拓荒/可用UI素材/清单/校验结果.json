@@ -1,14 +1,14 @@
 {
-  "date": "2026-11-18",
-  "assets": 1395,
+  "date": "2026-11-22",
+  "assets": 1400,
   "formats": {
-    ".png": 1329,
+    ".png": 1334,
     ".jpg": 61,
     ".ttf": 3,
     ".ttc": 1,
     ".otf": 1
   },
-  "bytes": 112332032,
+  "bytes": 113356432,
   "componentFiles": 5,
   "componentBytes": 19682,
   "errors": [],

@@ -31,6 +31,12 @@
       "dependencies": {},
       "url": "https://package.openupm.com"
     },
+    "com.nomadcity.eos-sdk-windows": {
+      "version": "file:com.nomadcity.eos-sdk-windows-6.3.0.tgz",
+      "depth": 0,
+      "source": "local-tarball",
+      "dependencies": {}
+    },
     "com.rlabrecque.steamworks.net": {
       "version": "https://github.com/rlabrecque/Steamworks.NET.git?path=/com.rlabrecque.steamworks.net#2025.163.0",
       "depth": 0,

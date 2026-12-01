@@ -21,7 +21,6 @@ using YC.Domain.Travel;
 namespace YC.Tests.EditMode
 {
     // 隔离规则和线程测试源码；使用正式开局及真实规则请求，不计作正常可见程序验收。
-    // 本批只编写、静态自审，未编译或运行。
     public sealed class ConcurrentInteractionValidityTests
     {
         [TestCase(InteractionRequestValidity.NormalCover)]
@@ -315,6 +314,7 @@ namespace YC.Tests.EditMode
                 setter.Invoke(null, new object[] { null }); root = new GameObject("并发请求有效性隔离夹具");
                 var context = root.AddComponent(contextType);
                 var config = new GameRuleConfiguration { MapId = StaticMapDefinitions.ThreePlayerMapId, PlayerCount = 3,
+                    OfficialPreparationContract = GameRuleConfiguration.OfficialPreparationVersion,
                     EnabledExpansionIds = enterprise ? new List<string> { "core", "enterprise" } : new List<string> { "core" } };
                 var order = new[] { 1, 2, 3 };
                 var seats = order.Select(p => new PlayerSeat { PlayerId = p, PlayerName = "玩家" + p }).ToList();

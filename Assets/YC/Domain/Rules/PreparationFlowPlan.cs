@@ -18,6 +18,9 @@ namespace YC.Domain.Rules
         public List<PreparationStepDeclaration> AfterConfirmation = new List<PreparationStepDeclaration>();
         public List<PreparationOutputBinding> DistributionInputs = new List<PreparationOutputBinding>();
         public PreparationEnterprisePlan Enterprise;
+        // 仅动态分发需要在前置结果确定后再应用模式改动。
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public List<PreparationEnterpriseChange> EnterpriseChanges;
         public PreparationCityStylePlan CityStyles;
 
         public void Validate()
@@ -55,6 +58,8 @@ namespace YC.Domain.Rules
             }
             if (DistributionInputs.Count > 0 && Enterprise == null)
                 throw new InvalidOperationException("preparation_output_requires_enterprise");
+            if (EnterpriseChanges != null && (Enterprise == null || EnterpriseChanges.Any(change => change == null || !change.IsValid())))
+                throw new InvalidOperationException("preparation_enterprise_changes_invalid");
             Enterprise?.Validate();
             CityStyles?.Validate();
         }
@@ -169,6 +174,60 @@ namespace YC.Domain.Rules
                     break;
                 default: throw new InvalidOperationException("preparation_pool_kind_invalid:" + at);
             }
+        }
+    }
+
+    [Serializable]
+    public sealed class PreparationEnterpriseChange
+    {
+        public string Operation;
+        public string DefinitionId;
+        public string ReplacementId;
+
+        public bool IsValid() => PreparationContract.IsIdentity(DefinitionId) &&
+            (Operation == "replace" ? PreparationContract.IsIdentity(ReplacementId) && DefinitionId != ReplacementId :
+                (Operation == "add" || Operation == "disable") && string.IsNullOrEmpty(ReplacementId));
+
+        public static void Apply(PreparationEnterprisePlan plan, IEnumerable<PreparationEnterpriseChange> changes,
+            IEnumerable<string> availableIds)
+        {
+            var pool = plan.Pool;
+            var available = new HashSet<string>(availableIds, StringComparer.Ordinal);
+            var candidates = pool.Kind == "all" || pool.Kind == "requiredRandom" && pool.CandidateDefinitionIds.Count == 0 ?
+                available.OrderBy(id => id, StringComparer.Ordinal).ToList() : new List<string>(pool.CandidateDefinitionIds);
+            foreach (var change in changes)
+            {
+                if (change == null || !change.IsValid()) throw new InvalidOperationException("preparation_enterprise_changes_invalid");
+                string source = change.DefinitionId, target = change.ReplacementId;
+                if (change.Operation == "add")
+                {
+                    if (!available.Contains(source)) throw new InvalidOperationException("preparation_pool_definition_missing:enterprise:" + source);
+                    if (!candidates.Contains(source)) candidates.Add(source);
+                    continue;
+                }
+                int index = candidates.IndexOf(source);
+                if (index < 0) continue;
+                candidates.RemoveAt(index);
+                bool replace = change.Operation == "replace";
+                if (replace && !available.Contains(target)) throw new InvalidOperationException("preparation_pool_definition_missing:enterprise:" + target);
+                if (replace && !candidates.Contains(target)) candidates.Insert(index, target);
+                if (pool.RequiredDefinitionIds.Remove(source) && replace && !pool.RequiredDefinitionIds.Contains(target))
+                    pool.RequiredDefinitionIds.Add(target);
+                foreach (var fixedItem in plan.Fixed.Where(item => item.DefinitionId == source).ToArray())
+                {
+                    if (replace) fixedItem.DefinitionId = target;
+                    else
+                    {
+                        plan.Fixed.Remove(fixedItem);
+                        if (!fixedItem.RequireConfirmation) foreach (var rule in plan.PlayerCounts) rule.FinalCount--;
+                    }
+                }
+            }
+            if (candidates.Count == 0) throw new InvalidOperationException("preparation_pool_insufficient:enterprise");
+            pool.CandidateDefinitionIds = candidates;
+            if (pool.Kind == "all") pool.Kind = "fixed";
+            if (pool.Kind == "fixed") pool.Count = candidates.Count;
+            plan.Validate();
         }
     }
 

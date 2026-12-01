@@ -10,6 +10,14 @@ namespace YC.Infrastructure.Lua
     {
         public IReadOnlyList<CandidatePatch> InvokeAbilityCandidatePatches(LuaHandlerDefinition handler,
             GameState state, CandidateSetDraft draft, AbilitySourceRef source)
+            => InvokeCityDestinationPatches(handler, state, draft, source, allowDeferredQueries: false);
+
+        internal IReadOnlyList<CandidatePatch> InvokeNativeCityDestinationPatches(LuaHandlerDefinition handler,
+            GameState state, CandidateSetDraft draft, AbilitySourceRef source)
+            => InvokeCityDestinationPatches(handler, state, draft, source, !ExecutionWorkRetentionScope.RecyclingDisabled);
+
+        private IReadOnlyList<CandidatePatch> InvokeCityDestinationPatches(LuaHandlerDefinition handler,
+            GameState state, CandidateSetDraft draft, AbilitySourceRef source, bool allowDeferredQueries)
         {
             if (handler == null || state?.EffectRuntime == null || draft == null || source == null ||
                 !registry.QuerySources(state, new AbilityQueryContext { QueryId = draft.CandidateSetId,
@@ -25,13 +33,14 @@ namespace YC.Infrastructure.Lua
                 EventType = "CandidateSetBuilding", PlayerId = source.AuthorizedPlayerId, SourceEffectId = draft.SourceEffectId,
                 OwnerNodeId = source.SourceKey, RouteKey = draft.CandidateKind, Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>()) };
             var owner = new EffectNodeRuntimeState { EffectId = source.SourceKey, PlayerId = source.AuthorizedPlayerId };
-            var invocation = CreateInvocationContext(bound, new EffectEventHandlerContext(state, ruleEvent, owner, null));
+            var invocation = CreateInvocationContextCore(bound,
+                new EffectEventHandlerContext(state, ruleEvent, owner, null), allowDeferredQueries);
             var payload = CreateCandidatePayload(draft).Properties.ToList();
             payload.Add(new LuaSnapshotEntry("sourceItemId", LuaSnapshotValue.String(source.ItemId)));
             payload.Add(new LuaSnapshotEntry("authorizedPlayerId", LuaSnapshotValue.Integer(source.AuthorizedPlayerId)));
             payload.Add(new LuaSnapshotEntry("sourceKey", LuaSnapshotValue.String(source.SourceKey)));
             invocation.FacadeSnapshot.EventPayload = LuaSnapshotValue.Object(payload);
-            var returned = host.Invoke(bound.Script, invocation);
+            var returned = InvokeScript(bound.Script, invocation);
             if (!returned.IsSuccess) throw new InvalidOperationException("city_destination_lua_invalid:" + returned.Diagnostic);
             return returned.CandidatePatches.Select(p => {
                 if (!Enum.TryParse(p.Operation, true, out CandidatePatchOperation operation))

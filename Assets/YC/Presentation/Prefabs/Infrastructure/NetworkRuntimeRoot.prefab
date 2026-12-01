@@ -11,6 +11,8 @@ GameObject:
   - component: {fileID: 4067792367159053479}
   - component: {fileID: 1739101820967863512}
   - component: {fileID: 9100872459703454354}
+  - component: {fileID: 7915630874121700312}
+  - component: {fileID: 7915630874121700313}
   - component: {fileID: 1608668565351335199}
   - component: {fileID: 7463616043580950341}
   - component: {fileID: 7371458650672856381}
@@ -163,3 +165,32 @@ MonoBehaviour:
   networkManager: {fileID: 1608668565351335199}
   steamTransport: {fileID: 9100872459703454354}
   localTransport: {fileID: 1739101820967863512}
+  eosTransport: {fileID: 7915630874121700312}
+  dual: {fileID: 7915630874121700313}
+--- !u!114 &7915630874121700313
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3802900070754373391}
+  m_Enabled: 0
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9a2f88a43bf574e44847a13d11634f7b, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  transports:
+  - {fileID: 7915630874121700312}
+  - {fileID: 9100872459703454354}
+--- !u!114 &7915630874121700312
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3802900070754373391}
+  m_Enabled: 0
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6a8be94c46414854f8f4e44aba60d9cf, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:

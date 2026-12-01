@@ -7,7 +7,9 @@ using NUnit.Framework;
 using YC.Application.Sessions;
 using YC.Domain.Cards;
 using YC.Domain.Effects;
+using YC.Domain.Facilities;
 using YC.Domain.Items;
+using YC.Domain.Rules;
 using YC.Domain.State;
 using YC.Infrastructure.Lua;
 
@@ -15,6 +17,42 @@ namespace YC.Tests.EditMode.ExpansionRules
 {
     public sealed partial class ConcurrentPlayerStageTests
     {
+        [Test]
+        public void MainCover_OrderedRequestIgnoresCoveredFacilityLayers()
+        {
+            const int playerId = 2;
+            var fixture = Create();
+            StartCover(fixture);
+            var request = fixture.Request(CharacterCoverEffectExecutor.InteractionTypeId, playerId);
+            var command = Command(request);
+            Assert.That(InteractionRequestValidity.TryReadRequestAuthority(fixture.State, command, out var original, out var before),
+                Is.True, before.Reason);
+
+            var cell = FacilityLayerQuery.ResolveCity(fixture.State, playerId)
+                .First(candidate => candidate.CoveredZoneId.Length > 0 && candidate.TopItemId.Length == 0);
+            var deck = ItemTransferEffectExecutor.FindZone(fixture.State, "facility_deck");
+            var facilities = fixture.State.ItemZones.Items.Where(item => item.ZoneId == deck.ZoneId && FacilityLayerQuery.IsFacility(item)).Take(2).ToArray();
+            Assert.That(facilities, Has.Length.EqualTo(2));
+            var position = typeof(ItemZoneStateMigrator).GetMethod("SetPosition", BindingFlags.Static | BindingFlags.NonPublic);
+            facilities[0].ControllerSubject = ItemSubjectRef.Player(playerId);
+            facilities[1].ControllerSubject = ItemSubjectRef.Player(playerId);
+            position.Invoke(null, new object[] { fixture.State, facilities[0], cell.CellZoneId });
+            position.Invoke(null, new object[] { fixture.State, facilities[1], cell.CoveredZoneId });
+            var coveredFacility = fixture.State.ItemZones.Zones.Single(zone => zone.ZoneId == cell.CoveredZoneId);
+            fixture.State.ItemZones.Zones.Remove(coveredFacility);
+            fixture.State.ItemZones.Zones.Insert(0, coveredFacility);
+
+            Assert.That(new ItemZoneQuery().TryValidate(fixture.State, out var itemReason), Is.True, itemReason);
+            Assert.That(fixture.State.FindPlayer(playerId).CoveredCharacterCardId, Is.Empty);
+            Assert.That(InteractionRequestValidity.TryReadRequestAuthority(fixture.State, command, out var current, out var validation),
+                Is.True, validation.Reason);
+            Assert.That(current.Digest, Is.EqualTo(original.Digest));
+            fixture.Submit(request);
+            Assert.That(fixture.State.FindPlayer(playerId).CoveredCharacterCardId, Is.EqualTo(request.CandidateIds[0]));
+            Assert.That(fixture.State.ItemZones.Items.Single(item => item.ItemId == facilities[1].ItemId).ZoneId,
+                Is.EqualTo(cell.CoveredZoneId));
+        }
+
         // 隔离规则/恢复验证；不计作菜单、建房及正常独立程序验收。
         [Test]
         public void MainCoverBusinessOwnsSelectionAndExplicitBodyOwnsReceiptAcrossRestore()

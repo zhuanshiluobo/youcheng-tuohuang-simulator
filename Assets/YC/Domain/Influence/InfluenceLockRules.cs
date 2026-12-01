@@ -14,7 +14,9 @@ namespace YC.Domain.Influence
     [Serializable]
     public sealed class InfluenceLockState
     {
-        public string LockId = "", SourceItemId = "", BoundCityItemId = "";
+        public string LockId = "", SourceItemId = "";
+        // 兼容旧存档的严格反序列化。规则只读取标记所在区域。
+        public string BoundCityItemId = "";
         public int ExpiresBeforeActionRoundSequence;
         public bool Active;
     }
@@ -28,13 +30,19 @@ namespace YC.Domain.Influence
             {
                 foreach (var item in c.State.InfluenceLocks.Where(l => l.Active && TokenMovementProfileRegistry.IsExpiredBeforeActionRound(c.State,l.ExpiresBeforeActionRoundSequence)).ToList())
                 {
-                    new ItemTransferService().RelocateBoundCityToken(c,item.SourceItemId,FindZone(c.State,"retired").ZoneId);
+                    ItemTransferService.RetireExpiredLockToken(c, item.SourceItemId);
                     item.Active=false;
                 }
                 return EffectStepResult.Completed();
-            },EffectExecutorKind.Atomic,"v1"));
-            if(!registry.HasEventHandler("influence.locks.expire"))registry.RegisterEventHandler(new EffectEventHandlerRegistration("influence.locks.expire","ActionRoundStarted","*","influence.locks.expire",
-                c => new List<EffectSpec>{EffectSpec.Create(ExpireTypeId,playerId:c.Event.PlayerId)},EffectHandlerRole.Observer,priority:-1000));
+            },EffectExecutorKind.Atomic,"v1") { ExecutionDoesNotRetainState = true });
+            if(!registry.HasEventHandler("influence.locks.expire"))
+            {
+                var lockExpire = new EffectEventHandlerRegistration("influence.locks.expire","ActionRoundStarted","*","influence.locks.expire",
+                    c => new List<EffectSpec>{EffectSpec.Create(ExpireTypeId,playerId:c.Event.PlayerId)},EffectHandlerRole.Observer,priority:-1000)
+                    .WithNonRetainedStateContract(() => true);
+                lockExpire.HandlerPreservesUniqueReferences = true;
+                registry.RegisterEventHandler(lockExpire);
+            }
         }
         public static string TokenZone(GameState state,string location)
         {
@@ -49,7 +57,7 @@ namespace YC.Domain.Influence
             string lockId=StableIdFactory.Create("influence_lock",c.Node.EffectId);
             if(c.State.InfluenceLocks.Any(l=>l.LockId==lockId))return EffectStepResult.Completed();
             if(!new ItemZoneStateFactory().TryCreateGrantedItem(c.State,c.Node.EffectId,"city_lock",definition,"infected.influence_lock_token",TokenZone(c.State,location),ItemSubjectRef.Player(c.Node.PlayerId),out string id,out string error))return EffectStepResult.Failed(error);
-            c.State.InfluenceLocks.Add(new InfluenceLockState{LockId=lockId,SourceItemId=id,BoundCityItemId=city.ItemId,ExpiresBeforeActionRoundSequence=CharacterLifecycleService.GetActionRoundSequence(c.State)+1,Active=true});
+            c.State.InfluenceLocks.Add(new InfluenceLockState{LockId=lockId,SourceItemId=id,ExpiresBeforeActionRoundSequence=CharacterLifecycleService.GetActionRoundSequence(c.State)+1,Active=true});
             return EffectStepResult.Completed(Object("tokenItemId",NormalizedValue.CreateString(id)));
         }
         public static bool PlacementAllowed(GameState state,string slotId)
@@ -58,21 +66,13 @@ namespace YC.Domain.Influence
             var zone=state.ItemZones.Zones.FirstOrDefault(z=>z.TemplateId=="core.zone.influence_slots" && z.LegalSlotIds.Contains(slotId));
             var parent=zone==null?null:InfluenceSubjectQuery.GetMapParent(state,zone.ZoneId);
             string region=parent==null?"":state.ItemZones.Zones.Find(z=>z.ZoneId==parent.ParentId)?.LocalZoneId;
-            return !state.InfluenceLocks.Any(l=>l.Active && InfluenceSubjectQuery.GetRegionId(state,l.BoundCityItemId)==region);
-        }
-        public static void FollowCity(EffectExecutionContext c,string cityId)
-        {
-            string zone=TokenZone(c.State,TokenMovementProfileRegistry.GetLocationId(c.State,cityId));
-            foreach(var binding in c.State.InfluenceLocks.Where(l=>l.Active && l.BoundCityItemId==cityId))new ItemTransferService().RelocateBoundCityToken(c,binding.SourceItemId,zone);
+            return !state.InfluenceLocks.Any(l=>l.Active && InfluenceSubjectQuery.GetRegionId(state,l.SourceItemId)==region);
         }
         public static bool Validate(GameState state)
         {
             if(state.InfluenceLocks==null || state.InfluenceLocks.Any(l=>l==null) || state.InfluenceLocks.Select(l=>l.LockId).Distinct().Count()!=state.InfluenceLocks.Count || state.InfluenceLocks.Select(l=>l.SourceItemId).Distinct().Count()!=state.InfluenceLocks.Count)return false;
-            if(state.ItemZones.Items.Any(i=>i.TypeId=="infected.influence_lock_token" && TokenMovementProfileRegistry.GetLocationId(state,i.ItemId).Length>0 && !state.InfluenceLocks.Any(l=>l.Active && l.SourceItemId==i.ItemId)))return false;
             return state.InfluenceLocks.All(l=>l.LockId.Length>0 && l.ExpiresBeforeActionRoundSequence>1 &&
-                state.ItemZones.Items.Any(i=>i.ItemId==l.SourceItemId && i.TypeId=="infected.influence_lock_token") &&
-                state.ItemZones.Items.Any(i=>i.ItemId==l.BoundCityItemId && i.PhysicalKind==ItemPhysicalKind.MobileCity) &&
-                (!l.Active || TokenMovementProfileRegistry.GetLocationId(state,l.SourceItemId).Length>0 && TokenMovementProfileRegistry.GetLocationId(state,l.SourceItemId)==TokenMovementProfileRegistry.GetLocationId(state,l.BoundCityItemId)));
+                state.ItemZones.Items.Any(i=>i.ItemId==l.SourceItemId && i.TypeId=="infected.influence_lock_token"));
         }
     }
 }

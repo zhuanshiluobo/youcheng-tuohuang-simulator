@@ -10,7 +10,7 @@ namespace YC.Tests.EditMode
         {
             var result = Invoke(@"return function(ctx)
                 if Effect.RollDice == nil then error('RollDice 已实现，应对内容开放') end
-                local names = { 'ApplyResourceDiscount', 'RotateFacilityCard',
+                local names = { 'ApplyResourceDiscount',
                     'ResolveCharacterCardEffect', 'RevealCharacterCard', 'DispatchOperator',
                     'OpenPlayerTaskGroup', 'MainActionDeploy', 'MainActionDispatch', 'MainActionBuild',
                     'MainActionMoveCity', 'MainActionSpecial', 'DeclareCityStyle' }
@@ -76,7 +76,7 @@ end";
         }
 
         [TestCase(@"return function(ctx) return { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'gold_voucher', amount = '2' }) } end", LuaFailureCode.InvalidFieldType)]
-        [TestCase(@"return function(ctx) return { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'gold_voucher', amount = 101 }) } end", LuaFailureCode.OutOfBounds)]
+        [TestCase(@"return function(ctx) return { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'gold_voucher', amount = 1000000001 }) } end", LuaFailureCode.OutOfBounds)]
         [TestCase(@"return function(ctx) return { Effect.GainResource({ recipient = 'p2', resourceType = 'gold_voucher', amount = 1 }) } end", LuaFailureCode.InvalidTarget)]
         [TestCase(@"return function(ctx) return { { kind = 'effect_spec', effectTypeId = 'effect.unknown', recipient = ctx.playerId, amount = 1 } } end", LuaFailureCode.UnknownEffectType)]
         public void InvalidEffectSpec_IsRejectedByCSharpNormalizer(string source, LuaFailureCode expectedCode)

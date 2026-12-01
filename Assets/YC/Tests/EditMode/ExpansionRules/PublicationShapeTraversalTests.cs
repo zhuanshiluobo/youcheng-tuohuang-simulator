@@ -12,12 +12,128 @@ using YC.Domain.State;
 
 namespace YC.Tests.EditMode.ExpansionRules
 {
+    public sealed class PreparedEffectPublicationTests
+    {
+        [TestCase(true)]
+        [TestCase(false)]
+        public void PublicationPreservesExistingReferencesAndCopiesNewEntries(bool aliases)
+        {
+            GameState Target()
+            {
+                var state = new GameState();
+                var first = new PlayerState { PlayerId = 1, Name = "甲" };
+                state.Players.Add(first);
+                state.Players.Add(aliases ? first : new PlayerState { PlayerId = 2, Name = "乙" });
+                return state;
+            }
+
+            var actual = Target();
+            var reference = Target();
+            var source = GameStateCloneService.DeepClone(actual);
+            source.Players[0].Name = "第一处";
+            source.Players[1].Name = "第二处";
+            source.Players.Add(new PlayerState { PlayerId = 3, Name = "新席" });
+            var retained = actual.Players.ToArray();
+            var publish = typeof(GameStateCloneService).GetMethod("PublishPreparedState", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.That(publish, Is.Not.Null);
+            GameStateCloneService.CopyTo(reference, source);
+            using (GameStateCloneService.VerifySchedulingPublicationCopies())
+                publish.Invoke(null, new object[] { actual, source });
+            Assert.That(GameStateCloneService.AreEquivalent(actual, reference), Is.True);
+            Assert.That(actual.Players[0], Is.SameAs(retained[0]));
+            Assert.That(actual.Players[1], Is.SameAs(retained[1]));
+            Assert.That(ReferenceEquals(actual.Players[0], actual.Players[1]), Is.EqualTo(aliases));
+            Assert.That(actual.Players[2], Is.Not.SameAs(source.Players[2]));
+            source.Players[2].Name = "源图后续变动";
+            Assert.That(actual.Players[2].Name, Is.EqualTo("新席"));
+        }
+    }
+
     public sealed class PublicationShapeTraversalTests
     {
         [Serializable] private sealed class DerivedValues : List<NormalizedValue> { public NormalizedValue Extra; }
         [Serializable] private sealed class DerivedPlayers : List<PlayerState> { public NormalizedValue Extra; }
         private static readonly MethodInfo Prove = typeof(GameStateCloneService).GetMethod("HasUniqueMutableReferences", BindingFlags.NonPublic | BindingFlags.Static);
         private static bool Unique(GameState state) => (bool)Prove.Invoke(null, new object[] { state });
+        [Test]
+        public void NormalizedPayloadComparisonPreservesInactiveFieldsNullEntriesAndDerivedListState()
+        {
+            var method = typeof(GameStateCloneService).GetMethod("IdenticalNormalizedField", BindingFlags.NonPublic | BindingFlags.Static);
+            var compare = (Func<NormalizedValue,NormalizedValue,bool,bool>)method.CreateDelegate(typeof(Func<NormalizedValue,NormalizedValue,bool,bool>));
+            var label = new string('源', 2);
+            var source = NormalizedValue.CreateInteger(5);
+            source.StringValue = label;
+            source.Properties = new List<NormalizedValueEntry> { null, new NormalizedValueEntry { Name = label, Value = null } };
+            var clone = GameStateCloneService.DeepClone(source);
+            foreach (bool readOnly in new[] { false, true })
+            {
+                Assert.That(compare(source, clone, readOnly), Is.True);
+                clone.Properties[1].Name = new string('源', 2);
+                Assert.That(compare(source, clone, readOnly), Is.False);
+                clone.Properties[1].Name = label;
+                clone.Items = null;
+                Assert.That(compare(source, clone, readOnly), Is.False);
+                clone.Items = new List<NormalizedValue>();
+                clone.StringValue = "";
+                Assert.That(compare(source, clone, readOnly), Is.False);
+                clone.StringValue = label;
+            }
+            source.Items = new DerivedValues { Extra = NormalizedValue.CreateInteger(7) };
+            clone.Items = new DerivedValues { Extra = NormalizedValue.CreateInteger(7) };
+            Assert.That(compare(source, clone, true), Is.True);
+            Assert.That(compare(source, clone, false), Is.False);
+            ((DerivedValues)clone.Items).Extra.IntegerValue++;
+            Assert.That(compare(source, clone, true), Is.False);
+        }
+
+        [Test]
+        public void NativeListPlansUseExactListTypesAndPreserveComparisonAndCopyRules()
+        {
+            var get = typeof(GameStateCloneService).GetMethod("GetNativeListPlan", BindingFlags.Static | BindingFlags.NonPublic);
+            foreach (var type in new[] { typeof(List<string>), typeof(List<PlayerState>), typeof(List<NormalizedValue>) })
+                Assert.That(get.Invoke(null, new object[] { type }), Is.Not.Null, type.FullName);
+            Assert.That(get.Invoke(null, new object[] { typeof(DerivedPlayers) }), Is.Null);
+            var source = State();
+            var label = new string('甲', 2);
+            source.EffectRuntime.DispatchReceipts.Add(new DispatchReceipt { AttachedEffectIds = new List<string> { label, null, label } });
+            var clone = GameStateCloneService.DeepClone(source);
+            var ids = clone.EffectRuntime.DispatchReceipts[0].AttachedEffectIds;
+            Assert.That(ids, Is.Not.SameAs(source.EffectRuntime.DispatchReceipts[0].AttachedEffectIds));
+            Assert.That(ids[0], Is.SameAs(label));
+            var identical = typeof(GameStateCloneService).GetMethod("HasIdenticalReadOnlyBaseline",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(identical.Invoke(null, new object[] { clone, source }), Is.True);
+            ids[0] = new string('甲', 2);
+            Assert.That(identical.Invoke(null, new object[] { clone, source }), Is.False);
+            Assert.That(GameStateCloneService.AreEquivalent(source, clone), Is.True);
+            ids.RemoveAt(1);
+            Assert.That(GameStateCloneService.AreEquivalent(source, clone), Is.False);
+            Assert.That(GameStateCloneService.AreEquivalentIgnoringEffectRuntime(source, clone), Is.True);
+            GameStateCloneService.CopyTo(clone, source);
+            Assert.That(clone.EffectRuntime.DispatchReceipts[0].AttachedEffectIds, Is.SameAs(ids));
+            Assert.That(ids, Is.EqualTo(new[] { label, null, label }));
+            Assert.That(ids[0], Is.SameAs(label));
+        }
+        [Test]
+        public void CompiledStatePlansIncludeEffectNodesAndPreserveHistoricalFieldsAndReferences()
+        {
+            var loadPlan = typeof(GameStateCloneService).GetMethod("GetNativeStatePlan",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            foreach (var type in new[] { typeof(EffectNodeRuntimeState), typeof(RuleEvent), typeof(DispatchReceipt) })
+                Assert.That(loadPlan.Invoke(null, new object[] { type }), Is.Not.Null, type.FullName);
+            var state = State();
+            var originalEvent = state.EffectRuntime.RuleEvents[0];
+            var work = GameStateCloneService.DeepClone(state);
+            work.EffectRuntime.RuleEvents[0].PlayerId = 23;
+            work.EffectRuntime.RuleEvents[0].HostOnlyPayload = NormalizedValue.CreateString("私有结算");
+            work.EffectRuntime.DispatchReceipts.Add(new DispatchReceipt { AttachedEffectIds = new List<string> { "child" } });
+            GameStateCloneService.CopyTo(state, work);
+            Assert.That(state.EffectRuntime.RuleEvents[0], Is.SameAs(originalEvent));
+            Assert.That(originalEvent.PlayerId, Is.EqualTo(23));
+            Assert.That(originalEvent.HostOnlyPayload.StringValue, Is.EqualTo("私有结算"));
+            work.EffectRuntime.DispatchReceipts[0].AttachedEffectIds.Clear();
+            Assert.That(state.EffectRuntime.DispatchReceipts[0].AttachedEffectIds, Is.EqualTo(new[] { "child" }));
+        }
         private static GameState State()
         {
             var state = new GameState { GameId = "isolated.publication.shape" };

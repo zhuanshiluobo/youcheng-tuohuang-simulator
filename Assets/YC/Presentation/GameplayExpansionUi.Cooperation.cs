@@ -10,6 +10,9 @@ namespace YC.Presentation
         [SerializeField] private ScrollRect cooperationScroll;
         [SerializeField] private RectTransform cooperationContent;
         [SerializeField] private LayoutElement cooperationContentLayout;
+        [SerializeField] private LayoutElement cooperationRegionLayout;
+        [SerializeField] private GameObject cooperationGap;
+        [SerializeField] private LayoutElement cardPileRowLayout;
 
         private sealed class CooperationRow
         {
@@ -22,12 +25,19 @@ namespace YC.Presentation
 
         private readonly List<CooperationRow> cooperationRows = new List<CooperationRow>();
         private float cooperationBaseHeight = -1f;
+        private float cooperationRegionBaseHeight, cooperationRegionMinHeight, cardPileRowBaseHeight, cooperationRowStep;
+        private int displayedCooperationCount = -1;
+        private bool cooperationReferenceAspect;
+
 
         private IReadOnlyList<CooperationRow> PrepareCooperationRows(int count)
         {
             if (cooperationRows.Count == 0)
             {
                 cooperationBaseHeight = cooperationContentLayout.preferredHeight;
+                cooperationRegionBaseHeight = cooperationRegionLayout.preferredHeight;
+                cooperationRegionMinHeight = cooperationRegionLayout.minHeight;
+                cardPileRowBaseHeight = cardPileRowLayout.preferredHeight;
                 for (int row = 0; row < cooperationNames.Length; row++)
                 {
                     var grades = new Image[6]; var empty = new GameObject[6];
@@ -60,13 +70,39 @@ namespace YC.Presentation
                     Logo = Corresponding(prototype.Root.transform, clone.transform, prototype.Logo.transform).GetComponent<Image>(),
                     Grades = grades, EmptySlots = empty });
             }
-            float height = cooperationBaseHeight + Mathf.Max(0, count - cooperationNames.Length) * -interval.y;
+            cooperationRowStep = -interval.y;
+            float height = cooperationBaseHeight + Mathf.Max(0, count - cooperationNames.Length) * cooperationRowStep;
+            displayedCooperationCount = count;
             if (!Mathf.Approximately(cooperationContentLayout.preferredHeight, height))
             {
                 cooperationContentLayout.preferredHeight = height;
                 LayoutRebuilder.MarkLayoutForRebuild(cooperationContent);
             }
+            ApplyCooperationLayout(GameplayModuleLayout.UsesReferenceAspect);
             return cooperationRows;
+        }
+
+        private void ApplyCooperationLayout(bool referenceAspect)
+        {
+            cooperationReferenceAspect = referenceAspect;
+            // 两个牌区共用一行，第五家借一行高度，后续企业只增加滚动内容。
+            float extra = referenceAspect && displayedCooperationCount >= 5 ? cooperationRowStep : 0f;
+            cooperationRegionLayout.minHeight = cooperationRegionMinHeight + extra;
+            cooperationRegionLayout.preferredHeight = cooperationRegionBaseHeight + extra;
+            cardPileRowLayout.preferredHeight = cardPileRowBaseHeight - extra;
+            UpdateCooperationScroll();
+        }
+
+        private void UpdateCooperationScroll()
+        {
+            bool scrollable = displayedCooperationCount > (cooperationReferenceAspect ? 5 : 4) &&
+                cooperationContentLayout.preferredHeight * cooperationContent.localScale.y > cooperationScroll.viewport.rect.height + .1f;
+            if (!scrollable && (cooperationScroll.vertical || Mathf.Abs(cooperationContent.anchoredPosition.y) > .01f))
+            {
+                cooperationScroll.StopMovement();
+                cooperationContent.anchoredPosition = new Vector2(cooperationContent.anchoredPosition.x, 0f);
+            }
+            cooperationScroll.vertical = scrollable;
         }
 
         private static Transform Corresponding(Transform originalRoot, Transform cloneRoot, Transform original)
@@ -84,6 +120,10 @@ namespace YC.Presentation
 
         private void ClearCooperationRows()
         {
+            cooperationSignature = null;
+            displayedCooperationCount = -1;
+            if (cooperationBaseHeight >= 0f && cooperationRegionLayout != null && cardPileRowLayout != null && cooperationScroll != null)
+                ApplyCooperationLayout(false);
             for (int row = cooperationNames?.Length ?? 0; row < cooperationRows.Count; row++)
                 if (cooperationRows[row].Root != null) cooperationRows[row].Root.SetActive(false);
             if (cooperationContentLayout != null && cooperationBaseHeight >= 0f)

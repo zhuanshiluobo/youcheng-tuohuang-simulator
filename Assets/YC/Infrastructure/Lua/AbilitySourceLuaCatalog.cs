@@ -42,8 +42,8 @@ namespace YC.Infrastructure.Lua
                     throw new InvalidDataException("carrier_permission_target_invalid:" + source.AbilityId);
             }
         }
-        private static readonly string[] Events = { "PlayerCleanupStarted", "RoundStarted", "RoundEnded", "CharacterCardCovered", "CharacterCoverCompleted", "CharacterEffectCompleted", "CharacterUseFinished", "EffectCompleted",
-            "CollectionStarted", "OperatorDispatchStarting", "CityMoveCompleted", "InfluenceRemoved", "InfluenceReplaced", "FacilityPlaced", "FinalScoringStarted", "CandidateSetBuilding" };
+        private static readonly string[] Events = { "PlayerCleanupStarted", "RoundStarted", "RoundEnded", "CharacterCardCovered", "CharacterCoverCompleted", "CharacterEffectCompleted", "CharacterUseStarting", "CharacterUseFinished", "EffectCompleted",
+            ExpansionSetupFlow.RetentionStartingEvent, "CollectionStarted", "OperatorDispatchStarting", "CityMoveCompleted", "InfluenceRemoved", "InfluenceReplaced", "FacilityPlaced", "FinalScoringStarted", "CandidateSetBuilding" };
         private static readonly string[] Queries = { "scoringModifiers.v1", "collection_free_locations.v1", "city_destination.v1", "built_facilities.v1", "payment_substitution.v1", "influence_place_attaching.v1",
             ResourcePaymentSourceService.QueryKind, ResourcePaymentCostPreview.DemandQueryKind,
             YC.Domain.Facilities.FacilityBuildQueryService.SlotKind, YC.Domain.Facilities.FacilityBuildQueryService.SourceKind };
@@ -204,11 +204,15 @@ namespace YC.Infrastructure.Lua
                         dispatcher.RegisterContinuation(new LuaHandlerDefinition(subscription, "EffectCompleted", "", new LuaScriptDefinition(contentId, ability, handler.CompletionHandlerId, handler.Version, source, hash, definition.Script.EntryId),
                             EffectHandlerRole.Continuation, contentInstanceId: instanceId, abilityId: ability));
                     }
-                    registry.RegisterNonRetainedSourceHandler(handler.HandlerId, hash, call =>
+                    IList<EffectSpec> InvokeSource(AbilityActionCallContext call, bool departurePreview)
                     {
                         var bound = BindSource(definition, call.SourceRef.AbilityId);
-                        return dispatcher.Invoke(bound, Context(call, bound, registry));
-                    },handler.Version);
+                        return dispatcher.Invoke(bound, Context(call, bound, registry), departurePreview);
+                    }
+                    registry.RegisterNonRetainedSourceHandler(handler.HandlerId, hash, call => InvokeSource(call, false), handler.Version);
+                    if (content.AbilitySources.Any(s => s.Kind == "event" && s.HandlerRef == handler.HandlerId && s.ResponseKinds.Count > 0 &&
+                        s.ObservedEvents.Any(eventId => eventId == InfluenceEventTypeIds.InfluenceRemoved || eventId == InfluenceEventTypeIds.InfluenceReplaced)))
+                        registry.RegisterSnapshotDepartureBody(handler.HandlerId, call => InvokeSource(call, true));
                     if (content.AbilitySources.Any(s => s.Kind == "event" && s.HandlerRef == handler.HandlerId && s.ObservedEvents.Contains(YC.Domain.Cards.OperatorDispatchFlow.StartingEvent)))
                         registry.RegisterOperatorDispatchCountPolicy("ability-source.dispatch-count." + handler.HandlerId,
                             LuaEffectEventDispatcher.CandidateSourceIdentity(definition.Script), (context, payload) =>
@@ -227,7 +231,8 @@ namespace YC.Infrastructure.Lua
                             context.Event.Payload.Properties.Sort((a,b) => StringComparer.Ordinal.Compare(a.Name,b.Name));
                             return dispatcher.InvokePlaceRewrite(bound, context);
                         });
-                    if (content.AbilitySources.Any(s => s.Kind == "ruleQuery" && s.HandlerRef == handler.HandlerId)) registry.RegisterNonRetainedAbilityPureHandler(handler.HandlerId, (call, query) =>
+                    // 此入口只生成 Lua 值快照；沙箱不注册 CLR UserData，查询不开放效果写入或记忆提交。
+                    if (content.AbilitySources.Any(s => s.Kind == "ruleQuery" && s.HandlerRef == handler.HandlerId)) registry.RegisterSnapshotAbilityPureHandler(handler.HandlerId, (call, query) =>
                     {
                         var bound = BindSource(definition, call.SourceRef.AbilityId);
                         var context = Context(call, bound, registry);
@@ -245,7 +250,8 @@ namespace YC.Infrastructure.Lua
             }
             UsageTracks.Register(registry, pack.ActiveDefinitions.SelectMany(d => d.UsageTracks));
             UsageTracks.RegisterResetBinding(registry);
-            registry.FreezeAbilityCatalog(CreateDeclarations(pack));
+            var declarations = CreateDeclarations(pack);
+            registry.FreezeAbilityCatalog(declarations);
             registry.RegisterActionCostPreview((state, source, action, costs) =>
                 ResourcePaymentCostPreview.PreviewActionCosts(state, registry, source, action, costs));
             DepartureSourceLuaCatalog.Register(registry, pack);
@@ -253,12 +259,16 @@ namespace YC.Infrastructure.Lua
             CleanupSourceLuaCatalog.Register(registry, settlements);
             foreach (string eventType in Events.Where(e => e != "CandidateSetBuilding" && e != YC.Domain.Cards.OperatorDispatchFlow.StartingEvent))
             {
+                if ((eventType == ExpansionSetupFlow.RetentionStartingEvent || eventType == CharacterLifecycleService.UseStartingEvent) && !declarations.Any(d => d.ObservedEvents.Contains(eventType))) continue;
                 if (eventType == "EffectCompleted" && AbilityCompletionSourceCatalog.TryRegister(registry, pack.ContentHash)) continue;
                 string subscription = "ability-source.event." + eventType;
-                registry.RegisterEventHandler(new EffectEventHandlerRegistration(subscription, eventType, "", subscription, context =>
+                // 城市移动以终点地点为路由，标记需要接收任意终点的完成事件。
+                string route = eventType == CityMoveEventTypeIds.CityMoveCompleted ? "*" : "";
+                registry.RegisterEventHandler(new EffectEventHandlerRegistration(subscription, eventType, route, subscription, context =>
                 {
                     var effects = new List<EffectSpec>();
-                    foreach (var source in registry.QuerySources(context.State, eventType == "PlayerCleanupStarted" ? context.Event.PlayerId : -1,
+                    bool ownerOnly = eventType == CharacterLifecycleService.UseStartingEvent || eventType == "PlayerCleanupStarted" || eventType == ExpansionSetupFlow.RetentionStartingEvent;
+                    foreach (var source in registry.QuerySources(context.State, ownerOnly ? context.Event.PlayerId : -1,
                         eventType == "PlayerCleanupStarted" ? "cleanup" : "event", eventType))
                     {
                         var declaration = registry.GetAbilitySourceDeclaration(source.AbilityId);
@@ -324,7 +334,7 @@ namespace YC.Infrastructure.Lua
             var trigger = isPreview ? previewEvent :
                 (call.OwnerNode?.EffectTypeId == AbilitySourceEffectExecutor.TypeId || call.OwnerNode?.EffectTypeId == CleanupSourceInvocationExecutor.TypeId || call.OwnerNode?.EffectTypeId==CleanupObligation.InvokeType) ? call.State.EffectRuntime.RuleEvents.Find(e =>
                 e.EventId == Text(call.OwnerNode.NormalizedArguments, "triggerEventId")) : null;
-            if (trigger != null) prior = AbilityEventLuaFacts.Enrich(call.State, trigger, prior ?? trigger.Payload);
+            if (trigger != null) prior = AbilityEventLuaFacts.Enrich(call.State, trigger, prior ?? trigger.Payload, source.AuthorizedPlayerId);
             if (trigger != null) payload.Properties.AddRange(new[] {
                 new NormalizedValueEntry { Name = "triggerEventId", Value = NormalizedValue.CreateString(trigger.EventId) },
                 new NormalizedValueEntry { Name = "triggerEventType", Value = NormalizedValue.CreateString(trigger.EventType) },

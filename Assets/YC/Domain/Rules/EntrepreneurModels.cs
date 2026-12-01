@@ -84,6 +84,8 @@ namespace YC.Domain.Rules
     }
     [Serializable] public sealed class EntrepreneurStateView
     {
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool Enabled;
         public string Stage = "";
         public int ChoosingPlayerId = -1;
         public List<string> OwnEnterpriseCandidateItemIds = new List<string>(), RemainingEntrepreneurDefinitionIds = new List<string>();
@@ -122,8 +124,9 @@ namespace YC.Domain.Rules
         }
         public static EntrepreneurStateView Project(GameState state, GameStateViewer viewer)
         {
-            var result = new EntrepreneurStateView(); var setup = state.EntrepreneurSetup;
-            if (setup == null || !EntrepreneurFlow.Enabled(state)) return result;
+            var result = new EntrepreneurStateView { Enabled = EntrepreneurFlow.Enabled(state) };
+            var setup = state.EntrepreneurSetup;
+            if (!result.Enabled || setup == null) return result;
             result.Stage = setup.Stage;
             if (setup.CurrentIndex < setup.PlayerOrder.Count && setup.Stage != "complete") result.ChoosingPlayerId = setup.PlayerOrder[setup.CurrentIndex];
             result.RemainingEntrepreneurDefinitionIds.AddRange(setup.RemainingEntrepreneurs);

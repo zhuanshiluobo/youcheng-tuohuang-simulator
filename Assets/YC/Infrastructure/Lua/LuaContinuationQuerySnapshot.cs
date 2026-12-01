@@ -30,8 +30,8 @@ namespace YC.Infrastructure.Lua
             }
             // 原已解锁集合不变；公开卡面全集供Lua按本次文字规则生成显式候选集合。
             var fields = new List<LuaSnapshotEntry> { E("enterpriseSpecials", A(specials)), E("enterpriseSpecialCandidates", A(candidates)) };
-            // 合法非动作轮没有当前动作轮序号；非法轮号仍由原函数严格拒绝。
-            if (state.Round < 1 || state.ActionRound != 0)
+            // 准备和入场也会调用 Lua，此时尚无动作轮序号。
+            if (state.ActionRound != 0)
                 fields.Add(E("actionRoundSequence", N(CharacterLifecycleService.GetActionRoundSequence(state))));
             if (playerId == viewer)
             {

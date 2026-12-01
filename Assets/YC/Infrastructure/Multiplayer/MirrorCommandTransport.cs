@@ -81,7 +81,7 @@ namespace YC.Infrastructure.Multiplayer
         private bool localConnectionRecoveryPending;
         private string coordinatedReconnectRequest = string.Empty;
         private CoordinatedReconnectMessage approvedCoordinatedReconnect;
-        public bool IsCoordinatedReconnectPending => !string.IsNullOrEmpty(coordinatedReconnectRequest) || !string.IsNullOrEmpty(privateReconnectRequest);
+        public bool IsCoordinatedReconnectPending => !string.IsNullOrEmpty(coordinatedReconnectRequest);
         private string localConnectionRecoveryGameId;
         private long localConnectionRecoveryEpoch;
         private int localConnectionRecoveryMembership;
@@ -160,20 +160,20 @@ namespace YC.Infrastructure.Multiplayer
         private int ReadPublishedRevision() => simulationCoordinator != null && simulationCoordinator.TryReadPublishedSnapshot(out var snapshot)
             ? snapshot.StateRevision : 0;
         public static MirrorCommandTransport Instance { get; private set; }
-        public bool IsSynchronizing => initialized && (privateMode ? !IsPrivateRoomReady || HasPendingPrivateCommand :
+        public bool IsSynchronizing => initialized && (
             IsAwaitingLocalSimulationConnectionRecovery || IsRecoveringConfirmedPrefix || simulationCoordinator == null ||
             simulationCoordinator.IsStopped || simulationCoordinator.IsRecoveringConfirmedPrefix || simulationCoordinator.HasPendingLocalApplication);
         public bool IsInitialSimulationCheckpointConfigured => checkpointChannel != null;
         public bool HasInstalledInitialSimulationCheckpoint => checkpointChannel != null && checkpointChannel.IsInstalled && !checkpointChannel.IsStopped;
         public bool IsInitialSimulationCheckpointInstalledByPeer(int playerId) => checkpointChannel != null && checkpointChannel.IsPeerInstalled(playerId);
         // 仅供加载页观察；成功接收/安装与规则边界就绪仍由原协议判定。
-        public string InitialLoadingGameId => privateMode ? privateGameId : simulationOptions?.GameId;
-        public int InitialLoadingReceivedBytes => privateMode ? privateClient?.ReceivedViewBytes ?? 0 : checkpointChannel?.ReceivedBytes ?? 0;
-        public int InitialLoadingTotalBytes => privateMode ? privateClient?.TotalViewBytes ?? 0 : checkpointChannel?.ExpectedBytes ?? 0;
-        public bool IsInitialLoadingStateInstalled => privateMode ? privateClient?.HasInstalledView == true : mode == LaunchMode.Host
+        public string InitialLoadingGameId => simulationOptions?.GameId;
+        public int InitialLoadingReceivedBytes => checkpointChannel?.ReceivedBytes ?? 0;
+        public int InitialLoadingTotalBytes => checkpointChannel?.ExpectedBytes ?? 0;
+        public bool IsInitialLoadingStateInstalled => mode == LaunchMode.Host
             ? checkpointChannel?.IsHostArchivePrepared == true : HasInstalledInitialSimulationCheckpoint;
-        public int InitialLoadingPlayerCount => privateMode ? privatePlayers.Length : simulationOptions?.FrozenPlayerIds?.Count ?? 0;
-        public int InitialLoadingReadyPlayerCount => privateMode ? PrivateReadyPlayers : simulationOptions == null ? 0 :
+        public int InitialLoadingPlayerCount => simulationOptions?.FrozenPlayerIds?.Count ?? 0;
+        public int InitialLoadingReadyPlayerCount => simulationOptions == null ? 0 :
             simulationOptions.FrozenPlayerIds.Count(id => id == localPlayerId
                 ? IsInitialLoadingStateInstalled : checkpointChannel?.IsPeerInstalled(id) == true);
         public string InitialLoadingFailure { get; private set; }
@@ -198,11 +198,6 @@ namespace YC.Infrastructure.Multiplayer
                 !seats.Select(seat => seat.PlayerId).OrderBy(id => id).SequenceEqual(options.FrozenPlayerIds.OrderBy(id => id)) ||
                 launchMode == LaunchMode.Host && (installer != null || createHostArchive == null) || launchMode == LaunchMode.Client && (installer == null || createHostArchive != null))
                 throw new ArgumentException("simulation_transport_configuration_invalid");
-            // 新准备合同的任意阶段都可能包含玩家私密信息。当前确定性副本会向每个客户端
-            // 发送完整存档；安全的私密传输接入前，无论是否启用企业准备都必须拒绝。
-            if (launchMode == LaunchMode.Host && (session.State.SetupRecipe?.Preparation != null || session.State.PrivateCommandLedger != null ||
-                session.State.RandomRuntime?.AlgorithmVersion == GameplayRandomRuntime.PrivateAlgorithmVersion))
-                throw new InvalidOperationException("preparation_private_replica_transport_unavailable");
             // 构造仅核配置，不 Begin/Submit/投影；通过校验后再注册确定性模拟通道。
             var prepared = savedCoordinator != null && launchMode == LaunchMode.Host ? savedCoordinator() : new DeterministicSimulationCoordinator(session, options);
             var identity = savedIdentity?.Snapshot() ?? new SimulationCheckpointEnvelope { GameId = options.GameId, ContentPackHash = options.ContentPackHash,
@@ -250,7 +245,7 @@ namespace YC.Infrastructure.Multiplayer
             }
         }
 
-        public bool HasCompletedSettlement => UsesPrivateTransport ? HasPrivateCompletedSettlement : initialized && simulationCoordinator != null &&
+        public bool HasCompletedSettlement => initialized && simulationCoordinator != null &&
             simulationCoordinator.TryReadPublishedSnapshot(out var snapshot) && snapshot.FinalScoringResolved &&
             (snapshot.Phase == GamePhase.FinalScoring || snapshot.Phase == GamePhase.GameOver);
 
@@ -259,7 +254,6 @@ namespace YC.Infrastructure.Multiplayer
             get
             {
                 if (!HasCompletedSettlement) return false;
-                if (UsesPrivateTransport && !CanDetachPrivateCompletedSession) return false;
                 if (simulationOptions != null && (simulationCoordinator == null || simulationCoordinator.ValidatedThroughSequence < simulationCoordinator.LastAppliedSequence ||
                     !simulationCoordinator.IsBoundaryPermitted(simulationCoordinator.LastAppliedSequence))) return false;
                 if (mode != LaunchMode.Host) return true;
@@ -297,7 +291,6 @@ namespace YC.Infrastructure.Multiplayer
 
         private void Update()
         {
-            if (privateMode) { UpdatePrivateTransport(); return; }
             if (!initialized || checkpointChannel == null || !IsCheckpointSessionCurrent()) return;
             if (approvedCoordinatedReconnect != null)
             {
@@ -341,7 +334,6 @@ namespace YC.Infrastructure.Multiplayer
         {
             appliedLocally = false;
             if (command == null) throw new ArgumentNullException(nameof(command));
-            if (privateMode) return SubmitPrivateCommand(command);
             if (simulationOptions != null)
             {
                 if (simulationCoordinator == null || mode == LaunchMode.Client && !NetworkClient.isConnected) return Invalid("完整模拟尚未就绪。");
@@ -362,7 +354,6 @@ namespace YC.Infrastructure.Multiplayer
 
         public void Shutdown()
         {
-            ShutdownPrivateTransport();
             coordinatedReconnectRequest = string.Empty;
             approvedCoordinatedReconnect = null;
             InitialLoadingFailure = null;
@@ -396,7 +387,6 @@ namespace YC.Infrastructure.Multiplayer
             {
                 // 房间可能继续存在并开始下一局；新场景就绪前暂不处理请求，客户端按原协议重试。
                 RegisterEarlyCheckpointHandler();
-                RegisterEarlyPrivateHandler();
                 NetworkServer.UnregisterHandler<SimulationCheckpointInstalledMessage>();
                 NetworkServer.UnregisterHandler<SimulationCheckpointErrorMessage>();
                 NetworkServer.UnregisterHandler<SimulationProtocolPartMessage>();
@@ -447,9 +437,20 @@ namespace YC.Infrastructure.Multiplayer
                     return;
                 }
             }
+            else if (OnlineRoomServiceProvider.UseEos)
+            {
+                var seat = launchSeats?.FirstOrDefault(s => s != null && (connection is LocalConnectionToClient
+                    ? s.PlayerId == localPlayerId : s.OperatorId == MirrorNetworkRuntime.Ensure().CrossplaySeat(connection.connectionId)));
+                if (seat == null) { RejectConnection(connection, "EOS 对端不属于本局席位。"); return; }
+                identity = seat.SteamId;
+            }
             else if (connection is LocalConnectionToClient)
             {
+#if !UNITY_ANDROID || UNITY_EDITOR
                 identity = Steamworks.SteamUser.GetSteamID().m_SteamID;
+#else
+                RejectConnection(connection, "缺少联机身份。"); return;
+#endif
             }
             else if (!SteamIdentityAddress.TryParse(connection.address, out identity))
             {
@@ -465,8 +466,7 @@ namespace YC.Infrastructure.Multiplayer
             {
                 if (!(connection is LocalConnectionToClient) && launchSeats != null &&
                     launchSeats.Any(seat => seat != null && seat.SteamId == identity &&
-                        (simulationOptions?.FrozenPlayerIds.Contains(seat.PlayerId) == true ||
-                         privateMode && privatePlayers.Contains(seat.PlayerId))))
+                        simulationOptions?.FrozenPlayerIds.Contains(seat.PlayerId) == true))
                 {
                     if (!pendingLocalBindings.ContainsKey(connection.connectionId))
                     {
@@ -486,7 +486,7 @@ namespace YC.Infrastructure.Multiplayer
             }
             if (connection is LocalConnectionToClient)
             {
-                if (!privateMode) MarkGameStateSynchronized(playerId, true);
+                MarkGameStateSynchronized(playerId, true);
                 return;
             }
         }
@@ -494,7 +494,6 @@ namespace YC.Infrastructure.Multiplayer
         private void OnServerDisconnected(NetworkConnectionToClient connection)
         {
             if (connection == null) return;
-            if (privateMode) ForgetPrivatePeer(connection.connectionId);
             pendingLocalBindings.Remove(connection.connectionId);
             if (bindings.TryGetPlayer(connection.connectionId, out var playerId))
             {
@@ -617,7 +616,6 @@ namespace YC.Infrastructure.Multiplayer
         {
             get
             {
-                if (privateMode) return CanRequestPrivateReconnect();
                 var runtime = MirrorNetworkRuntime.Instance;
                 var fault = simulationCoordinator?.LastFault;
                 return initialized && mode == LaunchMode.Client && simulationOptions != null && simulationCoordinator != null && session != null &&
@@ -635,7 +633,6 @@ namespace YC.Infrastructure.Multiplayer
 
         public bool TryRequestLocalConnectionRecovery()
         {
-            if (privateMode) return TryRequestPrivateReconnect();
             if (!CanRequestLocalConnectionRecovery) return false;
             var runtime = MirrorNetworkRuntime.Instance;
             if (runtime.IsReconnectingClient || !NetworkClient.isConnected) return runtime.TryRequestClientReconnect();
@@ -744,11 +741,19 @@ namespace YC.Infrastructure.Multiplayer
 
         private void OnCheckpointRequest(NetworkConnectionToClient connection, SimulationCheckpointRequestMessage message)
         {
-            if (simulationOptions != null && (checkpointChannel == null || simulationOptions.SimulationEpoch != checkpointChannel.Identity.SimulationEpoch || recoveryRequested ||
-                simulationCoordinator?.ValidatedThroughSequence > simulationOptions.CheckpointGlobalSequence)) return;
             if (!IsCheckpointSessionCurrent() || !IsBoundCheckpointClient(connection, message.PlayerId) ||
                 string.IsNullOrEmpty(message.ConnectionToken) || message.ConnectionToken.Length > 64 ||
                 !TryReadCheckpointEnvelope(message.EnvelopeJson, out var request)) return;
+            if (simulationOptions != null && (simulationOptions.SimulationEpoch != checkpointChannel.Identity.SimulationEpoch || recoveryRequested ||
+                simulationCoordinator?.ValidatedThroughSequence > simulationOptions.CheckpointGlobalSequence))
+            {
+                // 原进程凭已确认前缀重连。新进程只知道开局身份，不能拿旧的开局状态恢复已推进的对局。
+                if (!checkpointChannel.IsPeerInstalled(message.PlayerId) && !checkpointConnectionTokens.ContainsKey(connection.connectionId) &&
+                    SimulationCheckpointEnvelope.SameIdentity(checkpointChannel.Identity, request))
+                    connection.Send(new SimulationCheckpointErrorMessage { EnvelopeJson = JsonConvert.SerializeObject(checkpointChannel.Identity),
+                        ConnectionToken = message.ConnectionToken, FaultCode = "当前对局已推进。请在原游戏页面重新连接。已退出游戏时，原局任一玩家可读取最近存档建房，其他玩家使用新房号加入。" }, Channels.Reliable);
+                return;
+            }
             if (request.TransportFlowVersion != SimulationCheckpointEnvelope.BoundedTransferVersion)
             {
                 connection.Send(new SimulationCheckpointErrorMessage { EnvelopeJson = JsonConvert.SerializeObject(checkpointChannel.Identity),
@@ -852,6 +857,7 @@ namespace YC.Infrastructure.Multiplayer
 
         private void PublishCheckpointFault(string fault, bool notifyHost = false)
         {
+            UnityEngine.Debug.LogError($"[CheckpointTransport] 检查点传输失败：fault={fault}, checkpointId={checkpointChannel?.Identity?.CheckpointId}");
             InitialLoadingFailure = fault;
             if (simulationOptions != null) ProtocolFault("checkpoint_transport_failed", fault);
             if (notifyHost && checkpointChannel != null && IsBoundCheckpointHost(clientConnectionToken))
@@ -875,6 +881,12 @@ namespace YC.Infrastructure.Multiplayer
             observationOrderedThrough = 0;
             simulationCoordinator = coordinator;
             if (replayCapture != null) coordinator.ConfigurePerformanceReplayCapture(replayCapture.RecordApply, NetworkExecutionObservation.ReplayTargetSequence);
+            else if (NetworkExecutionObservation.OwnerTimingEnabled)
+            {
+                int local = simulationOptions.LocalPlayerId;
+                coordinator.ConfigurePerformanceReplayCapture(sample => NetworkExecutionObservation.ObserveOwnerApply(sample, local), -1,
+                    NetworkExecutionObservation.OwnerMemoryEnabled);
+            }
             if (NetworkExecutionObservation.Enabled) coordinator.ConfigureWaitStageObservation(ObserveWaitStage);
             observedExecutionFailure = null;
             initialReadyPending = initialReady;
@@ -927,7 +939,8 @@ namespace YC.Infrastructure.Multiplayer
             };
             coordinator.ConfigureRequestContractValidation(checkpointChannel.Identity.RequestContractVersion);
             coordinator.ConfigureWindowExecution(checkpointChannel.Identity.WindowExecutionVersion);
-            coordinator.StartBackgroundExecution();
+            coordinator.StartBackgroundExecution(useOwnedCommits:
+                Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-test-copy-background-commits") < 0);
         }
 
         private static void ObserveWaitStage(DeterministicSimulationCoordinator.WaitStageObservation value)
@@ -953,7 +966,8 @@ namespace YC.Infrastructure.Multiplayer
                 "tick=" + value.Tick + ";frequency=" + System.Diagnostics.Stopwatch.Frequency + ";worker=" + (value.IsWorker ? 1 : 0) +
                 ";ordered_queue=" + value.OrderedQueueCount + ";known=" + value.KnownCount + ";pending_admissions=" + value.PendingAdmissions +
                 ";published_version=" + value.PublishedVersion + ";published_sequence=" + value.PublishedSequence +
-                ";visible_version=" + value.VisibleVersion + ";visible_sequence=" + value.VisibleSequence);
+                ";visible_version=" + value.VisibleVersion + ";visible_sequence=" + value.VisibleSequence +
+                (value.CanonicalBytes > 0 ? ";hash_stream_ticks=" + value.HashStreamTicks + ";canonical_bytes=" + value.CanonicalBytes : string.Empty));
         }
 
         private void PublishSimulationReady()
@@ -1097,23 +1111,38 @@ namespace YC.Infrastructure.Multiplayer
         private void SendSimulationClient(string purpose, object payload)
         {
             if (mode != LaunchMode.Client || !IsBoundCheckpointHost(clientConnectionToken) || !checkpointInstallationSent) return;
-            try { foreach (var part in ProtocolParts(purpose, payload, clientConnectionToken)) NetworkClient.Send(part, Channels.Reliable); }
+            try { foreach (var part in ProtocolParts(purpose, payload, clientConnectionToken, 0)) NetworkClient.Send(part, Channels.Reliable); }
             catch (ArgumentException exception) { ProtocolFault("simulation_send_invalid", exception.Message); }
         }
         private void SendSimulationHost(NetworkConnectionToClient connection, string purpose, object payload)
         {
             if (mode != LaunchMode.Host || connection == null || !bindings.TryGetPlayer(connection.connectionId, out var playerId) || !IsBoundCheckpointClient(connection, playerId) ||
                 !checkpointChannel.IsPeerInstalled(playerId) && !(recoveryFinished && recoveryInstalled.Contains(playerId)) || !checkpointConnectionTokens.TryGetValue(connection.connectionId, out var token)) return;
-            foreach (var part in ProtocolParts(purpose, payload, token)) connection.Send(part, Channels.Reliable);
+            foreach (var part in ProtocolParts(purpose, payload, token, playerId)) connection.Send(part, Channels.Reliable);
         }
         private void BroadcastSimulation(string purpose, object payload)
         { foreach (var connection in NetworkServer.connections.Values) if (!(connection is LocalConnectionToClient)) SendSimulationHost(connection, purpose, payload); }
-        private IEnumerable<SimulationProtocolPartMessage> ProtocolParts(string purpose, object payload, string token)
+        private IEnumerable<SimulationProtocolPartMessage> ProtocolParts(string purpose, object payload, string token, int peer = 0)
         {
             string json = JsonConvert.SerializeObject(payload);
             byte[] bytes = GameStateViewTransfer.Encode(json);
             replayCapture?.RecordProtocol(purpose, json, "encoded_for_send");
             long transfer = checked(++nextSimulationTransfer);
+            if (NetworkExecutionObservation.Enabled)
+            {
+                var ordered = payload as OrderedOperationCommandDto ?? (payload as WindowExecutionRecord)?.Ordered;
+                var seal = payload as WindowExecutionSeal ?? (payload as WindowExecutionReadyMessage)?.Seal ??
+                    (payload as WindowExecutionConfirmation)?.Seal;
+                long? fence = (payload as SimulationWindowReadyDto)?.Boundary?.GlobalFenceSequence ??
+                    (payload as SimulationWindowPermitDto)?.Boundary?.GlobalFenceSequence ??
+                    (payload as SimulationBoundaryDto)?.GlobalFenceSequence ?? seal?.GlobalSequence;
+                var context = ReadObservationContext(ordered?.Command?.CommandId, ordered?.GlobalCommandSequence ?? fence ?? -1);
+                var detail = $"peer={peer};transfer={transfer};bytes={bytes.Length};rtt_ms={Math.Round(NetworkTime.rtt * 1000)}";
+                if (seal != null) detail += ";" + DescribeWindowSeal(seal);
+                if (payload is SimulationProtocolFaultDto fault)
+                    detail += $";fault={fault.FaultCode};failed_sequence={fault.FailureGlobalSequence}";
+                NetworkExecutionObservation.Event("wire.send." + purpose, context, detail);
+            }
             foreach (var segment in GameStateViewTransfer.Split(bytes))
             {
                 var part = new byte[segment.Count]; Buffer.BlockCopy(segment.Array, segment.Offset, part, 0, segment.Count);
@@ -1121,6 +1150,17 @@ namespace YC.Infrastructure.Multiplayer
                     GameId = simulationOptions.GameId, SimulationEpoch = simulationOptions.SimulationEpoch, MembershipVersion = simulationOptions.MembershipVersion,
                     ConnectionToken = token, TotalBytes = bytes.Length, Offset = segment.Offset, Payload = part };
             }
+        }
+        private static string DescribeWindowSeal(WindowExecutionSeal seal) =>
+            $"grant={seal.GrantId};count={seal.OperationCount};reason={seal.Reason};prefix={seal.PrefixDigest}" +
+            $";rules={seal.RuleDigest};progress={seal.WindowProgressDigest};seal={seal.SealDigest}";
+
+        private WindowExecutionSeal ReadObservedWindowSeal(string json)
+        {
+            var seal = JsonConvert.DeserializeObject<WindowExecutionSeal>(json);
+            if (seal != null && NetworkExecutionObservation.Enabled)
+                NetworkExecutionObservation.Event("wire.window_seal_decoded", ReadObservationContext(null, seal.GlobalSequence), DescribeWindowSeal(seal));
+            return seal;
         }
 
         private void OnSimulationClientPart(NetworkConnectionToClient connection, SimulationProtocolPartMessage part)
@@ -1131,7 +1171,7 @@ namespace YC.Infrastructure.Multiplayer
             if (simulationCoordinator == null || mode != LaunchMode.Host || !ValidProtocolHeader(part) ||
                 !bindings.TryGetPlayer(connection == null ? -1 : connection.connectionId, out var playerId) || !IsBoundCheckpointClient(connection, playerId) ||
                 !checkpointChannel.IsPeerInstalled(playerId) && !(recoveryFinished && recoveryInstalled.Contains(playerId)) || !checkpointConnectionTokens.TryGetValue(connection.connectionId, out var token) || token != part.ConnectionToken ||
-                part.Purpose != "proposal" && part.Purpose != "window-ready" && part.Purpose != "missing-range" && part.Purpose != "payment-source-query" &&
+                part.Purpose != "proposal" && part.Purpose != "window-ready" && part.Purpose != "missing-range" &&
                 part.Purpose != "stream-record" && part.Purpose != "stream-seal" && part.Purpose != "stream-ready" && part.Purpose != "stream-missing" && part.Purpose != "stream-range" &&
                 part.Purpose != "coordinated-reconnect-request" && part.Purpose != "coordinated-reconnect-cancel") return;
             if (simulationCoordinator.IsStopped && part.Purpose != "coordinated-reconnect-request" && part.Purpose != "coordinated-reconnect-cancel") return;
@@ -1140,6 +1180,9 @@ namespace YC.Infrastructure.Multiplayer
             if (json == null) return;
             using var receivedObservation = NetworkExecutionObservation.Begin(NetworkExecutionObservation.Enabled ? "protocol.receive_" + part.Purpose : null,
                 ReadObservationContext(), part.Purpose == "proposal");
+            if (NetworkExecutionObservation.Enabled)
+                NetworkExecutionObservation.Event("wire.receive." + part.Purpose, ReadObservationContext(),
+                    $"peer={playerId};transfer={part.TransferId};bytes={part.TotalBytes}");
             try
             {
                 if (part.Purpose == "coordinated-reconnect-request" || part.Purpose == "coordinated-reconnect-cancel")
@@ -1154,14 +1197,10 @@ namespace YC.Infrastructure.Multiplayer
                         SendSimulationHost(connection, "coordinated-reconnect-refused", request);
                 }
                 else if (part.Purpose == "stream-record") simulationCoordinator.ReceiveWindowExecutionRecord(playerId, false, JsonConvert.DeserializeObject<WindowExecutionRecord>(json));
-                else if (part.Purpose == "stream-seal") simulationCoordinator.ReceiveWindowExecutionSeal(playerId, false, JsonConvert.DeserializeObject<WindowExecutionSeal>(json));
+                else if (part.Purpose == "stream-seal") simulationCoordinator.ReceiveWindowExecutionSeal(playerId, false, ReadObservedWindowSeal(json));
                 else if (part.Purpose == "stream-ready") simulationCoordinator.ReceiveWindowExecutionReady(playerId, JsonConvert.DeserializeObject<WindowExecutionReadyMessage>(json));
                 else if (part.Purpose == "stream-missing") simulationCoordinator.ReceiveWindowExecutionMissing(playerId, false, JsonConvert.DeserializeObject<WindowExecutionRangeMessage>(json));
                 else if (part.Purpose == "stream-range") simulationCoordinator.ReceiveWindowExecutionRange(playerId, false, JsonConvert.DeserializeObject<WindowExecutionRangeMessage>(json));
-                else if (part.Purpose == "payment-source-query")
-                {
-                    ReceivePaymentSourceQuery(connection, playerId, token, json);
-                }
                 else if (part.Purpose == "proposal")
                 {
                     var proposal = JsonConvert.DeserializeObject<OperationCommandProposalDto>(json);
@@ -1203,13 +1242,16 @@ namespace YC.Infrastructure.Multiplayer
             if (part.Purpose == "confirmed-recovery") { ReceiveRecoveryHostControl(part); return; }
             if (simulationCoordinator == null || mode != LaunchMode.Client || !ValidProtocolHeader(part) || !IsBoundCheckpointHost(part.ConnectionToken) ||
                 part.Purpose != "ordered" && part.Purpose != "proposal-result" && part.Purpose != "boundary" && part.Purpose != "window-permit" &&
-                part.Purpose != "validation-prefix" && part.Purpose != "range" && part.Purpose != "stop" && part.Purpose != "payment-source-page" &&
+                part.Purpose != "validation-prefix" && part.Purpose != "range" && part.Purpose != "stop" &&
                 part.Purpose != "stream-grant" && part.Purpose != "stream-record" && part.Purpose != "stream-seal" && part.Purpose != "stream-confirmed" && part.Purpose != "stream-missing" && part.Purpose != "stream-range" &&
                 part.Purpose != "coordinated-reconnect-yield" && part.Purpose != "coordinated-reconnect-ready" && part.Purpose != "coordinated-reconnect-refused") return;
             if (simulationCoordinator.IsStopped && part.Purpose != "coordinated-reconnect-refused") return;
             if (!protocolHost.Append(part, out var json)) { ProtocolFault("simulation_frame_invalid", "Host协议分片冲突或无效。"); return; }
             if (json == null) return;
             replayCapture?.RecordProtocol(part.Purpose, json, "received");
+            if (NetworkExecutionObservation.Enabled)
+                NetworkExecutionObservation.Event("wire.receive." + part.Purpose, ReadObservationContext(),
+                    $"peer=0;transfer={part.TransferId};bytes={part.TotalBytes};rtt_ms={Math.Round(NetworkTime.rtt * 1000)}");
             try
             {
                 switch (part.Purpose)
@@ -1229,11 +1271,10 @@ namespace YC.Infrastructure.Multiplayer
                         break;
                     case "stream-grant": simulationCoordinator.ReceiveWindowExecutionGrant(JsonConvert.DeserializeObject<WindowExecutionGrant>(json)); break;
                     case "stream-record": simulationCoordinator.ReceiveWindowExecutionRecord(0, true, JsonConvert.DeserializeObject<WindowExecutionRecord>(json)); break;
-                    case "stream-seal": simulationCoordinator.ReceiveWindowExecutionSeal(0, true, JsonConvert.DeserializeObject<WindowExecutionSeal>(json)); break;
+                    case "stream-seal": simulationCoordinator.ReceiveWindowExecutionSeal(0, true, ReadObservedWindowSeal(json)); break;
                     case "stream-confirmed": simulationCoordinator.ReceiveWindowExecutionConfirmation(JsonConvert.DeserializeObject<WindowExecutionConfirmation>(json)); break;
                     case "stream-missing": simulationCoordinator.ReceiveWindowExecutionMissing(0, true, JsonConvert.DeserializeObject<WindowExecutionRangeMessage>(json)); break;
                     case "stream-range": simulationCoordinator.ReceiveWindowExecutionRange(0, true, JsonConvert.DeserializeObject<WindowExecutionRangeMessage>(json)); break;
-                    case "payment-source-page": ReceivePaymentSourcePage(json); break;
                     case "ordered":
                         var ordered = JsonConvert.DeserializeObject<OrderedOperationCommandDto>(json);
                         if (NetworkExecutionObservation.Enabled && ordered != null) observationOrderedThrough = Math.Max(observationOrderedThrough, ordered.GlobalCommandSequence);
@@ -1587,8 +1628,7 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (pendingLocalBindings.Count == 0) return;
             var room = OnlineRoomServiceProvider.GetActive()?.GetCurrentRoom();
-            if (room == null || !room.HasStarted || launchSeats == null || simulationOptions != null && room.GameId != simulationOptions.GameId ||
-                privateMode && room.GameId != privateGameId) return;
+            if (room == null || !room.HasStarted || launchSeats == null || simulationOptions != null && room.GameId != simulationOptions.GameId) return;
             // 仅更新已冻结玩家的认证连接事实，不能从重连消息增删玩家或更换身份。
             foreach (var expected in launchSeats)
             foreach (var current in room.Seats)

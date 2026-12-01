@@ -120,6 +120,88 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(new LuaEffectSpecCompiler().TryCompile(invocation,new LuaEffectCompilationContext{PlayerId=1},out var specs,out var failure),Is.True,failure?.Diagnostic);
             return specs.Single();
         }
+        internal static void CandidateLua(EffectRegistry registry, string kind, string body)
+        {
+            string script = "return function(ctx) " + body + " end";
+            var definition = new LuaScriptDefinition(Hash, kind, kind, "1", script, LuaContentHasher.ComputeSha256(script));
+            new LuaEffectEventDispatcher(registry).RegisterCandidatePolicy(registry.OperationCandidates.Policies,
+                new LuaHandlerDefinition("fixture." + kind, "CandidateSetBuilding", kind, definition, responseKind: "candidatePatches"), kind);
+        }
+
+        internal static void ExcludeCandidate(EffectRegistry registry, string kind, string id) =>
+            CandidateLua(registry, kind, "for _,id in ipairs(ctx.payload.currentIds) do if id == '" + id +
+                "' then return {Candidate.Remove({ids={id},reasonCode='fixture.protected'})} end end return {}");
+
+        [Test] public void CandidateLuaRejectsWholeMoveWhenSecondDestinationIsExcluded()
+        {
+            string one = Place(0), two = Place(1);
+            var slots = registry.InfluenceService.GetLegalMovementSlotIds(state, one).Take(2).ToList();
+            ExcludeCandidate(registry, OperationCandidateQuery.MoveDestination, slots[1]);
+            string before = DomainSignature();
+            var spec = InfluenceEffectSpecFactory.MoveInfluences(1, new List<KeyValuePair<string,string>> {
+                new KeyValuePair<string,string>(one, slots[0]), new KeyValuePair<string,string>(two, slots[1]) });
+            Assert.That(Run(spec).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            Assert.That(DomainSignature(), Is.EqualTo(before));
+        }
+
+        [Test] public void CandidateLuaRechecksAChosenTargetAfterAnotherEffectChangesTheRule()
+        {
+            string one = Place(0), two = Place(1);
+            CandidateLua(registry, OperationCandidateQuery.Remove,
+                "if PlayerData.GetScore(ctx.playerId) > 0 then for _,id in ipairs(ctx.payload.currentIds) do if id == '" + one +
+                "' then return {Candidate.Remove({ids={id},reasonCode='fixture.new_protection'})} end end end return {}");
+            string root = Run(CompileV3("RemoveInfluence", ",subjectFilter='self',allowDecline=false")).EffectId;
+            var request = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open");
+            Assert.That(request.CandidateIds, Does.Contain(one));
+            var engine = Engine();
+            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), 1, request.StateRevision, NormalizedValue.CreateString(one), out string reason), Is.True, reason);
+            string competing = engine.CreateRoot(ResourceEffectSpecFactory.GainScore(1, 1));
+            while (engine.GetNode(competing).Status != EffectNodeStatus.Completed) Assert.That(engine.Advance(), Is.True, engine.LastDiagnostic);
+            Assert.That(engine.GetNode(root).ChildEffectIds.Count, Is.EqualTo(1));
+            Assert.That(state.EffectRuntime.InfluenceDepartures, Is.Empty);
+            Restore("已确认后其他效果改变保护条件"); Pump();
+            Assert.That(Engine().GetNode(root).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            Assert.That(Engine().GetNode(root).FailureReason, Is.EqualTo("influence_target_excluded"));
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(r => r.Status == "open"), Is.False);
+            Assert.That(state.Map.Influences.Select(value => value.InfluenceId), Is.EquivalentTo(new[] { one, two }));
+        }
+
+        [TestCase(OperationCandidateQuery.Remove)]
+        [TestCase(OperationCandidateQuery.Replace)]
+        [TestCase(OperationCandidateQuery.MoveSource)]
+        [TestCase(OperationCandidateQuery.MoveDestination)]
+        [TestCase(OperationCandidateQuery.Place)]
+        public void CandidateLuaProtectsFixedTargetAndFiltersSelectionAfterRestore(string kind)
+        {
+            string one = Place(0), two = Place(1);
+            string slot = registry.InfluenceService.GetLegalMovementSlotIds(state, one).First();
+            bool isSlot = kind == OperationCandidateQuery.Place || kind == OperationCandidateQuery.MoveDestination;
+            ExcludeCandidate(registry, kind, isSlot ? slot : one);
+            var fixedSpec = kind == OperationCandidateQuery.Place ? InfluenceEffectSpecFactory.PlaceInfluence(1, slot) :
+                kind == OperationCandidateQuery.Remove ? InfluenceEffectSpecFactory.RemoveInfluence(1, one) :
+                kind == OperationCandidateQuery.Replace ? InfluenceEffectSpecFactory.ReplaceInfluence(1, one) :
+                InfluenceEffectSpecFactory.MoveInfluence(1, one, slot);
+            string before = DomainSignature();
+            Assert.That(Run(fixedSpec).Status, Is.EqualTo(EffectNodeStatus.Failed));
+            Assert.That(DomainSignature(), Is.EqualTo(before));
+            if (kind == OperationCandidateQuery.Remove)
+            {
+                Assert.That(Run(InfluenceEffectExecutor.StrictRemove(1, new[] { two, one }, 2)).Status, Is.EqualTo(EffectNodeStatus.Failed));
+                Assert.That(DomainSignature(), Is.EqualTo(before));
+            }
+            var requestSpec = kind == OperationCandidateQuery.Place ? InfluenceEffectSpecFactory.PlaceInfluence(1, "") :
+                CompileV3(kind == OperationCandidateQuery.Remove ? "RemoveInfluence" : kind == OperationCandidateQuery.Replace ? "ReplaceInfluence" : "MoveInfluence",
+                    ",subjectFilter='self',allowDecline=false");
+            string root = Run(requestSpec).EffectId;
+            Restore("Lua修改后的正式候选待答");
+            var offered = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open").CandidateIds;
+            Assert.That(offered, Is.Not.Empty);
+            Assert.That(offered.Any(id => id == (isSlot ? slot : one) || id.StartsWith("move|" + one + "|") && kind == OperationCandidateQuery.MoveSource ||
+                id.EndsWith("|" + slot) && kind == OperationCandidateQuery.MoveDestination), Is.False);
+            Answer(offered[0]);
+            Assert.That(Engine().GetNode(root).Status, Is.EqualTo(EffectNodeStatus.Completed));
+        }
+
         [TestCase("RemoveInfluence")][TestCase("MoveInfluence")][TestCase("ReplaceInfluence")]
         public void BasicOperationOwnsItsChoiceAndRestoresWithoutSelectAction(string operation)
         {
@@ -357,14 +439,11 @@ namespace YC.Tests.EditMode.ExpansionRules
             }
             finally { if(renderer!=null)renderer.Clear();if(host!=null)UnityEngine.Object.DestroyImmediate(host); }
         }
-        [Test] public void ImmediateDispatchOwnsTwoActualMovesAcrossColdRecovery()
+        [Test] public void DirectInfluenceMoveOwnsTwoActualMovesAcrossColdRecovery()
         {
             Place(0);
-            string root=Run(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,Object(
-                "player",NormalizedValue.CreateString("1"),"executionMode",NormalizedValue.CreateString("immediate"),
-                "allowedActionTypes",NormalizedValue.CreateArray(new[]{NormalizedValue.CreateString("dispatch")})),1)).EffectId;
-            Answer("dispatch");
-            var selection=state.EffectRuntime.EffectNodes.Single(n=>n.ParentEffectId==root && n.EffectTypeId==InfluenceEffectTypeIds.MoveInfluence);
+            string root=Run(CompileV3("MoveInfluence",",subjectFilter='self',count=2")).EffectId;
+            var selection=state.EffectRuntime.EffectNodes.Single(n=>n.EffectId==root);
             Assert.That(InfluenceSelectionFlow.IsSelection(selection.EffectTypeId,selection.NormalizedArguments),Is.True);
             Assert.That(Number(selection.NormalizedArguments,"count"),Is.EqualTo(2));
             Assert.That(state.EffectRuntime.EffectNodes.Any(n=>n.EffectTypeId==ContentPrimitiveEffectExecutor.RetiredInfluenceSelectionTypeId),Is.False);

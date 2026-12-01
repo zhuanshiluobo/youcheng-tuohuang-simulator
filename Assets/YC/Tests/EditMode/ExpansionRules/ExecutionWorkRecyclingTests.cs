@@ -20,6 +20,42 @@ namespace YC.Tests.EditMode.ExpansionRules
             typeof(EffectRegistry).GetMethod("RegisterWithoutStateRetention", BindingFlags.NonPublic | BindingFlags.Instance)
                 .Invoke(registry, new object[] { UsageTracks.ResetTypeId, handler, EffectExecutorKind.Atomic, "v1" });
         }
+        [Test]
+        public void EffectSampleAttributesWorldCopiesToTheExecutingNode()
+        {
+            var state = State();
+            var registry = new EffectRegistry();
+            bool inExecutor = false;
+            long cloneTicks = 0, copyTicks = 0;
+            RegisterClosed(registry, context =>
+            {
+                inExecutor = true;
+                var scratch = GameStateCloneService.DeepClone(context.State);
+                GameStateCloneService.CopyTo(scratch, context.State);
+                inExecutor = false;
+                return EffectStepResult.Completed();
+            });
+            var engine = new EffectTreeExecutor(state, registry);
+            var root = engine.CreateRoot(EffectSpec.Create(UsageTracks.ResetTypeId, playerId: 1));
+            using var steps = new EffectStepTiming();
+            using (GameStateCloneService.BeginTimingScope((phase, ticks) =>
+            {
+                if (!inExecutor) return;
+                if (phase == "handler.clone") cloneTicks += ticks;
+                if (phase == "handler.copy") copyTicks += ticks;
+            }))
+                Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
+            var trace = steps.ToArray();
+            var executor = Array.Find(trace, s => s.EffectId == root && s.Stage == "executor");
+            var outer = Array.Find(trace, s => s.EffectId == root && s.Stage == "execute");
+            Assert.That(cloneTicks, Is.Positive);
+            Assert.That(copyTicks, Is.Positive);
+            Assert.That(executor.WorldCloneTicks, Is.EqualTo(cloneTicks));
+            Assert.That(executor.WorldCopyTicks, Is.EqualTo(copyTicks));
+            Assert.That(outer.WorldCloneTicks.GetValueOrDefault(), Is.GreaterThanOrEqualTo(cloneTicks));
+            Assert.That(outer.WorldCopyTicks.GetValueOrDefault(), Is.GreaterThanOrEqualTo(copyTicks));
+            Assert.That(executor.End - executor.Start, Is.GreaterThanOrEqualTo(cloneTicks + copyTicks));
+        }
         [TestCase(false)] [TestCase(true)]
         public void ClosedWorkReusesOnlyPublishedPrivateStateAndFailureStillRollsBack(bool fail)
         {

@@ -138,8 +138,11 @@ namespace YC.Tests.EditMode
             var request = f.State.EffectRuntime.InteractionRequests.Single(q => q.Status == "open");
             Assert.That(request.InteractionTypeId, Is.EqualTo(FacilityBuildEffectExecutor.PlacementInteractionType));
             Assert.That(Text(request.PromptParameters, "fixedFacilityId"), Is.Empty);
-            var cell = FacilityLayerQuery.ResolveCity(f.State, 1).First(c => c.CoveredZoneId.Length > 0);
+            var cell = FacilityLayerQuery.ResolveCity(f.State, 1).First(c => c.CoveredZoneId.Length > 0 &&
+                c.TopItemId.Length == 0 && request.CandidateIds.Contains(c.SlotIndex.ToString()));
+            var targetDefinition = FacilityCardDatabase.Get(f.State, Text(request.PromptParameters, "facilityId")).FacilityId;
             var available = f.State.ItemZones.Items.Where(i => FacilityLayerQuery.IsFacility(i) &&
+                i.DefinitionId != targetDefinition &&
                 f.State.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId && z.LocalZoneId == "facility_deck")).Take(2).ToArray();
             Assert.That(available.Length, Is.EqualTo(2));
             void Position(YC.Domain.Items.ItemInstanceState item, string zone)
@@ -149,7 +152,7 @@ namespace YC.Tests.EditMode
                 var destination = f.State.ItemZones.Orders.SingleOrDefault(o => o.ZoneId == zone);
                 if (destination != null) { destination.ItemIds.Add(item.ItemId); destination.OrderRevision++; }
             }
-            if (cell.TopItemId.Length == 0) Position(available[0], cell.CellZoneId);
+            Position(available[0], cell.CellZoneId);
             Position(available[1], cell.CoveredZoneId);
             Assert.That(FacilityLayerQuery.ResolveCity(f.State, 1).Any(c => c.CoveredItemIds.Count > 0), Is.True);
             f.Refresh(1);
@@ -161,8 +164,22 @@ namespace YC.Tests.EditMode
             ((IInteractionRequestRenderer)placement).Render(InteractionRequestProjector.ProjectForPlayer(request, 1));
             yield return null;
             var page = (Component)Read(placement, "page"); Assert.That(page.gameObject.activeInHierarchy, Is.True);
-            int slot = int.Parse(request.CandidateIds.First());
-            ((UnityEngine.UI.Button[])Read(page, "citySlots"))[slot].onClick.Invoke();
+            int slot = cell.SlotIndex;
+            var buttons = (UnityEngine.UI.Button[])Read(page, "citySlots");
+            var highlights = (UnityEngine.UI.Image[])Read(page, "slotSelection");
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                bool legal = request.CandidateIds.Contains(i.ToString());
+                Assert.That(buttons[i].interactable, Is.EqualTo(legal));
+                Assert.That(highlights[i].isActiveAndEnabled, Is.EqualTo(legal));
+            }
+            var artwork = ((UnityEngine.UI.RawImage[])Read(page, "cityCards"))[slot];
+            Assert.That(artwork.isActiveAndEnabled, Is.True);
+            var oldTexture = artwork.texture;
+            var oldRegion = artwork.uvRect;
+            buttons[slot].onClick.Invoke();
+            Assert.That(artwork.isActiveAndEnabled, Is.True);
+            Assert.That(artwork.texture != oldTexture || artwork.uvRect != oldRegion, Is.True, "叠放预览应显示即将建造的设施");
             ((UnityEngine.UI.Button)Read(page, "confirm")).onClick.Invoke();
             Assert.That(commands.Count, Is.EqualTo(1));
             Assert.That(commands[0].OptionIds, Is.EqualTo(new[] { slot.ToString() }));

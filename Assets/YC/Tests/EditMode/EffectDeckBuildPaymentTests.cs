@@ -367,6 +367,11 @@ namespace YC.Tests.EditMode
             Assert.That(Open().InteractionTypeId, Is.EqualTo(FacilityBuildEffectExecutor.PlacementInteractionType));
             Assert.That(Payment.Payment.IsCommitted, Is.True); Assert.That(markers(), Is.EqualTo(2));
             var receipt = Payment.Payment.SourceReceipts.Single();
+            var move = state.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == ownerId && n.EffectTypeId == ItemTransferEffectExecutor.TypeId);
+            Assert.That(move.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(move.NormalizedArguments.HasSameCanonicalValue(receipt.TokenArguments), Is.True);
+            Assert.That(move.PositionChanges.Select(change => change.ItemId), Is.EqualTo(draft.SelectedItemIds));
+            Assert.That(state.EffectRuntime.RuleEvents.Count(e => e.SourceEffectId == move.EffectId && e.EventType == "EffectCompleted"), Is.EqualTo(1));
             Assert.That(receipt.ProtocolVersion, Is.EqualTo(2)); Assert.That(receipt.ItemIds, Is.EqualTo(draft.SelectedItemIds));
             Assert.That(Number(receipt.TokenArguments, "requiredCount"), Is.EqualTo(1));
             Assert.That(receipt.TokenTransfer.Request.Transfers.SelectMany(t => t.ItemIds), Is.EqualTo(receipt.ItemIds));

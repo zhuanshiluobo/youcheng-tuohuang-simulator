@@ -1,7 +1,7 @@
 {
   "definitionId": "infected.component.influence_lock_token",
   "contentType": "component",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "影响力锁定指示物",
   "expansionId": "infected",
   "replaces": null,
@@ -15,5 +15,33 @@
   "data": {
     "instanceTypeId": "infected.influence_lock_token",
     "quantityPolicy": "finite"
-  }
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "infected.character.silence_the_paradigmatic.tactic.follow_city",
+      "kind": "event",
+      "handlerRef": "infected.character.silence_the_paradigmatic.tactic.follow_city",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "owner",
+      "effectiveZones": [
+        "core.zone.map_tokens"
+      ],
+      "observedEvents": [
+        "CityMoveCompleted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "infected.component.influence_lock_token",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "infected.character.silence_the_paradigmatic.tactic.follow_city",
+      "script": "lua/characters/infected.character.silence_the_paradigmatic.tactic.follow_city.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ]
 }

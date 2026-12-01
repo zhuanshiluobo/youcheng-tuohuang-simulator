@@ -268,7 +268,6 @@ namespace YC.Domain.Cards
                     if (!use.CompletedModes.Contains(mode)) use.CompletedModes.Add(mode);
                     var contract = use.Modes.Find(value => value.Mode == mode);
                     contract.Activated = !HasFailedChild(context);
-                    contract.SubscriptionActive = contract.Activated && contract.SkillType == "persistent";
                 }
                 else CompleteCharacterUse(context, player, cardId);
                 var completed = EffectStepResult.Completed(NormalizedValue.CreateObject(new List<NormalizedValueEntry>

@@ -18,7 +18,6 @@ return function(ctx)
         local result = ctx.payload.normalizedResult
         if result == nil or result.traversedRouteSlots == nil then return {} end
         local slots = result.traversedRouteSlots
-        if #slots == 0 then return {} end
         return { Effect.PlaceInfluence({ executingPlayer = ctx.playerId,
             influenceSource = 'city_style.composite.route', ownerSubject = ctx.playerId,
             causeKind = 'place_road', candidateScope = slots }) }

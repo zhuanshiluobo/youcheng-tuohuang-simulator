@@ -1,3 +1,4 @@
+#if !UNITY_ANDROID || UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using Steamworks;
@@ -12,11 +13,17 @@ namespace YC.Infrastructure.Multiplayer
         {
             public int ImageHandle;
             public Texture2D Texture;
+            public string Thumbnail;
         }
         private static readonly Dictionary<ulong, Entry> entries = new Dictionary<ulong, Entry>();
         private static Callback<AvatarImageLoaded_t> avatarLoaded;
         private static Callback<PersonaStateChange_t> personaChanged;
         public static event Action<ulong> Changed;
+        internal static string GetThumbnail(ulong steamId)
+        {
+            Get(steamId);
+            return entries.TryGetValue(steamId, out var entry) ? entry.Thumbnail : null;
+        }
 
         public static Texture2D Get(ulong steamId)
         {
@@ -47,6 +54,7 @@ namespace YC.Infrastructure.Multiplayer
             if (handle < 0 || !entries.TryGetValue(steamId, out var entry)) return;
             if (handle == entry.ImageHandle && (handle == 0 || entry.Texture != null)) return;
             Texture2D texture = null;
+            string thumbnail = null;
             if (handle > 0)
             {
                 if (!SteamUtils.GetImageSize(handle, out uint width, out uint height) || width == 0 || height == 0 || width > 1024 || height > 1024) return;
@@ -57,6 +65,15 @@ namespace YC.Infrastructure.Multiplayer
                 var flipped = new byte[pixels.Length];
                 for (int row = 0; row < (int)height; row++)
                     Buffer.BlockCopy(pixels, row * rowSize, flipped, ((int)height - 1 - row) * rowSize, rowSize);
+                const int size = RoomSteamProfile.AvatarSize;
+                var small = new byte[RoomSteamProfile.AvatarBytes];
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                    {
+                        int source = ((y * (int)height / size) * (int)width + x * (int)width / size) * 4;
+                        Buffer.BlockCopy(flipped, source, small, (y * size + x) * 4, 4);
+                    }
+                thumbnail = Convert.ToBase64String(small);
                 texture = new Texture2D((int)width, (int)height, TextureFormat.RGBA32, false)
                 { name = "SteamAvatar", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
                 texture.LoadRawTextureData(flipped);
@@ -65,6 +82,7 @@ namespace YC.Infrastructure.Multiplayer
             var previous = entry.Texture;
             entry.ImageHandle = handle;
             entry.Texture = texture;
+            entry.Thumbnail = thumbnail;
             Changed?.Invoke(steamId);
             Release(previous);
         }
@@ -88,3 +106,4 @@ namespace YC.Infrastructure.Multiplayer
         }
     }
 }
+#endif

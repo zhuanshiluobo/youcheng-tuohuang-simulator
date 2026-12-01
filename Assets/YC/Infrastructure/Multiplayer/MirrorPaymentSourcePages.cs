@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using Mirror;
-using Newtonsoft.Json;
 using YC.Application.Sessions;
 using YC.Domain.Effects;
 using YC.Domain.State;
@@ -18,7 +17,6 @@ namespace YC.Infrastructure.Multiplayer
             simulationOptions?.SimulationEpoch + "|" + simulationOptions?.MembershipVersion + "|" + clientConnectionToken;
         public PaymentSourceProjection ReadPaymentSourcePage(PaymentSourceQuery query)
         {
-            if (privateMode) return ReadPrivatePaymentSourcePage(query);
             if (!initialized || simulationCoordinator == null || simulationCoordinator.IsStopped || simulationCoordinator.RequiresRecovery ||
                 IsRecoveringConfirmedPrefix || query?.PlayerId != localPlayerId || !PaymentSourcePageProtocol.Valid(query) ||
                 mode == LaunchMode.Client && !NetworkClient.isConnected) return null;
@@ -33,40 +31,13 @@ namespace YC.Infrastructure.Multiplayer
             paymentPageRequestedAt[id] = now;
             var request = new PaymentSourcePageRequest { RequestId = id, Query = GameStateCloneService.DeepClone(query) };
             var coordinator = simulationCoordinator;
-            if (mode == LaunchMode.Host)
-            {
-                bool queued = coordinator.TryQueryPaymentSourcePage(localPlayerId, request, result => {
-                    if (!ReferenceEquals(coordinator, simulationCoordinator) || scope != PaymentPageScope) return;
-                    if (paymentPages.Accept(scope, result)) PaymentSourcePageAvailable?.Invoke();
-                });
-                if (!queued) paymentPages.Retry(query);
-            }
-            else SendSimulationClient("payment-source-query", request);
-            return paymentPages.Read(scope, query);
-        }
-        private void ReceivePaymentSourceQuery(NetworkConnectionToClient connection, int authenticatedPlayer, string token, string json)
-        {
-            if (json == null || json.Length > 8192) return;
-            PaymentSourcePageRequest request;
-            try { request = JsonConvert.DeserializeObject<PaymentSourcePageRequest>(json, new JsonSerializerSettings { MissingMemberHandling = MissingMemberHandling.Error }); }
-            catch (JsonException) { return; }
-            if (request?.ProtocolVersion != 1 || !PaymentSourcePageProtocol.Valid(request.Query) || request.Query.PlayerId != authenticatedPlayer ||
-                request.RequestId != PaymentSourcePageProtocol.Id(request.Query)) return;
-            var coordinator = simulationCoordinator; long generation = transportGeneration;
-            coordinator.TryQueryPaymentSourcePage(authenticatedPlayer, request, result => {
-                if (generation != transportGeneration || !ReferenceEquals(coordinator, simulationCoordinator) || connection == null ||
-                    !bindings.TryGetPlayer(connection.connectionId, out int currentPlayer) || currentPlayer != authenticatedPlayer ||
-                    !checkpointConnectionTokens.TryGetValue(connection.connectionId, out string currentToken) || currentToken != token) return;
-                SendSimulationHost(connection, "payment-source-page", result);
+            // 每个副本查询自己的规则状态，UI 仍只接收本席位的付款来源。
+            bool queued = coordinator.TryQueryPaymentSourcePage(localPlayerId, request, result => {
+                if (!ReferenceEquals(coordinator, simulationCoordinator) || scope != PaymentPageScope) return;
+                if (paymentPages.Accept(scope, result)) PaymentSourcePageAvailable?.Invoke();
             });
-        }
-        private void ReceivePaymentSourcePage(string json)
-        {
-            PaymentSourcePageResponse response;
-            try { response = JsonConvert.DeserializeObject<PaymentSourcePageResponse>(json); }
-            catch (JsonException) { return; }
-            if (response?.Query?.PlayerId != localPlayerId) return;
-            if (paymentPages.Accept(PaymentPageScope, response)) PaymentSourcePageAvailable?.Invoke();
+            if (!queued) paymentPages.Retry(query);
+            return paymentPages.Read(scope, query);
         }
     }
 }

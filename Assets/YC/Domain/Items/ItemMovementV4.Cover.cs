@@ -70,8 +70,7 @@ namespace YC.Domain.Items
                 if(Text(selector,"mode")=="explicit"&&(item.ZoneId!=Text(Value(selector,"expectedSource"),"zoneId")||Value(Value(selector,"expectedSource"),"slotId")!=null&&item.SlotId!=Text(Value(selector,"expectedSource"),"slotId")))return EffectStepResult.Failed("source_zone_changed");
                 if(!CoverItemAllowed(context.State,node.PlayerId,item,cover))return EffectStepResult.Failed("character_cover_source_invalid");
                 int blocked=Number(cover,"blockedActionRoundSequence");if(blocked!=(main||Flag(cover,"reusable")?0:CharacterLifecycleService.GetActionRoundSequence(context.State)))return EffectStepResult.Failed("character_cover_block_sequence_invalid");
-                var preview=GameStateCloneService.DeepClone(context.State);var work=new EffectExecutionContext(preview,preview.EffectRuntime.EffectNodes.Single(n=>n.EffectId==node.EffectId),context.Registry);
-                var result=CharacterLifecycleService.Cover(work,card,!main,blocked,Text(cover,"acceptedTypeId"),Flag(cover,"reusable"));
+                var result = PreviewCoverBinding(context, card, !main, blocked, Text(cover,"acceptedTypeId"), Flag(cover,"reusable"), out var preview);
                 if(result.PendingOutcome!=EffectPendingOutcome.Completed)return result;
                 var after=preview.ItemZones.Items.Single(i=>i.ItemId==card);var slot=preview.CharacterCoverSlots.Single(s=>s.CardInstanceId==card);
                 node.CharacterCoverMovementV4=new CharacterCoverMovementPlanV4{OwnerEffectId=node.EffectId,ExecutingPlayerId=node.PlayerId,ArgumentsDigest=ItemTransferService.MovementV4Digest(node.NormalizedArguments),SourceItemId=main?"":source,MainTaskEffectId=main?source:"",BoundSequence=blocked,
@@ -106,6 +105,28 @@ namespace YC.Domain.Items
                 work.Node.CharacterCoverMovementV4.Receipt=receipt;receipt.ReceiptId=CoverReceiptId(work.Node.CharacterCoverMovementV4);GameStateCloneService.CopyTo(context.State,preview);var committed=EffectStepResult.Continue("cover_committed");if(coveredEvent!=null)committed.AddEvent(coveredEvent);return committed;
             }
             return EffectStepResult.Completed(CoverResult(plan)).WithFlowStage("cover_finished");
+        }
+        // 绑定阶段只预演实体移动、盖牌槽和当前节点的位置记录。正式提交还会改写父任务与主链。
+        private static EffectStepResult PreviewCoverBinding(EffectExecutionContext context, string card, bool additional,
+            int blocked, string acceptedType, bool reusable, out GameState preview)
+        {
+            string nodeId = context.Node.EffectId;
+            preview = GameStateCloneService.CreateItemWorldNodePreview(context.State, nodeId, out var reference);
+            var work = new EffectExecutionContext(preview, preview.EffectRuntime.EffectNodes.Single(n => n.EffectId == nodeId), context.Registry);
+            var result = CharacterLifecycleService.Cover(work, card, additional, blocked, acceptedType, reusable);
+            if (reference != null)
+            {
+                GameStateCloneService.VerifyItemWorldNodePreviewSource(context.State, reference);
+                using var original = ItemTransferService.UseFullStructuralPreviewsForDiagnostics();
+                var check = new EffectExecutionContext(reference, reference.EffectRuntime.EffectNodes.Single(n => n.EffectId == nodeId), context.Registry);
+                var expected = CharacterLifecycleService.Cover(check, card, additional, blocked, acceptedType, reusable);
+                if (expected.PendingOutcome != result.PendingOutcome || expected.FailureReason != result.FailureReason ||
+                    expected.NormalizedResult.ToDeterministicString() != result.NormalizedResult.ToDeterministicString())
+                    throw new InvalidOperationException("盖牌预演与完整克隆的结算结果不同。");
+                GameStateCloneService.VerifyItemWorldNodePreviewResult(preview, reference,
+                    result.PendingOutcome == EffectPendingOutcome.Completed, expected.PendingOutcome == EffectPendingOutcome.Completed);
+            }
+            return result;
         }
         private static bool SameCoverSlotBefore(GameState state,CharacterCoverMovementPlanV4 plan)=>ItemTransferService.MovementV4Digest(state.CharacterCoverSlots.Where(s=>s.SlotId==plan.SlotAfter.SlotId).ToList())==ItemTransferService.MovementV4Digest(plan.SlotsBefore);
         internal static NormalizedValue CoverResult(CharacterCoverMovementPlanV4 plan)

@@ -242,12 +242,30 @@ namespace YC.Tests.EditMode.ExpansionRules
 
         [Test] public void UnstartedUnavailableSourceDoesNotBlockClosingAndOldButtonCannotReopen()
         {
+            using var timing = new EffectStepTiming();
             f = new CleanupSourceTestFixture(artifacts, initialMarkers: 0); var request = f.Options.Single().CleanupRequest;
+            string registrationId = PrimaryEntry.TargetEffectId;
             Assert.That(f.Options.Single().IsEnabled, Is.False);
             Assert.That(f.Engine.TryEndSettlementAction(1, f.Window.Context.Id, "", "", f.State.EffectRuntime.StateRevision, "close", out string reason), Is.True, reason);
             f.Drain(); Assert.That(f.Window.IsClosed, Is.True); Assert.That(f.Source.Sealed, Is.True);
             Assert.That(f.Engine.TryInvokeCleanupSource(1, "late-click", request, out _, out _, out _), Is.False);
             Assert.That(f.Source.Invocations, Is.Empty); Assert.That(f.Options, Is.Empty);
+            var registration = timing.ToArray().Where(s => s.EffectId == registrationId &&
+                s.TypeId == CleanupSourceInvocationExecutor.RegistrationTypeId &&
+                (s.Stage == "settlement.attach" || s.Stage == "settlement.close")).ToArray();
+            Assert.That(registration.Select(s => s.Stage), Is.EqualTo(new[] { "settlement.attach", "settlement.close" }));
+            Assert.That(registration.All(s => s.End >= s.Start), Is.True);
+            Assert.That(registration[1].Start, Is.GreaterThanOrEqualTo(registration[0].End));
+            var measurements = timing.ToArray();
+            var commits = measurements.Where(s => s.Stage == "commit.detail.total").ToArray();
+            Assert.That(commits, Is.Not.Empty);
+            foreach (var commit in commits)
+            {
+                var parts = measurements.Where(s => s.EffectId == commit.EffectId && s.Start >= commit.Start &&
+                    s.End <= commit.End && s.Stage.StartsWith("commit.detail.",StringComparison.Ordinal) && s.Stage != commit.Stage);
+                Assert.That(parts.Select(s => s.Stage), Is.EqualTo(new[] {
+                    "commit.detail.windows","commit.detail.rules","commit.detail.stamp","commit.detail.publish" }));
+            }
         }
 
         [Test] public void QueriesArePureAndUnrelatedPlayerResourcesDoNotStaleTheRequest()
@@ -354,6 +372,8 @@ return {Effect.RemoveInfluence({apiVersion=3,targetMode='select',executingPlayer
             var map=YC.Domain.Maps.StaticMapDefinitions.Resolve(f.State.MapId);
             string slot=YC.Domain.Influence.InfluenceService.GetLocationSlotId(map.Locations.First(l=>!l.IsRedZone && l.InfluenceSlotCount>0).LocationId,0);
             f.Engine.CreateRoot(InfluenceEffectSpecFactory.PlaceInfluence(1,slot,itemTypeId:"core.player_marker")); f.Drain();
+            var chargedItems = f.State.ItemZones.Items.Where(item => item.ZoneId == f.Storage.ZoneId).Select(item => item.ItemId).ToArray();
+            Assert.That(chargedItems, Has.Length.EqualTo(3));
             f.Start("qy007.late-cleanup-click"); f.Answer("continue");
             string invocation=f.Source.Invocations.Single().TargetEffectId;
             Assert.That(f.State.EffectRuntime.RuleEvents.Count(e=>e.EventType=="EffectCompleted" && e.SourceEffectId==invocation),Is.EqualTo(1));
@@ -361,10 +381,21 @@ return {Effect.RemoveInfluence({apiVersion=3,targetMode='select',executingPlayer
             Assert.That(f.State.EffectRuntime.InfluenceDepartures.Single().Status,Is.EqualTo("open"));
             Assert.That(f.Source.ActiveInvocationId,Is.Not.Empty);
             Assert.That(CleanupSourceDependencies.Instance.HasPendingForWindow(f.State,f.RootId,out _),Is.True);
-            int paid=f.State.EffectRuntime.EffectNodes.Count(n=>n.EffectTypeId==ItemTransferEffectExecutor.TypeId && Number(n.NormalizedArguments,"apiVersion")==3 && n.Status==EffectNodeStatus.Completed);
-            Assert.That(paid,Is.EqualTo(1)); f.Restore("完成事件后真实旁路保留已付Invocation"); f.Answer("store");
+            EffectNodeRuntimeState[] Payments() => f.State.EffectRuntime.EffectNodes.Where(n =>
+                n.EffectTypeId == ItemTransferEffectExecutor.TypeId && n.Status == EffectNodeStatus.Completed &&
+                Text(n.NormalizedArguments,"operationProfileId") == "core.cube_storage" &&
+                Text(Value(n.NormalizedArguments,"destination"),"kind") == "original_supply").ToArray();
+            var payment = Payments().Single();
+            Assert.That(Number(payment.NormalizedResult,"movedCount"), Is.EqualTo(3));
+            Assert.That(Value(payment.NormalizedResult,"movedItemIds").Items.Select(v => v.StringValue), Is.EquivalentTo(chargedItems));
+            Assert.That(f.State.ItemZones.Items.Where(i => chargedItems.Contains(i.ItemId)).All(i => i.ZoneId == i.OriginalSupplyZoneId), Is.True);
+            string receipt = Text(payment.NormalizedResult,"receiptId");
+            Assert.That(receipt, Is.Not.Empty);
+            f.Restore("完成事件后真实旁路保留已付Invocation"); f.Answer("store");
             Assert.That(f.Source.ActiveInvocationId,Is.Empty); Assert.That(f.Stored,Is.EqualTo(1)); Assert.That(f.State.FindPlayer(1).Score,Is.EqualTo(1));
-            Assert.That(f.State.EffectRuntime.EffectNodes.Count(n=>n.EffectTypeId==ItemTransferEffectExecutor.TypeId && Number(n.NormalizedArguments,"apiVersion")==3 && n.Status==EffectNodeStatus.Completed),Is.EqualTo(paid));
+            var restoredPayment = Payments().Single();
+            Assert.That(restoredPayment.EffectId, Is.EqualTo(payment.EffectId));
+            Assert.That(Text(restoredPayment.NormalizedResult,"receiptId"), Is.EqualTo(receipt));
             Assert.That(f.State.EffectRuntime.RuleEvents.Count(e=>e.EventType=="EffectCompleted" && e.SourceEffectId==invocation),Is.EqualTo(1));
             f.Restore("完成事件后旁路收口不重付不重发");
         }

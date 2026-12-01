@@ -11,7 +11,7 @@ namespace YC.Presentation
     internal static class PlayerSelectionRequestAdapter
     {
         internal static PlayerSelectionConfig Build(InteractionRequestProjection request, GameState visibleState,
-            int viewerId, IReadOnlyCollection<string> selected)
+            int viewerId, IReadOnlyCollection<string> selected, GameStateView visible = null)
         {
             if (request?.CandidateIds == null || request.CandidateIds.Count == 0 || visibleState?.Players == null ||
                 visibleState.Players.Count > 4 || request.MaxSelections > 4 ||
@@ -25,7 +25,11 @@ namespace YC.Presentation
                 Min = request.MinSelections, Max = request.MaxSelections, AllowCancel = request.AllowDecline,
                 Players = new YC.Domain.Rules.TurnOrderService().GetLaunchPlayerOrder(visibleState)
                     .Select(id => visibleState.FindPlayer(id)).Where(p => p != null).Select(p => new PlayerSelectionOption
-                    { Id = p.PlayerId, Name = p.Name, Color = p.Color, IsSelf = p.PlayerId == viewerId, Eligible = eligible.Contains(p.PlayerId) }).ToArray(),
+                    {
+                        Id = p.PlayerId, Name = p.Name, Color = p.Color, IsSelf = p.PlayerId == viewerId,
+                        Eligible = eligible.Contains(p.PlayerId),
+                        Avatar = EntrepreneurPortraits.ForPlayer(visibleState, visible, p.PlayerId, p.Color)
+                    }).ToArray(),
                 SelectedIds = (selected ?? Array.Empty<string>()).Where(id => request.CandidateIds.Contains(id) && TryId(request,id,out _))
                     .Select(id => { TryId(request,id,out var n); return n; }).ToArray()
             };

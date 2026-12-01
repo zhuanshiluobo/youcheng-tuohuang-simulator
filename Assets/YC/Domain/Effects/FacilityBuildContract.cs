@@ -1,7 +1,10 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.Linq;
 using YC.Domain.Facilities;
+using YC.Domain.Presentation;
+using YC.Domain.Rules;
 using YC.Domain.State;
 using static YC.Domain.Effects.ItemTransferEffectExecutor;
 
@@ -10,6 +13,7 @@ namespace YC.Domain.Effects
     // API-11：Build 自身拥有选择与准备；这里没有新公开节点或旧 choose_build 转发。
     public static class FacilityBuildContract
     {
+        public const string AlternativePaymentRule = "core.build.alternative_payment";
         public const string Version = "facility.build.v3.2";
         public static string ValidateSavedVersion(string type,string version,bool runtimeNode=false)=>type!=FacilityEntryEffectTypeIds.Build||version==FacilityBuildEffectExecutor.DefinitionVersion||!runtimeNode&&string.IsNullOrEmpty(version)?"":"facility_build_execution_version_unsupported";
         public static bool IsCompletedLegacy(string type,string version,int status) =>
@@ -19,7 +23,7 @@ namespace YC.Domain.Effects
         public const string Semantic = "facility_build_v3";
         public static readonly string[] Fields = { "kind", "effectTypeId", "apiVersion", "targetMode", "player", "sourceKind",
             "sourceKey", "expectedSourceZoneId", "paymentMode", "consumeMainAction", "allowDecline", "facilityId", "cityBoardSlotIndex",
-            "effectId", "includeStoredFacilities", "excludeRainbow", "maxGoldVoucherCost" };
+            "effectId", "includeStoredFacilities", "excludeRainbow", "maxGoldVoucherCost", "resourceDiscount", "paymentOptions", "alternativePayment" };
         public static bool IsV3(NormalizedValue args) => Value(args, "apiVersion") != null || Value(args, "targetMode") != null;
         public static bool IsExplicitAuto(NormalizedValue args) =>
             Value(args, "apiVersion")?.Kind == NormalizedValueKind.Integer && Value(args, "apiVersion").IntegerValue == 3 &&
@@ -55,6 +59,20 @@ namespace YC.Domain.Effects
             if (source == "reserve" && (mode != "free" || Flag(args, "consumeMainAction"))) return "build_reserve_contract_invalid";
             foreach (string name in new[] { "allowDecline", "includeStoredFacilities", "excludeRainbow" })
                 if (Value(args, name) != null && Value(args, name).Kind != NormalizedValueKind.Boolean) return "build_contract_arguments_invalid";
+            var discount = Value(args, "resourceDiscount");
+            if (discount?.Kind == NormalizedValueKind.Integer ? discount.IntegerValue < 0 || discount.IntegerValue > 99 :
+                !PaymentResources.TryRead(discount, out _, true)) return "build_discount_invalid";
+            var options = Value(args, "paymentOptions");
+            if (options != null && (options.Kind != NormalizedValueKind.Array ||
+                options.Items.Any(option => !TryPaymentOption(option, new AbilitySourceRef(), null, out _)) ||
+                options.Items.Select(option => Text(option, "ruleId")).Distinct().Count() != options.Items.Count))
+                return "build_payment_option_invalid";
+            var alternative = Value(args, "alternativePayment");
+            if (alternative != null && alternative.Kind != NormalizedValueKind.Boolean)
+            {
+                try { GameplayPresentationNormalizer.Validate(GameplayPresentationNormalizer.FromNormalized<SettlementPresentationDefinition>(alternative)); }
+                catch (ArgumentException) { return "build_alternative_presentation_invalid"; }
+            }
             var bound = Value(args, "maxGoldVoucherCost");
             if (bound != null && (bound.Kind != NormalizedValueKind.Integer || bound.IntegerValue < 0 || bound.IntegerValue > int.MaxValue))
                 return "build_contract_arguments_invalid";
@@ -93,7 +111,12 @@ namespace YC.Domain.Effects
         }
         // 旧版已经完成的建设只复验旧协议摘要；运行中的建设始终要求当前版本。
         private static string Digest(EffectNodeRuntimeState node) => StableIdFactory.Create(IsCompletedLegacy(node) ? "facility.build.v3.1" : Version,
-            node.PlayerId.ToString(CultureInfo.InvariantCulture), node.SourceId ?? "", node.NormalizedArguments.ToDeterministicString());
+            node.PlayerId.ToString(CultureInfo.InvariantCulture), node.SourceId ?? "", BuildArgumentsIdentity(node));
+        private static string BuildArgumentsIdentity(EffectNodeRuntimeState node)
+        {
+            string args = node.NormalizedArguments.ToDeterministicString();
+            return node.BuildPaymentEffects == null ? args : args + Newtonsoft.Json.JsonConvert.SerializeObject(node.BuildPaymentEffects);
+        }
         internal static void Initialize(EffectNodeRuntimeState node)
         {
             if (node.FlowStage == "" && Value(node.ContinuationData, "buildContractProtocolVersion") == null)
@@ -187,6 +210,7 @@ namespace YC.Domain.Effects
                 var expected = FacilityBuildEffectSpecFactory.Build(node.PlayerId, item, -1, mode, SourceKind(node) == "reserve", node.SourceId,
                     Flag(node.NormalizedArguments, "consumeMainAction"), Text(node.ContinuationData, "selectedSourceZoneId"), SourceKind(node), Text(node.NormalizedArguments, "sourceKey"));
                 ApplyExplicitSlot(node, expected);
+                CopyPaymentOptions(node, expected);
                 var bound = Value(node.NormalizedArguments, "maxGoldVoucherCost");
                 if (bound != null) expected.NormalizedArguments.Properties.Add(new NormalizedValueEntry { Name = "maxGoldVoucherCost", Value = bound.Clone() });
                 if (mode != "free")
@@ -197,7 +221,8 @@ namespace YC.Domain.Effects
                     expected.NormalizedArguments.Properties.Add(new NormalizedValueEntry { Name = "preparedPaymentOwnerEffectId", Value = NormalizedValue.CreateString(preparation.EffectId) });
                 }
                 expected.NormalizedArguments.Properties.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
-                if (!child.NormalizedArguments.HasSameCanonicalValue(expected.NormalizedArguments)) return false;
+                if (!child.NormalizedArguments.HasSameCanonicalValue(expected.NormalizedArguments) ||
+                    Newtonsoft.Json.JsonConvert.SerializeObject(child.BuildPaymentEffects) != Newtonsoft.Json.JsonConvert.SerializeObject(expected.BuildPaymentEffects)) return false;
             }
             error = ""; return true;
         }
@@ -232,6 +257,117 @@ namespace YC.Domain.Effects
             request.PromptParameters.Properties.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
             return request;
         }
+        public static ResourceSet ApplyDiscount(ResourceSet cost, EffectNodeRuntimeState build)
+        {
+            var discount = Value(build?.NormalizedArguments, "resourceDiscount");
+            if (discount != null && PaymentResources.TryRead(discount, out var reduction))
+                foreach (var type in PaymentResources.Types) cost.Set(type, Math.Max(0, cost.Get(type) - reduction.Get(type)));
+            return cost;
+        }
+
+        private static bool TryPaymentOption(NormalizedValue option, AbilitySourceRef source, AbilityVersionRef version, out PaymentSourceRule rule)
+        {
+            rule = null;
+            if (option?.Kind != NormalizedValueKind.Object) return false;
+            var declaration = option.Clone();
+            declaration.Properties.RemoveAll(p => p.Name == "sourceKey");
+            void Default(string name, NormalizedValue value)
+            {
+                if (value != null && Value(declaration, name) == null)
+                    declaration.Properties.Add(new NormalizedValueEntry { Name = name, Value = value });
+            }
+            Default("purposeKind", NormalizedValue.CreateString("build"));
+            Default("quotaScope", NormalizedValue.CreateString("payment"));
+            Default("quotaGroupId", Value(option, "ruleId"));
+            Default("quotaLimit", Value(option, "maxUnits"));
+            Default("unitResourceCost", PaymentResources.Write(new ResourceSet()));
+            declaration.Properties.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+            return ResourcePaymentSourceService.TryRead(declaration, source, version, out rule, out _) && rule.Insertion != null &&
+                rule.PurposeKind == "build" && (rule.ItemCost == null || Text(option, "sourceKey").Length > 0) &&
+                rule.RuleId != "core.build.total_discount";
+        }
+
+        public static bool HasPaymentOptions(EffectNodeRuntimeState build) =>
+            build?.BuildPaymentEffects?.Count > 0 || Value(build?.NormalizedArguments, "paymentOptions") != null || Number(build?.NormalizedArguments, "resourceDiscount") > 0;
+
+        internal static List<PaymentSourceRule> PaymentOptions(GameState state, EffectNodeRuntimeState payment, EffectRegistry registry, AbilitySourceRef archivedSource = null)
+        {
+            var rules = new List<PaymentSourceRule>();
+            if (payment?.EffectTypeId != FacilityBuildEffectExecutor.PaymentTypeId) return rules;
+            var build = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == payment.ParentEffectId);
+            var options = Value(build?.NormalizedArguments, "paymentOptions");
+            if (build?.EffectTypeId != FacilityEntryEffectTypeIds.Build || !HasPaymentOptions(build)) return rules;
+            string target = payment.Payment?.Preparation?.TargetId ?? Text(payment.NormalizedArguments, "previewItemId", Text(build.NormalizedArguments, "facilityId"));
+            var item = state.ItemZones.Items.Find(i => i.ItemId == target);
+            if (item == null) return rules;
+            var source = new AbilitySourceRef { ItemId = target, DefinitionId = item.DefinitionId, AbilityId = "core.build.payment_option",
+                DeclarationVersion = Version, AuthorizedPlayerId = payment.PlayerId, AuthorizationRef = build.EffectId };
+            source.SourceKey = StableIdFactory.Create("ability-source", target, source.AbilityId, source.ActiveFaceId, Version, payment.PlayerId.ToString(CultureInfo.InvariantCulture));
+            var version = new AbilityVersionRef { ContentPackHash = state.ContentPackHash, DefinitionVersion = Version,
+                HandlerHash = StableIdFactory.Create("build-payment-options", build.EffectId, BuildArgumentsIdentity(build)) };
+            int total = Number(build.NormalizedArguments, "resourceDiscount");
+            string paymentMode = Text(payment.NormalizedArguments, "paymentMode", "resources");
+            if (total > 0 && paymentMode == "resources")
+            {
+                var label = new GameplayTextRef("core:payment.build_discount.name");
+                rules.Add(new PaymentSourceRule { RuleId = "core.build.total_discount", PurposeKind = "build", MaxUnits = total,
+                    QuotaGroupId = build.EffectId, QuotaLimit = total, SourceRef = source, VersionRef = version,
+                    AllowedResourceTypes = PaymentResources.Types.ToList(),
+                    Insertion = new PaymentSourceInsertion { ApiVersion = 1, MaxUses = 1, Presentation = new SettlementPresentationDefinition {
+                        Label = label, AriaLabel = label, Description = new GameplayTextRef("core:payment.build_discount.description") } } });
+            }
+            if (build.BuildPaymentEffects?.Count > 0)
+            {
+                var descriptor = Value(build.NormalizedArguments, "alternativePayment");
+                var label = new GameplayTextRef("core:payment.build_alternative.name");
+                var presentation = descriptor?.Kind == NormalizedValueKind.Object
+                    ? GameplayPresentationNormalizer.FromNormalized<SettlementPresentationDefinition>(descriptor)
+                    : new SettlementPresentationDefinition { Label = label, AriaLabel = label, Description = new GameplayTextRef("core:payment.build_alternative.description") };
+                rules.Add(new PaymentSourceRule { RuleId = AlternativePaymentRule, PurposeKind = "build", MaxUnits = int.MaxValue,
+                    QuotaGroupId = AlternativePaymentRule, QuotaLimit = int.MaxValue, SourceRef = source, VersionRef = version,
+                    AllowedResourceTypes = PaymentResources.Types.ToList(),
+                    Insertion = new PaymentSourceInsertion { ApiVersion = 1, MaxUses = 1, Presentation = presentation } });
+            }
+            if (options == null) return rules;
+            IReadOnlyList<AbilitySourceRef> active = null;
+            foreach (var option in options.Items)
+            {
+                string key = Text(option, "sourceKey");
+                var origin = source;
+                if (key.Length > 0)
+                {
+                    // 付款时使用现存载体的授权。校验历史收据时，载体的能力可能已经离场。
+                    if (archivedSource?.SourceKey == key) origin = archivedSource;
+                    else
+                    {
+                        if (registry == null) continue;
+                        active ??= registry.QuerySources(state).ToList();
+                        origin = active.FirstOrDefault(a => a.SourceKey == key && a.AuthorizedPlayerId == payment.PlayerId);
+                    }
+                    if (origin == null || origin.AuthorizedPlayerId != payment.PlayerId) continue;
+                }
+                var optionVersion = GameStateCloneService.DeepClone(version);
+                optionVersion.DefinitionVersion = origin.DeclarationVersion;
+                if (TryPaymentOption(option, origin, optionVersion, out var rule)) rules.Add(rule);
+            }
+            return rules;
+        }
+
+        internal static bool HasPaymentOption(GameState state, EffectNodeRuntimeState owner, PaymentSourceRule rule) =>
+            rule?.SourceRef != null && PaymentOptions(state, owner, null, rule.SourceRef).Any(current =>
+                ResourcePaymentSourceService.Fingerprint(current) == ResourcePaymentSourceService.Fingerprint(rule));
+
+        internal static void CopyPaymentOptions(EffectNodeRuntimeState parent, EffectSpec child)
+        {
+            child.BuildPaymentEffects = GameStateCloneService.DeepClone(parent.BuildPaymentEffects);
+            foreach (var name in new[] { "resourceDiscount", "paymentOptions", "alternativePayment" })
+            {
+                var value = Value(parent.NormalizedArguments, name);
+                if (value != null) child.NormalizedArguments.Properties.Add(new NormalizedValueEntry { Name = name, Value = value.Clone() });
+            }
+            child.NormalizedArguments.Properties.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+        }
+
         internal static void ApplyExplicitSlot(EffectNodeRuntimeState parent, EffectSpec child)
         {
             int slot = Number(parent.NormalizedArguments, "cityBoardSlotIndex", -1);

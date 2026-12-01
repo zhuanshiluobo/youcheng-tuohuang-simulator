@@ -39,6 +39,37 @@ namespace YC.Tests.EditMode
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OfficialPreparationInitializesTheProductionReplicaTransport(bool enterprise)
+        {
+            using var client = new LaunchFixture(LaunchMode.Client, officialPreparation: true, enterprise: enterprise);
+            Assert.That(client.Session.State.SetupRecipe?.Preparation, Is.Not.Null);
+            var transportType = Type.GetType("YC.Infrastructure.Multiplayer.MirrorCommandTransport, Assembly-CSharp", true);
+            var singleton = transportType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+            var previous = singleton.GetValue(null);
+            var root = new GameObject("联机入口夹具"); root.SetActive(false);
+            object controller = null;
+            try
+            {
+                var transport = root.AddComponent(transportType);
+                singleton.GetSetMethod(true).Invoke(null, new[] { transport });
+                var type = Type.GetType("YC.Presentation.CommandSubmissionController, Assembly-CSharp", true);
+                controller = Activator.CreateInstance(type, new object[] { client.Session, client.Context, 1, root,
+                    new Action(() => { }), new Action<string>(_ => { }), new Action<string>(_ => { }), null, null });
+                type.GetMethod("Initialize", new[] { typeof(EffectRegistry) }).Invoke(controller, new object[] { client.Registry });
+                Assert.That(type.GetProperty("InitializationFailure").GetValue(controller), Is.Null);
+                Assert.That(type.GetProperty("UsesDeterministicSimulation").GetValue(controller), Is.True);
+                Assert.That(transportType.GetProperty("IsInitialSimulationCheckpointConfigured").GetValue(transport), Is.True);
+            }
+            finally
+            {
+                if (controller != null) ((IDisposable)controller).Dispose();
+                singleton.GetSetMethod(true).Invoke(null, new[] { previous });
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
         [Test]
         public void GameplayEntryKeepsFrozenStartAndInstallsDeferredClientWithItsActualRegistry()
         {
@@ -116,7 +147,7 @@ namespace YC.Tests.EditMode
             public readonly object Context;
             public readonly GameSession Session;
             public readonly EffectRegistry Registry;
-            public LaunchFixture(LaunchMode mode)
+            public LaunchFixture(LaunchMode mode, bool officialPreparation = false, bool enterprise = true)
             {
                 var contextType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
                 var bootstrapper = Type.GetType("YC.Presentation.GameSessionBootstrapper, Assembly-CSharp", true);
@@ -124,13 +155,20 @@ namespace YC.Tests.EditMode
                 gameObject = new GameObject("启动消费者检查"); var context = Context = gameObject.AddComponent(contextType);
                 var random = GameplayRandomRuntime.Create(GameId); InitialRandomJson = JsonConvert.SerializeObject(random);
                 var config = new GameRuleConfiguration { MapId = StaticMapDefinitions.ThreePlayerMapId, PlayerCount = 2,
-                    EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" } };
+                    OfficialPreparationContract = GameRuleConfiguration.OfficialPreparationVersion,
+                    EnabledExpansionIds = enterprise ? new List<string> { "core", "enterprise", "infected" } : new List<string> { "core" } };
                 contextType.GetMethods().Single(m => m.Name == "Configure" && m.GetParameters().Length == 9).Invoke(context,
                     new object[] { mode, 1, "simulation-start", new List<PlayerSeat> { new PlayerSeat { PlayerId = 1 }, new PlayerSeat { PlayerId = 2 } },
                         config, new[] { 1, 2 }, GameId, 42, random });
                 try
                 {
-                    var result = bootstrapper.GetMethod("BuildForGameplay").Invoke(null, new object[] { context, false, false });
+                    var build = officialPreparation
+                        ? bootstrapper.GetMethod("Build", BindingFlags.Static | BindingFlags.NonPublic, null,
+                            new[] { contextType, typeof(bool), typeof(bool), typeof(bool) }, null)
+                        : bootstrapper.GetMethod("BuildForGameplay");
+                    var result = build.Invoke(null, officialPreparation
+                        ? new object[] { context, false, false, mode == LaunchMode.Client }
+                        : new object[] { context, false, false });
                     Session = (GameSession)result.GetType().GetField("Session").GetValue(result);
                     Registry = (EffectRegistry)result.GetType().GetField("EffectRegistry").GetValue(result);
                 }

@@ -10,7 +10,23 @@
 
 清单使用 `format: "nomadcity.diy"`、`schemaVersion: 1` 和 `contentApiVersion: 1`，不冒充 core 的 schema 3。可只提供模式、只提供扩展，也可同时提供两者；每个包至少提供其中一种。包依赖使用 `dependencies`，模式和扩展的 `requires` 表示扩展依赖。版本范围只接受 `=1.0.0` 或 `>=1.0.0 <2.0.0` 两种形式。
 
-字段与格式见 [包清单 Schema](diy-pack.schema.json) 和 [事件追加配方 Schema](diy-recipe.schema.json)。Schema 不能替代正式读取器的跨文件、依赖、资源和活动组合校验。未知字段、重复 JSON 键、重复身份和缺失的引用均会失败。
+字段与格式见 [包清单 Schema](diy-pack.schema.json) 和 [开局追加配方 Schema](diy-recipe.schema.json)。Schema 不能替代正式读取器的跨文件、依赖、资源和活动组合校验。未知字段、重复 JSON 键、重复身份和缺失的引用均会失败。
+
+## 扩展简介与详情
+
+`pack.json` 顶层的 `description` 描述整个 DIY 包。每个 `expansions` 条目另有自己的 `description`，显示在房间扩展按钮上；可选的 `details` 显示在房间右上角说明页中，供玩家在启用前了解扩展。两处可以分别填写，不填 `details` 时说明页使用该扩展的 `description`。扩展详情仅列出当前房间模式中可见的 DIY 扩展，尚未启用的可见扩展也会列出。
+
+```json
+"expansions": [{
+  "expansionId": "demo.events.ruins",
+  "displayName": "遗迹扩展",
+  "description": "加入遗迹事件。",
+  "details": "加入多张遗迹事件牌，并在探索时提供新的选择。",
+  "requires": ["core"]
+}]
+```
+
+这段是清单中的字段示例；`expansionId` 必须属于本包，其他必填字段仍按完整包体要求填写。
 
 ## 纯模式示例
 
@@ -43,11 +59,49 @@
 
 这只说明包的形状和配方引用；实际宿主仍需满足所声明的核心版本、能力、地图和依赖。模式可通过 `mechanisms` 显式引用宿主已登记的机制，例如 `entrepreneur_selection.v1`；该机制自身所需的扩展和能力仍须满足。不要仅凭模式名称推断机制。
 
-扩展新增事件时，要同时登记事件定义和追加配方，并使事件颜色、目标牌堆、地图和模式一致。替换事件使用目标定义的 `replaces` 合同，不再额外追加同一张牌。事件选择、按钮区域与奖励脚本见 [事件内容说明](DIY内容开发-Event.md)。
+### 开局实体和替换
+
+在清单的 `definitions` 登记新定义，再在 `setupRecipes` 引用的追加配方中声明实例。每条记录指定本包的 `entryId`、同扩展的 `definitionId`、`quantity` 和 `initialZoneRole`。例如，两张新干员进入共享干员牌堆可写为
+
+```json
+{"entryId":"demo.cards.dispatch","definitionId":"demo.cards.operator","quantity":2,"initialZoneRole":"operator_deck"}
+```
+
+| 实体 | 常用初始区域 |
+| --- | --- |
+| 干员、其他角色、生成角色 | 干员堆 `operator_deck`、角色堆 `character_deck`、本人手牌 `hand`、流形池 `flowing_shapes` |
+| 设施、城市样式 | `facility_deck`、`city_styles`。起始设施可指定 `city_cell_0` 至 `city_cell_11` 中的空格 |
+| 事件 | 绿色 `event_green`、黄色 `event_yellow`、红色 `event_red`，与定义颜色一致 |
+| 企业、部门 | 参选企业使用 `reserve`，部门使用 `departments` |
+| 授勋、合同、配件 | `awards`、`contracts`、`company_markers`。进入个人供应区的配件使用 `supply` |
+| 地图标记物 | `map_tokens`，放入地图公共标记区。用 `component` 声明，并填写已注册的 token 类型 |
+| 企业家能力牌与回合牌 | `reserve`，由企业家的选人和回合流程领取 |
+
+`reserve` 也可用于待取用的其他实体。正式企业合作板使用 `enterprise` 定义。手牌、起始城市格和个人供应区使用 `perPlayer: true`，每位玩家各获得所填的张数。开局牌堆在实例建好后统一洗牌。配方的 `applicableModes` 和条目的 `applicableMapIds` 决定适用范围。省略 `condition` 表示立即放入。按企业选择激活使用 `enterprise_selected` 加 `runtimeId`，按能力激活使用 `ability_granted` 加 `abilityId`。企业家选人专属配额使用 `entrepreneur_selected` 加 `abilityId`，由组件声明确定所有者与去向。
+
+官方模式事件的不同版本通过 `replaces` 占用同一个配方槽位，继承原牌的数量和地图限制。DIY 替换牌沿用这条规则，只有新增牌需要追加条目。[事件内容说明](DIY内容开发-Event.md)
+
+**入场后删牌**在每位玩家入场后触发一次 `PostEntranceHandRetentionStarting`。模式或扩展用 `ruleBindings` 订阅，内容能力用 `observedEvents` 订阅。`ctx.payload.handItemIds` 包含本人手中的角色牌实例 ID，`ctx.payload.keepCount` 是通常保留的张数。以下脚本保护指定定义的所有手牌副本。
+
+```lua
+return function(ctx)
+    local protected = {}
+    for _, id in ipairs(ctx.payload.handItemIds) do
+        if Global.Content.GetInstance(id).definitionId == "demo.cards.operator" then
+            protected[#protected + 1] = id
+        end
+    end
+    return {Effect.ProtectFromEntranceDiscard({itemIds = protected})}
+end
+```
+
+响应结算后，玩家从未受保护的牌中选出多余的牌，移入秘密移出区。若受保护的牌已达五张，系统直接移出全部未受保护的牌，保留所有受保护牌并继续入场。
 
 ## 准备阶段
 
 每局可启用多个模式。基础模式可以在 `ruleModes` 条目中声明 `preparation`；版本目前为 `1`。基础模式省略时使用当前所选扩展对应的官方准备流程，附加模式省略时不重复插入普通官方流程；若模式需要企业家机制且尚无模式提供该机制的准备步骤，则由一个来源补入一次。显式声明的准备步骤参与组合；不同模式声明的企业分发或城市样式配置必须一致，实际冲突会阻止开局。宿主从声明推导 `diy.preparation_flow.v1` 能力，建议也将它写入包的 `requiredCapabilities`。
+
+修改企业候选池时，在模式的 `enterpriseChanges` 中列出操作。`add` 用 `definitionId` 加入企业，`disable` 移除该企业，`replace` 另填 `replacementId` 将原企业换成目标企业。身份可用稳定槽位或当前生效的定义 ID。玩家候选和额外公共企业共用改后的池。多个模式按 `preparationOrder` 升序处理，无序号的排在后面，同序按模式 ID 排序；同一模式按数组顺序处理。重复添加只保留一份，对池外企业的禁用或替换跳过。
 
 房间初始为标准模式，首次选择其他模式会切换到该模式；之后可继续点击其他模式加入组合，再次点击已选模式可移除。房间始终保留至少一个模式；需要同时启用标准模式时，可在选择其他模式后再点击标准模式。
 
@@ -70,9 +124,9 @@
 | `eventType` | 作用与返回合同 | 其他字段 |
 | --- | --- | --- |
 | `PlayerCleanupStarted` | 玩家收尾开始时返回现有效果数组 | 可选 `completion`，需要 `diy.rule_bindings.cleanup.v1` |
-| `RoundStarted`、`RoundEnded`、`CharacterCardCovered`、`CharacterCoverCompleted`、`CharacterUseFinished`、`CollectionStarted`、`CityMoveCompleted`、`FacilityPlaced`、`FinalScoringStarted` | 在对应的既有事件时返回现有效果数组 | 可选 `completion`，需要 `diy.rule_bindings.events.v1` |
+| `PostEntranceHandRetentionStarting`、`RoundStarted`、`RoundEnded`、`CharacterCardCovered`、`CharacterCoverCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`CityMoveCompleted`、`FacilityPlaced`、`FinalScoringStarted` | 在对应的事件时返回效果数组 | 可选 `completion`，需要 `diy.rule_bindings.events.v1` |
 | `OperatorDispatchStarting` | 抽牌前返回 `{drawCountDelta=整数}`；多个来源累加，仅修改本次数量 | 纯补丁，无 Effect／完成续接，使用 `diy.rule_bindings.dispatch.v1` |
-| `CandidateSetBuilding` | 按现有候选补丁合同调整城市移动或设施建设候选，只读 | `candidateKind` 为 `"city_destination"` 或 `"facility.build.card"`；不得声明 `completion`；需要 `diy.rule_bindings.candidate.v1` |
+| `CandidateSetBuilding` | 调整城市目的地、设施建设、四种影响力操作、企业升级或特效候选 | `candidateKind` 从[候选事件表](DIY内容开发-Event.md#7-候选集入口)选择，需要 `diy.rule_bindings.candidate.v1`，省略 `completion` |
 | `EffectCompleted` | 对指定效果类型的真实完成事实返回现有效果数组 | 必填 `completedEffectTypes`；可选 `completionPolicy` 和 `completion`；需要 `diy.rule_bindings.completed.v1` |
 
 建议将每项绑定所需能力写入包的 `requiredCapabilities`，或写入该绑定所属模式／扩展的 `requiredCapabilities`；其他模式或扩展中的声明不适用。为兼容旧包，宿主也会从收尾、普通事件和候选绑定推导对应能力，检查时不改写包文件或内容哈希。`EffectCompleted` 仍须显式声明其能力。宿主不具备已选玩法所需能力时会拒绝启用；仅属于未选玩法的能力不会阻止其他玩法。

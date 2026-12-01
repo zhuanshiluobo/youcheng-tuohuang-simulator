@@ -16,7 +16,7 @@ namespace YC.Tests.EditMode.ExpansionRules
     public sealed class LuaInvocationSnapshotTests
     {
         private static readonly MethodInfo CreateContext = typeof(LuaEffectEventDispatcher).GetMethod(
-            "CreateInvocationContext", BindingFlags.NonPublic | BindingFlags.Static);
+            "CreateInvocationContext", BindingFlags.NonPublic | BindingFlags.Instance);
 
         private static GameState State(string mapId = StaticMapDefinitions.FourPlayerMapId)
         {
@@ -38,6 +38,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             var state = new ItemZoneStateFactory().CreateForSetup(source, map, recipe);
             var facility = state.ItemZones.Items.First(item => item.TypeId == "core.facility_card");
             Position(state, facility, Zone(state, "city_cell_0", 1));
+            facility.ControllerSubject = ItemSubjectRef.Player(1);
             return state;
         }
 
@@ -57,17 +58,81 @@ namespace YC.Tests.EditMode.ExpansionRules
         private static LuaScriptDefinition Script(string source = "return function(ctx) return {} end") =>
             new LuaScriptDefinition("content.snapshot", "ability.snapshot", "handler.snapshot", "1.0.0", source, LuaContentHasher.ComputeSha256(source));
 
-        private static LuaInvocationContext Context(GameState state, int player = 1, bool allowOthers = false, string source = null)
+        internal static LuaInvocationContext Context(GameState state, int player = 1, bool allowOthers = false, string source = null, string sourceEffectId = "", EffectRegistry registry = null)
         {
             var definition = new LuaHandlerDefinition("subscription.snapshot", "SnapshotEvent", "*", source == null ? Script() : Script(source), allowOtherPlayerReads: allowOthers);
-            var ruleEvent = new RuleEvent { EventId = "event.snapshot", EventType = "SnapshotEvent", PlayerId = player,
+            var ruleEvent = new RuleEvent { EventId = "event.snapshot", EventType = "SnapshotEvent", PlayerId = player, SourceEffectId = sourceEffectId,
                 Payload = NormalizedValue.CreateString("public.payload"), HostOnlyPayload = NormalizedValue.CreateString("host.payload") };
-            return (LuaInvocationContext)CreateContext.Invoke(null, new object[] { definition,
+            return (LuaInvocationContext)CreateContext.Invoke(new LuaEffectEventDispatcher(registry ?? new EffectRegistry()), new object[] { definition,
                 new EffectEventHandlerContext(state, ruleEvent, new EffectNodeRuntimeState { PlayerId = 1 }, null) });
         }
 
         private static LuaSnapshotValue Location(LuaInvocationContext context, string id) =>
             context.FacadeSnapshot.GlobalMap.Get("locations").Items.Single(location => location.Get("locationId").StringValue == id);
+
+        [TestCase(MainActionEffectExecutor.TypeId, "main_action", "deploy")]
+        [TestCase(InfluenceDispatchActionEffectExecutor.TypeId, "main_action", "dispatch")]
+        [TestCase(ExplorationEffectTypeIds.Explore, "main_action", "explore")]
+        [TestCase(CityMoveEffectTypeIds.Move, "main_action", "move_city")]
+        [TestCase(YC.Domain.Facilities.FacilityEntryEffectTypeIds.Build, "main_action", "build")]
+        [TestCase(OrdinarySpecialActionChoice.TypeId, "main_action", "special")]
+        [TestCase(CityStyleDeclarationEffectExecutor.TypeId, "quick_action", "declare_city_style")]
+        [TestCase(YC.Domain.Cards.CharacterLifecycleService.QuickActionTypeId, "quick_action", "use_character_card")]
+        [TestCase(AbilityActionExecutor.TypeId, "quick_action", "use_character_card")]
+        [TestCase(ResourceEffectTypeIds.Gain, "effect", ResourceEffectTypeIds.Gain)]
+        public void NestedLuaReadsFirstNodeOfItsOwnMainlineBranch(string type, string category, string actionType)
+        {
+            var state = State();
+            var runtime = state.EffectRuntime;
+            var main = new MainlineNodeRuntimeState { NodeId = "main", NodeTypeId = RoundMainlineNodeTypeIds.PlayerActionWindow, ExecutionEffectId = "window" };
+            runtime.MainNodes.Add(main);
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "window", EffectTypeId = RoundExecutionService.MainlineEffectTypeId });
+            var first = new EffectNodeRuntimeState { PlayerId = 1, EffectId = "first", ParentEffectId = "window", EffectTypeId = type,
+                NormalizedArguments = ItemTransferEffectExecutor.Object("consumeMainAction", NormalizedValue.CreateBoolean(true),
+                    "cityStyleId", NormalizedValue.CreateString("style"), "cardInstanceId", NormalizedValue.CreateString("card")) };
+            runtime.EffectNodes.Add(first);
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "inner", ParentEffectId = "first", EffectTypeId = CityMoveEffectTypeIds.Move });
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "sibling", ParentEffectId = "window", EffectTypeId = MainActionEffectExecutor.TypeId });
+            if (type == AbilityActionExecutor.TypeId)
+            {
+                var declaration = new AbilitySourceDeclaration { AbilityId = "character" };
+                declaration.Actions.Add(new AbilityActionDeclaration { ActionId = "use", EntryKind = "quick", BodyHandlerRef = "host.character.use" });
+                state.ContentDefinitions.AbilitySources.Add(declaration);
+                runtime.AbilityActionInvocations.Add(new AbilityActionInvocation { OwnerEffectId = "first", ActionId = "use",
+                    SourceRef = new AbilitySourceRef { AbilityId = "character", ItemId = "card" } });
+            }
+            string source = "return function(ctx) local o=GameData.GetMainlineOrigin(); assert(o.mainNodeId=='main' and o.effectId=='first'); " +
+                "assert(o.category=='" + category + "' and o.actionType=='" + actionType + "'); " +
+                "if o.actionType=='use_character_card' then assert(o.cardInstanceId=='card') end; " +
+                "if o.actionType=='declare_city_style' then assert(o.cityStyleId=='style') end; return {} end";
+            var result = new MoonSharpLuaRuntimeHost().Invoke(Script(source), Context(state, sourceEffectId: "inner"));
+            Assert.That(result.IsSuccess, Is.True, result.Diagnostic);
+            Assert.That(Context(state, 2, sourceEffectId: "inner").FacadeSnapshot.MainlineOrigin.Get("cardInstanceId").Kind, Is.EqualTo(LuaSnapshotValueKind.Null));
+            Assert.That(Context(state, sourceEffectId: "window").FacadeSnapshot.MainlineOrigin.Get("category").StringValue, Is.EqualTo("mainline"));
+            Assert.That(Context(state, sourceEffectId: "detached").FacadeSnapshot.MainlineOrigin.Kind, Is.EqualTo(LuaSnapshotValueKind.Null));
+        }
+
+        [Test]
+        public void DeferredLuaReadsItsTriggerBranchAfterTheActiveWindowChanges()
+        {
+            var state = State();
+            var runtime = state.EffectRuntime;
+            runtime.MainNodes.Add(new MainlineNodeRuntimeState { NodeId = "original", ExecutionEffectId = "window", NodeTypeId = RoundMainlineNodeTypeIds.PlayerActionWindow });
+            runtime.ActiveMainNodeId = "later";
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "window", EffectTypeId = RoundExecutionService.MainlineEffectTypeId });
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "action", ParentEffectId = "window", EffectTypeId = InfluenceDispatchActionEffectExecutor.TypeId });
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "response" });
+            runtime.EffectNodes.Add(new EffectNodeRuntimeState { EffectId = "handler", ParentEffectId = "response" });
+            runtime.RuleEvents.Add(new RuleEvent { EventId = "trigger", SourceEffectId = "action" });
+            runtime.DeferredResponses.Add(new DeferredResponseState { ResponseRootEffectId = "response", SourceEventId = "trigger" });
+            const string source = @"return function(ctx)
+                local origin = GameData.GetMainlineOrigin()
+                assert(origin.mainNodeId == 'original' and origin.effectId == 'action' and origin.actionType == 'dispatch')
+                return {}
+            end";
+            var result = new MoonSharpLuaRuntimeHost().Invoke(Script(source), Context(state, sourceEffectId: "handler"));
+            Assert.That(result.IsSuccess, Is.True, result.Diagnostic);
+        }
 
         [Test]
         public void SameRevisionReadsCurrentPositionsRoadsAndResourceTokens()

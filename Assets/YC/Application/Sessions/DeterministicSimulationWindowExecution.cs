@@ -156,7 +156,7 @@ namespace YC.Application.Sessions
         private OperationWindowState ExclusiveWindow()
         {
             if (windowExecutionVersion == 0 || stopped || recoveryFrozen) return null;
-            var actual = OperationWindowService.ReadOpenWindows(session.State);
+            var actual = OperationWindowService.ReadOpenWindows(session.RuleState);
             var writers = actual.SelectMany(w => w.AvailablePlayerIds).Distinct().ToArray();
             if (writers.Length != 1) return null;
             return actual.FirstOrDefault(w => w.AuthorizedPlayerIds.Count == 1 && w.AuthorizedPlayerIds[0] == writers[0] && w.AvailablePlayerIds.Contains(writers[0]) &&
@@ -197,6 +197,8 @@ namespace YC.Application.Sessions
             if (applied.Status != "applied_locally" && applied.Status != "duplicate")
                 return RejectWindowProposal(proposal, applied.RuleResult?.Validation ?? ValidationResult.Failure(CommandErrorCode.InvalidTarget,
                     applied.Status == "backpressure" ? "窗口日志容量已满，原操作已保留，请在确认边界后恢复。" : "当前窗口不能继续该操作，请保留原选择并等待边界就绪。"));
+            // 单批传输达到容量时主动汇合并换批，不能把批容量变成该行动的操作次数上限。
+            if (windowExecution.IsCapacityReached && !windowExecution.NeedsBoundary) windowExecution.Seal(true);
             ProduceWindowRecords(windowExecution, before); FinishWindowExecution(windowExecution);
             return applied.RuleResult ?? CommandResult.SuccessResult(null, "原命令已经执行。");
         }
@@ -213,6 +215,12 @@ namespace YC.Application.Sessions
             if (coordinatedReconnectBarrier) { TryPrepareCoordinatedReconnect(); return; }
             if (windowExecutionVersion == 0 || !options.IsHost || windowExecution != null || queue.Count != 0 || sequencer.LastSequencedSequence != LastAppliedSequence) return;
             var root = ExclusiveWindow(); if (root == null) return;
+            // 慢副本仍可确认历史。独占流需要所有副本实际核对当前状态，即使刚执行的命令沿用了原窗。
+            if (permit.Boundary.GlobalFenceSequence < LastAppliedSequence && !permits.TryGetValue(LastAppliedSequence, out permit))
+            {
+                if (!boundaries.ContainsKey(LastAppliedSequence)) CaptureBoundary();
+                return;
+            }
             var grant = WindowExecutionCodec.CreateGrant(session, options, permit, root.AuthorizedPlayerIds[0], root.OperationWindowId,
                 checked(lastWindowGrantSerial + 1), sequencer.ReadNextSubmissionSequence(root.AuthorizedPlayerIds[0]));
             if (!sequencer.TryReserveWindowExecution(grant.GrantId, grant.BaseGlobalSequence, grant.BasePrefixDigest)) return;
@@ -246,10 +254,12 @@ namespace YC.Application.Sessions
                     !windows.TryGetValue(fact.Window.OperationWindowId, out var registered) || registered.Descriptor.WindowContractDigest != fact.Window.WindowContractDigest)
                     throw new InvalidOperationException("window_execution_base_window_conflict");
             }
-            int remaining = options.MaximumLogCommands - replica.ReadConfirmedReceipts(LastAppliedSequence).Count;
+            var confirmedIds = replica.ReadAppliedCommandIds();
+            int remaining = options.MaximumLogCommands - confirmedIds.Length;
             var stream = new WindowLocalExecution(session, grant, options.LocalPlayerId, options.IsHost, sequencer,
-                replica.ReadConfirmedReceipts(LastAppliedSequence).Select(r => r.Outcome.CommandId), Math.Min(4096, remaining),
+                confirmedIds, Math.Min(options.MaximumWindowBatchCommands, remaining),
                 options.IsHost ? (Func<string, int, OperationCommandProposalDto, OperationCommandAdmissionResult>)sequencer.AdmitWindowExecutionProposal : null, false);
+            stream.TimingOwner = this;
             activeWindowGrant = WindowExecutionCodec.Copy(grant); windowExecution = stream; lastWindowGrantSerial = grant.GrantSerial;
             windowSealPublished = windowReadyPublished = false; windowExecutions.Add(grant.GrantId, stream); windowExecutionGrants.Add(grant.GrantId, WindowExecutionCodec.Copy(grant));
             stream.CommandExecuted += (record, result) => RecordWindowExecution(stream, record, result);
@@ -262,9 +272,9 @@ namespace YC.Application.Sessions
             if (record.Ordered.Command.PlayerId == options.LocalPlayerId) { nextLocalSubmission = record.Ordered.ClientSubmissionSequence + 1; pendingLocal = null; }
             RefreshWindows(false);
             // 本人后继请求继承已确认根窗许可；原TryResolveCommandContext仍校验真实因果归属。
-            var root = session.State.EffectRuntime.OperationWindows.Find(w => w.OperationWindowId == activeWindowGrant.RootWindowId);
+            var root = session.RuleState.EffectRuntime.OperationWindows.Find(w => w.OperationWindowId == activeWindowGrant.RootWindowId);
             if (record.BoundaryReason == "" && root != null)
-                foreach (var w in OperationWindowService.ReadOpenWindows(session.State).Where(w => w.SourceMainNodeId == root.SourceMainNodeId && w.AvailablePlayerIds.Count > 0 &&
+                foreach (var w in OperationWindowService.ReadOpenWindows(session.RuleState).Where(w => w.SourceMainNodeId == root.SourceMainNodeId && w.AvailablePlayerIds.Count > 0 &&
                     w.AuthorizedPlayerIds.All(p => p == activeWindowGrant.OwnerPlayerId) && w.AvailablePlayerIds.All(p => p == activeWindowGrant.OwnerPlayerId)))
                     if (windows.TryGetValue(w.OperationWindowId, out var inherited)) inherited.Permitted = true;
             foreach (var w in windows.Values.Where(w => w.Open)) PublishPermission(w);
@@ -293,22 +303,33 @@ namespace YC.Application.Sessions
             if (result.Status == "rejected") return;
             ProduceWindowRecords(stream, before); FinishWindowExecution(stream);
         }
-        private void FinishWindowExecution(WindowLocalExecution stream)
+        private void FinishWindowExecution(WindowLocalExecution stream, WindowExecutionSeal checkedReady = null)
         {
             if (stream == null || !ReferenceEquals(stream, windowExecution) || stopped || recoveryFrozen) return;
             if (stream.MissingRange().HasValue) { RequestWindowGap(stream); return; }
             if (pendingReplicaSeals.TryGetValue(activeWindowGrant.GrantId, out var requested) && stream.Tail == requested.OperationCount)
             {
-                if (stream.BuildReady(requested) == null) { Fault("window_execution_seal_conflict", stream.FirstFault); return; }
+                checkedReady = stream.BuildReady(requested);
+                if (checkedReady == null) { Fault("window_execution_seal_conflict", stream.FirstFault); return; }
                 pendingReplicaSeals.Remove(activeWindowGrant.GrantId);
             }
             if (!stream.NeedsBoundary) return;
-            var seal = stream.Seal();
+            var seal = stream.SealForLocalReady(out var freshLocalReady);
             if (!windowSealPublished && (options.IsHost || options.LocalPlayerId == activeWindowGrant.OwnerPlayerId))
-            { windowSealPublished = true; var owned = WindowExecutionCodec.Copy(seal); Emit(() => Deliver(WindowExecutionSealProduced, owned)); }
+            {
+                windowSealPublished = true;
+                var owned = WindowExecutionCodec.Copy(seal);
+                bool sealCallbackMayRunNow = !deferNotifications && (background == null || !background.IsWorkerThread);
+                Emit(() => Deliver(WindowExecutionSealProduced, owned));
+                // 同步订阅可能进入规则层。回调返回后重新核对本端状态。
+                checkedReady = null;
+                if (sealCallbackMayRunNow) freshLocalReady = null;
+            }
             if (!windowReadyPublished)
             {
-                var local = stream.BuildReady(seal); if (local == null) { Fault("window_execution_boundary_conflict", stream.FirstFault); return; }
+                // 同一 owner 调用中刚验证过的封口可直接发送；下一次消息仍独立校验。
+                var local = checkedReady ?? freshLocalReady ?? stream.BuildReady(seal);
+                if (local == null) { Fault("window_execution_boundary_conflict", stream.FirstFault); return; }
                 windowReadyPublished = true;
                 if (options.IsHost) stream.ReceiveReady(options.LocalPlayerId, local);
                 else { var readyMessage = new WindowExecutionReadyMessage { PlayerId = options.LocalPlayerId, Seal = local }; Emit(() => Deliver(WindowExecutionReadyProduced, readyMessage)); }
@@ -343,12 +364,18 @@ namespace YC.Application.Sessions
                 if (stream.IsStopped) Fault("window_execution_seal_conflict", stream.FirstFault);
                 return;
             }
+            WindowExecutionSeal checkedReady = null;
             if (options.IsHost) stream.ReceiveSeal(verifiedOwner, owned);
             else if (!authenticatedHost) return;
-            else if (stream.Tail == owned.OperationCount && stream.BuildReady(owned) == null) { Fault("window_execution_seal_conflict", stream.FirstFault); return; }
+            else if (stream.Tail == owned.OperationCount)
+            {
+                checkedReady = stream.BuildReady(owned);
+                if (checkedReady == null) { Fault("window_execution_seal_conflict", stream.FirstFault); return; }
+            }
             // 缺包副本从已认证Host接收尾号，借ReceiveSeal的同一有界校验登记待补尾巴。
             if (!options.IsHost && stream.Tail < owned.OperationCount) { pendingReplicaSeals[owned.GrantId] = owned; RequestWindowGap(stream, owned.OperationCount); return; }
-            if (stream.IsStopped) { Fault("window_execution_seal_conflict", stream.FirstFault); return; } FinishWindowExecution(stream);
+            if (stream.IsStopped) { Fault("window_execution_seal_conflict", stream.FirstFault); return; }
+            FinishWindowExecution(stream, checkedReady);
         }
         private readonly Dictionary<string, WindowExecutionSeal> pendingReplicaSeals = new Dictionary<string, WindowExecutionSeal>(StringComparer.Ordinal);
         public void ReceiveWindowExecutionReady(int verifiedSource, WindowExecutionReadyMessage value)
@@ -374,8 +401,9 @@ namespace YC.Application.Sessions
             if (value?.Seal == null || options.IsHost) return; var owned = WindowExecutionCodec.Copy(value);
             if (OnBackgroundMainThread) { PostBackground(() => ReceiveWindowExecutionConfirmation(owned)); return; }
             if (stopped || !windowExecutions.TryGetValue(owned.Seal.GrantId, out var stream) || !ReferenceEquals(stream, windowExecution)) return;
+            bool mayReuseDigest = !GameStateCloneService.HasTimingObserver;
             if (!stream.ReceiveConfirmation(true, owned)) { Fault("window_execution_confirmation_conflict", stream.FirstFault ?? "确认边界不匹配本机实际尾巴。"); return; }
-            windowExecution = null; activeWindowGrant = null; CaptureBoundary();
+            windowExecution = null; activeWindowGrant = null; CaptureBoundary(mayReuseDigest ? owned.Seal : null);
         }
         private WindowExecutionRangeMessage RangeIdentity(string grantId, long from, int target) => new WindowExecutionRangeMessage {
             GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion, GrantId = grantId, TargetPlayerId = target, FromOperation = from };

@@ -221,7 +221,7 @@ namespace YC.Tests.EditMode.ExpansionRules
 
         // 64由005在原真实入口上增加恢复/授权观测；不改007的Lua和必要选择。
         [TestCase("missing_binding")][TestCase("wrong_handler")][TestCase("wrong_hash")][TestCase("wrong_trigger")]
-        [TestCase("wrong_source")][TestCase("forged_grant")][TestCase("revoked_subscription")][TestCase("source_left")]
+        [TestCase("wrong_source")][TestCase("forged_grant")][TestCase("source_left")]
         public void PersistentChoiceRecoveryChecksProvenanceAndCurrentSourceSeparately(string damage)
             => RunRegisteredDorothyCleanup(true, damage);
 
@@ -361,16 +361,15 @@ namespace YC.Tests.EditMode.ExpansionRules
                     if (damage == "wrong_trigger") binding.TriggerEventId = "forged.event";
                     if (damage == "wrong_source") binding.SourceRef.ItemId = "forged.item";
                     if (damage == "forged_grant") binding.SourceRef.GrantingSourceRefs.Add("forged.grant");
-                    if (damage == "revoked_subscription") damagedState.CharacterUses.Single(u => u.UseId == binding.UseId).Modes.Single(m => m.AbilityId == binding.SourceRef.AbilityId).SubscriptionActive = false;
                     if (damage == "source_left")
                     {
                         damagedState.ItemZones.Items.Single(i => i.ItemId == card).ZoneId = FindZone(damagedState, "hand", 1).ZoneId;
-                        CharacterLifecycleService.DetachExitedSubscriptions(damagedState, card);
+                        CharacterLifecycleService.DetachExitedFacilityBindings(damagedState, card);
                     }
                     string json = HostRecoveryService.SerializeArchive(archive);
                     artifacts.WriteLabeledText("005持续选择损坏来源存档-" + damage, json);
                     var denied = HostRecoveryService.RecoverJson(json, registry);
-                    if (damage == "revoked_subscription" || damage == "source_left")
+                    if (damage == "source_left")
                     {
                         Assert.That(denied.Succeeded, Is.True, denied.Diagnostic);
                         Assert.That(registry.IsCurrentSourceFactsSource(denied.State, binding.SourceRef), Is.False);

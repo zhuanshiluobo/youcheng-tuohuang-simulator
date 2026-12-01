@@ -19,16 +19,17 @@ namespace YC.Presentation
 
         public override void CalculateLayoutInputVertical()
         {
-            measuredHeight = Arrange(false);
+            measuredHeight = MeasureHeight(rectTransform.rect.width);
             SetLayoutInputForAxis(measuredHeight, measuredHeight, -1f, 1);
         }
 
-        public override void SetLayoutHorizontal() { Arrange(true); }
-        public override void SetLayoutVertical() { Arrange(true); }
+        public float MeasureHeight(float width) => Arrange(false, width);
+        public override void SetLayoutHorizontal() { Arrange(true, rectTransform.rect.width); }
+        public override void SetLayoutVertical() { Arrange(true, rectTransform.rect.width); }
 
-        private float Arrange(bool place)
+        private float Arrange(bool place, float widthAvailable)
         {
-            var available = Mathf.Max(1f, rectTransform.rect.width - padding.horizontal);
+            var available = Mathf.Max(1f, widthAvailable - padding.horizontal);
             var verticalStart = place ? GetStartOffset(1, Mathf.Max(0f, measuredHeight - padding.vertical)) : padding.top;
             float Width(RectTransform child) => Mathf.Min(available,
                 Mathf.Max(LayoutUtility.GetMinWidth(child), LayoutUtility.GetPreferredWidth(child)));

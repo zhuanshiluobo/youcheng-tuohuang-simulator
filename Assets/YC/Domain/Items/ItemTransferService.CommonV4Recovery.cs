@@ -27,7 +27,7 @@ namespace YC.Domain.Items
             var legs = ItemMovementV4.Legs(ItemMovementV4.CommonArguments(state, node)).ToList();
             if (plan.ContractVersion != ItemMovementV4.ContractVersion || plan.OwnerEffectId != node.EffectId || plan.ExecutingPlayerId != node.PlayerId ||
                 plan.ArgumentsDigest != MovementV4Digest(node.NormalizedArguments) || plan.LegSizes == null || plan.LegSizes.Count != legs.Count || plan.LegSizes.Any(n => n < 0 || n > 99) ||
-                plan.Items == null || plan.Items.Count > 99 || plan.LegSizes.Sum() != plan.Items.Count || plan.Items.Any(f => f == null || f.Owner == null || f.Controller == null || f.ControllerAfter == null || f.From == null || f.To == null) ||
+                plan.Items == null || (plan.Items.Count > 99 && Text(node.NormalizedArguments, "operation") != ResourcePaymentPlanService.ItemCostBatch) || plan.LegSizes.Sum() != plan.Items.Count || plan.Items.Any(f => f == null || f.Owner == null || f.Controller == null || f.ControllerAfter == null || f.From == null || f.To == null) ||
                 plan.Items.Select(f => f.ItemId).Distinct(StringComparer.Ordinal).Count() != plan.Items.Count || plan.Transfers == null || plan.BoundOrders == null ||
                 plan.Outcome != "completed") return false;
             var expected = new List<ItemTransferRequest>(); int offset = 0, topOrders = 0;
@@ -51,14 +51,14 @@ namespace YC.Domain.Items
                     var from = state.ItemZones.Zones.SingleOrDefault(z => z.ZoneId == fact.From.ZoneId); var to = state.ItemZones.Zones.SingleOrDefault(z => z.ZoneId == fact.To.ZoneId);
                     if (from == null || to == null || mode == "explicit" && (fact.From.ZoneId != Text(Value(selector, "expectedSource"), "zoneId") ||
                         Value(Value(selector, "expectedSource"), "slotId") != null && fact.From.SlotId != Text(Value(selector, "expectedSource"), "slotId")) ||
-                        fact.To.ZoneId != (Text(Value(leg, "destination"), "kind") == "original_supply" ? fact.OriginalSupplyZoneId : Text(Value(leg, "destination"), "zoneId")) || fact.To.SlotId != Text(Value(leg, "insertion"), "slotId")) return false;
+                        fact.To.ZoneId != (Text(Value(leg, "destination"), "kind") == "original_supply" ? fact.OriginalSupplyZoneId : Text(Value(leg, "destination"), "zoneId")) || fact.To.SlotId != DirectSlot(state, leg, fact.To.ZoneId, fact.ItemId)) return false;
                     var original = GameStateCloneService.DeepClone(item); original.ControllerSubject = fact.Controller;
-                    if (MovementV4Digest(fact.ControllerAfter) != MovementV4Digest(DestinationController(state, original, fact.To.ZoneId)) ||
-                        Text(leg, "operationProfileId") == "core.character_card_transfer" && (fact.Controller.Kind == ItemSubjectKind.Player && fact.Controller.PlayerId != node.PlayerId ||
+                    if (MovementV4Digest(fact.ControllerAfter) != MovementV4Digest(DestinationController(state, original, fact.To.ZoneId, ItemMovementV4.TransferProfile(leg), node.PlayerId)) ||
+                        ItemMovementV4.TransferProfile(leg) == "core.character_card_transfer" && (fact.Controller.Kind == ItemSubjectKind.Player && fact.Controller.PlayerId != node.PlayerId ||
                         from.TemplateId.StartsWith("core.zone.character_", StringComparison.Ordinal) && (fact.Controller.Kind != ItemSubjectKind.Player || fact.Controller.PlayerId != from.OwnerPlayerId))) return false;
                     var transfer = new ItemTransferRequest { ExecutingPlayerId = node.PlayerId, ItemIds = new List<string> { fact.ItemId },
                         ExpectedSource = new ItemPositionRef { ZoneId = fact.From.ZoneId, SlotId = mode == "explicit" ? Text(Value(selector, "expectedSource"), "slotId") : "" },
-                        Destination = new ZoneRef { ZoneId = fact.To.ZoneId }, InsertionKind = Text(Value(leg, "insertion"), "kind"), DestinationSlotId = fact.To.SlotId, OperationProfileId = Text(leg, "operationProfileId"), CarrierPolicyId = "preserve", RequiredCount = 0 };
+                        Destination = new ZoneRef { ZoneId = fact.To.ZoneId }, InsertionKind = Text(Value(leg, "insertion"), "kind"), DestinationSlotId = fact.To.SlotId, OperationProfileId = ItemMovementV4.TransferProfile(leg), CarrierPolicyId = "preserve", RequiredCount = 0 };
                     var previous = ownRequests.LastOrDefault();
                     if (previous != null && previous.ExpectedSource.ZoneId == transfer.ExpectedSource.ZoneId && previous.ExpectedSource.SlotId == transfer.ExpectedSource.SlotId &&
                         previous.Destination.ZoneId == transfer.Destination.ZoneId && previous.InsertionKind == transfer.InsertionKind && previous.DestinationSlotId == transfer.DestinationSlotId) previous.ItemIds.Add(fact.ItemId);
@@ -79,8 +79,7 @@ namespace YC.Domain.Items
             if (plan == null)
             {
                 if (node.PositionChanges.Count != 0 || node.Status == EffectNodeStatus.Completed) return false;
-                if (node.FlowStage == "") return true;
-                return false;
+                return CharacterLifecycleService.GetResumableFlowStage(node) == "";
             }
             if (!CommonPlanMatches(state, node, plan) || !new[] { "v4_bound", "v4_committed", "v4_finished", "awaiting_deferred_dependencies" }.Contains(node.FlowStage)) return false;
             var r = plan.Receipt;
@@ -102,6 +101,11 @@ namespace YC.Domain.Items
             foreach (var life in r.LifecycleItems)
             {
                 var source = state.ItemZones.Zones.Single(z => z.ZoneId == life.From.ZoneId); var dest = state.ItemZones.Zones.Single(z => z.ZoneId == life.To.ZoneId);
+                if (plan.Transfers.Any(t => t.OperationProfileId == ItemMovementV4.DirectTransferProfile))
+                {
+                    if (!IsFacilityLayerChange(r, source, dest)) return false;
+                    continue;
+                }
                 if (source.ParentKind != ZoneParentKind.Item || source.Configuration?.CarrierExitPolicyId != "core.return_contents_before_exit" ||
                     !plan.Items.Any(f => f.ItemId == source.ParentId && ItemTypeRegistry.CreateBuiltIn().IsAssignableTo(f.TypeId, "core.character_card")) ||
                     !(life.To.ZoneId == life.OriginalSupplyZoneId && state.ItemZones.Items.Single(i => i.ItemId == life.ItemId).PhysicalKind == ItemPhysicalKind.Cube || life.TypeId == "core.facility_card" && dest.LocalZoneId == "facility_deck")) return false;
@@ -131,10 +135,19 @@ namespace YC.Domain.Items
                         if (before.ItemIds.Any(id => allFacts.Any(f => f.ItemId == id && f.From.ZoneId != before.ZoneId))) return false;
                     }
                 }
-                foreach (var f in r.LifecycleItems)
-                    Apply(replay, new ItemTransferRequest { ItemIds = new List<string> { f.ItemId }, ExpectedSource = f.From, Destination = new ZoneRef { ZoneId = f.To.ZoneId }, InsertionKind = state.ItemZones.Orders.Any(o => o.ZoneId == f.To.ZoneId) ? "bottom" : "unordered", DestinationSlotId = f.To.SlotId });
+                bool direct = plan.Transfers.Any(t => t.OperationProfileId == ItemMovementV4.DirectTransferProfile);
+                void ReplayFollowers()
+                {
+                    foreach (var f in r.LifecycleItems)
+                        Apply(replay, new ItemTransferRequest { ItemIds = new List<string> { f.ItemId }, ExpectedSource = f.From,
+                            Destination = new ZoneRef { ZoneId = f.To.ZoneId }, DestinationSlotId = f.To.SlotId,
+                            InsertionKind = direct && replay.ItemZones.Zones.Single(z => z.ZoneId == f.To.ZoneId).TemplateId == YC.Domain.Facilities.FacilityLayerQuery.CoveredTemplate
+                                ? "top" : state.ItemZones.Orders.Any(o => o.ZoneId == f.To.ZoneId) ? "bottom" : "unordered" });
+                }
+                if (!direct) ReplayFollowers();
                 var computed = new List<ItemPositionChange>();
                 foreach (var transfer in plan.Transfers) if (!NoChange(replay, transfer)) computed.AddRange(Apply(replay, transfer).PositionChanges);
+                if (direct) ReplayFollowers();
                 if (MovementV4Digest(MergeResults(computed)) != MovementV4Digest(r.Result)) return false;
                 foreach (var after in r.OrdersAfter.Where(o => o.HasOrder)) if (!SameOrder(replay, after)) return false;
                 return true;

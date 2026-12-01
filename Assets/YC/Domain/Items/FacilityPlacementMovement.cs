@@ -22,7 +22,7 @@ namespace YC.Domain.Items
     public static class FacilityPlacementMovement
     {
         private static bool Layer(GameState state,string id)=>state.ItemZones.Zones.Any(z=>z.ZoneId==id&&(z.TemplateId==FacilityLayerQuery.CellTemplate||z.TemplateId==FacilityLayerQuery.CoveredTemplate));
-        private static bool HasLayers(GameState state,NormalizedValue args)=>new[]{"transfer","transfer_batch"}.Contains(Text(args,"operation"))&&ItemMovementV4.Legs(args).Any(l=>Layer(state,Text(Value(Value(l,"selector"),"expectedSource"),"zoneId"))||Layer(state,Text(Value(l,"destination"),"zoneId")));
+        private static bool HasLayers(GameState state,NormalizedValue args)=>new[]{"transfer","transfer_batch"}.Contains(Text(args,"operation"))&&ItemMovementV4.Legs(args).Where(l=>ItemMovementV4.TransferProfile(l)!=ItemMovementV4.DirectTransferProfile).Any(l=>Layer(state,Text(Value(Value(l,"selector"),"expectedSource"),"zoneId"))||Layer(state,Text(Value(l,"destination"),"zoneId")));
         private static bool MakeProof(GameState state,EffectNodeRuntimeState node,out FacilityPlacementProofV1 proof)
             => MakeProofCore(state,node,false,out proof);
         private static bool MakeProofCore(GameState state,EffectNodeRuntimeState node,bool allowCompletedLegacy,out FacilityPlacementProofV1 proof)

@@ -23,11 +23,10 @@ namespace YC.Application.Sessions
         private readonly List<SimulationWindowPermissionDto> permissions;
         private readonly Dictionary<long, SimulationBoundaryDto> boundaries;
         private readonly HashSet<long> permittedFences;
-        private readonly CommandValidationPrefixDto validation;
+        private readonly DeterministicCommandReplica.PublishedHistory history;
         private readonly SimulationProtocolFaultDto fault;
         private readonly List<OrderedOperationCommandDto> tail;
         private readonly SimulationPublishedCheckpoint checkpoint;
-        private readonly Dictionary<long, int> observedRevisions;
         private readonly Dictionary<string, RequestAuthorityStamp> requestAuthorities;
 
         public long Version { get; }
@@ -59,32 +58,33 @@ namespace YC.Application.Sessions
         internal long CommitVersion { get; }
         internal GameSessionRecoveryPoint Point => point;
 
-        internal SimulationPublishedSnapshot(GameSessionRecoveryPoint point, GameStateView view,
+        internal SimulationPublishedSnapshot(GameSessionRecoveryPoint point, GameStateView ownedView,
             DeterministicSimulationSessionOptions options, long version, long generation, long applied, long sequenced,
             long validated, bool stopped, bool requiresRecovery, bool recovering,
             IEnumerable<SimulationWindowPermissionDto> permissions, IDictionary<long, SimulationBoundaryDto> boundaries,
             IEnumerable<long> permittedFences,
-            CommandValidationPrefixDto validation, SimulationProtocolFaultDto fault,
+            DeterministicCommandReplica.PublishedHistory history, SimulationProtocolFaultDto fault,
             IEnumerable<OrderedOperationCommandDto> tail, SimulationPublishedCheckpoint checkpoint, long commitVersion,
-            IDictionary<long, int> observedRevisions, IDictionary<string, RequestAuthorityStamp> requestAuthorities, WindowExecutionFrame windowExecution = null,
+            IDictionary<string, RequestAuthorityStamp> requestAuthorities, WindowExecutionFrame windowExecution = null,
             SimulationPublishedSnapshot unchangedState = null)
         {
             this.point = point ?? throw new ArgumentNullException(nameof(point));
             WindowExecution = windowExecution;
-            // 仅相同固定状态图复用私有视图；所有公开读取及交给展示端的视图仍复制。
+            // 唯一生产者转交ProjectFor刚生成、尚未向外发布的独立投影。
+            // 同一固定状态复用私有视图；公开读取和展示端仍各自取得防御副本。
             if (unchangedState != null && unchangedState.Generation == generation && unchangedState.CommitVersion == commitVersion &&
                 ReferenceEquals(unchangedState.point.CapturedState, point.CapturedState))
                 this.view = unchangedState.view;
             else
-                this.view = GameStateCloneService.DeepClone(view ?? throw new ArgumentNullException(nameof(view)));
+                this.view = ownedView ?? throw new ArgumentNullException(nameof(ownedView));
             this.permissions = permissions.Select(CopyPermission).ToList();
             // Coordinator中的边界只追加且不再修改；公开读取仍复制所有嵌套字段。
             this.boundaries = new Dictionary<long, SimulationBoundaryDto>(boundaries);
             this.permittedFences = new HashSet<long>(permittedFences);
-            this.validation = CopyValidation(validation); this.fault = CopyFault(fault);
+            this.history = history;
+            this.fault = CopyFault(fault);
             this.tail = tail.Select(OperationCommandCanonicalizer.SnapshotOrdered).ToList();
             this.checkpoint = checkpoint; CommitVersion = commitVersion;
-            this.observedRevisions = new Dictionary<long, int>(observedRevisions);
             this.requestAuthorities = new Dictionary<string, RequestAuthorityStamp>(requestAuthorities, StringComparer.Ordinal);
             Version = version; Generation = generation; GameId = options.GameId; ContentHash = options.ContentPackHash;
             SimulationEpoch = options.SimulationEpoch; MembershipVersion = options.MembershipVersion;
@@ -99,8 +99,8 @@ namespace YC.Application.Sessions
         private SimulationPublishedSnapshot(SimulationPublishedSnapshot source, long sequenced, bool pending, bool stopped, bool recovering, SimulationProtocolFaultDto mainFault)
         {
             point = source.point; view = source.view; permissions = source.permissions; boundaries = source.boundaries; permittedFences = source.permittedFences;
-            validation = source.validation; fault = CopyFault(mainFault) ?? source.fault; tail = source.tail; checkpoint = source.checkpoint;
-            observedRevisions = source.observedRevisions; requestAuthorities = source.requestAuthorities;
+            history = source.history; fault = CopyFault(mainFault) ?? source.fault; tail = source.tail; checkpoint = source.checkpoint;
+            requestAuthorities = source.requestAuthorities;
             WindowExecution = source.WindowExecution;
             Version = source.Version; Generation = source.Generation; GameId = source.GameId; ContentHash = source.ContentHash;
             SimulationEpoch = source.SimulationEpoch; MembershipVersion = source.MembershipVersion; LocalPlayerId = source.LocalPlayerId; IsHost = source.IsHost;
@@ -125,15 +125,14 @@ namespace YC.Application.Sessions
         public SimulationBoundaryDto ReadBoundary(long sequence) => boundaries.TryGetValue(sequence, out var value)
             ? OperationCommandCanonicalizer.SnapshotBoundary(value) : null;
         internal bool IsBoundaryPermitted(long sequence) => !IsStopped && permittedFences.Contains(sequence) && boundaries.ContainsKey(sequence);
-        public CommandValidationPrefixDto ReadLocalValidationPrefix() => CopyValidation(validation);
+        public CommandValidationPrefixDto ReadLocalValidationPrefix() => history.ExportValidation();
         public SimulationProtocolFaultDto ReadFault() => CopyFault(fault);
         public IReadOnlyList<OrderedOperationCommandDto> ReadPendingTail() => tail.Select(OperationCommandCanonicalizer.SnapshotOrdered).ToList().AsReadOnly();
-        internal GameState CreateUiReadState() => GameStateCloneService.DeepClone(point.CapturedState);
         internal bool TryResolveCommand(GameCommand command, out OperationCommandContext context, out ValidationResult result)
             => OperationWindowService.TryResolveCommandContext(point.CapturedState, command, out context, out result);
         internal bool TryReadRequestAuthority(GameCommand command, out InteractionRequestAuthority authority, out ValidationResult validation)
             => InteractionRequestValidity.TryReadRequestAuthority(point.CapturedState, command, out authority, out validation);
-        internal bool TryReadObservedRevision(long sequence, out int revision) => observedRevisions.TryGetValue(sequence, out revision);
+        internal bool TryReadObservedRevision(long sequence, out int revision) => history.TryReadRevision(sequence, out revision);
         internal bool TryValidateRequestProposal(OperationCommandProposalDto proposal, out ValidationResult validation)
         {
             var command = proposal.Command.ToCommand();
@@ -190,21 +189,47 @@ namespace YC.Application.Sessions
     // 仅进程内的固定捕获；不是存档协议。后台可持有旧点，不依赖会话的三点保留窗口。
     internal sealed class SimulationPublishedCheckpoint
     {
-        private readonly GameSessionRecoveryPoint point;
-        private readonly SimulationRecoveryBaselineDto metadata;
         private readonly DeterministicSimulationSessionOptions options;
-        internal SimulationPublishedCheckpoint(GameSessionRecoveryPoint point, SimulationRecoveryBaselineDto metadata, DeterministicSimulationSessionOptions options)
-        { this.point = point; this.metadata = metadata; this.options = options.Snapshot(); }
+        private readonly IReadOnlyList<SimulationWindowFactDto> windows;
+        private readonly Func<List<SimulationConfirmedCommandReceiptDto>> exportReceipts;
+        internal GameSessionRecoveryPoint Point { get; }
+        internal long ConfirmedSequence { get; }
+        internal string PrefixDigest { get; }
+
+        internal SimulationPublishedCheckpoint(GameSessionRecoveryPoint point, DeterministicSimulationSessionOptions options,
+            long confirmedSequence, string prefixDigest, IReadOnlyList<SimulationWindowFactDto> ownedWindows,
+            Func<List<SimulationConfirmedCommandReceiptDto>> exportReceipts)
+        {
+            Point = point;
+            this.options = options.Snapshot();
+            ConfirmedSequence = confirmedSequence;
+            PrefixDigest = prefixDigest;
+            windows = ownedWindows;
+            this.exportReceipts = exportReceipts;
+        }
+
         internal Task<SimulationRecoveryCheckpointDto> CreateAsync(long targetEpoch) => Task.Run(() =>
         {
             if (options.SimulationEpoch >= long.MaxValue || targetEpoch != options.SimulationEpoch + 1) throw new ArgumentException("recovery_epoch_invalid");
-            var exported = point.ExportDetached();
-            var baseline = OperationCommandCanonicalizer.SnapshotRecoveryBaseline(metadata); baseline.SimulationEpoch = targetEpoch;
-            baseline.RuleStateDigest = RuleStateDigestService.Compute(exported.Archive.Snapshot.State);
-            foreach (var fact in baseline.Windows)
+            var exported = Point.ExportDetached();
+            var baseline = new SimulationRecoveryBaselineDto
             {
+                GameId = options.GameId, SimulationEpoch = targetEpoch, SourceSimulationEpoch = options.SimulationEpoch,
+                MembershipVersion = options.MembershipVersion, ConfirmedGlobalSequence = ConfirmedSequence,
+                CommandPrefixDigest = PrefixDigest, ContentPackHash = options.ContentPackHash,
+                RuleDigestVersion = RuleStateDigestService.DigestVersion,
+                RuleStateDigest = RuleStateDigestService.Compute(exported.Archive.Snapshot.State),
+                FrozenPlayerIds = new List<int>(options.FrozenPlayerIds), RequiredReplicaIds = new List<string>(options.RequiredReplicaIds),
+                ConfirmedCommands = exportReceipts()
+            };
+            foreach (int player in options.FrozenPlayerIds) baseline.NextSubmissionSequences.Add(player, 1);
+            foreach (var receipt in baseline.ConfirmedCommands) baseline.NextSubmissionSequences[receipt.Outcome.PlayerId] = receipt.ClientSubmissionSequence + 1;
+            foreach (var source in windows)
+            {
+                var fact = OperationCommandCanonicalizer.SnapshotRecoveryWindow(source);
                 fact.Window.SimulationEpoch = targetEpoch; fact.Window.BaseWindowSequence = fact.FinalCommandSequence;
                 fact.Window.PrefixDigest = fact.WindowPrefixDigest; fact.IsNewWindow = false; fact.RequiresPermit = !fact.IsClosed;
+                baseline.Windows.Add(fact);
             }
             baseline.MetadataDigest = OperationCommandCanonicalizer.CanonicalRecoveryMetadataDigest(baseline);
             baseline.CheckpointId = OperationCommandCanonicalizer.RecoveryCheckpointId(baseline);

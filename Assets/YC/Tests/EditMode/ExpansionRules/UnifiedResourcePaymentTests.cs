@@ -15,6 +15,7 @@ using YC.Domain.Commands;
 using YC.Domain.Effects;
 using YC.Domain.Facilities;
 using YC.Domain.Influence;
+using YC.Domain.Interactions;
 using YC.Domain.Items;
 using YC.Domain.Maps;
 using YC.Domain.Movement;
@@ -783,6 +784,116 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(session.Submit(command).Succeeded, Is.False);
             foreach (var type in Enum.GetValues(typeof(ResourceType)).Cast<ResourceType>())
                 Assert.That(state.FindPlayer(1).Resources.Get(type), Is.EqualTo(paid.Get(type)));
+        }
+
+        [TestCase("move", false)]
+        [TestCase("move", true)]
+        [TestCase("prepared_move", false)]
+        [TestCase("prepared_move", true)]
+        [TestCase("prepared_build", false)]
+        [TestCase("observed_build", false)]
+        [TestCase("observed_move_spec", false)]
+        public void OwnedActionAttachmentMatchesLegacyCommitAndRollsBackWithCommand(string kind, bool failDuringCommit)
+        {
+            bool observedBuild = kind == "observed_build";
+            bool observedMoveSpec = kind == "observed_move_spec";
+            var buildTarget = kind == "prepared_build" || observedBuild ? SessionBuildTarget() : null;
+            OpenMainWindow();
+            GameCommand command;
+            if (buildTarget != null)
+            {
+                string preparationId = SessionPrepareBuild(CreatePreparedActionSession(), buildTarget, "gold");
+                command = SessionBuildCommand(preparationId, buildTarget, "gold");
+            }
+            else
+            {
+                string target = new CityMoveCandidateQueryService(map, movement, new TravelCostService(map))
+                    .Query(state, 1).First(value => value.IsLegal).TargetLocationId;
+                command = new GameCommand { Kind = GameCommandKind.MoveCity, PlayerId = 1, TargetId = target };
+                if (kind == "prepared_move")
+                    command.Parameters["paymentPreparationOwnerEffectId"] = Prepare("city_move", target, Object());
+            }
+            command.CommandId = "owned-action-attachment";
+            if (failDuringCommit) state.EffectRuntime.StepCount = int.MaxValue;
+            string before = RuleStateDigestService.Compute(state);
+            string timingKey = kind == "move" || observedMoveSpec ? "kernel.action_attach.command_work.calls" :
+                "kernel.prepared_action_attach.command_work.calls";
+            var retained = new List<GameState>();
+            var retainedSpecs = new List<EffectSpec>();
+            if (observedBuild)
+                registry.FacilityBuildCandidates.GameplayCandidatePolicies.Register(new CandidatePolicyRegistration(
+                    "fixture.retained_build_state", FacilityBuildCandidateQuery.CandidateKind, context =>
+                    {
+                        retained.Add(context.State);
+                        return new List<CandidatePatch>();
+                    }));
+            if (observedMoveSpec)
+            {
+                var registration = registry.Get(CityMoveEffectTypeIds.Move);
+                var validate = registration.Validator;
+                registration.Validator = spec =>
+                {
+                    retainedSpecs.Add(spec);
+                    return validate(spec);
+                };
+            }
+
+            (CommandResult result, string digest, bool usedCommandWork, bool transferredWork, string exposure) Apply(bool ownWork)
+            {
+                retained.Clear();
+                retainedSpecs.Clear();
+                var session = new GameSession(GameStateCloneService.DeepClone(state));
+                session.RegisterHandler(new BuildFacilityCommandHandler(new BuildFacilityService(), new RoundAdvanceService(), registry));
+                session.RegisterHandler(new MoveCityCommandHandler(movement, new RoundAdvanceService(), registry));
+                void Owner(string method, params object[] args) => typeof(GameSession)
+                    .GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(session, args);
+                Owner("BindBackgroundExecutionWithCommitMode", 213L, 1, ownWork);
+                Owner("ClaimBackgroundOwner", 213L);
+                try
+                {
+                    session.EnableConfirmedRecoveryCapture();
+                    session.ExecutionTimings.Enabled = true;
+                    var result = session.Submit(command);
+                    string digest = RuleStateDigestService.Compute(session.State);
+                    if (observedBuild)
+                    {
+                        Assert.That(retained, Is.Not.Empty);
+                        foreach (var seen in retained) seen.FindPlayer(1).Resources.Iron += 100;
+                        Assert.That(RuleStateDigestService.Compute(session.State), Is.EqualTo(digest));
+                    }
+                    if (observedMoveSpec)
+                    {
+                        Assert.That(retainedSpecs, Is.Not.Empty);
+                        foreach (var spec in retainedSpecs) spec.NormalizedArguments.Properties.Clear();
+                        Assert.That(RuleStateDigestService.Compute(session.State), Is.EqualTo(digest));
+                    }
+                    var samples = session.ExecutionTimings.Snapshot();
+                    return (result, digest, samples.ContainsKey(timingKey),
+                        samples.ContainsKey("recovery.capture.owned_work.calls"),
+                        string.Join(", ", samples.Keys.Where(key =>
+                            (key.StartsWith("kernel.work_exposed.", StringComparison.Ordinal) ||
+                             key.StartsWith("kernel.spec_validator.unverified.", StringComparison.Ordinal)) &&
+                            key.EndsWith(".calls", StringComparison.Ordinal))));
+                }
+                finally
+                {
+                    Owner("ReleaseBackgroundOwner", 213L);
+                }
+            }
+
+            var baseline = Apply(false);
+            var candidate = Apply(true);
+            Assert.That(baseline.usedCommandWork, Is.False);
+            Assert.That(candidate.usedCommandWork, Is.True, candidate.result.Validation.Reason);
+            Assert.That(candidate.result.Succeeded, Is.EqualTo(!failDuringCommit), candidate.result.Validation.Reason);
+            Assert.That(candidate.result.Succeeded, Is.EqualTo(baseline.result.Succeeded));
+            Assert.That(candidate.result.Validation.ErrorCode, Is.EqualTo(baseline.result.Validation.ErrorCode));
+            Assert.That(candidate.digest, Is.EqualTo(baseline.digest));
+            Assert.That(baseline.transferredWork, Is.False);
+            if (kind == "move" && !failDuringCommit)
+                Assert.That(candidate.transferredWork, Is.True, candidate.exposure);
+            if (observedBuild || observedMoveSpec || failDuringCommit) Assert.That(candidate.transferredWork, Is.False);
+            if (failDuringCommit) Assert.That(candidate.digest, Is.EqualTo(before));
         }
 
         [Test]

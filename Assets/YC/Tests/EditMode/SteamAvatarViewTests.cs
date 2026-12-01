@@ -6,6 +6,10 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.UI;
+using YC.Application.Sessions;
+using YC.Infrastructure.Multiplayer;
+using YC.Domain.Rules;
+using YC.Domain.State;
 
 namespace YC.Tests.EditMode
 {
@@ -13,6 +17,74 @@ namespace YC.Tests.EditMode
     {
         private static Type ViewType => Type.GetType("YC.Presentation.SteamAvatarView, Assembly-CSharp", true);
         private static FieldInfo Field(object target, string name) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static Texture Portrait(GameState state, GameStateView visible, PlayerColor color)
+        {
+            var type = ViewType.Assembly.GetType("YC.Presentation.EntrepreneurPortraits", true);
+            return (Texture)type.GetMethod("ForPlayer", BindingFlags.Static | BindingFlags.NonPublic)
+                .Invoke(null, new object[] { state, visible, 3, color });
+        }
+
+        [TestCase(PlayerColor.Red, "A01")]
+        [TestCase(PlayerColor.Green, "D09")]
+        [TestCase(PlayerColor.Blue, "P09")]
+        [TestCase(PlayerColor.Yellow, "M13")]
+        public void WithoutEntrepreneursUsesThePlayerColor(PlayerColor color, string expected)
+        {
+            var portrait = Portrait(new GameState(), null, color);
+            Assert.That(portrait, Is.Not.Null);
+            Assert.That(portrait.name, Is.EqualTo(expected));
+        }
+
+        [TestCase("A01")]
+        [TestCase("D09")]
+        [TestCase("P09")]
+        [TestCase("M13")]
+        [TestCase("T09")]
+        public void SelectedIdentityFollowsThePlayerAndItsVisibleProjection(string expected)
+        {
+            string selected = "entrepreneur.ability." + expected;
+            var state = new GameState { RuleConfiguration = new GameRuleConfiguration { RuleModeId = "entrepreneur" },
+                EntrepreneurSetup = new EntrepreneurSetupState() };
+            state.EntrepreneurSetup.Players.Add(new EntrepreneurPlayerSetup { PlayerId = 1, DefinitionId = "entrepreneur.ability.T09" });
+            state.EntrepreneurSetup.Players.Add(new EntrepreneurPlayerSetup { PlayerId = 3, DefinitionId = selected });
+            Assert.That(Portrait(state, null, PlayerColor.Blue)?.name, Is.EqualTo(expected));
+            var view = new GameStateView { Entrepreneurs = new EntrepreneurStateView { Enabled = true } };
+            Assert.That(Portrait(state, view, PlayerColor.Red), Is.Null);
+            view.Entrepreneurs.Players.Add(new EntrepreneurPlayerView { PlayerId = 3, DefinitionId = selected });
+            Assert.That(Portrait(null, view, PlayerColor.Red)?.name, Is.EqualTo(expected));
+            view.Entrepreneurs.Players[0].DefinitionId = "diy.entrepreneur";
+            Assert.That(Portrait(null, view, PlayerColor.Red), Is.Null);
+        }
+
+        [Test]
+        public void EosAvatarComesFromRoomAndGuestRebindingClearsIt()
+        {
+            var root = new GameObject("EOS 席位头像");
+            try
+            {
+                var image = new GameObject("头像", typeof(RectTransform), typeof(RawImage)).GetComponent<RawImage>();
+                image.transform.SetParent(root.transform);
+                var view = root.AddComponent(ViewType);
+                Field(view, "avatar").SetValue(view, image);
+                var seat = new PlayerSeat { OperatorId = "eos:test", SteamId = 1, RoomAvatar = Convert.ToBase64String(new byte[RoomSteamProfile.AvatarBytes]) };
+                var bind = ViewType.GetMethod("BindSeat");
+                var portrait = Portrait(null, null, PlayerColor.Red);
+                bind.Invoke(view, new object[] { seat, portrait });
+                Assert.That(image.texture.width, Is.EqualTo(RoomSteamProfile.AvatarSize));
+                var texture = image.texture;
+                bind.Invoke(view, new object[] { seat.Clone(), null });
+                Assert.That(image.texture, Is.SameAs(texture));
+                seat.RoomAvatar = null;
+                bind.Invoke(view, new object[] { seat, portrait });
+                Assert.That(image.texture, Is.SameAs(portrait));
+                bind.Invoke(view, new object[] { null, null });
+                Assert.That(image.texture, Is.Null);
+                Assert.That(RoomSteamProfile.DecodeAvatar(new string('!', 5464)), Is.Null);
+                Assert.That(RoomSteamProfile.DisplayName("  <b>拓荒</b>\n"), Is.EqualTo("＜b＞拓荒＜/b＞"));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(root); }
+        }
 
         [Test]
         public void RebindingAndReopeningClearPreviousAvatarAndRestorePlaceholder()

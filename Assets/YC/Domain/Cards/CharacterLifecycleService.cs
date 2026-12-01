@@ -37,6 +37,7 @@ namespace YC.Domain.Cards
             normalized = Object("mode", NormalizedValue.CreateString(mode), "order", NormalizedValue.CreateString(order), "offerSecondEffect", NormalizedValue.CreateBoolean(Flag(input, "offerSecondEffect")));
             return "";
         }
+        public const string UseStartingEvent = "CharacterUseStarting";
         public const string UseTypeId = "character.use";
         public const string QuickActionTypeId = "character.quick_action";
         public const string SecondModeInteractionTypeId = "character.use.second_mode";
@@ -262,31 +263,46 @@ namespace YC.Domain.Cards
                     if (!context.Registry.CharacterAbilityContracts.TryGetValue(ability, out var configured)) return EffectStepResult.Failed("character_mode_contract_missing");
                     if (configured.Mode != mode || configured.AbilityId != ability || !new[] { "normal", "persistent", "one_shot" }.Contains(configured.SkillType)) return EffectStepResult.Failed("character_mode_contract_invalid");
                     var contract = GameStateCloneService.DeepClone(configured);
-                    contract.Activated = false; contract.SubscriptionActive = false;
+                    contract.Activated = false;
                     use.Modes.Add(contract);
                 }
                 use.DoubleUseGranted = state.CharacterActionRoundPermissions.Any(permission => permission.PlayerId == node.PlayerId && permission.ExpiresActionRoundSequence == use.ActionRoundSequence);
                 use.CanOfferSecondEffect = use.SelectionProtocolVersion >= 2 && (use.DoubleUseGranted || state.StartPlayerId == node.PlayerId);
+                state.CharacterUses.Add(use); Set(node, "currentUseId", NormalizedValue.CreateString(use.UseId));
+                if (use.SelectionProtocolVersion >= 2) Set(node, "canOfferSecondEffect", NormalizedValue.CreateBoolean(use.CanOfferSecondEffect));
+                if (context.Registry.HasEventSubscribers(UseStartingEvent))
+                    return EffectStepResult.Continue("before_mode").AddEvent(new EffectEventRequest {
+                        EventId = StableIdFactory.Create("event", node.EffectId, UseStartingEvent), EventType = UseStartingEvent,
+                        SourceEffectId = node.EffectId, OwnerNodeId = node.EffectId, PlayerId = node.PlayerId, Visibility = GameStateVisibilityPolicy.Owner,
+                        Payload = Object("useId", NormalizedValue.CreateString(use.UseId), "cardInstanceId", NormalizedValue.CreateString(id),
+                            "canDoubleUse", NormalizedValue.CreateBoolean(CanSelectBoth(context, use))) });
+            }
+            if (node.FlowStage == "" || node.FlowStage == "before_mode")
+            {
+                EffectStepResult RejectMode(string reason)
+                {
+                    state.CharacterUses.Remove(use);
+                    node.ContinuationData.Properties.RemoveAll(p => p.Name == "currentUseId" || p.Name == "canOfferSecondEffect" || p.Name == "doubleUseOverride");
+                    return EffectStepResult.Failed(reason);
+                }
                 string selectedMode = Text(node.NormalizedArguments, "mode");
                 if (selectedMode.Length > 0)
                 {
                     if (selectedMode == "both")
                     {
-                        if (!CanSelectBoth(context, use)) return EffectStepResult.Failed("character_double_use_not_granted");
+                        if (!CanSelectBoth(context, use)) return RejectMode("character_double_use_not_granted");
                         use.DoubleUseGranted = true;
-                        if (!SetOrder(use, Text(node.NormalizedArguments, "effectOrder"))) return EffectStepResult.Failed("character_order_invalid");
+                        if (!SetOrder(use, Text(node.NormalizedArguments, "effectOrder"))) return RejectMode("character_order_invalid");
                     }
                     else if (selectedMode == "strategy" || selectedMode == "tactic") use.ModeOrder.Add(selectedMode);
-                    else return EffectStepResult.Failed("character_mode_invalid");
+                    else return RejectMode("character_mode_invalid");
                 }
-                state.CharacterUses.Add(use); Set(node, "currentUseId", NormalizedValue.CreateString(use.UseId));
-                if (use.SelectionProtocolVersion >= 2) Set(node, "canOfferSecondEffect", NormalizedValue.CreateBoolean(use.CanOfferSecondEffect));
                 return use.ModeOrder.Count > 0 ? StartNextMode(context, use) : ChooseMode(context, use);
             }
             if (use.Finished) return EffectStepResult.Completed(Object("useId", NormalizedValue.CreateString(use.UseId)));
             if (node.FlowStage == "awaiting_insertion")
             {
-                if (!use.SourceConsumed || !use.DoubleUseGranted) return ChooseMode(context, use);
+                if (!use.DoubleUseGranted) return ChooseMode(context, use);
                 return ChooseOrder(context, use);
             }
             if (node.FlowStage == "choose_mode")
@@ -346,7 +362,8 @@ namespace YC.Domain.Cards
             return Choice(context, "choose_order", OrderInteractionTypeId, choices);
         }
         private static bool CanSelectBoth(EffectExecutionContext context, CharacterUseRuntimeState use) =>
-            use.DoubleUseGranted || (use.SelectionProtocolVersion >= 2 ? use.CanOfferSecondEffect : context.State.StartPlayerId == use.ExecutingPlayerId);
+            Value(context.Node.ContinuationData, "doubleUseOverride")?.BooleanValue ??
+            (use.DoubleUseGranted || (use.SelectionProtocolVersion >= 2 ? use.CanOfferSecondEffect : context.State.StartPlayerId == use.ExecutingPlayerId));
         private static bool ShouldOfferSecondMode(CharacterUseRuntimeState use) => use.SelectionProtocolVersion == 2 &&
             use.OfferSecondEffect && use.CanOfferSecondEffect && use.ModeOrder.Count == 1 && use.CompletedModes.Count == 1;
         private static string RemainingMode(CharacterUseRuntimeState use) => use.ModeOrder[0] == "strategy" ? "tactic" : "strategy";
@@ -417,7 +434,7 @@ namespace YC.Domain.Cards
             item = context.State.ItemZones.Items.Single(value => value.ItemId == use.CardInstanceId);
             use.FinishDestinationZoneId = item.ZoneId; use.Finished = true;
             var player = context.State.FindPlayer(use.ExecutingPlayerId); player.UsedCharacterThisRound = true; player.UsedCharacterThisTurn = true;
-            DetachExitedSubscriptions(context.State, item.ItemId);
+            DetachExitedFacilityBindings(context.State, item.ItemId);
             return EffectStepResult.Completed(Object("useId", NormalizedValue.CreateString(useId), "changed", NormalizedValue.CreateBoolean(true))).AddEvent(new EffectEventRequest { EventType = "CharacterUseFinished", PlayerId = use.ExecutingPlayerId, Payload = Object("useId", NormalizedValue.CreateString(useId)) });
         }
         public static string MoveCard(EffectExecutionContext context, string itemId, string destinationZoneId)
@@ -453,7 +470,7 @@ namespace YC.Domain.Cards
             if (!valid.IsValid) return valid.ReasonCode;
             new ItemTransferService().RelocateItems(context, move);
             foreach (var slot in context.State.CharacterCoverSlots.Where(value => value.CardInstanceId == itemId)) slot.CardInstanceId = "";
-            DetachExitedSubscriptions(context.State, itemId);
+            DetachExitedFacilityBindings(context.State, itemId);
             return "";
         }
         internal static string PrepareCardCarrierExit(EffectExecutionContext context, string itemId, string destinationZoneId)
@@ -502,19 +519,31 @@ namespace YC.Domain.Cards
         }
         private static ItemTransferRequest TransferRequest(int playerId, ItemInstanceState item, string destination, string profile, string insertion = "unordered") => new ItemTransferRequest {
             ExecutingPlayerId = playerId, ItemIds = new List<string> { item.ItemId }, ExpectedSource = new ItemPositionRef { ZoneId = item.ZoneId }, Destination = new ZoneRef { ZoneId = destination }, InsertionKind = insertion, OperationProfileId = profile, RequiredCount = 1 };
-        public static void DetachExitedSubscriptions(GameState state, string itemId)
+        public static void DetachExitedFacilityBindings(GameState state, string itemId)
         {
             var item = state.ItemZones.Items.Single(value => value.ItemId == itemId);
             var zone = state.ItemZones.Zones.Single(value => value.ZoneId == item.ZoneId);
             if (zone.TemplateId == "core.zone.character_persistent") return;
-            foreach (var use in state.CharacterUses.Where(value => value.CardInstanceId == itemId))
-            foreach (var mode in use.Modes) mode.SubscriptionActive = false;
             foreach (var binding in state.FacilityCharacterBindings.Where(value => value.CharacterItemId == itemId)) binding.Active = false;
             // TimingBindings是已经登记的独立义务，不在此注销。
         }
-        public static bool IsSubscriptionActive(GameState state, string itemId, string abilityId) =>
-            state.ItemZones.Items.Any(item => item.ItemId == itemId && state.ItemZones.Zones.Any(zone => zone.ZoneId == item.ZoneId && zone.TemplateId == "core.zone.character_persistent")) &&
-            state.CharacterUses.Any(use => use.CardInstanceId == itemId && use.Modes.Any(mode => mode.AbilityId == abilityId && mode.SubscriptionActive));
+        public static IEnumerable<CharacterModeDefinition> PersistentModes(GameState state, ItemInstanceState card)
+        {
+            if (card == null) return Enumerable.Empty<CharacterModeDefinition>();
+            var definition = state.ContentDefinitions?.Characters.Find(d => d.CardId == card.DefinitionId || d.TemplateId == card.DefinitionId);
+            if (definition?.PersistentModes != null) return definition.PersistentModes;
+            if (definition == null && state.ContentDefinitions?.Characters.Count > 0) return Enumerable.Empty<CharacterModeDefinition>();
+            // 旧对局可能尚未冻结模式声明。
+            var installed = CharacterCardDatabase.IsInitialized ? CharacterCardDatabase.Get(card.DefinitionId) : null;
+            return installed?.PersistentModes ?? Enumerable.Empty<CharacterModeDefinition>();
+        }
+
+        public static bool IsSubscriptionActive(GameState state, string itemId, string abilityId)
+        {
+            var card = state.ItemZones.Items.Find(i => i.ItemId == itemId);
+            return card != null && state.ItemZones.Zones.Exists(z => z.ZoneId == card.ZoneId && z.TemplateId == "core.zone.character_persistent") &&
+                PersistentModes(state, card).Any(m => m.AbilityId == abilityId);
+        }
         private sealed class PersistentSourceFactsCall
         {
             internal EffectRegistry Registry;
@@ -537,12 +566,9 @@ namespace YC.Domain.Cards
                 registration.AbilityId != abilityId || registration.ContentHash != handlerHash || registration.EventType != context.Event.EventType ||
                 !state.EffectRuntime.RuleEvents.Any(e => ReferenceEquals(e, trigger.Event)) ||
                 !state.EffectRuntime.EffectNodes.Any(n => ReferenceEquals(n, owner)) ||
-                owner.EffectTypeId != CharacterAbilityEffectExecutor.ActivationEffectTypeId ||
-                Text(owner.NormalizedArguments, "abilityId") != abilityId || Value(owner.NormalizedArguments, "cardInstanceId")?.ReferenceId != binding.ItemId ||
                 !IsSubscriptionActive(state, binding.ItemId, abilityId)) return false;
-            var use = state.CharacterUses.SingleOrDefault(u => u.UseId == Text(owner.NormalizedArguments, "useId") &&
-                u.CardInstanceId == binding.ItemId && u.OwnerEffectId == owner.ParentEffectId);
-            if (use == null || !use.Modes.Any(m => m.AbilityId == abilityId && m.SubscriptionActive && m.Mode == Text(owner.NormalizedArguments, "mode"))) return false;
+            if (!ReferenceEquals(owner, trigger.OwnerNode) && (owner.EffectTypeId != CharacterAbilityEffectExecutor.ActivationEffectTypeId ||
+                Text(owner.NormalizedArguments, "abilityId") != abilityId || Value(owner.NormalizedArguments, "cardInstanceId")?.ReferenceId != binding.ItemId)) return false;
             source = registry.QuerySources(state, context.Event.PlayerId).SingleOrDefault(s => s.ItemId == binding.ItemId && s.AbilityId == abilityId);
             return source != null;
         }
@@ -598,7 +624,7 @@ namespace YC.Domain.Cards
         {
             receipt = null; reason = "source_facts_binding_invalid";
             var source = binding?.SourceRef;
-            if (binding == null || binding.ProtocolVersion != 1 || source == null || source.GrantingSourceRefs == null ||
+            if (binding == null || (binding.ProtocolVersion != 1 && binding.ProtocolVersion != 2) || source == null || source.GrantingSourceRefs == null ||
                 binding.SourceDigest != PersistentSourceDigest(source) ||
                 binding.ContentPackHash != state.ContentPackHash || source.RuleOwnerItemId != source.ItemId ||
                 sourceId != "character-card:" + source.ItemId || player != source.AuthorizedPlayerId ||
@@ -609,12 +635,16 @@ namespace YC.Domain.Cards
             var use = state.CharacterUses.SingleOrDefault(u => u.UseId == binding.UseId);
             if (trigger == null || binding.SubscriptionId != source.AbilityId + ".persistent." + trigger.EventType ||
                 binding.HandlerId != binding.SubscriptionId || string.IsNullOrEmpty(binding.HandlerHash) || string.IsNullOrEmpty(binding.HandlerVersion) ||
-                activation?.EffectTypeId != CharacterAbilityEffectExecutor.ActivationEffectTypeId || Text(activation.NormalizedArguments, "abilityId") != source.AbilityId ||
-                activation.Status != EffectNodeStatus.Completed || activation.LastCommitSequence > trigger.CommitSequence ||
-                Value(activation.NormalizedArguments, "cardInstanceId")?.ReferenceId != source.ItemId || Text(activation.NormalizedArguments, "useId") != binding.UseId ||
-                use == null || use.CardInstanceId != source.ItemId || use.OwnerEffectId != activation.ParentEffectId ||
-                !use.Modes.Any(m => m.AbilityId == source.AbilityId && m.Mode == Text(activation.NormalizedArguments, "mode") && m.Activated) ||
                 !state.ItemZones.Items.Any(i => i.ItemId == source.ItemId && i.DefinitionId == source.DefinitionId)) return false;
+            if (binding.ProtocolVersion == 1)
+            {
+                if (activation?.EffectTypeId != CharacterAbilityEffectExecutor.ActivationEffectTypeId || Text(activation.NormalizedArguments, "abilityId") != source.AbilityId ||
+                    activation.Status != EffectNodeStatus.Completed || activation.LastCommitSequence > trigger.CommitSequence ||
+                    Value(activation.NormalizedArguments, "cardInstanceId")?.ReferenceId != source.ItemId || Text(activation.NormalizedArguments, "useId") != binding.UseId ||
+                    use == null || use.CardInstanceId != source.ItemId || use.OwnerEffectId != activation.ParentEffectId ||
+                    !use.Modes.Any(m => m.AbilityId == source.AbilityId && m.Mode == Text(activation.NormalizedArguments, "mode") && m.Activated)) return false;
+            }
+            else if (binding.UseId != "" || binding.ActivationEffectId != "") return false;
             receipt = state.EffectRuntime.DispatchReceipts.SingleOrDefault(r => r.EventId == trigger.EventId && r.SubscriptionId == binding.SubscriptionId);
             if (receipt == null || !receipt.Succeeded || receipt.HandlerId != binding.HandlerId || receipt.AbilityId != source.AbilityId ||
                 receipt.DefinitionVersion != binding.HandlerVersion || receipt.RouteTier != (int)EffectRouteTier.Observer) return false;
@@ -631,8 +661,7 @@ namespace YC.Domain.Cards
             else if (current && (state.ContentDefinitions?.AbilitySources == null ||
                 !AbilitySourceService.IsCurrent(state, state.ContentDefinitions.AbilitySources, source)))
             { reason = "source_facts_binding_source_stale"; return false; }
-            if (current && (!IsSubscriptionActive(state, source.ItemId, source.AbilityId) ||
-                !use.Modes.Any(m => m.AbilityId == source.AbilityId && m.Mode == Text(activation.NormalizedArguments, "mode") && m.SubscriptionActive)))
+            if (current && !IsSubscriptionActive(state, source.ItemId, source.AbilityId))
             { reason = "source_facts_binding_source_stale"; return false; }
             reason = ""; return true;
         }
@@ -654,6 +683,18 @@ namespace YC.Domain.Cards
                 foreach (var id in receipt.AttachedEffectIds)
                 {
                     var root = state.EffectRuntime.EffectNodes.SingleOrDefault(n => n.EffectId == id);
+                    // 旧离场收据记录的是旁路结算段，Lua 正文在段的直接子节点上。
+                    if (root?.EffectTypeId == SettlementEntryService.SegmentTypeId && state.EffectRuntime.DeferredResponses.Any(r =>
+                        r.ProtocolVersion == 0 && r.ResponseRootEffectId == id && r.SourceEventId == receipt.EventId &&
+                        receipt.DeferredResponseIds.Contains(r.DeferredResponseId)))
+                    {
+                        bool declared = state.ContentDefinitions?.AbilitySources.Any(d => d.AbilityId == receipt.AbilityId) == true ||
+                            registry?.ContainsAbilityDeclaration(d => d.AbilityId == receipt.AbilityId) == true;
+                        if (declared && root.Status != EffectNodeStatus.Completed && root.Status != EffectNodeStatus.Failed &&
+                            root.ChildEffectIds.Any(child => state.EffectRuntime.EffectNodes.Single(n => n.EffectId == child).PersistentSourceFacts == null))
+                        { reason = "source_facts_binding_missing"; return false; }
+                        continue;
+                    }
                     if (root != null && root.SourceId.StartsWith("character-card:", StringComparison.Ordinal) && root.PersistentSourceFacts == null &&
                         root.Status != EffectNodeStatus.Completed && root.Status != EffectNodeStatus.Failed && root.Status != EffectNodeStatus.Faulted &&
                         (state.ContentDefinitions?.AbilitySources.Any(d => d.AbilityId == receipt.AbilityId) == true || registry?.HasAbilityCatalog == true))
@@ -802,7 +843,7 @@ namespace YC.Domain.Cards
             "persistent_source_facts.v1", new[] { source.SourceKey, source.ItemId, source.DefinitionId, source.AbilityId, source.ActiveFaceId,
                 source.DeclarationVersion, source.AuthorizedPlayerId.ToString(CultureInfo.InvariantCulture), source.AuthorizationRef,
                 source.EffectiveZoneId, source.RuleOwnerItemId }.Concat(source.GrantingSourceRefs).ToArray()));
-        /// <summary>持续订阅按真实实例查询，每次触发使用该实例的激活上下文；源牌离场后不再挂新子树。</summary>
+        /// <summary>按持续区内的真实牌实例分发事件，每个响应保留自己的来源。</summary>
         public static void RegisterPersistentObserver(EffectRegistry registry, string abilityId, string eventType, string version, string contentHash, Func<EffectEventHandlerContext, IList<EffectSpec>> handler, string observerSubjectPolicy = "controller",
             EventResponseAttachmentKind responseAttachment = EventResponseAttachmentKind.RequiredChild,
             Func<EffectEventHandlerContext, EffectSpec, DeferredEventResponseDescriptor> describeDeferredResponse = null)
@@ -826,15 +867,30 @@ namespace YC.Domain.Cards
                     if (eventType == "PlayerCleanupStarted")
                     {
                         string key = context.State.Round.ToString(CultureInfo.InvariantCulture) + ":" + context.State.ActionRound.ToString(CultureInfo.InvariantCulture);
-                        var modes = context.State.CharacterUses.Where(use => use.CardInstanceId == item.ItemId).SelectMany(use => use.Modes).Where(mode => mode.AbilityId == abilityId && mode.SubscriptionActive).ToList();
-                        if (modes.Any(mode => mode.LastCleanupKey == key)) continue;
-                        foreach (var mode in modes) mode.LastCleanupKey = key;
+                        var cleanup = Value(item.LocalState, "lastCleanupByAbility");
+                        if (cleanup == null)
+                        {
+                            cleanup = Object();
+                            item.LocalState.Properties.Add(new NormalizedValueEntry { Name = "lastCleanupByAbility", Value = cleanup });
+                            item.LocalState.Properties.Sort((a,b) => StringComparer.Ordinal.Compare(a.Name,b.Name));
+                        }
+                        var prior = Value(cleanup, abilityId);
+                        if (prior?.StringValue == key || prior == null && context.State.CharacterUses.Any(u => u.CardInstanceId == item.ItemId &&
+                            u.Modes.Any(m => m.AbilityId == abilityId && m.LastCleanupKey == key))) continue;
+                        cleanup.Properties.RemoveAll(p => p.Name == abilityId);
+                        cleanup.Properties.Add(new NormalizedValueEntry { Name = abilityId, Value = NormalizedValue.CreateString(key) });
+                        cleanup.Properties.Sort((a,b) => StringComparer.Ordinal.Compare(a.Name,b.Name));
                     }
-                    var source = context.State.EffectRuntime.EffectNodes.Last(node => node.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId && Text(node.NormalizedArguments, "abilityId") == abilityId && Value(node.NormalizedArguments, "cardInstanceId")?.ReferenceId == item.ItemId);
+                    var activation = context.State.EffectRuntime.EffectNodes.LastOrDefault(node => node.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId &&
+                        node.Status == EffectNodeStatus.Completed && node.PlayerId == item.ControllerSubject.PlayerId &&
+                        Text(node.NormalizedArguments, "abilityId") == abilityId && Value(node.NormalizedArguments, "cardInstanceId")?.ReferenceId == item.ItemId &&
+                        context.State.CharacterUses.Any(u => u.UseId == Text(node.NormalizedArguments, "useId") && u.Modes.Any(m => m.AbilityId == abilityId && m.Activated)));
+                    var source = activation ?? context.OwnerNode;
+                    string useId = Text(activation?.NormalizedArguments, "useId");
                     var ruleEvent = GameStateCloneService.DeepClone(context.Event);
                     ruleEvent.PlayerId = item.ControllerSubject.PlayerId;
                     ruleEvent.HostOnlyPayload = context.Event.HostOnlyPayload?.Kind == NormalizedValueKind.Object ? context.Event.HostOnlyPayload.Clone() : context.Event.Payload?.Kind == NormalizedValueKind.Object ? context.Event.Payload.Clone() : Object();
-                    foreach (var entry in new[] { new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("character_card", item.ItemId) }, new NormalizedValueEntry { Name = "useId", Value = NormalizedValue.CreateString(Text(source.NormalizedArguments, "useId")) } })
+                    foreach (var entry in new[] { new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("character_card", item.ItemId) }, new NormalizedValueEntry { Name = "useId", Value = NormalizedValue.CreateString(useId) } })
                     { ruleEvent.HostOnlyPayload.Properties.RemoveAll(existing => existing.Name == entry.Name); ruleEvent.HostOnlyPayload.Properties.Add(entry); }
                     ruleEvent.HostOnlyPayload.Properties.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
                     var scoped = new EffectEventHandlerContext(context.State, ruleEvent, source, context.Registration);
@@ -852,7 +908,7 @@ namespace YC.Domain.Cards
                                 SourceRef = GameStateCloneService.DeepClone(actualSource), SourceDigest = PersistentSourceDigest(actualSource), ContentPackHash = context.State.ContentPackHash,
                                 TriggerEventId = context.Event.EventId, SubscriptionId = context.Registration.SubscriptionId,
                                 HandlerId = context.Registration.HandlerId, HandlerHash = contentHash, HandlerVersion = version,
-                                ActivationEffectId = source.EffectId, UseId = Text(source.NormalizedArguments, "useId") };
+                                ProtocolVersion = activation == null ? 2 : 1, ActivationEffectId = activation?.EffectId ?? "", UseId = useId };
                         }
                     }
                     finally { PersistentSourceFactsCalls.Remove(scoped); }
@@ -966,7 +1022,7 @@ namespace YC.Domain.Cards
         {
             var args = Object("useId", NormalizedValue.CreateString(useId), "sourceItemId", NormalizedValue.CreateString(sourceId));
             var spec = EffectSpec.Condition(new[] { EffectSpec.Create(ConsumeSourceTypeId, args, player) }, new[] { EffectSpec.Create(LuaDomainEffectTypeIds.SetCharacterDoubleUseRule,
-                Object("apiVersion", NormalizedValue.CreateInteger(1), "player", NormalizedValue.CreateString(player.ToString(CultureInfo.InvariantCulture)), "scope", NormalizedValue.CreateString("current_use"), "useId", NormalizedValue.CreateString(useId), "sourceItemId", NormalizedValue.CreateString(sourceId)), player) });
+                Object("apiVersion", NormalizedValue.CreateInteger(1), "player", NormalizedValue.CreateString(player.ToString(CultureInfo.InvariantCulture)), "scope", NormalizedValue.CreateString("current_use"), "useId", NormalizedValue.CreateString(useId)), player) });
             spec.Visibility = GameStateVisibilityPolicy.Owner; return spec;
         }
         private static EffectStepResult SetDoubleUse(EffectExecutionContext context)
@@ -982,9 +1038,22 @@ namespace YC.Domain.Cards
                 if (!context.State.CharacterActionRoundPermissions.Any(value => value.SourceEffectId == context.Node.EffectId)) context.State.CharacterActionRoundPermissions.Add(new CharacterActionRoundPermission { PlayerId = context.Node.PlayerId, ExpiresActionRoundSequence = sequence, SourceEffectId = context.Node.EffectId });
                 return EffectStepResult.Completed();
             }
-            var use = context.State.CharacterUses.Find(value => value.UseId == Text(args, "useId"));
-            if (use == null || use.Finished || use.ExecutingPlayerId != context.Node.PlayerId || !use.SourceConsumed || use.DoubleUseSourceItemId != Text(args, "sourceItemId")) return EffectStepResult.Failed("character_double_use_source_not_consumed");
-            use.DoubleUseGranted = true; return EffectStepResult.Completed();
+            string useId = Text(args, "useId");
+            CharacterUseRuntimeState use = null;
+            if (useId.Length > 0) use = context.State.CharacterUses.Find(value => value.UseId == useId);
+            else
+                for (var cursor = context.Node; cursor != null && use == null; cursor = context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == cursor.ParentEffectId))
+                    use = context.State.CharacterUses.Find(value => value.OwnerEffectId == cursor.EffectId);
+            if (use == null || use.Finished || use.ExecutingPlayerId != context.Node.PlayerId || use.ModeOrder.Count != 0) return EffectStepResult.Failed("character_double_use_target_invalid");
+            var owner = context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == use.OwnerEffectId);
+            bool granted = Value(args, "enabled")?.BooleanValue ?? true;
+            Set(owner, "doubleUseOverride", NormalizedValue.CreateBoolean(granted));
+            if (use.SelectionProtocolVersion >= 2)
+            {
+                use.CanOfferSecondEffect = granted;
+                Set(owner, "canOfferSecondEffect", NormalizedValue.CreateBoolean(granted));
+            }
+            use.DoubleUseGranted = granted; return EffectStepResult.Completed();
         }
         public static int ParsePlayer(string value) => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0 ? id : -1;
         public static int GetRetainedBasicCharacterCount(GameState state, int playerId)
@@ -1013,9 +1082,17 @@ namespace YC.Domain.Cards
             reason = string.Empty;
             if (state.SetupRecipe == null) return true;
             foreach (var player in state.Players)
-                if (state.EffectRuntime.EffectNodes.Any(node => node.EffectTypeId == ExpansionSetupFlow.RetentionTypeId && node.PlayerId == player.PlayerId && Flag(node.ContinuationData, "basicCharacterRetentionCompleted")) &&
-                    GetRetainedBasicCharacterCount(state, player.PlayerId) > state.SetupRecipe.MaxRetainedBasicCharacterCount)
+            {
+                var retention = state.EffectRuntime.EffectNodes.Find(node => node.EffectTypeId == ExpansionSetupFlow.RetentionTypeId &&
+                    node.PlayerId == player.PlayerId && Flag(node.ContinuationData, "basicCharacterRetentionCompleted"));
+                if (retention == null || GetRetainedBasicCharacterCount(state, player.PlayerId) <= state.SetupRecipe.MaxRetainedBasicCharacterCount) continue;
+                var protectedIds = Value(retention.ContinuationData, ExpansionSetupFlow.ProtectedCardsKey)?.Items;
+                var types = ItemTypeRegistry.CreateBuiltIn();
+                if (protectedIds == null || state.ItemZones.Items.Any(item => item.ControllerSubject.Kind == ItemSubjectKind.Player &&
+                    item.ControllerSubject.PlayerId == player.PlayerId && types.IsAssignableTo(item.TypeId, "core.basic_character_card") &&
+                    IsRetainedPlayerCardZone(state, item.ZoneId, player.PlayerId) && !protectedIds.Any(id => id.StringValue == item.ItemId)))
                 { reason = "basic_character_limit_exceeded"; return false; }
+            }
             return true;
         }
         private static bool IsCleanupKeyValid(string key)
@@ -1044,7 +1121,7 @@ namespace YC.Domain.Cards
             {
                 if (string.IsNullOrEmpty(use.UseId) || !state.EffectRuntime.EffectNodes.Any(node => node.EffectId == use.OwnerEffectId && node.EffectTypeId == UseTypeId && node.PlayerId == use.ExecutingPlayerId && Text(node.ContinuationData, "currentUseId") == use.UseId) || !state.ItemZones.Items.Any(item => item.ItemId == use.CardInstanceId) || state.FindPlayer(use.ExecutingPlayerId) == null || use.ActionRoundSequence < 1 ||
                     use.ModeOrder == null || use.CompletedModes == null || use.SkippedModes == null || use.Modes == null || use.Modes.Count != 2 || use.Modes.Any(mode => mode == null) || use.Modes.Select(mode => mode.Mode).Distinct().Count() != 2 ||
-                    use.Modes.Any(mode => mode == null || mode.Mode != "strategy" && mode.Mode != "tactic" || string.IsNullOrEmpty(mode.AbilityId) || !new[] { "normal", "persistent", "one_shot" }.Contains(mode.SkillType) || mode.SubscriptionActive && (mode.SkillType != "persistent" || !mode.Activated) || !IsCleanupKeyValid(mode.LastCleanupKey)) ||
+                    use.Modes.Any(mode => mode == null || mode.Mode != "strategy" && mode.Mode != "tactic" || string.IsNullOrEmpty(mode.AbilityId) || !new[] { "normal", "persistent", "one_shot" }.Contains(mode.SkillType) || !IsCleanupKeyValid(mode.LastCleanupKey)) ||
                     use.ModeOrder.Distinct().Count() != use.ModeOrder.Count || use.ModeOrder.Any(mode => mode != "strategy" && mode != "tactic") || use.CompletedModes.Distinct().Count() != use.CompletedModes.Count || use.CompletedModes.Any(mode => !use.ModeOrder.Contains(mode)) ||
                     use.SourceConsumed && string.IsNullOrEmpty(use.DoubleUseSourceItemId) || use.Finished && !use.SelectionCancelled && (use.ModeOrder.Count == 0 || string.IsNullOrEmpty(use.FinishDestinationZoneId) || use.ModeOrder.Any(mode => !use.CompletedModes.Contains(mode) && !use.SkippedModes.Contains(mode)))) return false;
                 if (use.SelectionProtocolVersion < 1 || use.SelectionProtocolVersion > 3) return false;
@@ -1059,7 +1136,7 @@ namespace YC.Domain.Cards
                         node.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId && Text(node.NormalizedArguments, "useId") == use.UseId && Text(node.NormalizedArguments, "mode") == use.SkippedModes[0]);
                     if (stopped == null || use.Finished && (stopped.Status != EffectNodeStatus.Failed || stopped.FailureReason != ModeStoppedReason)) return false;
                     var scope = GetModeOwnedEffects(state, use, stopped);
-                    if (!state.EffectRuntime.Journal.Any(entry => entry.CommandId == use.StopCommandId && entry.Detail == ModeStoppedReason && scope.Contains(entry.EntityId)) ||
+                    if (!state.EffectRuntime.RuleJournalEntries.Any(entry => entry.CommandId == use.StopCommandId && entry.Detail == ModeStoppedReason && scope.Contains(entry.EntityId)) ||
                         !state.EffectRuntime.EffectNodes.Any(node => node.ParentEffectId == use.OwnerEffectId && node.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId &&
                             Text(node.NormalizedArguments, "mode") == use.ModeOrder[0] && (node.Status == EffectNodeStatus.Completed || node.Status == EffectNodeStatus.Failed))) return false;
                     foreach (var stoppedNode in state.EffectRuntime.EffectNodes.Where(node => Text(node.ContinuationData, StoppedUseKey) == use.UseId))
@@ -1078,7 +1155,7 @@ namespace YC.Domain.Cards
                     if (use.ModeOrder.Count == 2 && !use.DoubleUseGranted) return false;
                     if (!use.Finished && owner.FlowStage == "choose_second_mode" && !ShouldOfferSecondMode(use)) return false;
                     if (use.SelectionCancelled && (!use.Finished || use.SourceConsumed || use.ModeOrder.Count != 0 || use.CompletedModes.Count != 0 ||
-                        !string.IsNullOrEmpty(use.FinishDestinationZoneId) || use.Modes.Any(mode => mode.Activated || mode.SubscriptionActive) ||
+                        !string.IsNullOrEmpty(use.FinishDestinationZoneId) || use.Modes.Any(mode => mode.Activated) ||
                         state.EffectRuntime.EffectNodes.Any(node => node.ParentEffectId == owner.EffectId && node.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId))) return false;
                 }
             }
@@ -1112,10 +1189,10 @@ namespace YC.Domain.Cards
         public static string ValidateArguments(string typeId, NormalizedValue args)
         {
             if (typeId != LuaDomainEffectTypeIds.SetCharacterDoubleUseRule) return "character_arguments_invalid";
-            string[] allowed = new[] { "apiVersion", "player", "scope", "useId", "sourceItemId", "expiresActionRoundSequence" };
+            string[] allowed = new[] { "apiVersion", "player", "scope", "useId", "sourceItemId", "expiresActionRoundSequence", "enabled" };
             if (args?.Kind != NormalizedValueKind.Object || args.Properties.Any(entry => entry.Name != "kind" && entry.Name != "effectTypeId" && !allowed.Contains(entry.Name))) return "character_arguments_invalid";
             if (Number(args, "apiVersion") != 1 || ParsePlayer(Text(args, "player")) < 1) return "character_arguments_invalid";
-            if (Text(args, "scope") == "current_use") return Text(args, "useId").Length > 0 && Text(args, "sourceItemId").Length > 0 && Value(args, "expiresActionRoundSequence") == null ? "" : "character_arguments_invalid";
+            if (Text(args, "scope") == "current_use") return (Value(args, "useId") == null || Text(args, "useId").Length > 0) && (Value(args, "enabled") == null || Value(args, "enabled").Kind == NormalizedValueKind.Boolean) && Value(args, "expiresActionRoundSequence") == null ? "" : "character_arguments_invalid";
             return Text(args, "scope") == "action_round" && Value(args, "expiresActionRoundSequence")?.Kind == NormalizedValueKind.Integer && Number(args, "expiresActionRoundSequence") > 0 && Value(args, "useId") == null && Value(args, "sourceItemId") == null ? "" : "character_arguments_invalid";
         }
     }

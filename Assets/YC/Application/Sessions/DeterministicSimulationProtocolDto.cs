@@ -21,9 +21,11 @@ namespace YC.Application.Sessions
         public long CheckpointGlobalSequence;
         public string CheckpointPrefixDigest = string.Empty;
         public int MaximumQueuedCommands = 256;
-        public int MaximumLogCommands = 4096;
-        public int MaximumRegisteredWindows = 4096;
-        public int MaximumBoundaryFacts = 4096;
+        // 正式对局的累计历史不能变成操作次数上限；乱序和传输分段仍有各自的容量控制。
+        public int MaximumLogCommands = int.MaxValue;
+        public int MaximumRegisteredWindows = int.MaxValue;
+        public int MaximumBoundaryFacts = int.MaxValue;
+        public int MaximumWindowBatchCommands = 4096;
         public int PumpCommandsPerFrame = 8;
 
         public static string ReplicaIdForPlayer(int playerId) => "player." + playerId.ToString(CultureInfo.InvariantCulture);
@@ -156,6 +158,12 @@ namespace YC.Application.Sessions
     [Serializable]
     public sealed class SimulationRecoveryCheckpointDto
     {
+        // 续局与断线恢复共用同一份 UTF-8 检查点，收发和安装使用相同的原文上限。
+        public const int MaximumUtf8Bytes = 128 * 1024 * 1024;
+        private static readonly System.Text.UTF8Encoding Utf8 = new System.Text.UTF8Encoding(false, true);
+        internal static bool FitsUtf8Limit(string json) => !string.IsNullOrEmpty(json) &&
+            json.Length <= MaximumUtf8Bytes && Utf8.GetByteCount(json) <= MaximumUtf8Bytes;
+
         public SimulationRecoveryBaselineDto Baseline;
         public HostSessionArchiveDto Archive;
         public GameSessionLogContinuationDto Continuation;

@@ -66,7 +66,8 @@ namespace YC.Presentation.Workflows
             {
                 var state = context.CurrentState;
                 var player = state == null ? null : state.FindPlayer(context.LocalPlayerId);
-                if (!IsActive || !IsDraftScopeCurrent() || !string.IsNullOrEmpty(inFlightCommandId) || player == null || HasBlockingChoice)
+                if (!IsActive || !IsDraftScopeCurrent() || !string.IsNullOrEmpty(inFlightCommandId) ||
+                    !string.IsNullOrEmpty(confirmedTarget) || player == null || HasBlockingChoice)
                     return string.Empty;
                 return BuildConfirmationScope();
             }
@@ -196,7 +197,11 @@ namespace YC.Presentation.Workflows
             // 统一路由已完成首击预选和二次合法性校验，这里只处理确认后的业务命令。
             if (paymentPreparation.IsInFlight)
             {
-                confirmedTarget = locationId;
+                if (string.IsNullOrEmpty(confirmedTarget))
+                {
+                    confirmedTarget = locationId;
+                    view.ClearHighlights();
+                }
                 return InteractionResult.Consumed;
             }
             Move(locationId);
@@ -206,8 +211,7 @@ namespace YC.Presentation.Workflows
         public void OnMapTargetPreselected(WorkflowHighlightTargetKind kind, string targetId)
         {
             if (kind != WorkflowHighlightTargetKind.Location || !IsActive || !IsDraftScopeCurrent() ||
-                !string.IsNullOrEmpty(inFlightCommandId) || !HasMoveTarget(targetId)) return;
-            confirmedTarget = null;
+                !string.IsNullOrEmpty(inFlightCommandId) || !string.IsNullOrEmpty(confirmedTarget) || !HasMoveTarget(targetId)) return;
             preselectedTarget = targetId;
             if (!paymentPreparation.IsInFlight && paymentPreparation.Current?.TargetId != targetId)
                 PrepareTarget(targetId);
@@ -518,7 +522,7 @@ namespace YC.Presentation.Workflows
             var player = state == null ? null : state.FindPlayer(context.LocalPlayerId);
             var highlights = new List<WorkflowHighlight>();
             if (!(IsDraftCurrent() || paymentPreparation.IsInFlight && IsDraftScopeCurrent()) || player == null || string.IsNullOrEmpty(player.CityLocationId) ||
-                !string.IsNullOrEmpty(inFlightCommandId) || HasBlockingChoice || !IsLocalPlayersTurn() ||
+                !string.IsNullOrEmpty(inFlightCommandId) || !string.IsNullOrEmpty(confirmedTarget) || HasBlockingChoice || !IsLocalPlayersTurn() ||
                 (state.Phase != GamePhase.ActionRound1 && state.Phase != GamePhase.ActionRound2))
             {
                 return highlights;

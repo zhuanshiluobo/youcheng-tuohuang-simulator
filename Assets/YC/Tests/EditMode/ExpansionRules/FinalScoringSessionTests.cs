@@ -1,4 +1,6 @@
+using System;
 using System.Linq;
+using System.Reflection;
 using Newtonsoft.Json;
 using NUnit.Framework;
 using YC.Application.Gameplay;
@@ -145,6 +147,31 @@ namespace YC.Tests.EditMode.ExpansionRules
             }
             Assert.That(fixture.State.FinalScoring.IsResolved, Is.True); Assert.That(fixture.State.FindPlayer(1).Score, Is.EqualTo(2));
         }
+        [Test]
+        public void EndActionDoesNotTransferTheWorkGraphExposedToScoringProgress()
+        {
+            fixture = new FinalScoringTestFixture();
+            fixture.Start();
+            fixture.Until(() => fixture.State.FinalScoring?.Session != null);
+            var work = fixture.State;
+            GameState exposed = null;
+            var handler = new EndActionCommandHandler(new RoundAdvanceService(), null, fixture.Registry, null, state =>
+            {
+                exposed = state;
+                return ValidationResult.Success;
+            });
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var scopeType = typeof(EffectRegistry).Assembly.GetType("YC.Domain.Effects.ExecutionWorkRetentionScope", true);
+            using var scope = (IDisposable)scopeType.GetConstructor(instance, null, new[] { typeof(GameState) }, null)
+                .Invoke(new object[] { work });
+            var result = (CommandResult)typeof(EndActionCommandHandler).GetMethod("HandleInCommandWork", instance)
+                .Invoke(handler, new object[] { work, new GameCommand { Kind = GameCommandKind.EndAction, PlayerId = 1 } });
+
+            Assert.That(result.Succeeded, Is.True, result.Validation.Reason);
+            Assert.That(exposed, Is.SameAs(work));
+            Assert.That(scopeType.GetProperty("CanTrustIndependentWrites", instance).GetValue(scope), Is.False);
+        }
+
         [Test] public void RelatedMapChangeAfterSpecialStopsRatherThanRecomputingAndKeepsFirstIncome()
         {
             fixture = new FinalScoringTestFixture(eventScript: ScoreAndIron, includeCities: true);

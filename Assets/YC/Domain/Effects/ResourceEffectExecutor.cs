@@ -134,11 +134,12 @@ namespace YC.Domain.Effects
             registry.Register(new EffectRegistration(typeId, executor.Execute, executor.isPaymentExecutor ? EffectExecutorKind.IntrinsicFlow : EffectExecutorKind.Atomic,
                 executor.isPaymentExecutor ? PaymentDefinitionVersion : typeId == ResourceEffectTypeIds.Gain ? GainDefinitionVersion : DefinitionVersion)
             {
-                Validator = executor.ValidateSpec,
+                NativeReadOnlySpecValidator = executor.ValidateSpec,
                 ExecutionDoesNotRetainState = true,
                 // 三种非付款执行只更新资源/分数标量，并构造独立结果；付款保留原完整图复核。
                 ExecutionPreservesUniqueReferences = !executor.isPaymentExecutor,
-                ExecutionPreservesJournalPrefix = !executor.isPaymentExecutor
+                ExecutionPreservesJournalPrefix = !executor.isPaymentExecutor,
+                ExecutionPreservesRuleEventPrefix = !executor.isPaymentExecutor
             });
         }
 
@@ -222,6 +223,8 @@ namespace YC.Domain.Effects
                         return EffectStepResult.Failed("resource_gain_not_minimum");
                 }
             }
+            if (amount > int.MaxValue - current)
+                return EffectStepResult.Failed("resource_gain_overflow");
             player.Resources.Set(resourceType, current + amount);
             return EffectStepResult.Completed(Result(playerId, ResourceEffectTypeIds.Gain, amount, resourceType));
         }

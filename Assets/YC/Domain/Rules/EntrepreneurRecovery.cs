@@ -77,9 +77,9 @@ namespace YC.Domain.Rules
                 foreach (var player in setup.Players)
                 {
                     var definition = state.ContentDefinitions.Entrepreneurs.Single(d => d.DefinitionId == player.DefinitionId);
-                    var ability = state.ItemZones.Items.SingleOrDefault(i => i.ItemId == player.AbilityItemId && i.DefinitionId == definition.DefinitionId && i.OwnerSubject.PlayerId == player.PlayerId && i.ControllerSubject.PlayerId == player.PlayerId);
+                    var ability = state.ItemZones.Items.SingleOrDefault(i => i.ItemId == player.AbilityItemId && i.DefinitionId == definition.DefinitionId && i.OwnerSubject.PlayerId == player.PlayerId);
                     var playerNode = state.EffectRuntime.EffectNodes.SingleOrDefault(n => n.EffectId == player.OwnerEffectId && n.EffectTypeId == EntrepreneurFlow.PlayerTypeId && n.PlayerId == player.PlayerId && n.ParentEffectId == owner.EffectId);
-                    if (ability == null || playerNode == null || state.ItemZones.Zones.Single(z => z.ZoneId == ability.ZoneId).TemplateId != "core.zone.entrepreneur_active" ||
+                    if (ability == null || playerNode == null || (state.ItemZones.Zones.Single(z => z.ZoneId == ability.ZoneId).TemplateId != "core.zone.entrepreneur_active" || ability.ControllerSubject.PlayerId != player.PlayerId) && !ItemTransferService.HasDirectArrival(state, ability) ||
                         !new[] { "allocated", "complete" }.Contains(player.Stage) || player.Stage == "complete" && player.SetupReceiptId != StableIdFactory.Create("entrepreneur-setup", playerNode.EffectId, player.DefinitionId) ||
                         player.AllocatedItemIds.Distinct().Count() != player.AllocatedItemIds.Count || player.AllocatedItemIds.Any(id => !state.ItemZones.Items.Any(i => i.ItemId == id && i.OwnerSubject.PlayerId == player.PlayerId)) || player.RoundGroups.Count != 4) return false;
                     int expectedItems = 1 + definition.RoundGroups.SelectMany(g => g.Candidates).Select(f => f.EntityDefinitionId).Distinct().Count() + definition.Components.Sum(c => c.Quantity);

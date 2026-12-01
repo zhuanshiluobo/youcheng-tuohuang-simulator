@@ -168,6 +168,10 @@ namespace YC.Tests.EditMode
             f.Router.OnLocationClicked(target, 20); var preparation = f.Port.Commands.Last();
             f.Router.OnLocationClicked(target, 21);
             Assert.That(f.Port.Commands.Count(command => command.Kind == GameCommandKind.MoveCity), Is.Zero);
+            Assert.That(f.Router.BuildActivePresentation().Highlights.Any(h => h.IsInteractive), Is.False,
+                "已确认目标时，等待付款回执期间不能再次进入选点。");
+            f.Router.OnLocationClicked(target, 21);
+            f.Router.OnLocationClicked(target, 22);
             f.Router.NotifyInteractionCommandResolved("old-game", preparation.CommandId, true, default);
             Assert.That(f.Move.IsSubmissionInFlight, Is.True);
             f.ResolvePreparation(preparation, target);

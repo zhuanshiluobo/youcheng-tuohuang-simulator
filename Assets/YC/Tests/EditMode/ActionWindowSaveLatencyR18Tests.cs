@@ -30,6 +30,7 @@ namespace YC.Tests.EditMode
         {
             using var group = new NetworkGroup("r18-publication", Payment, hostOwnsWindow: true);
             group.Host.TryReadPublishedSnapshot(out var initial);
+            var initialValidation = initial.ReadLocalValidationPrefix();
             var privateView = R18Field(initial, "view"); var checkpoint = R18Field(initial, "checkpoint");
             group.ReadOnlyActorBarrier(); group.Host.TryReadPublishedSnapshot(out var repeated);
             Require(repeated.Version > initial.Version && repeated.StateRevision == initial.StateRevision, "只读发布未推进或改动了规则版本");
@@ -42,8 +43,28 @@ namespace YC.Tests.EditMode
             group.Invoke("r18.invoke"); group.AnswerAll("r18.answer."); group.End("r18.end");
             group.Exchange(() => group.AllConfirmed(4)); group.Host.TryReadPublishedSnapshot(out var next);
             Require(!ReferenceEquals(privateView, R18Field(next, "view")) && !ReferenceEquals(checkpoint, R18Field(next, "checkpoint")), "新状态或确认点错误复用旧图");
-            Require(next.CreateSaveCheckpointAsync().GetAwaiter().GetResult().Baseline.ConfirmedGlobalSequence == 4, "新确认点仍指向旧保存边界");
-            Require(initial.CreateSaveCheckpointAsync().GetAwaiter().GetResult().Baseline.ConfirmedGlobalSequence == 0, "旧发布句柄被新确认点改写");
+            var confirmed = next.CreateSaveCheckpointAsync().GetAwaiter().GetResult().Baseline;
+            var original = initial.CreateSaveCheckpointAsync().GetAwaiter().GetResult().Baseline;
+            Require(confirmed.ConfirmedGlobalSequence == 4 && confirmed.ConfirmedCommands.Select(receipt => receipt.Outcome.GlobalCommandSequence)
+                .SequenceEqual(new long[] { 1, 2, 3, 4 }), "新确认点缺少固定确认收据或原有顺序");
+            Require(original.ConfirmedGlobalSequence == 0 && original.ConfirmedCommands.Count == 0, "旧发布句柄读取了后来追加的收据");
+            var validation = next.ReadLocalValidationPrefix();
+            Require(validation.ValidatedThroughSequence == 4 && validation.PrefixDigest == confirmed.CommandPrefixDigest &&
+                validation.Outcomes.Select(outcome => outcome.GlobalCommandSequence).SequenceEqual(new long[] { 1, 2, 3, 4 }),
+                "公开校验前缀缺少确认序号或原有顺序");
+            int revision = validation.Outcomes[0].StateRevision;
+            validation.Outcomes[0].StateRevision = -999;
+            confirmed.ConfirmedCommands[0].Outcome.StateRevision = -999;
+            Require(next.ReadLocalValidationPrefix().Outcomes[0].StateRevision == revision, "公开结果改写了规则账本");
+            Require(next.CreateSaveCheckpointAsync().GetAwaiter().GetResult().Baseline.ConfirmedCommands[0].Outcome.StateRevision == revision,
+                "上一次导出改写了同一发布句柄的固定收据");
+            Require(initial.ReadLocalValidationPrefix().Outcomes.Count == 0 &&
+                initial.ReadLocalValidationPrefix().PrefixDigest == initialValidation.PrefixDigest, "旧账本视图读到了后续结果");
+            var observedRevision = typeof(SimulationPublishedSnapshot).GetMethod("TryReadObservedRevision", BindingFlags.Instance | BindingFlags.NonPublic);
+            var parameters = new object[] { 1L, 0 };
+            Require(!(bool)observedRevision.Invoke(initial, parameters) &&
+                (bool)observedRevision.Invoke(next, parameters) && (int)parameters[1] == revision,
+                "请求校验观察到了所在发布之后的修订，或丢失了已确认修订");
             group.CheckNoFault();
         }
 
@@ -123,7 +144,7 @@ namespace YC.Tests.EditMode
             var pending = MatchSaveData.CreateFromLocalCaptureAsync(header, capture);
             header.Seats[0].PlayerName = "后续改动"; header.GameId = "后续改动";
             R16Answer(session, "r18.async.choice"); var saved = pending.GetAwaiter().GetResult(); saved.Validate();
-            Require(saved.Seats[0].PlayerName == name && saved.GameId == source.GameId && string.IsNullOrEmpty(saved.SimulationCheckpointJson), "后台保存使用了后续头信息或混入联机上下文");
+            Require(saved.Seats[0].PlayerName == name && saved.GameId == source.GameId && string.IsNullOrEmpty(saved.SimulationBaselineJson) && string.IsNullOrEmpty(saved.SimulationCheckpointJson), "后台保存使用了后续头信息或混入联机上下文");
             var recovered = HostRecoveryService.RecoverJson(saved.ArchiveJson, f.Registry);
             Require(recovered.Succeeded && recovered.State.FindPlayer(1).Resources.PureOriginium == 0 &&
                 session.State.FindPlayer(1).Resources.PureOriginium == 1, "后台序列化读到了后续活动状态");

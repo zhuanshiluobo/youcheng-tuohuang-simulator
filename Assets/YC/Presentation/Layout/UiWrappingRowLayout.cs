@@ -78,6 +78,8 @@ namespace YC.Presentation
             var fittedWidth = expandSingleRowToHeight ? float.PositiveInfinity : width;
             foreach (var slot in rectChildren)
             {
+                // 空供应位以及只有固定高度的内容不参与反推卡宽。
+                if (MeasureSupplyHeight(slot, width * 2f) <= MeasureSupplyHeight(slot, width)) continue;
                 if (!expandSingleRowToHeight && MeasureSupplyHeight(slot, fittedWidth) <= available) continue;
                 var low = 0f;
                 var high = width;
@@ -94,7 +96,7 @@ namespace YC.Presentation
                 }
                 fittedWidth = Mathf.Min(fittedWidth, low);
             }
-            return fittedWidth;
+            return float.IsPositiveInfinity(fittedWidth) ? width : fittedWidth;
         }
 
         private static float MeasureSupplyHeight(RectTransform slot, float width)
@@ -105,12 +107,12 @@ namespace YC.Presentation
             foreach (Transform child in slot)
             {
                 if (!child.gameObject.activeInHierarchy) continue;
-                var card = child.GetComponent<FacilityEffectCardView>();
-                if (card == null) continue;
-                total += card.MeasureSlotSize(width).y;
+                if (child.TryGetComponent<FacilitySupplyStackLayout>(out var stack)) total += stack.MeasureHeight(width);
+                else if (child.TryGetComponent<FacilityEffectCardView>(out var card)) total += card.MeasureSlotSize(width).y;
+                else continue;
                 if (count++ > 0 && layout != null) total += layout.spacing;
             }
-            return count == 0 ? LayoutUtility.GetPreferredHeight(slot) : total;
+            return total;
         }
 
         public override void CalculateLayoutInputVertical()
