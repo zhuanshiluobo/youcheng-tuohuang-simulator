@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Unity = 'D:\2022.3.62f1c1\Editor\Unity.exe',
     [string]$Config = "$env:LOCALAPPDATA\NoMadCity\EOS\Crossplay-Test.json",
     [ValidateRange(1,2100000000)][int]$VersionCode = 968

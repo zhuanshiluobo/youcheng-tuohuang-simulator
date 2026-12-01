@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$AndroidPlayer)
+﻿param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$AndroidPlayer)
 $ErrorActionPreference = 'Stop'
 $analyzer = Get-ChildItem -LiteralPath (Join-Path $AndroidPlayer 'SDK\cmdline-tools') -Recurse -Filter apkanalyzer.bat -File | Select-Object -First 1
 if (!$analyzer) { throw '找不到 Android SDK 的 apkanalyzer。' }

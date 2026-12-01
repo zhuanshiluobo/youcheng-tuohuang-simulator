@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$InputApk,[Parameter(Mandatory)][string]$OutputApk,[Parameter(Mandatory)][string]$AndroidPlayer)
+﻿param([Parameter(Mandatory)][string]$InputApk,[Parameter(Mandatory)][string]$OutputApk,[Parameter(Mandatory)][string]$AndroidPlayer)
 $ErrorActionPreference='Stop'
 $signingDir = Join-Path $env:LOCALAPPDATA 'NoMadCity\AndroidSigning'
 [void][IO.Directory]::CreateDirectory($signingDir)
