@@ -126,6 +126,7 @@ namespace YC.Application.Sessions
             private set => activeState = value;
         }
         public event Action StateCommitted;
+        public event Action<GameCommand, int, int> CommandCommitted;
         private volatile bool commandsSuspended;
         public bool CommandsSuspended { get => commandsSuspended; set => commandsSuspended = value; }
         public GameStateView View { get; private set; }
@@ -486,8 +487,14 @@ namespace YC.Application.Sessions
                 if (Volatile.Read(ref backgroundBound) != 0)
                     Interlocked.Increment(ref backgroundCommitVersion);
                 else
+                {
+                    int committedRound = activeState?.Round ?? 0;
+                    int committedRevision = GetStateRevision(activeState);
+                    foreach (Action<GameCommand, int, int> cmdListener in CommandCommitted?.GetInvocationList() ?? Array.Empty<Delegate>())
+                        try { cmdListener(command, committedRound, committedRevision); } catch (Exception) { /* 命令录像观察者不得撤销已发布的规则提交。 */ }
                     foreach (Action listener in StateCommitted?.GetInvocationList() ?? Array.Empty<Delegate>())
                         try { listener(); } catch (Exception) { /* 存档观察者不得撤销已发布的规则提交。 */ }
+                }
                 return result;
             }
 

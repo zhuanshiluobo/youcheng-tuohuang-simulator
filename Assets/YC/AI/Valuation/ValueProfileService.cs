@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using YC.AI.Contracts;
+using YC.Domain.Rules;
+using YC.Domain.State;
+
+namespace YC.AI.Valuation
+{
+    public sealed class AssetValuationBreakdown
+    {
+        public double BaseNetValue;
+        public double ConversionDelta;
+        public double TotalValue => BaseNetValue + ConversionDelta;
+    }
+
+    public sealed class TentativeValueEstimate
+    {
+        public double MinValue;
+        public double MaxValue;
+        public double PointValue;
+        public bool IsApproximate;
+        public bool IsCalibrated;
+    }
+
+    /// <summary>
+    /// P1 公共数值服务：实现统一资产计价（B + C == Δv 恒等）、T6 取整阶跃与难估效果倒推。
+    /// </summary>
+    public sealed class ValueProfileService
+    {
+        public ValueProfile Profile { get; }
+
+        public ValueProfileService(ValueProfile profile = null)
+        {
+            Profile = profile ?? ValueProfileFactory.CreateDefault();
+            ValueProfileFactory.ValidateProfile(Profile);
+        }
+
+        public static int ClampRoundIndex(int round)
+        {
+            if (round <= 1) return 0;
+            if (round >= 8) return 7;
+            return round - 1;
+        }
+
+        public double GetBaseUnitPrice(AssetValueKind kind)
+        {
+            return Profile.ReferencePrices.TryGetValue(kind, out double b) ? b : 0.0;
+        }
+
+        public double GetConversionRatio(AssetValueKind kind, int round)
+        {
+            if (Profile.RoundConversionCurves.TryGetValue(kind, out var curve) && curve != null && curve.Length == 8)
+            {
+                return curve[ClampRoundIndex(round)];
+            }
+            return 0.0;
+        }
+
+        public double GetUnitConversionValue(AssetValueKind kind, int round)
+        {
+            return GetBaseUnitPrice(kind) * GetConversionRatio(kind, round);
+        }
+
+        public double GetEffectiveUnitPrice(AssetValueKind kind, int round)
+        {
+            return GetBaseUnitPrice(kind) + GetUnitConversionValue(kind, round);
+        }
+
+        public double GetEffectReferenceValue(string effectKey)
+        {
+            if (!string.IsNullOrEmpty(effectKey) &&
+                Profile.EffectReferenceValues.TryGetValue(effectKey, out var entry))
+            {
+                return entry.DefaultValue;
+            }
+            return 0.0;
+        }
+
+        public double GetCategoryPrior(string sourceCategory)
+        {
+            if (!string.IsNullOrEmpty(sourceCategory))
+            {
+                if (Profile.CategoryFallbackPriors.TryGetValue(sourceCategory, out double exact))
+                    return exact;
+                int colon = sourceCategory.IndexOf(':');
+                if (colon > 0 && Profile.CategoryFallbackPriors.TryGetValue(sourceCategory.Substring(0, colon), out double prefix))
+                    return prefix;
+            }
+            return Profile.CategoryFallbackPriors.TryGetValue("unknown", out double fallback) ? fallback : 0.0;
+        }
+
+        /// <summary>
+        /// 评价一组资产与基础效果的变化。
+        /// 纯增减直接用有效单价 v（ConversionDelta=0）；兑换操作才拆分为 B + C（两者严格满足 B + C == Δv）。
+        /// </summary>
+        public AssetValuationBreakdown EvaluateDelta(AssetDelta delta, int round, bool isExchange, bool includeActionBudget = false)
+        {
+            var result = new AssetValuationBreakdown();
+            if (delta == null) return result;
+
+            void AccumulateAsset(AssetValueKind kind, int qty)
+            {
+                if (qty == 0) return;
+                double b = GetBaseUnitPrice(kind);
+                double u = GetUnitConversionValue(kind, round);
+                if (isExchange)
+                {
+                    result.BaseNetValue += qty * b;
+                    result.ConversionDelta += qty * u;
+                }
+                else
+                {
+                    result.BaseNetValue += qty * (b + u);
+                }
+            }
+
+            AccumulateAsset(AssetValueKind.Originium, delta.Originium);
+            AccumulateAsset(AssetValueKind.OriginiumShard, delta.OriginiumShard);
+            AccumulateAsset(AssetValueKind.Iron, delta.Iron);
+            AccumulateAsset(AssetValueKind.PureOriginium, delta.PureOriginium);
+            AccumulateAsset(AssetValueKind.GoldVoucher, delta.GoldVoucher);
+            AccumulateAsset(AssetValueKind.Score, delta.Score);
+
+            // 基础影响力与整体行动参考值（与子效果严格二选一）
+            if (delta.ReplaceInfluenceCount != 0)
+            {
+                result.BaseNetValue += delta.ReplaceInfluenceCount * GetEffectReferenceValue("influence.replace");
+            }
+            else
+            {
+                if (delta.PlaceInfluenceCount != 0)
+                    result.BaseNetValue += delta.PlaceInfluenceCount * GetEffectReferenceValue("influence.place");
+                if (delta.RemoveInfluenceCount != 0)
+                    result.BaseNetValue += delta.RemoveInfluenceCount * GetEffectReferenceValue("influence.remove");
+            }
+
+            if (delta.MoveInfluenceCount != 0)
+                result.BaseNetValue += delta.MoveInfluenceCount * GetEffectReferenceValue("influence.move");
+            if (delta.EnterpriseUpgradeCount != 0)
+                result.BaseNetValue += delta.EnterpriseUpgradeCount * GetEffectReferenceValue("enterprise.upgrade");
+            if (delta.EnterpriseSpecialCount != 0)
+                result.BaseNetValue += delta.EnterpriseSpecialCount * GetEffectReferenceValue("enterprise.special");
+            if (delta.CoverCharacterCount != 0)
+                result.BaseNetValue += delta.CoverCharacterCount * GetEffectReferenceValue("character.cover");
+
+            if (includeActionBudget)
+            {
+                if (delta.MainActionCount != 0)
+                    result.BaseNetValue += delta.MainActionCount * GetEffectReferenceValue("action.main");
+                if (delta.BuildFacilityCount != 0)
+                    result.BaseNetValue += delta.BuildFacilityCount * GetEffectReferenceValue("facility.build");
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// T6 终局转化后的固定取整阶跃估值（不改规则，只读当前可见库存）。
+        /// </summary>
+        public AssetValuationBreakdown EvaluateEndgameRoundingDelta(ResourceSet currentInventory, AssetDelta delta)
+        {
+            var result = new AssetValuationBreakdown();
+            if (delta == null) return result;
+            var cfg = Profile.ScoringConfig ?? new EndgameScoringConfig();
+            double scorePrice = GetBaseUnitPrice(AssetValueKind.Score);
+
+            double StepValue(int currentCount, int change, int unitPerScore)
+            {
+                if (change == 0 || unitPerScore <= 0) return 0.0;
+                int before = Math.Max(0, currentCount);
+                int after = Math.Max(0, before + change);
+                int stepScore = (after / unitPerScore) - (before / unitPerScore);
+                double remBefore = (before % unitPerScore) / (double)unitPerScore;
+                double remAfter = (after % unitPerScore) / (double)unitPerScore;
+                double tailDelta = (remAfter - remBefore) * cfg.TailFractionDiscount;
+                return (stepScore + tailDelta) * scorePrice;
+            }
+
+            int curOriginium = currentInventory?.Originium ?? 0;
+            int curShard = currentInventory?.OriginiumShard ?? 0;
+            int curIron = currentInventory?.Iron ?? 0;
+
+            double val = 0.0;
+            val += StepValue(curIron, delta.Iron, cfg.IronUnitsPerScore);
+            val += StepValue(curShard, delta.OriginiumShard, cfg.OriginiumShardUnitsPerScore);
+            val += StepValue(curOriginium, delta.Originium, cfg.OriginiumUnitsPerScore);
+            val += delta.PureOriginium * cfg.PureOriginiumScorePerUnit * scorePrice;
+            val += delta.Score * scorePrice;
+            val += delta.GoldVoucher * cfg.GoldVoucherTiebreakWeight;
+
+            result.BaseNetValue = val;
+            return result;
+        }
+
+        /// <summary>
+        /// 难估效果离线倒推：特殊效果暂定价值 ≈ 整体参考预算 - 已知效果的净价值（未含转化修正口径）。
+        /// </summary>
+        public TentativeValueEstimate DeriveTentativeEffectValue(string overallBudgetKey, AssetDelta knownEffectsDelta)
+        {
+            if (!Profile.EffectReferenceValues.TryGetValue(overallBudgetKey ?? string.Empty, out var budget))
+            {
+                return new TentativeValueEstimate { IsApproximate = true, IsCalibrated = false };
+            }
+
+            double knownBaseNet = 0.0;
+            if (knownEffectsDelta != null)
+            {
+                knownBaseNet += knownEffectsDelta.Originium * GetBaseUnitPrice(AssetValueKind.Originium);
+                knownBaseNet += knownEffectsDelta.OriginiumShard * GetBaseUnitPrice(AssetValueKind.OriginiumShard);
+                knownBaseNet += knownEffectsDelta.Iron * GetBaseUnitPrice(AssetValueKind.Iron);
+                knownBaseNet += knownEffectsDelta.PureOriginium * GetBaseUnitPrice(AssetValueKind.PureOriginium);
+                knownBaseNet += knownEffectsDelta.GoldVoucher * GetBaseUnitPrice(AssetValueKind.GoldVoucher);
+                knownBaseNet += knownEffectsDelta.Score * GetBaseUnitPrice(AssetValueKind.Score);
+                knownBaseNet += knownEffectsDelta.PlaceInfluenceCount * GetEffectReferenceValue("influence.place");
+                knownBaseNet += knownEffectsDelta.RemoveInfluenceCount * GetEffectReferenceValue("influence.remove");
+                knownBaseNet += knownEffectsDelta.ReplaceInfluenceCount * GetEffectReferenceValue("influence.replace");
+                knownBaseNet += knownEffectsDelta.MoveInfluenceCount * GetEffectReferenceValue("influence.move");
+            }
+
+            return new TentativeValueEstimate
+            {
+                MinValue = budget.MinValue - knownBaseNet,
+                MaxValue = budget.MaxValue - knownBaseNet,
+                PointValue = budget.DefaultValue - knownBaseNet,
+                IsApproximate = true,
+                IsCalibrated = false
+            };
+        }
+    }
+}

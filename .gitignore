@@ -17,6 +17,7 @@
 *.csproj
 !/tools/packaging/EventPackValidator/EventPackValidator.csproj
 !/tools/packaging/DiyPackTool/DiyPackTool.csproj
+!/tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj
 *.sln
 *.suo
 *.tmp
@@ -53,6 +54,8 @@ Thumbs.db
 /tools/packaging/EventPackValidator/obj/
 /tools/packaging/DiyPackTool/bin/
 /tools/packaging/DiyPackTool/obj/
+/tools/ai/NoMadCity.AiSim/bin/
+/tools/ai/NoMadCity.AiSim/obj/
 __pycache__/
 *.pyc
 /Assets/InitTestScene*.unity

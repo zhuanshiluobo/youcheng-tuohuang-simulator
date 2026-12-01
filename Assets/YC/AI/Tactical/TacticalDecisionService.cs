@@ -1,0 +1,384 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using YC.AI.Contracts;
+using YC.AI.Policies;
+using YC.AI.Strategic;
+using YC.AI.Valuation;
+using YC.Domain.Maps;
+using YC.Domain.State;
+
+namespace YC.AI.Tactical
+{
+    public sealed class TacticalScoringOptions
+    {
+        public bool EnableConversionCurve = true;
+        public bool EnableLocalSpatialEval = true;
+        public bool EnableOneStepStyleEval = true;
+        public bool EnableConditionPairEval = true;
+        public bool EnableEndgameRoundingEval = true;
+        public bool EnableStrategicBonus = true;
+        public bool EnableRelationBonus = true;
+        public double RelationLambda = 5.0;
+        public double RelationHalfScale = 30.0;
+        public double RelationClampLimit = 12.0;
+        public double Temperature = 0.0;
+    }
+
+    /// <summary>
+    /// P3 即时操作评分器与策略实现：
+    /// 统一整合基础净值 + 转化修正 + 局部估值（空间 / 一步样式 / 条件式成对 / T6取整） + 长期修正 + 关系修正 - 行动机会成本。
+    /// 严禁状态克隆与未来行动序列搜索；已付成本与整体预算绝不重复计值。
+    /// </summary>
+    public sealed class TacticalDecisionService : IBotPolicy
+    {
+        private readonly ValueProfileService valueProfileService;
+        private readonly SpatialValuationService spatialService;
+        private readonly OneStepCityStyleEvaluator styleEvaluator;
+        private readonly PhaseDecisionService phaseDecisionService;
+        private readonly TacticalScoringOptions options;
+
+        public string PolicyId { get; }
+        public string Version => "1.0.0";
+        public ValueProfileService ValueProfile => valueProfileService;
+        public TacticalScoringOptions Options => options;
+
+        public TacticalDecisionService(
+            IMapQueryService mapQuery,
+            ValueProfile profile = null,
+            TacticalScoringOptions options = null,
+            string policyId = "tactical_heuristic")
+        {
+            valueProfileService = new ValueProfileService(profile);
+            spatialService = new SpatialValuationService(mapQuery);
+            styleEvaluator = new OneStepCityStyleEvaluator();
+            this.options = options ?? new TacticalScoringOptions();
+            PolicyId = policyId;
+            phaseDecisionService = new PhaseDecisionService(this);
+        }
+
+        public ScoreBreakdown ScoreCandidate(
+            BotObservation observation,
+            BotCandidate candidate,
+            StrategicContext strategicContext,
+            InteractionLedger ledger,
+            CurrentOperationIntent operationIntent)
+        {
+            var breakdown = new ScoreBreakdown();
+            if (observation == null || candidate == null) return breakdown;
+
+            int round = Math.Max(1, observation.Round);
+            var summary = candidate.EffectSummary ?? new CandidateEffectSummary();
+
+            // 若属于同一次已进行中操作且该步支付已被记录在 CurrentOperationIntent 中，则不再重复扣除已付部分
+            bool costAlreadyCommitted = operationIntent != null && operationIntent.IsActive &&
+                                        operationIntent.RequestId == candidate.RequestId &&
+                                        operationIntent.SelectedSteps.Contains(candidate.CandidateId);
+
+            // 1. 基础净值 + 转化修正（T6 终局后优先使用只读取整阶跃）
+            if (options.EnableEndgameRoundingEval && round >= 7 &&
+                (strategicContext?.EndgameModeActive == true || round >= 7) &&
+                !summary.SelfDelta.IsZero())
+            {
+                var rounding = valueProfileService.EvaluateEndgameRoundingDelta(observation.Self?.Resources, summary.SelfDelta);
+                var nonResourceDelta = new AssetDelta
+                {
+                    PlaceInfluenceCount = summary.SelfDelta.PlaceInfluenceCount,
+                    RemoveInfluenceCount = summary.SelfDelta.RemoveInfluenceCount,
+                    ReplaceInfluenceCount = summary.SelfDelta.ReplaceInfluenceCount,
+                    MoveInfluenceCount = summary.SelfDelta.MoveInfluenceCount,
+                    MainActionCount = summary.SelfDelta.MainActionCount,
+                    EnterpriseUpgradeCount = summary.SelfDelta.EnterpriseUpgradeCount,
+                    EnterpriseSpecialCount = summary.SelfDelta.EnterpriseSpecialCount,
+                    CoverCharacterCount = summary.SelfDelta.CoverCharacterCount,
+                    BuildFacilityCount = summary.SelfDelta.BuildFacilityCount
+                };
+                var effVal = valueProfileService.EvaluateDelta(nonResourceDelta, round, isExchange: false, includeActionBudget: summary.IncludesWholeActionBudget);
+                breakdown.BaseNetValue = rounding.BaseNetValue + effVal.BaseNetValue;
+                breakdown.ConversionDelta = 0.0;
+                breakdown.Sources.Add("valuation:endgame_rounding");
+            }
+            else
+            {
+                var effectiveProfile = options.EnableConversionCurve
+                    ? valueProfileService
+                    : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
+                var assetVal = effectiveProfile.EvaluateDelta(
+                    summary.SelfDelta,
+                    round,
+                    summary.IsExchange,
+                    includeActionBudget: summary.IncludesWholeActionBudget);
+                breakdown.BaseNetValue = assetVal.BaseNetValue;
+                breakdown.ConversionDelta = assetVal.ConversionDelta;
+            }
+
+            if (costAlreadyCommitted && candidate.KnownCost != null && !candidate.KnownCost.IsZero())
+            {
+                var refund = valueProfileService.EvaluateDelta(candidate.KnownCost, round, false);
+                breakdown.BaseNetValue += refund.BaseNetValue;
+                breakdown.Sources.Add("intent:skip_duplicate_committed_cost");
+            }
+
+            // 2. 未知效果按来源类别施加可调先验兜底值（保留未覆盖标记）
+            if (summary.CoverageLevel != ValuationCoverageLevel.Full && !summary.IsDeclineOrEnd)
+            {
+                double prior = valueProfileService.GetCategoryPrior(summary.SourceCategory);
+                if (Math.Abs(prior) > 1e-9)
+                {
+                    breakdown.PriorFallbackValue = prior;
+                    breakdown.Sources.Add("prior:" + summary.SourceCategory);
+                }
+            }
+
+            // 3. 对抗净值（对方显式公开损失按统一系数计入，不把对方损失算成本人获得）
+            if (summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
+            {
+                foreach (var impact in summary.DirectPlayerImpacts)
+                {
+                    if (impact.TargetPlayerId == observation.SeatPlayerId || impact.IsUnknownAmount) continue;
+                    var oppVal = valueProfileService.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
+                    if (oppVal < 0)
+                    {
+                        breakdown.BaseNetValue += (-oppVal) * valueProfileService.Profile.OpponentHarmWeight;
+                        breakdown.Sources.Add($"opponent_harm:p{impact.TargetPlayerId}");
+                    }
+                }
+            }
+
+            // 4. 轻量空间估值
+            if (options.EnableLocalSpatialEval)
+            {
+                breakdown.LocalSpatialBonus = spatialService.EvaluateCandidateSpatialDelta(observation, candidate, valueProfileService);
+                if (Math.Abs(breakdown.LocalSpatialBonus) > 1e-9)
+                    breakdown.Sources.Add("local_spatial");
+            }
+
+            // 5. 一步可达城市样式匹配
+            if (options.EnableOneStepStyleEval && candidate.Category == "build_facility" &&
+                !string.IsNullOrEmpty(summary.FacilityDefinitionId) && summary.CityBoardSlotIndex >= 0)
+            {
+                string preferredStyle = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
+                var styleRes = styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle);
+                breakdown.StyleMatchBonus = styleRes.BonusScore;
+                if (Math.Abs(breakdown.StyleMatchBonus) > 1e-9)
+                    breakdown.Sources.Add(styleRes.ImmediateDeclarationReady ? "style_match:immediate_declare" : "style_match:gap_reduced");
+            }
+
+            // 6. 条件式左右成对评估
+            if (options.EnableConditionPairEval)
+            {
+                var condEval = ConditionPairEvaluator.Evaluate(observation, candidate, valueProfileService);
+                if (condEval.IsConditionEntry)
+                {
+                    breakdown.BaseNetValue = condEval.NetPairedValue;
+                    breakdown.ConversionDelta = 0.0;
+                    breakdown.Sources.Add(condEval.RightSideEmptyOrUnachievable ? "condition_pair:right_empty" : "condition_pair:paired");
+                }
+            }
+
+            // 7. 长期倾向修正（若存在）
+            if (options.EnableStrategicBonus && strategicContext != null)
+            {
+                if (!string.IsNullOrEmpty(summary.SourceDefinitionId) &&
+                    strategicContext.RolePreferences.TryGetValue(summary.SourceDefinitionId, out double rolePref))
+                {
+                    breakdown.StrategicBonus += rolePref;
+                    breakdown.Sources.Add("strategic:role_pref");
+                }
+                if (!string.IsNullOrEmpty(summary.CityStyleId) &&
+                    strategicContext.PrimaryStyleDirection?.CityStyleId == summary.CityStyleId)
+                {
+                    breakdown.StrategicBonus += 6.0;
+                    breakdown.Sources.Add("strategic:primary_style");
+                }
+                if (strategicContext.ValueAdjustments != null)
+                {
+                    foreach (var adj in strategicContext.ValueAdjustments)
+                    {
+                        if (round <= adj.ValidUntilRound &&
+                            (adj.TargetKey == summary.SourceDefinitionId || adj.TargetKey == candidate.Category))
+                        {
+                            breakdown.StrategicBonus += adj.Delta;
+                            breakdown.Sources.Add("strategic_adj:" + adj.SourceId);
+                        }
+                    }
+                }
+            }
+
+            // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]）
+            if (options.EnableRelationBonus && ledger != null && options.RelationLambda > 0 &&
+                summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
+            {
+                double sum = 0.0;
+                double h = Math.Max(1.0, options.RelationHalfScale);
+                foreach (var impact in summary.DirectPlayerImpacts)
+                {
+                    if (impact.TargetPlayerId <= 0 || impact.TargetPlayerId == observation.SeatPlayerId) continue;
+                    double targetNet = valueProfileService.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
+                    int sign = targetNet > 1e-6 ? 1 : targetNet < -1e-6 ? -1 : 0;
+                    if (sign == 0) continue;
+
+                    double r = ledger.GetRelation(impact.TargetPlayerId);
+                    double f = r / (h + Math.Abs(r));
+                    double w = Math.Min(1.0, Math.Abs(targetNet) / 10.0);
+                    sum += f * sign * w;
+                }
+                double limit = Math.Max(0.0, options.RelationClampLimit);
+                breakdown.RelationBonus = Math.Max(-limit, Math.Min(limit, options.RelationLambda * sum));
+                if (Math.Abs(breakdown.RelationBonus) > 1e-9)
+                    breakdown.Sources.Add("relation_ledger");
+            }
+
+            // 9. 尚未计入的行动机会成本（仅当本次消耗主要行动额度时计入）
+            if (summary.ConsumesMainAction && !summary.IsDeclineOrEnd)
+            {
+                // 若存在不耗主行动的免费宣告，自然让免费宣告净分更高；在耗主行动动作间比较时为统一常数偏移
+                breakdown.ActionOpportunityCost = 4.0 * valueProfileService.Profile.ActionOpportunityCostScale;
+            }
+
+            breakdown.CoverageRatio = summary.CoverageLevel == ValuationCoverageLevel.Full ? 1.0 :
+                summary.CoverageLevel == ValuationCoverageLevel.Partial ? 0.5 : 0.0;
+            if (summary.CoverageGaps != null) breakdown.CoverageGaps.AddRange(summary.CoverageGaps);
+
+            breakdown.FinalScore = breakdown.BaseNetValue
+                                 + breakdown.ConversionDelta
+                                 + breakdown.PriorFallbackValue
+                                 + breakdown.LocalSpatialBonus
+                                 + breakdown.StyleMatchBonus
+                                 + breakdown.StrategicBonus
+                                 + breakdown.RelationBonus
+                                 - breakdown.ActionOpportunityCost;
+
+            return breakdown;
+        }
+
+        public BotDecision SelectDecision(
+            BotObservation observation,
+            IReadOnlyList<BotCandidate> candidates,
+            StrategicContext strategicContext,
+            InteractionLedger ledger,
+            CurrentOperationIntent operationIntent,
+            Random botRandom)
+        {
+            if (observation == null) throw new ArgumentNullException(nameof(observation));
+            if (candidates == null || candidates.Count == 0) return null;
+
+            var sw = Stopwatch.StartNew();
+            if (options.EnableStrategicBonus && observation.OpenRequests.Count > 0 &&
+                phaseDecisionService.TrySelectPhaseCandidate(observation, candidates, strategicContext, ledger, out var phaseChosen, out var phaseBreakdown))
+            {
+                sw.Stop();
+                return new BotDecision
+                {
+                    GameId = observation.GameId,
+                    PlayerId = observation.SeatPlayerId,
+                    Round = observation.Round,
+                    Phase = observation.Phase.ToString(),
+                    StateRevision = observation.StateRevision,
+                    RequestId = phaseChosen.RequestId,
+                    SelectedCandidateId = phaseChosen.CandidateId,
+                    CommandKind = phaseChosen.CommandKind.ToString(),
+                    ProfileVersion = valueProfileService.Profile.ProfileVersion,
+                    StrategyVersion = strategicContext?.StrategyVersion ?? "none",
+                    DifficultyId = PolicyId,
+                    StyleId = options.EnableRelationBonus ? "balanced" : "neutral",
+                    Breakdown = phaseBreakdown,
+                    SelectionProbability = 1.0,
+                    ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
+                };
+            }
+
+            bool hasNonDecline = candidates.Any(x => !x.EffectSummary.IsDeclineOrEnd);
+            var scored = new List<(BotCandidate Candidate, ScoreBreakdown Breakdown)>(candidates.Count);
+            foreach (var c in candidates)
+            {
+                if (c.Category == "route_select.cancel" && candidates.Count > 1) continue;
+                if (hasNonDecline && c.Category == "interaction.decline" &&
+                    (c.RequestKind == "effect.resource.payment_choice" ||
+                     c.RequestKind == "effect.resource.payment_confirmation" ||
+                     c.RequestKind == "effect.resource.payment_substitution_allocation"))
+                {
+                    continue;
+                }
+                scored.Add((c, ScoreCandidate(observation, c, strategicContext, ledger, operationIntent)));
+            }
+            if (scored.Count == 0)
+            {
+                foreach (var c in candidates)
+                    scored.Add((c, ScoreCandidate(observation, c, strategicContext, ledger, operationIntent)));
+            }
+
+            int chosenIdx = 0;
+            double prob = 1.0;
+
+            if (options.Temperature <= 1e-6 || scored.Count == 1)
+            {
+                double bestScore = double.NegativeInfinity;
+                var ties = new List<int>();
+                for (int i = 0; i < scored.Count; i++)
+                {
+                    double s = scored[i].Breakdown.FinalScore;
+                    if (s > bestScore + 1e-6)
+                    {
+                        bestScore = s;
+                        ties.Clear();
+                        ties.Add(i);
+                    }
+                    else if (Math.Abs(s - bestScore) <= 1e-6)
+                    {
+                        ties.Add(i);
+                    }
+                }
+                chosenIdx = ties.Count == 1 ? ties[0] : ties[(botRandom ?? new Random()).Next(ties.Count)];
+                prob = 1.0 / ties.Count;
+            }
+            else
+            {
+                // 分层 Softmax 防止重复类别过多目标稀释概率
+                double maxScore = scored.Max(x => x.Breakdown.FinalScore);
+                double[] weights = new double[scored.Count];
+                double total = 0.0;
+                for (int i = 0; i < scored.Count; i++)
+                {
+                    double w = Math.Exp(Math.Max(-20.0, Math.Min(0.0, (scored[i].Breakdown.FinalScore - maxScore) / options.Temperature)));
+                    weights[i] = w;
+                    total += w;
+                }
+                double pick = (botRandom ?? new Random()).NextDouble() * total;
+                double acc = 0.0;
+                for (int i = 0; i < scored.Count; i++)
+                {
+                    acc += weights[i];
+                    if (pick <= acc || i == scored.Count - 1)
+                    {
+                        chosenIdx = i;
+                        prob = weights[i] / Math.Max(1e-9, total);
+                        break;
+                    }
+                }
+            }
+
+            var chosen = scored[chosenIdx];
+            sw.Stop();
+            return new BotDecision
+            {
+                GameId = observation.GameId,
+                PlayerId = observation.SeatPlayerId,
+                Round = observation.Round,
+                Phase = observation.Phase.ToString(),
+                StateRevision = observation.StateRevision,
+                RequestId = chosen.Candidate.RequestId,
+                SelectedCandidateId = chosen.Candidate.CandidateId,
+                CommandKind = chosen.Candidate.CommandKind.ToString(),
+                ProfileVersion = valueProfileService.Profile.ProfileVersion,
+                StrategyVersion = strategicContext?.StrategyVersion ?? "none",
+                DifficultyId = PolicyId,
+                StyleId = options.EnableRelationBonus ? "balanced" : "neutral",
+                Breakdown = chosen.Breakdown,
+                SelectionProbability = prob,
+                ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
+            };
+        }
+    }
+}

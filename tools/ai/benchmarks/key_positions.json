@@ -1,0 +1,421 @@
+{
+  "SchemaVersion": 1,
+  "Description": "游城拓荒人机关键局面考题库（32道），用于评估数值、局部估值、条件式、样式宣告、终局凑整、交互账本与阶段选择回归。",
+  "Positions": [
+    {
+      "Id": "KP-01",
+      "Title": "林策略 130 金券换 10 矿（前期经营期 vs 终局前）",
+      "Category": "exchange",
+      "Round": 6,
+      "Endgame": false,
+      "SelfResources": { "GoldVoucher": 150 },
+      "Candidates": [
+        { "Id": "lin_130_for_10_ore", "Category": "use_character", "IsExchange": true, "SelfDelta": { "GoldVoucher": -130, "PureOriginium": 10 } },
+        { "Id": "skip_exchange", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["lin_130_for_10_ore"],
+      "BadIds": ["skip_exchange"]
+    },
+    {
+      "Id": "KP-02",
+      "Title": "林策略 130 金券换 10 矿（第8回合终局期应极力接受）",
+      "Category": "exchange_endgame",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "GoldVoucher": 140 },
+      "Candidates": [
+        { "Id": "lin_130_for_10_ore", "Category": "use_character", "IsExchange": true, "SelfDelta": { "GoldVoucher": -130, "PureOriginium": 10 } },
+        { "Id": "skip_exchange", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["lin_130_for_10_ore"],
+      "BadIds": ["skip_exchange"]
+    },
+    {
+      "Id": "KP-03",
+      "Title": "贸易街区前期出售 6 铁换 24 金券（第1回合高流通性）",
+      "Category": "exchange",
+      "Round": 1,
+      "Endgame": false,
+      "SelfResources": { "Iron": 6 },
+      "Candidates": [
+        { "Id": "sell_6_iron_for_24_gold", "Category": "facility.sell", "IsExchange": true, "SelfDelta": { "Iron": -6, "GoldVoucher": 24 } },
+        { "Id": "hold_iron", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["sell_6_iron_for_24_gold"],
+      "BadIds": ["hold_iron"]
+    },
+    {
+      "Id": "KP-04",
+      "Title": "贸易街区终局期不应把 6 铁卖成 24 金券（第8回合）",
+      "Category": "exchange_endgame",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "Iron": 6 },
+      "Candidates": [
+        { "Id": "sell_6_iron_for_24_gold", "Category": "facility.sell", "IsExchange": true, "SelfDelta": { "Iron": -6, "GoldVoucher": 24 } },
+        { "Id": "hold_iron", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["hold_iron"],
+      "BadIds": ["sell_6_iron_for_24_gold"]
+    },
+    {
+      "Id": "KP-05",
+      "Title": "约翰老妈第1回合 1 分换 20 金券（资金紧缺早期换经营资金）",
+      "Category": "exchange",
+      "Round": 1,
+      "Endgame": false,
+      "SelfResources": { "GoldVoucher": 0 },
+      "Candidates": [
+        { "Id": "score_1_for_20_gold", "Category": "enterprise.special", "IsExchange": true, "SelfDelta": { "Score": -1, "GoldVoucher": 20 } },
+        { "Id": "decline", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["score_1_for_20_gold"],
+      "BadIds": ["decline"]
+    },
+    {
+      "Id": "KP-06",
+      "Title": "约翰老妈第8回合不应以 1 分换 20 金券",
+      "Category": "exchange_endgame",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "GoldVoucher": 10 },
+      "Candidates": [
+        { "Id": "score_1_for_20_gold", "Category": "enterprise.special", "IsExchange": true, "SelfDelta": { "Score": -1, "GoldVoucher": 20 } },
+        { "Id": "decline", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["decline"],
+      "BadIds": ["score_1_for_20_gold"]
+    },
+    {
+      "Id": "KP-07",
+      "Title": "第8回合 25 金券换 6 铁（正好凑 1 分且金券终局折价）",
+      "Category": "exchange_endgame",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "GoldVoucher": 30, "Iron": 0 },
+      "Candidates": [
+        { "Id": "buy_6_iron_for_25_gold", "Category": "effect.exchange", "IsExchange": true, "SelfDelta": { "GoldVoucher": -25, "Iron": 6 } },
+        { "Id": "decline", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["buy_6_iron_for_25_gold"],
+      "BadIds": ["decline"]
+    },
+    {
+      "Id": "KP-08",
+      "Title": "终局 T6 取整阶跃：已有 5 铁时补 1 铁优于补 1 碎（已有 0 碎）",
+      "Category": "endgame_rounding",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "Iron": 5, "OriginiumShard": 0 },
+      "Candidates": [
+        { "Id": "gain_1_iron", "Category": "interaction.resource_allocation", "SelfDelta": { "Iron": 1 } },
+        { "Id": "gain_1_shard", "Category": "interaction.resource_allocation", "SelfDelta": { "OriginiumShard": 1 } }
+      ],
+      "AcceptableIds": ["gain_1_iron"],
+      "BadIds": ["gain_1_shard"]
+    },
+    {
+      "Id": "KP-09",
+      "Title": "终局 T6 取整阶跃：已有 7 碎时补 1 碎优于补 1 土（已有 0 土）",
+      "Category": "endgame_rounding",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "OriginiumShard": 7, "Originium": 0 },
+      "Candidates": [
+        { "Id": "gain_1_shard", "Category": "interaction.resource_allocation", "SelfDelta": { "OriginiumShard": 1 } },
+        { "Id": "gain_1_originium", "Category": "interaction.resource_allocation", "SelfDelta": { "Originium": 1 } }
+      ],
+      "AcceptableIds": ["gain_1_shard"],
+      "BadIds": ["gain_1_originium"]
+    },
+    {
+      "Id": "KP-10",
+      "Title": "终局 T6 取整阶跃：已有 8 土时补 1 土优于补 1 铁（已有 0 铁）",
+      "Category": "endgame_rounding",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "Originium": 8, "Iron": 0 },
+      "Candidates": [
+        { "Id": "gain_1_originium", "Category": "interaction.resource_allocation", "SelfDelta": { "Originium": 1 } },
+        { "Id": "gain_1_iron", "Category": "interaction.resource_allocation", "SelfDelta": { "Iron": 1 } }
+      ],
+      "AcceptableIds": ["gain_1_originium"],
+      "BadIds": ["gain_1_iron"]
+    },
+    {
+      "Id": "KP-11",
+      "Title": "终局 T6 阶跃：已有 6 铁时再得 1 铁仅为尾数，远不如直接得 1 矿",
+      "Category": "endgame_rounding",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "Iron": 6, "PureOriginium": 0 },
+      "Candidates": [
+        { "Id": "gain_1_iron", "Category": "interaction.resource_allocation", "SelfDelta": { "Iron": 1 } },
+        { "Id": "gain_1_ore", "Category": "interaction.resource_allocation", "SelfDelta": { "PureOriginium": 1 } }
+      ],
+      "AcceptableIds": ["gain_1_ore"],
+      "BadIds": ["gain_1_iron"]
+    },
+    {
+      "Id": "KP-12",
+      "Title": "马丁城市化带来的正值后：同价值移除目标优先避开马丁玩家(P2)，攻击负值玩家(P3)",
+      "Category": "interaction_ledger",
+      "Round": 4,
+      "Relations": { "2": 30.0, "3": -20.0, "4": 0.0 },
+      "Candidates": [
+        { "Id": "remove_p2", "Category": "effect.influence.remove.target", "SelfDelta": { "RemoveInfluenceCount": 1 }, "Impacts": [{ "TargetPlayerId": 2, "RemoveInfluenceCount": -1 }] },
+        { "Id": "remove_p3", "Category": "effect.influence.remove.target", "SelfDelta": { "RemoveInfluenceCount": 1 }, "Impacts": [{ "TargetPlayerId": 3, "RemoveInfluenceCount": -1 }] },
+        { "Id": "remove_p4", "Category": "effect.influence.remove.target", "SelfDelta": { "RemoveInfluenceCount": 1 }, "Impacts": [{ "TargetPlayerId": 4, "RemoveInfluenceCount": -1 }] }
+      ],
+      "AcceptableIds": ["remove_p3"],
+      "BadIds": ["remove_p2"]
+    },
+    {
+      "Id": "KP-13",
+      "Title": "关系不是免伤协议：攻击 P2 额外赚得 2 分时应选 P2 而非零收益目标",
+      "Category": "interaction_ledger",
+      "Round": 5,
+      "Relations": { "2": 30.0, "3": 0.0 },
+      "Candidates": [
+        { "Id": "attack_p2_high_value", "Category": "effect.influence.remove.target", "SelfDelta": { "Score": 2, "RemoveInfluenceCount": 1 }, "Impacts": [{ "TargetPlayerId": 2, "RemoveInfluenceCount": -1 }] },
+        { "Id": "attack_p3_low_value", "Category": "effect.influence.remove.target", "SelfDelta": { "RemoveInfluenceCount": 1 }, "Impacts": [{ "TargetPlayerId": 3, "RemoveInfluenceCount": -1 }] }
+      ],
+      "AcceptableIds": ["attack_p2_high_value"],
+      "BadIds": ["attack_p3_low_value"]
+    },
+    {
+      "Id": "KP-14",
+      "Title": "利他给予优先选择帮助过自己的马丁玩家(P2)",
+      "Category": "interaction_ledger",
+      "Round": 4,
+      "Relations": { "2": 30.0, "3": -20.0, "4": 0.0 },
+      "Candidates": [
+        { "Id": "grant_p2", "Category": "effect.grant", "Impacts": [{ "TargetPlayerId": 2, "GoldVoucher": 5 }] },
+        { "Id": "grant_p3", "Category": "effect.grant", "Impacts": [{ "TargetPlayerId": 3, "GoldVoucher": 5 }] },
+        { "Id": "grant_p4", "Category": "effect.grant", "Impacts": [{ "TargetPlayerId": 4, "GoldVoucher": 5 }] }
+      ],
+      "AcceptableIds": ["grant_p2"],
+      "BadIds": ["grant_p3"]
+    },
+    {
+      "Id": "KP-15",
+      "Title": "全零关系下不同攻击目标按真实对抗净值决定",
+      "Category": "interaction_ledger",
+      "Round": 3,
+      "Relations": { "2": 0.0, "3": 0.0 },
+      "Candidates": [
+        { "Id": "remove_p2_with_1_ore", "Category": "effect.influence.remove.target", "SelfDelta": { "PureOriginium": 1 }, "Impacts": [{ "TargetPlayerId": 2, "RemoveInfluenceCount": -1 }] },
+        { "Id": "remove_p3_plain", "Category": "effect.influence.remove.target", "SelfDelta": {}, "Impacts": [{ "TargetPlayerId": 3, "RemoveInfluenceCount": -1 }] }
+      ],
+      "AcceptableIds": ["remove_p2_with_1_ore"],
+      "BadIds": ["remove_p3_plain"]
+    },
+    {
+      "Id": "KP-16",
+      "Title": "免费城市样式宣告优于普通单枚放置影响力",
+      "Category": "action_round",
+      "Round": 4,
+      "Candidates": [
+        { "Id": "declare_style_4pt", "Category": "declare_city_style", "ConsumesMainAction": false, "SelfDelta": { "Score": 4 } },
+        { "Id": "deploy_1_influence", "Category": "deploy_influence", "ConsumesMainAction": true, "SelfDelta": { "PlaceInfluenceCount": 1 } }
+      ],
+      "AcceptableIds": ["declare_style_4pt"],
+      "BadIds": ["deploy_1_influence"]
+    },
+    {
+      "Id": "KP-17",
+      "Title": "资源点采集 2 铁优于无收益空采集",
+      "Category": "collect_resource",
+      "Round": 2,
+      "Candidates": [
+        { "Id": "collect_iron_2", "Category": "collect.route_select", "SelfDelta": { "Iron": 2 } },
+        { "Id": "collect_empty", "Category": "collect.route_select", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["collect_iron_2"],
+      "BadIds": ["collect_empty"]
+    },
+    {
+      "Id": "KP-18",
+      "Title": "付费采集权衡：付 1 金券过路费采 1 矿(值15)优于 0 点采集",
+      "Category": "collect_resource",
+      "Round": 3,
+      "Candidates": [
+        { "Id": "collect_ore_toll_1", "Category": "collect.route_select", "SelfDelta": { "GoldVoucher": -1, "PureOriginium": 1 }, "Impacts": [{ "TargetPlayerId": 2, "GoldVoucher": 1 }] },
+        { "Id": "collect_empty", "Category": "collect.route_select", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["collect_ore_toll_1"],
+      "BadIds": ["collect_empty"]
+    },
+    {
+      "Id": "KP-19",
+      "Title": "过高过路费：付 8 金券过路费采 1 土(不划算)应放弃",
+      "Category": "collect_resource",
+      "Round": 2,
+      "Candidates": [
+        { "Id": "collect_orig_toll_8", "Category": "collect.route_select", "SelfDelta": { "GoldVoucher": -8, "Originium": 1 }, "Impacts": [{ "TargetPlayerId": 2, "GoldVoucher": 8 }] },
+        { "Id": "collect_empty", "Category": "collect.route_select", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["collect_empty"],
+      "BadIds": ["collect_orig_toll_8"]
+    },
+    {
+      "Id": "KP-20",
+      "Title": "高分建筑建造（2分，花6金券）优于单纯放1枚影响力（无空间差）",
+      "Category": "action_round",
+      "Round": 3,
+      "Candidates": [
+        { "Id": "build_2pt_6gold", "Category": "build_facility", "ConsumesMainAction": true, "SelfDelta": { "GoldVoucher": -6, "Score": 2 } },
+        { "Id": "deploy_1", "Category": "deploy_influence", "ConsumesMainAction": true, "SelfDelta": { "PlaceInfluenceCount": 1 } }
+      ],
+      "AcceptableIds": ["build_2pt_6gold"],
+      "BadIds": ["deploy_1"]
+    },
+    {
+      "Id": "KP-21",
+      "Title": "用已有廉价资源建造高分设施优于花大量矿建造",
+      "Category": "build_payment_mode",
+      "Round": 5,
+      "Candidates": [
+        { "Id": "build_with_gold_8", "Category": "build_facility", "ConsumesMainAction": true, "SelfDelta": { "GoldVoucher": -8, "Score": 2 } },
+        { "Id": "build_with_ore_2", "Category": "build_facility", "ConsumesMainAction": true, "SelfDelta": { "PureOriginium": -2, "Score": 2 } }
+      ],
+      "AcceptableIds": ["build_with_gold_8"],
+      "BadIds": ["build_with_ore_2"]
+    },
+    {
+      "Id": "KP-22",
+      "Title": "替换 1 枚影响力(18)高于单纯移动 1 枚影响力(5)",
+      "Category": "influence",
+      "Round": 3,
+      "Candidates": [
+        { "Id": "replace_1", "Category": "effect.influence.replace", "SelfDelta": { "ReplaceInfluenceCount": 1 } },
+        { "Id": "move_1", "Category": "dispatch_influence", "SelfDelta": { "MoveInfluenceCount": 1 } }
+      ],
+      "AcceptableIds": ["replace_1"],
+      "BadIds": ["move_1"]
+    },
+    {
+      "Id": "KP-23",
+      "Title": "企业升级(10) + 获得 1 矿(15) 优于仅得 2 土",
+      "Category": "enterprise",
+      "Round": 2,
+      "Candidates": [
+        { "Id": "upgrade_and_ore", "Category": "ability_action", "SelfDelta": { "EnterpriseUpgradeCount": 1, "PureOriginium": 1 } },
+        { "Id": "gain_2_orig", "Category": "ability_action", "SelfDelta": { "Originium": 2 } }
+      ],
+      "AcceptableIds": ["upgrade_and_ore"],
+      "BadIds": ["gain_2_orig"]
+    },
+    {
+      "Id": "KP-24",
+      "Title": "盖放高收益角色牌(25)优于单纯得 3 金券",
+      "Category": "cover",
+      "Round": 2,
+      "Candidates": [
+        { "Id": "cover_char", "Category": "character.cover.card", "SelfDelta": { "CoverCharacterCount": 1 } },
+        { "Id": "gain_3_gold", "Category": "effect.resource.gain", "SelfDelta": { "GoldVoucher": 3 } }
+      ],
+      "AcceptableIds": ["cover_char"],
+      "BadIds": ["gain_3_gold"]
+    },
+    {
+      "Id": "KP-25",
+      "Title": "第2回合获得 2 碎 + 2 铁优于只获得 1 碎",
+      "Category": "event",
+      "Round": 2,
+      "Candidates": [
+        { "Id": "event_opt_a", "Category": "event_card.option", "SelfDelta": { "OriginiumShard": 2, "Iron": 2 } },
+        { "Id": "event_opt_b", "Category": "event_card.option", "SelfDelta": { "OriginiumShard": 1 } }
+      ],
+      "AcceptableIds": ["event_opt_a"],
+      "BadIds": ["event_opt_b"]
+    },
+    {
+      "Id": "KP-26",
+      "Title": "第7回合 2 矿净得优于 10 金券",
+      "Category": "endgame_choice",
+      "Round": 7,
+      "Endgame": true,
+      "Candidates": [
+        { "Id": "gain_2_ore", "Category": "event_card.option", "SelfDelta": { "PureOriginium": 2 } },
+        { "Id": "gain_10_gold", "Category": "event_card.option", "SelfDelta": { "GoldVoucher": 10 } }
+      ],
+      "AcceptableIds": ["gain_2_ore"],
+      "BadIds": ["gain_10_gold"]
+    },
+    {
+      "Id": "KP-27",
+      "Title": "第1回合获得 12 金券优于 1 土",
+      "Category": "early_economy",
+      "Round": 1,
+      "Candidates": [
+        { "Id": "gain_12_gold", "Category": "event_card.option", "SelfDelta": { "GoldVoucher": 12 } },
+        { "Id": "gain_1_orig", "Category": "event_card.option", "SelfDelta": { "Originium": 1 } }
+      ],
+      "AcceptableIds": ["gain_12_gold"],
+      "BadIds": ["gain_1_orig"]
+    },
+    {
+      "Id": "KP-28",
+      "Title": "无成本移除对手 1 枚影响力(10)优于放弃",
+      "Category": "influence_remove",
+      "Round": 4,
+      "Candidates": [
+        { "Id": "remove_opp", "Category": "effect.influence.remove.target", "SelfDelta": { "RemoveInfluenceCount": 1 }, "Impacts": [{ "TargetPlayerId": 3, "RemoveInfluenceCount": -1 }] },
+        { "Id": "decline", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["remove_opp"],
+      "BadIds": ["decline"]
+    },
+    {
+      "Id": "KP-29",
+      "Title": "付出 1 矿(15) 仅换取 5 金券应拒绝",
+      "Category": "bad_trade",
+      "Round": 5,
+      "Candidates": [
+        { "Id": "bad_trade", "Category": "effect.exchange", "IsExchange": true, "SelfDelta": { "PureOriginium": -1, "GoldVoucher": 5 } },
+        { "Id": "decline", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["decline"],
+      "BadIds": ["bad_trade"]
+    },
+    {
+      "Id": "KP-30",
+      "Title": "终局第8回合 5 土(凑不到9土=0分阶跃)不如 1 矿(1分)",
+      "Category": "endgame_rounding",
+      "Round": 8,
+      "Endgame": true,
+      "SelfResources": { "Originium": 0, "PureOriginium": 0 },
+      "Candidates": [
+        { "Id": "gain_5_orig", "Category": "event_card.option", "SelfDelta": { "Originium": 5 } },
+        { "Id": "gain_1_ore", "Category": "event_card.option", "SelfDelta": { "PureOriginium": 1 } }
+      ],
+      "AcceptableIds": ["gain_1_ore"],
+      "BadIds": ["gain_5_orig"]
+    },
+    {
+      "Id": "KP-31",
+      "Title": "有 1 枚影响力但目标为付 4 铁(16)换放置 1 枚影响力(10)应拒绝",
+      "Category": "bad_trade",
+      "Round": 4,
+      "Candidates": [
+        { "Id": "pay_4_iron_for_1_inf", "Category": "effect.exchange", "IsExchange": true, "SelfDelta": { "Iron": -4, "PlaceInfluenceCount": 1 } },
+        { "Id": "decline", "Category": "interaction.decline", "IsDeclineOrEnd": true, "SelfDelta": {} }
+      ],
+      "AcceptableIds": ["decline"],
+      "BadIds": ["pay_4_iron_for_1_inf"]
+    },
+    {
+      "Id": "KP-32",
+      "Title": "获得 2 分(30)优于获得 5 碎",
+      "Category": "score_vs_resource",
+      "Round": 6,
+      "Candidates": [
+        { "Id": "gain_2_score", "Category": "event_card.option", "SelfDelta": { "Score": 2 } },
+        { "Id": "gain_5_shard", "Category": "event_card.option", "SelfDelta": { "OriginiumShard": 5 } }
+      ],
+      "AcceptableIds": ["gain_2_score"],
+      "BadIds": ["gain_5_shard"]
+    }
+  ]
+}

@@ -70,7 +70,7 @@ namespace YC.Application.Sessions
             private sealed class ValidatedHeader
             {
                 private readonly MatchSaveData source;
-                private readonly string format, map, game, content, archive, continuation, baseline, checkpoint, previewJson;
+                private readonly string format, map, game, content, archive, continuation, baseline, checkpoint, previewJson, replayCommands, botState;
                 private readonly int version, local, round;
                 private readonly long ticks;
                 private readonly LaunchMode mode;
@@ -84,6 +84,7 @@ namespace YC.Application.Sessions
                     map = data.MapId; game = data.GameId; round = data.Round; content = data.ContentHash;
                     archive = data.ArchiveJson; continuation = data.ContinuationJson;
                     baseline = data.SimulationBaselineJson; checkpoint = data.SimulationCheckpointJson;
+                    replayCommands = data.ReplayCommandsJson; botState = data.BotStateJson;
                     previewJson = data.Preview == null ? null : JsonConvert.SerializeObject(data.Preview);
                     seats = data.Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId,
                         SteamId = s.SteamId, OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToArray();
@@ -95,6 +96,7 @@ namespace YC.Application.Sessions
                         map != data.MapId || game != data.GameId || round != data.Round || content != data.ContentHash ||
                         !ReferenceEquals(archive, data.ArchiveJson) || !ReferenceEquals(continuation, data.ContinuationJson) ||
                         !ReferenceEquals(baseline, data.SimulationBaselineJson) || !ReferenceEquals(checkpoint, data.SimulationCheckpointJson) ||
+                        !ReferenceEquals(replayCommands, data.ReplayCommandsJson) || !ReferenceEquals(botState, data.BotStateJson) ||
                         seats == null || data.Seats == null || seats.Length != data.Seats.Count)
                         return false;
                     string currentPreview = data.Preview == null ? null : JsonConvert.SerializeObject(data.Preview);
@@ -174,6 +176,7 @@ namespace YC.Application.Sessions
                 throw new ArgumentException("local_save_identity_invalid");
             var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
                 Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
+                ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
                 Seats = header.Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId,
                     OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToList() };
             return Task.Run(() => {
@@ -200,6 +203,7 @@ namespace YC.Application.Sessions
                 throw new ArgumentException("window_save_identity_invalid");
             var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
                 Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
+                ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
                 Seats = header.Seats?.Select(s => new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId, OperatorId = s.OperatorId,
                     PlayerName = s.PlayerName, Color = s.Color }).ToList() };
             validation?.Point("save.checkpoint.begin");
@@ -231,6 +235,7 @@ namespace YC.Application.Sessions
             // 入口只复制少量身份元数据，旧存档的大JSON不进入主线程复制路径。
             var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
                 Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
+                ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
                 Seats = header.Seats?.Select(seat => seat == null ? null : new MatchSaveSeat { PlayerId = seat.PlayerId, SteamId = seat.SteamId,
                     OperatorId = seat.OperatorId, PlayerName = seat.PlayerName, Color = seat.Color }).ToList() };
             validation?.Point("save.checkpoint.begin");
@@ -271,6 +276,8 @@ namespace YC.Application.Sessions
         public string ContinuationJson;
         public string SimulationBaselineJson;
         public string SimulationCheckpointJson;
+        public string ReplayCommandsJson;
+        public string BotStateJson;
         [NonSerialized] private JObject previewMetadata;
         [NonSerialized] private string previewVerifiedArchiveJson;
 

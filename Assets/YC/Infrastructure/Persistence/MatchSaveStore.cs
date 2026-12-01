@@ -417,7 +417,8 @@ namespace YC.Infrastructure.Persistence
             lock (resumeLock) resumeCache = null;
             var data = ReadValidated(slot, out _, out var identity, validation);
             long retained = (long)(data.ArchiveJson?.Length ?? 0) + (data.ContinuationJson?.Length ?? 0) +
-                (data.SimulationBaselineJson?.Length ?? 0) + (data.SimulationCheckpointJson?.Length ?? 0);
+                (data.SimulationBaselineJson?.Length ?? 0) + (data.SimulationCheckpointJson?.Length ?? 0) +
+                (data.ReplayCommandsJson?.Length ?? 0) + (data.BotStateJson?.Length ?? 0);
             var snapshot = identity.Digest != null && retained <= MaxResumeCacheCharacters && CanStreamEnvelope()
                 ? new ValidatedResume(slot, identity, data.CreateDetachedCopy()) : null;
             lock (resumeLock) resumeCache = snapshot;
@@ -543,11 +544,11 @@ namespace YC.Infrastructure.Persistence
         private sealed class CanonicalPayloadFieldReader : TextReader
         {
             private static readonly HashSet<string> LargeFields = new HashSet<string>(StringComparer.Ordinal)
-                { "ArchiveJson", "ContinuationJson", "SimulationBaselineJson", "SimulationCheckpointJson" };
+                { "ArchiveJson", "ContinuationJson", "SimulationBaselineJson", "SimulationCheckpointJson", "ReplayCommandsJson", "BotStateJson" };
             private static readonly HashSet<string> KnownFields = new HashSet<string>(StringComparer.Ordinal)
                 { "Format", "Version", "SavedUtcTicks", "Mode", "LocalTestNetwork", "LocalPlayerId", "HostSteamId",
                   "MapId", "GameId", "Round", "ContentHash", "Seats", "Preview", "ArchiveJson", "ContinuationJson",
-                  "SimulationBaselineJson", "SimulationCheckpointJson" };
+                  "SimulationBaselineJson", "SimulationCheckpointJson", "ReplayCommandsJson", "BotStateJson" };
             private readonly BufferedPayloadCursor source;
             private readonly Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
             private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
@@ -562,6 +563,8 @@ namespace YC.Infrastructure.Persistence
                 if (values.TryGetValue("ContinuationJson", out var continuation)) data.ContinuationJson = continuation;
                 if (values.TryGetValue("SimulationBaselineJson", out var baseline)) data.SimulationBaselineJson = baseline;
                 if (values.TryGetValue("SimulationCheckpointJson", out var simulation)) data.SimulationCheckpointJson = simulation;
+                if (values.TryGetValue("ReplayCommandsJson", out var replayCommands)) data.ReplayCommandsJson = replayCommands;
+                if (values.TryGetValue("BotStateJson", out var botState)) data.BotStateJson = botState;
             }
             public override int Read(char[] buffer, int index, int count)
             {

@@ -1,0 +1,17 @@
+{
+  "name": "YC.AI",
+  "rootNamespace": "YC.AI",
+  "references": [
+    "YC.Domain",
+    "YC.Application"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": true
+}

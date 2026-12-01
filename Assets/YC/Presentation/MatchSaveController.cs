@@ -52,6 +52,8 @@ namespace YC.Presentation
         private WindowAutoSaveQueue windowAutoSaves = new WindowAutoSaveQueue();
         private int hostMutationVersion, savedHostMutationVersion;
         private Action<DeterministicSimulationCoordinator> networkRecovered;
+        private MatchCommandReplayRecorder replayRecorder;
+        private Action<YC.Domain.Commands.GameCommand, int, int> localCommandCommitted;
         private CancellationTokenSource saveLifetime = new CancellationTokenSource();
         public bool CanSave => session != null && context != null && context.Mode != LaunchMode.Client;
         public string CurrentGameId => context?.Mode == LaunchMode.Local ? session?.State.GameId : context?.GameId;
@@ -172,7 +174,24 @@ namespace YC.Presentation
             if (value == null || launch == null || launch.Mode == LaunchMode.Client) return;
             session = value; context = launch;
             if (NetworkExecutionObservation.Enabled) session.ExecutionTimings.Enabled = true;
-            if (launch.Mode == LaunchMode.Local) session.StateCommitted += MarkDirty;
+            string currentGameId = launch.Mode == LaunchMode.Local ? session.State.GameId : launch.GameId;
+            replayRecorder = new MatchCommandReplayRecorder();
+            if (!string.IsNullOrEmpty(launch.RestoreData?.ReplayCommandsJson))
+            {
+                try { replayRecorder.SeedFromJson(launch.RestoreData.ReplayCommandsJson, currentGameId); }
+                catch (Exception) { replayRecorder.Reset(currentGameId); }
+            }
+            else
+            {
+                replayRecorder.Reset(currentGameId);
+            }
+            if (launch.Mode == LaunchMode.Local)
+            {
+                session.StateCommitted += MarkDirty;
+                localCommandCommitted = (command, round, revision) =>
+                    replayRecorder?.Record(command, MatchCommandReplayRecorder.InferActor(command), round, revision);
+                session.CommandCommitted += localCommandCommitted;
+            }
             else
             {
                 // 联机规则提交在执行线程；保存生命周期只接受运输层主线程交付的通知。
@@ -182,7 +201,17 @@ namespace YC.Presentation
                 bool Current() => epoch == generation && context == launch && session == value &&
                     ReferenceEquals(MirrorCommandTransport.Instance, saveTransport);
                 // 每条Applied仅用于保存退出的一致性复核，不触发自动保存。
-                networkApplied = applied => { if (Current() && applied.GameId == launch.GameId && applied.RuleResult?.Succeeded == true) { hostMutationVersion++; ClearCompletedHostSave(); } };
+                networkApplied = applied => {
+                    if (Current() && applied.GameId == launch.GameId && applied.RuleResult?.Succeeded == true)
+                    {
+                        hostMutationVersion++;
+                        ClearCompletedHostSave();
+                        var appliedCmd = applied.Command?.ToCommand();
+                        int round = session?.State?.Round ?? 0;
+                        int rev = session?.State?.EffectRuntime?.StateRevision ?? 0;
+                        replayRecorder?.Record(applied.Command, MatchCommandReplayRecorder.InferActor(appliedCmd), round, rev);
+                    }
+                };
                 networkRecovered = coordinator => { if (Current() && coordinator.SessionOptions.GameId == launch.GameId) { hostMutationVersion++; ClearCompletedHostSave(); } };
                 networkWindowSaved = point => {
                     if (AutomaticSavingEnabled && !leaving && Current() && point.GameId == launch.GameId && point.LocalPlayerId == launch.LocalPlayerId && windowAutoSaves.Enqueue(point) && performance.Performance)
@@ -205,7 +234,14 @@ namespace YC.Presentation
         {
             weakObservation?.CloseGame(CurrentGameId);
             saveLifetime.Cancel(); saveLifetime.Dispose(); saveLifetime = new CancellationTokenSource();
-            if (session != null && context?.Mode == LaunchMode.Local) { session.StateCommitted -= MarkDirty; session.CommandsSuspended = false; }
+            if (session != null && context?.Mode == LaunchMode.Local)
+            {
+                session.StateCommitted -= MarkDirty;
+                if (localCommandCommitted != null) session.CommandCommitted -= localCommandCommitted;
+                session.CommandsSuspended = false;
+            }
+            localCommandCommitted = null;
+            replayRecorder = null;
             if (!ReferenceEquals(saveTransport, null))
             {
                 saveTransport.SimulationCommandApplied -= networkApplied;
@@ -332,7 +368,8 @@ namespace YC.Presentation
                 MapId = source.MapId, GameId = source.GameId, Round = source.Round,
                 ContentHash = source.ContentPackHash, Preview = MatchSaveData.CreatePreviewFromState(source),
                 ArchiveJson = archive, ContinuationJson = continuation,
-                SimulationBaselineJson = null, SimulationCheckpointJson = null };
+                SimulationBaselineJson = null, SimulationCheckpointJson = null,
+                ReplayCommandsJson = replayRecorder?.Serialize() };
             foreach (var player in source.Players)
             {
                 var seat = context.Players.Find(s => s.PlayerId == player.PlayerId);
@@ -348,7 +385,8 @@ namespace YC.Presentation
             return new MatchSaveData { Mode = LaunchMode.Host, GameId = context.GameId,
                 LocalPlayerId = context.LocalPlayerId, LocalTestNetwork = LocalMirrorTestMode.IsEnabled,
                 HostSteamId = seats.Find(value => value.PlayerId == context.LocalPlayerId)?.SteamId ?? 0,
-                Seats = seats, SavedUtcTicks = DateTime.UtcNow.Ticks };
+                Seats = seats, SavedUtcTicks = DateTime.UtcNow.Ticks,
+                ReplayCommandsJson = replayRecorder?.Serialize() };
         }
 
         private MatchSaveData CreateLocalSaveHeader(GameSessionRecoveryExport capture)
@@ -364,6 +402,7 @@ namespace YC.Presentation
                     PlayerName = seat?.PlayerName ?? player.Name, SteamId = seat?.SteamId ?? 0, OperatorId = seat?.OperatorId });
             }
             header.HostSteamId = header.Seats.Find(s => s.PlayerId == header.LocalPlayerId)?.SteamId ?? 0;
+            header.ReplayCommandsJson = replayRecorder?.Serialize();
             return header;
         }
 

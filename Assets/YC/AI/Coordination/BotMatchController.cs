@@ -1,0 +1,112 @@
+using System;
+using System.Collections.Generic;
+using YC.AI.Config;
+using YC.AI.Contracts;
+using YC.AI.Persistence;
+using YC.Application.Sessions;
+using YC.Domain.Maps;
+using YC.Domain.Rules;
+
+namespace YC.AI.Coordination
+{
+    public sealed class BotSeatConfiguration
+    {
+        public int PlayerId;
+        public BotDifficultyId Difficulty = BotDifficultyId.Hard;
+        public BotRelationStyleId Style = BotRelationStyleId.Balanced;
+        public int BotRngSeed;
+    }
+
+    /// <summary>
+    /// P7 联机与恢复控制器：
+    /// - 唯一控制权：仅 LaunchMode.Local 与 LaunchMode.Host 驱动 Bot；LaunchMode.Client 绝不运行 Bot。
+    /// - 私密性：BotStateJson 与 InteractionLedger 仅保存在本地/房主端存档中，绝不进入公网状态广播。
+    /// - 恢复一致性：恢复后按 GameId + ObserverPlayerId + SettledUpdateId 继续增量记账，不重复提交或重估历史。
+    /// </summary>
+    public sealed class BotMatchController
+    {
+        private readonly Dictionary<int, BotSeatConfiguration> configs = new Dictionary<int, BotSeatConfiguration>();
+
+        public LaunchMode LaunchMode { get; }
+        public BotSeatCoordinator Coordinator { get; }
+
+        public BotMatchController(LaunchMode launchMode, IMapQueryService mapQuery, GameContentDefinitions publicDefinitions = null)
+        {
+            LaunchMode = launchMode;
+            Coordinator = new BotSeatCoordinator(mapQuery, publicDefinitions);
+        }
+
+        public static bool CanDriveBots(LaunchMode mode)
+        {
+            return mode == LaunchMode.Local || mode == LaunchMode.Host;
+        }
+
+        public void ConfigureBotSeat(BotSeatConfiguration config, IMapQueryService mapQuery, string gameId = "")
+        {
+            if (config == null) throw new ArgumentNullException(nameof(config));
+            if (!CanDriveBots(LaunchMode))
+            {
+                throw new InvalidOperationException("联机客户端禁止运行 Bot 控制权，必须由房主唯一驱动。");
+            }
+            configs[config.PlayerId] = config;
+            var policy = BotDifficultyCatalog.CreatePolicy(config.Difficulty, config.Style, mapQuery);
+            Coordinator.RegisterBotSeat(config.PlayerId, policy, config.BotRngSeed, gameId);
+        }
+
+        public bool TryStep(GameSession session, int playerId, out BotDecision decision, out Execution.BotCommandSubmissionOutcome outcome)
+        {
+            decision = null;
+            outcome = null;
+            if (!CanDriveBots(LaunchMode)) return false;
+            return Coordinator.TryStepSingleSeat(session, playerId, out decision, out outcome);
+        }
+
+        public string ExportBotStateJson(string gameId)
+        {
+            if (!CanDriveBots(LaunchMode)) return null;
+            return BotPersistenceState.Serialize(gameId, Coordinator, pid =>
+                configs.TryGetValue(pid, out var cfg)
+                    ? (cfg.Difficulty.ToString().ToLowerInvariant(), cfg.Style.ToString().ToLowerInvariant(), cfg.BotRngSeed)
+                    : ("hard", "balanced", pid * 1009));
+        }
+
+        public bool RestoreFromBotStateJson(string botStateJson, IMapQueryService mapQuery)
+        {
+            if (!CanDriveBots(LaunchMode)) return false;
+            var dto = BotPersistenceState.Deserialize(botStateJson);
+            if (dto?.Seats == null) return false;
+
+            foreach (var snap in dto.Seats)
+            {
+                if (snap == null) continue;
+                var diff = ParseDifficulty(snap.DifficultyId);
+                var style = ParseStyle(snap.StyleId);
+                ConfigureBotSeat(new BotSeatConfiguration
+                {
+                    PlayerId = snap.PlayerId,
+                    Difficulty = diff,
+                    Style = style,
+                    BotRngSeed = snap.BotRngSeed
+                }, mapQuery, dto.GameId);
+
+                if (Coordinator.Seats.TryGetValue(snap.PlayerId, out var runtime))
+                {
+                    BotPersistenceState.RestoreSeatState(runtime, snap);
+                }
+            }
+            return true;
+        }
+
+        private static BotDifficultyId ParseDifficulty(string raw)
+        {
+            if (Enum.TryParse<BotDifficultyId>(raw, true, out var d)) return d;
+            return BotDifficultyId.Hard;
+        }
+
+        private static BotRelationStyleId ParseStyle(string raw)
+        {
+            if (Enum.TryParse<BotRelationStyleId>(raw, true, out var s)) return s;
+            return BotRelationStyleId.Balanced;
+        }
+    }
+}
