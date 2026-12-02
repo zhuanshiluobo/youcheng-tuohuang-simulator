@@ -16,10 +16,24 @@ namespace YC.Presentation.Workflows
         public int Resolve(
             GameState state,
             int configuredLocalPlayerId,
-            bool controlsCurrentPlayerLocally)
+            bool controlsCurrentPlayerLocally,
+            Func<int, bool> isBotPlayer = null)
         {
             if (!controlsCurrentPlayerLocally || state == null)
             {
+                return configuredLocalPlayerId;
+            }
+
+            bool IsHuman(int playerId) => playerId > 0 && (isBotPlayer == null || !isBotPlayer(playerId));
+
+            int FallbackHumanPlayerId()
+            {
+                if (IsHuman(configuredLocalPlayerId)) return configuredLocalPlayerId;
+                for (var i = 0; i < state.Players.Count; i++)
+                {
+                    var p = state.Players[i];
+                    if (p != null && IsHuman(p.PlayerId)) return p.PlayerId;
+                }
                 return configuredLocalPlayerId;
             }
 
@@ -32,7 +46,7 @@ namespace YC.Presentation.Workflows
                 {
                     var request = state.EffectRuntime.InteractionRequests[i];
                     if (request != null && request.Status == "open" &&
-                        !request.IsInternalMainlineInteraction() && request.AnsweringPlayerId > 0)
+                        !request.IsInternalMainlineInteraction() && IsHuman(request.AnsweringPlayerId))
                     {
                         if (request.AnsweringPlayerId == state.CurrentPlayerId) return request.AnsweringPlayerId;
                         int playerOrder = requestTurnOrder.Count;
@@ -49,27 +63,27 @@ namespace YC.Presentation.Workflows
             // 待选所属玩家可能不是当前行动玩家（例如多人雷蛇收尾）。
             // 只切换同机控制权，不改动共享回合顺序；联机身份在上方保持不变。
             var pendingChoice = CardFlowStateAdapter.GetPendingChoiceView(state);
-            if (pendingChoice != null)
+            if (pendingChoice != null && IsHuman(pendingChoice.PlayerId))
             {
                 return pendingChoice.PlayerId;
             }
 
             var pendingCharacter = state.PendingCharacterEffect;
-            if (pendingCharacter != null && pendingCharacter.IsValid())
+            if (pendingCharacter != null && pendingCharacter.IsValid() && IsHuman(pendingCharacter.PlayerId))
             {
                 return pendingCharacter.PlayerId;
             }
 
             if (state.Phase != GamePhase.ResourceCollection)
             {
-                return state.CurrentPlayerId > 0 ? state.CurrentPlayerId : configuredLocalPlayerId;
+                return IsHuman(state.CurrentPlayerId) ? state.CurrentPlayerId : FallbackHumanPlayerId();
             }
 
             var order = turnOrderService.GetTurnOrder(state);
             for (var i = 0; i < order.Count; i++)
             {
                 var player = state.FindPlayer(order[i]);
-                if (player != null && !player.HasCollectedResourcesThisRound)
+                if (player != null && IsHuman(player.PlayerId) && !player.HasCollectedResourcesThisRound)
                 {
                     return player.PlayerId;
                 }
@@ -78,13 +92,13 @@ namespace YC.Presentation.Workflows
             for (var i = 0; i < state.Players.Count; i++)
             {
                 var player = state.Players[i];
-                if (player != null && !player.HasCollectedResourcesThisRound)
+                if (player != null && IsHuman(player.PlayerId) && !player.HasCollectedResourcesThisRound)
                 {
                     return player.PlayerId;
                 }
             }
 
-            return configuredLocalPlayerId;
+            return FallbackHumanPlayerId();
         }
 
         public int ResolveAndApply(IWritableGameplayContext context)

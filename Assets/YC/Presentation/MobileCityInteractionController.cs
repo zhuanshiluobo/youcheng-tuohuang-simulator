@@ -51,6 +51,9 @@ namespace YC.Presentation
         private InteractionRouter interactionRouter;
         private CommandSubmissionController commandSubmission;
         private MobileCityGameplayAdapter gameplayAdapter;
+        private GameplayBotDriver botDriver;
+        private GameContentDefinitions sessionPublicDefinitions;
+        private IGameplayTextCatalog sessionTextCatalog;
         private CommandGateway commandGateway;
         private MobileCityWorkflowViewAdapter workflowView;
         private MapInteractionRouter mapInteractionRouter;
@@ -242,7 +245,9 @@ namespace YC.Presentation
                 () => localPlayerId,
                 ShouldControlCurrentPlayerLocally,
                 SetLocalViewer,
-                () => commandSubmission, () => mapView?.RefreshScoreTrackDisplay(ReadUiStateWithTrace()));
+                () => commandSubmission,
+                () => mapView?.RefreshScoreTrackDisplay(ReadUiStateWithTrace()),
+                IsBotSeat);
             commandGateway = new CommandGateway(gameplayAdapter);
             workflowView = new MobileCityWorkflowViewAdapter(
                 () => ReadUiStateWithTrace(),
@@ -411,9 +416,20 @@ namespace YC.Presentation
 
         private void CompleteStartup()
         {
-            BuildCommandSubmission(GameLaunchContext.Instance);
+            var launchContext = GameLaunchContext.Instance;
+            BuildCommandSubmission(launchContext);
             if (!string.IsNullOrEmpty(commandSubmission.InitializationFailure))
                 throw new InvalidOperationException(commandSubmission.InitializationFailure);
+            botDriver = new GameplayBotDriver(
+                session,
+                launchContext,
+                mapQuery,
+                commandSubmission,
+                sessionPublicDefinitions,
+                sessionTextCatalog,
+                SynchronizeInteractionFromState);
+            if (botDriver.IsEnabled)
+                MatchSaveController.Ensure().BotStateProvider = botDriver.ExportBotStateJson;
             // 完成初始热座视角同步，避免把读档时的玩家切换延迟到第一笔付款准备回执。
             StartInteractionTrace();
             SynchronizeInteractionFromState();
@@ -428,6 +444,7 @@ namespace YC.Presentation
         {
             if (!IsStartupInitialized || LoadingSceneController.IsBlockingGameplay(gameObject.scene)) return;
             PulseInteractionTrace();
+            botDriver?.Tick(Time.unscaledDeltaTime);
             workflowView?.RefreshCityStylePreview();
             if (styleSupplyInspectionActive && (workflowView == null || !workflowView.OwnsCityStylePreview(suspendedCityStylePage)))
                 CloseStyleSupplyInspection();
@@ -459,6 +476,9 @@ namespace YC.Presentation
         private void OnDestroy()
         {
             StopInteractionTrace();
+            if (MatchSaveController.Instance != null) MatchSaveController.Instance.BotStateProvider = null;
+            botDriver?.Dispose();
+            botDriver = null;
             uiShuttingDown = true;
             workflowView?.BeginShutdown();
             if (gameplayInteractionHud?.Frame != null)
@@ -768,6 +788,8 @@ namespace YC.Presentation
                 prepareSharedCityStyleSmokeState);
             session = result.Session;
             sessionEffectRegistry = result.EffectRegistry;
+            sessionPublicDefinitions = session?.State?.ContentDefinitions;
+            sessionTextCatalog = result.GameplayTextCatalog;
             gameplayInteractionHud.DialogRegistry.CardVisualCatalog.BindRuntimeDefinitions(
                 CreateWeakRuntimeDefinitionResolver(this));
             mapQuery = result.MapQuery;
@@ -2013,9 +2035,13 @@ namespace YC.Presentation
             GameLaunchContext.Instance == null || GameLaunchContext.Instance.Mode == LaunchMode.Local;
 
         private bool viewerChanged;
+        private static bool IsBotSeat(int playerId) =>
+            playerId > 0 && GameLaunchContext.Instance?.Players != null &&
+            GameLaunchContext.Instance.Players.Exists(seat => seat != null && seat.IsBot && seat.PlayerId == playerId);
+
         private void SetLocalViewer(int playerId)
         {
-            if (playerId <= 0 || playerId == localPlayerId || !ShouldControlCurrentPlayerLocally()) return;
+            if (playerId <= 0 || playerId == localPlayerId || IsBotSeat(playerId) || !ShouldControlCurrentPlayerLocally()) return;
             localPlayerId = playerId;
             viewerChanged = true;
             InvalidateVisibleRead();

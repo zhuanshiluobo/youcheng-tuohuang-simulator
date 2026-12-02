@@ -98,7 +98,7 @@ namespace YC.Application.Sessions
             if (!options.IsHost || coordinatedReconnectPlayer <= 0 || coordinatedReconnectReady || stopped || recoveryFrozen) return;
             if (windowExecution != null)
             {
-                if (activeWindowGrant.OwnerPlayerId == options.LocalPlayerId) YieldWindowForReconnect(activeWindowGrant.GrantId);
+                if (options.IsLocallyControlledPlayer(activeWindowGrant.OwnerPlayerId)) YieldWindowForReconnect(activeWindowGrant.GrantId);
                 else
                 {
                     var notice = CoordinatedReconnectNotice(activeWindowGrant.GrantId, activeWindowGrant.OwnerPlayerId);
@@ -119,7 +119,7 @@ namespace YC.Application.Sessions
             if (string.IsNullOrEmpty(grantId)) return;
             if (OnBackgroundMainThread) { PostBackground(() => YieldWindowForReconnect(grantId)); return; }
             if (stopped || recoveryFrozen || windowExecution == null || activeWindowGrant.GrantId != grantId ||
-                activeWindowGrant.OwnerPlayerId != options.LocalPlayerId) return;
+                !options.IsLocallyControlledPlayer(activeWindowGrant.OwnerPlayerId)) return;
             try { windowExecution.Seal(true); FinishWindowExecution(windowExecution); }
             catch (InvalidOperationException) { /* 尚有缺包或执行中，下次原许可重试。 */ }
         }
@@ -170,14 +170,26 @@ namespace YC.Application.Sessions
             if (windowExecutionVersion == 0) return false;
             var frame = OnBackgroundMainThread ? visibleBackground?.WindowExecution : ReadWindowExecutionFrame();
             if (frame == null) return false; // 多writer原并发模式维持已有全局编序。
-            if (frame.BlocksSubmission || !frame.IsActive || frame.OwnerPlayerId != options.LocalPlayerId)
+            if (frame.BlocksSubmission || !frame.IsActive || !options.IsLocallyControlledPlayer(frame.OwnerPlayerId) ||
+                command == null || command.PlayerId != frame.OwnerPlayerId)
             { result = CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.WrongPhase, "当前窗口正在等待许可或边界汇合。")); return true; }
-            if (!TryCreateLocalProposal(command, out var proposal, out var invalid)) { result = CommandResult.Invalid(invalid); return true; }
+            bool isHostBot = options.IsHost && options.IsBotPlayer(command.PlayerId);
+            var validation = ValidationResult.Success;
+            OperationCommandProposalDto proposal = null;
+            bool created = OnBackgroundMainThread
+                ? TryCreateBackgroundProposalCore(command, isHostBot, out proposal, out validation)
+                : TryCreateProposalCore(command, isHostBot, out proposal, out validation);
+            if (!created) { result = CommandResult.Invalid(validation); return true; }
             var owned = OperationCommandCanonicalizer.SnapshotProposal(proposal); string grantId = frame.GrantId;
             if (OnBackgroundMainThread)
             {
                 if (!background.TryEnqueue(() => ExecuteWindowProposal(grantId, owned)))
-                { BackgroundMainFault("window_execution_queue_capacity", "本地规则队列已满，原命令尚未执行。"); result = CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.WrongPhase, "本地规则队列已满。")); return true; }
+                {
+                    if (isHostBot) ClearBotPending(command.PlayerId, owned.Command.CommandId);
+                    BackgroundMainFault("window_execution_queue_capacity", "本地规则队列已满，原命令尚未执行。");
+                    result = CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.WrongPhase, "本地规则队列已满。"));
+                    return true;
+                }
                 result = CommandResult.SuccessResult(null, "命令已交本地规则执行。"); return true;
             }
             result = ExecuteWindowProposal(grantId, owned); return true;
@@ -204,10 +216,19 @@ namespace YC.Application.Sessions
         }
         private CommandResult RejectWindowProposal(OperationCommandProposalDto proposal, ValidationResult invalid)
         {
-            pendingLocal = null;
+            if (proposal.Command.PlayerId == options.LocalPlayerId) pendingLocal = null;
             var notice = new SimulationProposalResultDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
-                Proposal = proposal, Status = OperationAdmissionStatus.Rejected, ErrorCode = invalid.ErrorCode, Reason = invalid.Reason, ExpectedClientSubmissionSequence = nextLocalSubmission };
-            Emit(() => { if (background != null && backgroundPendingLocal?.Command.CommandId == proposal.Command.CommandId) { backgroundPendingLocal = null; backgroundPendingValidationLocal = false; } Deliver(SimulationProposalRejected, notice); });
+                Proposal = proposal, Status = OperationAdmissionStatus.Rejected, ErrorCode = invalid.ErrorCode, Reason = invalid.Reason,
+                ExpectedClientSubmissionSequence = proposal.Command.PlayerId == options.LocalPlayerId ? nextLocalSubmission : (sequencer?.ReadNextSubmissionSequence(proposal.Command.PlayerId) ?? 1) };
+            Emit(() =>
+            {
+                if (proposal.Command.PlayerId == options.LocalPlayerId && background != null && backgroundPendingLocal?.Command.CommandId == proposal.Command.CommandId)
+                { backgroundPendingLocal = null; backgroundPendingValidationLocal = false; }
+                if (options.IsHost && options.IsBotPlayer(proposal.Command.PlayerId))
+                    ClearBotPending(proposal.Command.PlayerId, proposal.Command.CommandId);
+                if (proposal.Command.PlayerId == options.LocalPlayerId)
+                    Deliver(SimulationProposalRejected, notice);
+            });
             return CommandResult.Invalid(invalid);
         }
         private void TryGrantWindowExecution(SimulationWindowPermitDto permit)
@@ -258,7 +279,8 @@ namespace YC.Application.Sessions
             int remaining = options.MaximumLogCommands - confirmedIds.Length;
             var stream = new WindowLocalExecution(session, grant, options.LocalPlayerId, options.IsHost, sequencer,
                 confirmedIds, Math.Min(options.MaximumWindowBatchCommands, remaining),
-                options.IsHost ? (Func<string, int, OperationCommandProposalDto, OperationCommandAdmissionResult>)sequencer.AdmitWindowExecutionProposal : null, false);
+                options.IsHost ? (Func<string, int, OperationCommandProposalDto, OperationCommandAdmissionResult>)sequencer.AdmitWindowExecutionProposal : null, false,
+                options.BotPlayerIds);
             stream.TimingOwner = this;
             activeWindowGrant = WindowExecutionCodec.Copy(grant); windowExecution = stream; lastWindowGrantSerial = grant.GrantSerial;
             windowSealPublished = windowReadyPublished = false; windowExecutions.Add(grant.GrantId, stream); windowExecutionGrants.Add(grant.GrantId, WindowExecutionCodec.Copy(grant));
@@ -270,6 +292,8 @@ namespace YC.Application.Sessions
             var receipt = replica.RecordWindowExecution(record.Ordered, result);
             if (receipt.Status != OperationReplicaStatus.Applied) throw new InvalidOperationException(receipt.ErrorCode + ":" + receipt.Reason);
             if (record.Ordered.Command.PlayerId == options.LocalPlayerId) { nextLocalSubmission = record.Ordered.ClientSubmissionSequence + 1; pendingLocal = null; }
+            else if (options.IsHost && options.IsBotPlayer(record.Ordered.Command.PlayerId))
+                ClearBotPending(record.Ordered.Command.PlayerId, record.Ordered.Command.CommandId);
             RefreshWindows(false);
             // 本人后继请求继承已确认根窗许可；原TryResolveCommandContext仍校验真实因果归属。
             var root = session.RuleState.EffectRuntime.OperationWindows.Find(w => w.OperationWindowId == activeWindowGrant.RootWindowId);

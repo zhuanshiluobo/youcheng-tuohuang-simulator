@@ -37,6 +37,14 @@ namespace YC.Presentation
         private string previousName, previousState, previousInvitation;
         private int previousVisibility;
         private bool hasContentSnapshot;
+        private RectTransform botConfigButton;
+
+        public void RegisterBotConfigButton(RectTransform button)
+        {
+            if (botConfigButton == button) return;
+            botConfigButton = button;
+            hasContentSnapshot = false;
+        }
 
         // 布局尺寸优先于同物体装饰 Image 的原始图片尺寸。
         public override int layoutPriority => 1;
@@ -85,6 +93,7 @@ namespace YC.Presentation
             SetChildAlongAxis(invitationText.rectTransform, 0, textX, textWidth);
             PlaceButtonsHorizontal(managementButtons, managementButtonSize, true);
             PlaceButtonsHorizontal(occupantButtons, occupantButtonSize, false);
+            PlaceBotConfigButtonHorizontal();
         }
 
         public override void CalculateLayoutInputVertical()
@@ -119,6 +128,49 @@ namespace YC.Presentation
             var actionsY = bodyTop + Mathf.Max(0f, (avatar.rect.height - actionsHeight) * .5f);
             PlaceButtonsVertical(managementButtons, managementButtonSize, actionsY, true);
             PlaceButtonsVertical(occupantButtons, occupantButtonSize, actionsY, false);
+            PlaceBotConfigButtonVertical(actionsY);
+        }
+
+        private bool HasOtherActiveOccupantButton()
+        {
+            if (occupantButtons == null) return false;
+            for (var i = 0; i < occupantButtons.Length; i++)
+            {
+                if (occupantButtons[i] != null && occupantButtons[i].gameObject.activeSelf) return true;
+            }
+            return false;
+        }
+
+        private void PlaceBotConfigButtonHorizontal()
+        {
+            if (botConfigButton == null || !botConfigButton.gameObject.activeSelf) return;
+            m_Tracker.Add(this, botConfigButton, DrivenTransformProperties.Scale);
+            botConfigButton.localScale = new Vector3(buttonScale, buttonScale, 1f);
+            var stacked = actionsHeight >= (occupantButtonSize.y * 2f + buttonSpacing.y) * buttonScale - 0.5f;
+            var rightX = actionsX + Mathf.Max(0f, actionsWidth - occupantButtonSize.x * buttonScale);
+            var x = !stacked && HasOtherActiveOccupantButton()
+                ? actionsX + Mathf.Max(0f, actionsWidth - (occupantButtonSize.x * 2f + buttonSpacing.x) * buttonScale)
+                : rightX;
+            SetChildAlongAxisWithScale(botConfigButton, 0, x, occupantButtonSize.x, buttonScale);
+        }
+
+        private void PlaceBotConfigButtonVertical(float actionsY)
+        {
+            if (botConfigButton == null || !botConfigButton.gameObject.activeSelf) return;
+            var hasOther = HasOtherActiveOccupantButton();
+            var stacked = hasOther && actionsHeight >= (occupantButtonSize.y * 2f + buttonSpacing.y) * buttonScale - 0.5f;
+            if (stacked)
+            {
+                SetChildAlongAxisWithScale(botConfigButton, 1, actionsY, occupantButtonSize.y, buttonScale);
+                for (var i = 0; i < occupantButtons.Length; i++)
+                {
+                    if (occupantButtons[i] != null && occupantButtons[i].gameObject.activeSelf)
+                        SetChildAlongAxisWithScale(occupantButtons[i], 1, actionsY + (occupantButtonSize.y + buttonSpacing.y) * buttonScale, occupantButtonSize.y, buttonScale);
+                }
+                return;
+            }
+            var centeredOffset = Mathf.Max(0f, (actionsHeight - occupantButtonSize.y * buttonScale) * 0.5f);
+            SetChildAlongAxisWithScale(botConfigButton, 1, actionsY + centeredOffset, occupantButtonSize.y, buttonScale);
         }
 
         private void PlaceButtonsHorizontal(RectTransform[] buttons, Vector2 size, bool grid)
@@ -161,6 +213,7 @@ namespace YC.Presentation
                 if (managementButtons[i] != null && managementButtons[i].gameObject.activeSelf) visibility |= 1 << (i + 2);
             for (var i = 0; i < occupantButtons.Length; i++)
                 if (occupantButtons[i] != null && occupantButtons[i].gameObject.activeSelf) visibility |= 1 << (i + 6);
+            if (botConfigButton != null && botConfigButton.gameObject.activeSelf) visibility |= 1 << 10;
             var changed = !hasContentSnapshot || previousVisibility != visibility || previousName != nameText.text ||
                 previousState != stateText.text || previousInvitation != invitationText.text;
             hasContentSnapshot = true;

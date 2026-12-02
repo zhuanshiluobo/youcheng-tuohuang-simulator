@@ -150,6 +150,7 @@ namespace YC.Application.Sessions
         private string previousRecord, prefix, boundaryReason = "";
         private GameState confirmedState;
         private readonly bool retainStandaloneCheckpoint;
+        private readonly HashSet<int> botPlayers;
         private OrderedOperationCommandDto attemptedCommand;
         public OrderedOperationCommandDto FailureCommand => FirstFault == null || attemptedCommand == null ? null : WindowExecutionCodec.Copy(attemptedCommand);
         public long Tail { get; private set; }
@@ -162,7 +163,8 @@ namespace YC.Application.Sessions
         public bool IsStopped => FirstFault != null;
         public bool NeedsBoundary => boundaryReason != "" || seal != null;
         public bool IsCapacityReached => records.Count >= capacity;
-        public bool CanExecuteLocal => !busy && connected && !IsStopped && !NeedsBoundary && localPlayer == grant.OwnerPlayerId;
+        public bool CanExecuteLocal => !busy && connected && !IsStopped && !NeedsBoundary &&
+            (localPlayer == grant.OwnerPlayerId || isHost && botPlayers.Contains(grant.OwnerPlayerId));
         public int ActualRuleExecutions { get; private set; }
         public int FullRuleDigestComputations { get; private set; }
         public string PendingBoundaryReason => boundaryReason;
@@ -170,16 +172,21 @@ namespace YC.Application.Sessions
 
         public WindowLocalExecution(GameSession session, WindowExecutionGrant value, int localPlayer, bool isHost,
             OrderedCommandSequencer hostSequencer = null, IEnumerable<string> alreadyConfirmedCommandIds = null, int capacity = 4096,
-            Func<string, int, OperationCommandProposalDto, OperationCommandAdmissionResult> hostAdmission = null, bool retainStandaloneCheckpoint = true)
+            Func<string, int, OperationCommandProposalDto, OperationCommandAdmissionResult> hostAdmission = null, bool retainStandaloneCheckpoint = true,
+            IEnumerable<int> botPlayerIds = null)
         {
             this.session = session ?? throw new ArgumentNullException(nameof(session)); grant = WindowExecutionCodec.Copy(value);
             this.localPlayer = localPlayer; this.isHost = isHost; this.hostSequencer = hostSequencer; this.capacity = capacity;
             this.hostAdmission = hostAdmission;
             this.retainStandaloneCheckpoint = retainStandaloneCheckpoint;
+            botPlayers = botPlayerIds == null ? new HashSet<int>() : new HashSet<int>(botPlayerIds);
+            var expectedReplicaIds = botPlayerIds == null
+                ? grant.FrozenPlayerIds.Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer)
+                : grant.FrozenPlayerIds.Where(p => !botPlayers.Contains(p)).Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer);
             if (capacity < 1 || capacity > 4096 || grant == null || grant.ProtocolVersion != WindowExecutionGrant.Version ||
                 grant.GrantId != WindowExecutionCodec.GrantDigest(grant) || !grant.FrozenPlayerIds.Contains(localPlayer) ||
                 !grant.FrozenPlayerIds.Contains(grant.OwnerPlayerId) || grant.FrozenPlayerIds.Distinct().Count() != grant.FrozenPlayerIds.Count ||
-                !WindowExecutionCodec.Same(grant.RequiredReplicaIds, grant.FrozenPlayerIds.Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer)) ||
+                !WindowExecutionCodec.Same(grant.RequiredReplicaIds, expectedReplicaIds) ||
                 grant.SimulationEpoch < 1 || grant.MembershipVersion < 1 || grant.GrantSerial < 1 || grant.BaseGlobalSequence < 0 ||
                 grant.NextClientSubmission < 1 || grant.BaseGlobalSequence > long.MaxValue - capacity - 1 || grant.NextClientSubmission > long.MaxValue - capacity - 1 ||
                 session.RuleState.GameId != grant.GameId || session.RuleState.ContentPackHash != grant.ContentPackHash ||
@@ -204,7 +211,7 @@ namespace YC.Application.Sessions
         public WindowExecutionResult ExecuteLocal(GameCommand command)
         {
             if (!CanExecuteLocal) return Result("blocked", IsStopped ? FirstFault : "local_busy_disconnected_or_boundary");
-            if (command == null || command.PlayerId != localPlayer) return Result("rejected", "only_granted_local_actor");
+            if (command == null || command.PlayerId != grant.OwnerPlayerId) return Result("rejected", "only_granted_local_actor");
             if (confirmedIds.Contains(command.CommandId)) return Result("rejected", "command_already_confirmed");
             var prior = records.Values.FirstOrDefault(r => r.Ordered.Command.CommandId == command.CommandId);
             if (prior != null)

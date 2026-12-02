@@ -201,7 +201,7 @@ namespace YC.Infrastructure.Multiplayer
                 for (var i = 0; i < currentRoom.Seats.Count; i++)
                 {
                     var seat = currentRoom.Seats[i];
-                    if (seat.PlayerId != playerId) continue;
+                    if (seat.PlayerId != playerId || seat.IsBot) continue;
                     var connected = seat.LobbyMemberPresent && transportConnected;
                     var verified = connected && identityVerified;
                     var ready = verified;
@@ -627,6 +627,10 @@ namespace YC.Infrastructure.Multiplayer
                     return connection.PlayerId;
                 }
 
+                while (RoomConfigurationService.FindSlot(currentRoom, nextPlayerId) != null)
+                {
+                    nextPlayerId++;
+                }
                 var playerId = nextPlayerId;
                 var player = new PlayerSeat
                 {

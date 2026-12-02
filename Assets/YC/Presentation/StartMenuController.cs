@@ -642,6 +642,21 @@ namespace YC.Presentation
                 if (roomService is ILocalRoomPlayerControl local)
                     SendRoomRequest(new RemoveLocalRoomPlayerRequest { SeatIndex = index }, local.RemoveLocalPlayerAsync);
             };
+            view.RoomPanel.BotAdditionRequested += (index, profile) =>
+            {
+                if (roomService is IRoomBotControl bots)
+                    SendRoomRequest(new AddBotRoomPlayerRequest { SeatIndex = index, BotProfile = profile }, bots.AddBotPlayerAsync);
+            };
+            view.RoomPanel.BotRemovalRequested += index =>
+            {
+                if (roomService is IRoomBotControl bots)
+                    SendRoomRequest(new RemoveBotRoomPlayerRequest { SeatIndex = index }, bots.RemoveBotPlayerAsync);
+            };
+            view.RoomPanel.BotUpdateRequested += (index, profile) =>
+            {
+                if (roomService is IRoomBotControl bots)
+                    SendRoomRequest(new UpdateBotRoomPlayerRequest { SeatIndex = index, BotProfile = profile }, bots.UpdateBotPlayerAsync);
+            };
             BindButton(view.RoomPanel.BackButton, HideRoomPanel);
         }
 
@@ -964,6 +979,7 @@ namespace YC.Presentation
             panel.SetNetworkingState(networking == null || networking.IsOnline, networking != null);
             var supportsLocalPlayers = roomService is ILocalRoomPlayerControl local && local.SupportsLocalPlayers;
             panel.SetLocalPlayerAvailability(supportsLocalPlayers);
+            panel.SetBotAvailability(roomService is IRoomBotControl bots && bots.SupportsBots);
             panel.Render(room, room.LocalPlayerId);
             if (!string.IsNullOrEmpty(pendingSavedGameplayError) && pendingSavedGameplayRoomId == room.RoomId && room.LocalPlayerId == room.HostPlayerId)
             {

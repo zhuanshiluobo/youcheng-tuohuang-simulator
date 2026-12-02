@@ -59,6 +59,7 @@ namespace YC.Presentation
         public string CurrentGameId => context?.Mode == LaunchMode.Local ? session?.State.GameId : context?.GameId;
         public string LastFailure => lastFailure;
         public bool HasSaves => store.HasSaves();
+        public Func<string> BotStateProvider { get; set; }
         public static MatchSaveController Ensure()
         {
             if (Instance != null) return Instance;
@@ -189,7 +190,7 @@ namespace YC.Presentation
             {
                 session.StateCommitted += MarkDirty;
                 localCommandCommitted = (command, round, revision) =>
-                    replayRecorder?.Record(command, MatchCommandReplayRecorder.InferActor(command), round, revision);
+                    replayRecorder?.Record(command, ResolveReplayActor(launch, command), round, revision);
                 session.CommandCommitted += localCommandCommitted;
             }
             else
@@ -209,7 +210,7 @@ namespace YC.Presentation
                         var appliedCmd = applied.Command?.ToCommand();
                         int round = session?.State?.Round ?? 0;
                         int rev = session?.State?.EffectRuntime?.StateRevision ?? 0;
-                        replayRecorder?.Record(applied.Command, MatchCommandReplayRecorder.InferActor(appliedCmd), round, rev);
+                        replayRecorder?.Record(applied.Command, ResolveReplayActor(launch, appliedCmd), round, rev);
                     }
                 };
                 networkRecovered = coordinator => { if (Current() && coordinator.SessionOptions.GameId == launch.GameId) { hostMutationVersion++; ClearCompletedHostSave(); } };
@@ -369,12 +370,13 @@ namespace YC.Presentation
                 ContentHash = source.ContentPackHash, Preview = MatchSaveData.CreatePreviewFromState(source),
                 ArchiveJson = archive, ContinuationJson = continuation,
                 SimulationBaselineJson = null, SimulationCheckpointJson = null,
-                ReplayCommandsJson = replayRecorder?.Serialize() };
+                ReplayCommandsJson = replayRecorder?.Serialize(), BotStateJson = BotStateProvider?.Invoke() };
             foreach (var player in source.Players)
             {
                 var seat = context.Players.Find(s => s.PlayerId == player.PlayerId);
                 data.Seats.Add(new MatchSaveSeat { PlayerId = player.PlayerId, Color = player.Color,
-                    PlayerName = seat?.PlayerName ?? player.Name, SteamId = seat?.SteamId ?? 0, OperatorId = seat?.OperatorId });
+                    PlayerName = seat?.PlayerName ?? player.Name, SteamId = seat?.SteamId ?? 0, OperatorId = seat?.OperatorId,
+                    IsBot = seat?.IsBot == true, BotProfile = seat?.BotProfile?.Clone() });
             }
             data.HostSteamId = data.Seats.Find(s => s.PlayerId == data.LocalPlayerId)?.SteamId ?? 0;
             data.Validate(); return data;
@@ -386,7 +388,7 @@ namespace YC.Presentation
                 LocalPlayerId = context.LocalPlayerId, LocalTestNetwork = LocalMirrorTestMode.IsEnabled,
                 HostSteamId = seats.Find(value => value.PlayerId == context.LocalPlayerId)?.SteamId ?? 0,
                 Seats = seats, SavedUtcTicks = DateTime.UtcNow.Ticks,
-                ReplayCommandsJson = replayRecorder?.Serialize() };
+                ReplayCommandsJson = replayRecorder?.Serialize(), BotStateJson = BotStateProvider?.Invoke() };
         }
 
         private MatchSaveData CreateLocalSaveHeader(GameSessionRecoveryExport capture)
@@ -399,10 +401,12 @@ namespace YC.Presentation
             {
                 var seat = context.Players.Find(s => s.PlayerId == player.PlayerId);
                 header.Seats.Add(new MatchSaveSeat { PlayerId = player.PlayerId, Color = player.Color,
-                    PlayerName = seat?.PlayerName ?? player.Name, SteamId = seat?.SteamId ?? 0, OperatorId = seat?.OperatorId });
+                    PlayerName = seat?.PlayerName ?? player.Name, SteamId = seat?.SteamId ?? 0, OperatorId = seat?.OperatorId,
+                    IsBot = seat?.IsBot == true, BotProfile = seat?.BotProfile?.Clone() });
             }
             header.HostSteamId = header.Seats.Find(s => s.PlayerId == header.LocalPlayerId)?.SteamId ?? 0;
             header.ReplayCommandsJson = replayRecorder?.Serialize();
+            header.BotStateJson = BotStateProvider?.Invoke();
             return header;
         }
 
@@ -411,8 +415,17 @@ namespace YC.Presentation
             var seats = new System.Collections.Generic.List<MatchSaveSeat>();
             foreach (var seat in context.Players)
                 seats.Add(new MatchSaveSeat { PlayerId = seat.PlayerId, Color = seat.Color,
-                    PlayerName = seat.PlayerName, SteamId = seat.SteamId, OperatorId = seat.OperatorId });
+                    PlayerName = seat.PlayerName, SteamId = seat.SteamId, OperatorId = seat.OperatorId,
+                    IsBot = seat.IsBot, BotProfile = seat.BotProfile?.Clone() });
             return seats;
+        }
+
+        private static string ResolveReplayActor(GameLaunchContext launch, YC.Domain.Commands.GameCommand command)
+        {
+            if (command != null && launch?.Players != null &&
+                launch.Players.Exists(seat => seat != null && seat.IsBot && seat.PlayerId == command.PlayerId))
+                return "bot";
+            return MatchCommandReplayRecorder.InferActor(command);
         }
 
         public Task<bool> Save(int slot = -1) => SaveCore(slot, false);

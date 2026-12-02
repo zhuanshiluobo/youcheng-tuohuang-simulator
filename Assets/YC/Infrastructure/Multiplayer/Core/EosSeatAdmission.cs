@@ -19,7 +19,7 @@ namespace YC.Infrastructure.Multiplayer
 
         internal static ResumeRoomOptions SelectResumeHost(ResumeRoomOptions resume, string eosIdentity, ulong steamAccount)
         {
-            if (resume.Seats.Exists(s => s.OperatorId?.StartsWith("eos:", StringComparison.Ordinal) != true &&
+            if (resume.Seats.Exists(s => !s.IsBot && s.OperatorId?.StartsWith("eos:", StringComparison.Ordinal) != true &&
                 s.OperatorId?.StartsWith("steam:", StringComparison.Ordinal) != true))
                 throw new InvalidOperationException("此存档缺少跨端房间的玩家身份。");
             string identity = eosIdentity;
@@ -57,7 +57,7 @@ namespace YC.Infrastructure.Multiplayer
             }
             if (slots.Exists(s => s.Status == "open" && s.Occupant == null)) return EosSeatSignal.Granted;
             if (slots.Exists(s => s.Occupant == null)) return EosSeatSignal.NoOpenSeat;
-            return slots.TrueForAll(s => s.Occupant.TransportConnected && s.Occupant.IdentityVerified &&
+            return slots.TrueForAll(s => s.Occupant.IsBot || s.Occupant.TransportConnected && s.Occupant.IdentityVerified &&
                 confirmed((int)s.Occupant.NetworkClientId)) ? EosSeatSignal.Full : EosSeatSignal.Wait;
         }
     }

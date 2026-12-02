@@ -29,7 +29,14 @@ namespace YC.Application.Sessions
         public bool IsReady;
         public string ContentPackHash = string.Empty;
         public string RuleContractVersion = string.Empty;
+        public bool IsBot;
+        public BotSeatProfile BotProfile;
 
-        public PlayerSeat Clone() => (PlayerSeat)MemberwiseClone();
+        public PlayerSeat Clone()
+        {
+            var copy = (PlayerSeat)MemberwiseClone();
+            copy.BotProfile = BotProfile?.Clone();
+            return copy;
+        }
     }
 }

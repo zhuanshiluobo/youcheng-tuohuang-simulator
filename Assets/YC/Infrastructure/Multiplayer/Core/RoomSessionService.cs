@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using YC.Application.Sessions;
 using YC.Domain.Maps;
@@ -6,7 +7,7 @@ using YC.Domain.Maps;
 namespace YC.Infrastructure.Multiplayer
 {
     /// <summary>先创建本地房间；显式打开联机后才创建网络服务，关闭时保留房主配置。</summary>
-    public sealed class RoomSessionService : IOnlineRoomService, IRoomNetworkingControl, ILocalRoomPlayerControl, IResumableOnlineRoomService
+    public sealed class RoomSessionService : IOnlineRoomService, IRoomNetworkingControl, ILocalRoomPlayerControl, IRoomBotControl, IResumableOnlineRoomService
     {
         private readonly IRoomContentCapabilityProvider content;
         private readonly RoomConfigurationService authority;
@@ -19,6 +20,7 @@ namespace YC.Infrastructure.Multiplayer
         public bool IsOnline { get; private set; }
         public bool IsChangingNetworking { get; private set; }
         public bool SupportsLocalPlayers => !IsOnline && !IsChangingNetworking;
+        public bool SupportsBots => !IsChangingNetworking && (!IsOnline || network is IRoomBotControl bots && bots.SupportsBots);
         public bool SupportsFriendInvites => IsOnline && network != null && network.SupportsFriendInvites;
         private readonly LobbyJoinRequestInbox invites;
         public bool HasPendingLobbyJoinRequest => invites?.HasPending == true || (network != null && network.HasPendingLobbyJoinRequest);
@@ -83,7 +85,8 @@ namespace YC.Infrastructure.Multiplayer
             if (source.HasStarted) throw new InvalidOperationException("configuration_stale");
             if (enabled == IsOnline) return source;
             if (source.Resume != null) throw new InvalidOperationException("resume_configuration_locked");
-            if (enabled && source.PlayerCount > 1) throw new InvalidOperationException("hotseat_requires_offline");
+            var nonBotCount = source.Seats?.Count(seat => !seat.IsBot) ?? source.PlayerCount;
+            if (enabled && nonBotCount > 1) throw new InvalidOperationException("hotseat_requires_offline");
             if (!enabled)
             {
                 var host = RoomConfigurationService.FindSlot(source, source.HostPlayerId).Occupant;
@@ -192,6 +195,21 @@ namespace YC.Infrastructure.Multiplayer
             () => authority.AddLocalPlayer(localRoom, r), s => Task.FromResult(RoomConfigurationService.Result(s.GetCurrentRoom(), "hotseat_requires_offline")));
         public Task<RoomConfigurationResult> RemoveLocalPlayerAsync(RemoveLocalRoomPlayerRequest r) => Send(r,
             () => authority.RemoveLocalPlayer(localRoom, r), s => Task.FromResult(RoomConfigurationService.Result(s.GetCurrentRoom(), "hotseat_requires_offline")));
+        public Task<RoomConfigurationResult> AddBotPlayerAsync(AddBotRoomPlayerRequest r) => Send(r,
+            () => authority.AddBotPlayer(localRoom, r),
+            s => s is IRoomBotControl bots && bots.SupportsBots
+                ? bots.AddBotPlayerAsync(r)
+                : Task.FromResult(RoomConfigurationService.Result(s.GetCurrentRoom(), RoomServiceAvailability.ArtificialPlayerReasonCode)));
+        public Task<RoomConfigurationResult> RemoveBotPlayerAsync(RemoveBotRoomPlayerRequest r) => Send(r,
+            () => authority.RemoveBotPlayer(localRoom, r),
+            s => s is IRoomBotControl bots && bots.SupportsBots
+                ? bots.RemoveBotPlayerAsync(r)
+                : Task.FromResult(RoomConfigurationService.Result(s.GetCurrentRoom(), RoomServiceAvailability.ArtificialPlayerReasonCode)));
+        public Task<RoomConfigurationResult> UpdateBotPlayerAsync(UpdateBotRoomPlayerRequest r) => Send(r,
+            () => authority.UpdateBotPlayer(localRoom, r),
+            s => s is IRoomBotControl bots && bots.SupportsBots
+                ? bots.UpdateBotPlayerAsync(r)
+                : Task.FromResult(RoomConfigurationService.Result(s.GetCurrentRoom(), RoomServiceAvailability.ArtificialPlayerReasonCode)));
         public Task<RoomConfigurationResult> StartConfiguredGameAsync(StartConfiguredGameRequest r) => Send(r, () =>
         {
             var wasStarted = localRoom.HasStarted;

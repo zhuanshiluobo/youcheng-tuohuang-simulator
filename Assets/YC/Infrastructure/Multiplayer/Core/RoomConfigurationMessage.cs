@@ -64,6 +64,19 @@ namespace YC.Infrastructure.Multiplayer
                     Require(input, "TargetSeatIndex", JTokenType.Integer); return input.ToObject<RequestRoomSeatSwapRequest>();
                 case nameof(ConfirmRoomSeatSwapRequest):
                     Require(input, "SwapRequestId", JTokenType.String); Require(input, "Accepted", JTokenType.Boolean); return input.ToObject<ConfirmRoomSeatSwapRequest>();
+                case nameof(AddBotRoomPlayerRequest):
+                    Require(input, "SeatIndex", JTokenType.Integer);
+                    if (input["BotProfile"] != null && input["BotProfile"].Type != JTokenType.Null && input["BotProfile"].Type != JTokenType.Object)
+                        throw new JsonSerializationException("room_protocol_mismatch");
+                    return input.ToObject<AddBotRoomPlayerRequest>();
+                case nameof(RemoveBotRoomPlayerRequest):
+                    Require(input, "SeatIndex", JTokenType.Integer);
+                    return input.ToObject<RemoveBotRoomPlayerRequest>();
+                case nameof(UpdateBotRoomPlayerRequest):
+                    Require(input, "SeatIndex", JTokenType.Integer);
+                    if (input["BotProfile"] != null && input["BotProfile"].Type != JTokenType.Null && input["BotProfile"].Type != JTokenType.Object)
+                        throw new JsonSerializationException("room_protocol_mismatch");
+                    return input.ToObject<UpdateBotRoomPlayerRequest>();
                 case nameof(StartConfiguredGameRequest): return JsonConvert.DeserializeObject<StartConfiguredGameRequest>(RequestJson);
                 default: throw new JsonSerializationException("room_protocol_mismatch");
             }
@@ -111,6 +124,9 @@ namespace YC.Infrastructure.Multiplayer
                 case SetRoomSeatStatusRequest status: return service.SetSeatStatus(room, status);
                 case RequestRoomSeatSwapRequest swap: return service.RequestSeatSwap(room, swap);
                 case ConfirmRoomSeatSwapRequest confirm: return service.ConfirmSeatSwap(room, confirm);
+                case AddBotRoomPlayerRequest addBot: return service.AddBotPlayer(room, addBot);
+                case RemoveBotRoomPlayerRequest removeBot: return service.RemoveBotPlayer(room, removeBot);
+                case UpdateBotRoomPlayerRequest updateBot: return service.UpdateBotPlayer(room, updateBot);
                 case StartConfiguredGameRequest start:
                     service.TryFreezeForLaunch(room, start, out _, out var reason);
                     return RoomConfigurationService.Result(room, reason);

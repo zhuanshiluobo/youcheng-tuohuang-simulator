@@ -116,8 +116,10 @@ namespace YC.Infrastructure.Multiplayer
                 var target = room.SeatSlots[request.TargetSeatIndex];
                 if (target.Status == "closed") return "seat_occupied";
                 if (source == target) return string.Empty;
-                if (target.Occupant == null || localPlayers && request.RequestingPlayerId == room.HostPlayerId)
+                if (target.Occupant == null ||
+                    request.RequestingPlayerId == room.HostPlayerId && (localPlayers || target.Occupant.IsBot))
                 { Swap(room, source, target); return string.Empty; }
+                if (target.Occupant.IsBot) return "not_room_host";
                 room.PendingSeatSwaps.RemoveAll(s => s.RequestingPlayerId == request.RequestingPlayerId);
                 room.PendingSeatSwaps.Add(new RoomSeatSwapState
                 {
@@ -215,6 +217,12 @@ namespace YC.Infrastructure.Multiplayer
             {
                 if (slot.Occupant == null) continue;
                 if (!VersionsMatch(room.Configuration, slot.Occupant)) { reasonCode = "content_version_mismatch"; return false; }
+                if (slot.Occupant.IsBot)
+                {
+                    if (!BotSeatProfileCatalog.TryValidate(slot.Occupant.BotProfile, out _))
+                    { reasonCode = "room_protocol_mismatch"; return false; }
+                    continue;
+                }
                 if (!localPlayers && slot.Occupant.PlayerId != room.HostPlayerId &&
                     (!slot.IsUserReady || slot.ReadyConfigurationRevision != room.Configuration.ConfigurationRevision))
                 { reasonCode = "player_not_ready"; return false; }
@@ -268,10 +276,70 @@ namespace YC.Infrastructure.Multiplayer
                 if (!localPlayers) return "service_unavailable";
                 if (request.SeatIndex < 0 || request.SeatIndex >= 4) return "room_protocol_mismatch";
                 var slot = room.SeatSlots[request.SeatIndex];
-                if (slot.Occupant == null || slot.Occupant.PlayerId == room.HostPlayerId) return "seat_occupied";
+                if (slot.Occupant == null || slot.Occupant.IsBot || slot.Occupant.PlayerId == room.HostPlayerId) return "seat_occupied";
                 slot.Occupant = null;
                 slot.Status = "open";
                 InvalidatePreparation(room);
+                return string.Empty;
+            });
+
+        public RoomConfigurationResult AddBotPlayer(RoomState room, AddBotRoomPlayerRequest request) =>
+            Execute(room, request, true, () =>
+            {
+                if (request.SeatIndex < 0 || request.SeatIndex >= 4) return "room_protocol_mismatch";
+                var slot = room.SeatSlots[request.SeatIndex];
+                if (slot.Status != "open" || slot.Occupant != null) return "seat_occupied";
+                if (!BotSeatProfileCatalog.TryNormalize(request.BotProfile, request.SeatIndex, out var normalized, out _))
+                    return "room_protocol_mismatch";
+                var playerId = 1;
+                foreach (var player in room.Seats) playerId = Math.Max(playerId, player.PlayerId + 1);
+                slot.Occupant = new PlayerSeat
+                {
+                    PlayerId = playerId,
+                    SteamId = 0UL,
+                    PlayerName = normalized.DisplayName,
+                    Color = GetSeatColor(slot.SeatIndex),
+                    LobbyMemberPresent = true,
+                    TransportConnected = false,
+                    IdentityVerified = false,
+                    IsReady = true,
+                    IsBot = true,
+                    BotProfile = normalized
+                };
+                slot.Status = "occupied";
+                InvalidatePreparation(room);
+                return string.Empty;
+            });
+
+        public RoomConfigurationResult RemoveBotPlayer(RoomState room, RemoveBotRoomPlayerRequest request) =>
+            Execute(room, request, true, () =>
+            {
+                if (request.SeatIndex < 0 || request.SeatIndex >= 4) return "room_protocol_mismatch";
+                var slot = room.SeatSlots[request.SeatIndex];
+                if (slot.Occupant == null || !slot.Occupant.IsBot || slot.Occupant.PlayerId == room.HostPlayerId)
+                    return "seat_occupied";
+                slot.Occupant = null;
+                slot.Status = "open";
+                InvalidatePreparation(room);
+                return string.Empty;
+            });
+
+        public RoomConfigurationResult UpdateBotPlayer(RoomState room, UpdateBotRoomPlayerRequest request) =>
+            Execute(room, request, true, () =>
+            {
+                if (request.SeatIndex < 0 || request.SeatIndex >= 4) return "room_protocol_mismatch";
+                var slot = room.SeatSlots[request.SeatIndex];
+                if (slot.Occupant == null || !slot.Occupant.IsBot || slot.Occupant.PlayerId == room.HostPlayerId)
+                    return "seat_occupied";
+                if (!BotSeatProfileCatalog.TryNormalize(request.BotProfile, request.SeatIndex, out var normalized, out _))
+                    return "room_protocol_mismatch";
+                slot.Occupant.BotProfile = normalized;
+                slot.Occupant.PlayerName = normalized.DisplayName;
+                slot.Occupant.LobbyMemberPresent = true;
+                slot.Occupant.IsReady = true;
+                slot.IsUserReady = true;
+                slot.ReadyConfigurationRevision = room.Configuration.ConfigurationRevision;
+                room.StateRevision++;
                 return string.Empty;
             });
 
@@ -313,7 +381,7 @@ namespace YC.Infrastructure.Multiplayer
             {
                 room.Configuration.ContentPackHash = content.GetContentPackHash(room.Configuration);
                 foreach (var player in room.Seats)
-                    if (localPlayers || player.PlayerId == room.HostPlayerId)
+                    if (localPlayers || player.PlayerId == room.HostPlayerId || player.IsBot)
                     {
                         player.ContentPackHash = room.Configuration.ContentPackHash;
                         player.RuleContractVersion = room.Configuration.RuleContractVersion;
@@ -322,7 +390,24 @@ namespace YC.Infrastructure.Multiplayer
             room.Configuration.ConfigurationRevision++;
             room.StateRevision++;
             room.PendingSeatSwaps.Clear();
-            foreach (var slot in room.SeatSlots) { slot.IsUserReady = false; slot.ReadyConfigurationRevision = -1; }
+            foreach (var slot in room.SeatSlots)
+            {
+                if (slot.Occupant != null && slot.Occupant.IsBot)
+                {
+                    slot.Occupant.LobbyMemberPresent = true;
+                    slot.Occupant.TransportConnected = false;
+                    slot.Occupant.IdentityVerified = false;
+                    slot.Occupant.NetworkClientId = 0UL;
+                    slot.Occupant.IsReady = true;
+                    slot.IsUserReady = true;
+                    slot.ReadyConfigurationRevision = room.Configuration.ConfigurationRevision;
+                }
+                else
+                {
+                    slot.IsUserReady = false;
+                    slot.ReadyConfigurationRevision = -1;
+                }
+            }
         }
         private RoomConfigurationResult Execute(RoomState room, RoomConfigurationRequest request, bool hostOnly, Func<string> action,
             bool recordReceipt = true)

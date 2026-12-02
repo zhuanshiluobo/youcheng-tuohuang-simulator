@@ -38,6 +38,15 @@ namespace YC.Infrastructure.Multiplayer
     public sealed class RemoveLocalRoomPlayerRequest : RoomConfigurationRequest
     { public int SeatIndex; }
     [Serializable]
+    public sealed class AddBotRoomPlayerRequest : RoomConfigurationRequest
+    { public int SeatIndex; public YC.Application.Sessions.BotSeatProfile BotProfile; }
+    [Serializable]
+    public sealed class RemoveBotRoomPlayerRequest : RoomConfigurationRequest
+    { public int SeatIndex; }
+    [Serializable]
+    public sealed class UpdateBotRoomPlayerRequest : RoomConfigurationRequest
+    { public int SeatIndex; public YC.Application.Sessions.BotSeatProfile BotProfile; }
+    [Serializable]
     public sealed class RoomConfigurationResult
     {
         public bool Success;

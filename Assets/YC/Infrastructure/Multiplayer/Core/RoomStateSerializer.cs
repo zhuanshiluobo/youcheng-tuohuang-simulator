@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using YC.Application.Sessions;
 using YC.Domain.Rules;
 
 namespace YC.Infrastructure.Multiplayer
@@ -104,6 +105,12 @@ namespace YC.Infrastructure.Multiplayer
                     (slot.Status == "occupied") != (slot.Occupant != null)) return false;
                 if (slot.Occupant != null && (slot.Occupant.PlayerId <= 0 || !players.Add(slot.Occupant.PlayerId) ||
                     slot.Occupant.Color != RoomConfigurationService.GetSeatColor(i))) return false;
+                if (slot.Occupant != null && slot.Occupant.IsBot)
+                {
+                    if (slot.Occupant.PlayerId == room.HostPlayerId || slot.Occupant.SteamId != 0 ||
+                        slot.Occupant.TransportConnected || slot.Occupant.IdentityVerified ||
+                        !BotSeatProfileCatalog.TryValidate(slot.Occupant.BotProfile, out _)) return false;
+                }
                 if ((slot.IsUserReady && (slot.Occupant == null || slot.ReadyConfigurationRevision != room.Configuration.ConfigurationRevision)) ||
                     (!slot.IsUserReady && slot.ReadyConfigurationRevision != -1)) return false;
             }

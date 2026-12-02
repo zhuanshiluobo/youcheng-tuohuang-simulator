@@ -4,7 +4,7 @@ using YC.Application.Sessions;
 
 namespace YC.Infrastructure.Multiplayer
 {
-    public sealed class LocalMirrorRoomService : IResumableOnlineRoomService
+    public sealed class LocalMirrorRoomService : IResumableOnlineRoomService, IRoomBotControl
     {
         private readonly NetworkRoomService roomService;
         private readonly WaitingRoomConnectionAuthority waitingRoomAuthority = new WaitingRoomConnectionAuthority();
@@ -146,6 +146,10 @@ namespace YC.Infrastructure.Multiplayer
         public Task<RoomConfigurationResult> SetSeatStatusAsync(SetRoomSeatStatusRequest request) => roomService.SendConfigurationAsync(request);
         public Task<RoomConfigurationResult> RequestSeatSwapAsync(RequestRoomSeatSwapRequest request) => roomService.SendConfigurationAsync(request);
         public Task<RoomConfigurationResult> ConfirmSeatSwapAsync(ConfirmRoomSeatSwapRequest request) => roomService.SendConfigurationAsync(request);
+        public bool SupportsBots => true;
+        public Task<RoomConfigurationResult> AddBotPlayerAsync(AddBotRoomPlayerRequest request) => roomService.SendConfigurationAsync(request);
+        public Task<RoomConfigurationResult> RemoveBotPlayerAsync(RemoveBotRoomPlayerRequest request) => roomService.SendConfigurationAsync(request);
+        public Task<RoomConfigurationResult> UpdateBotPlayerAsync(UpdateBotRoomPlayerRequest request) => roomService.SendConfigurationAsync(request);
         public Task<RoomConfigurationResult> StartConfiguredGameAsync(StartConfiguredGameRequest request) => roomService.SendConfigurationAsync(request);
 
         public void InviteFriends() => ErrorOccurred?.Invoke("本地测试模式不使用 Steam 好友邀请，请复制并发送本地房间号。");

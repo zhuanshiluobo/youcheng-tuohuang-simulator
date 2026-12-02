@@ -38,8 +38,30 @@ namespace YC.Application.Sessions
         public string OperatorId;
         public string PlayerName;
         public PlayerColor Color;
-        public PlayerSeat ToSeat() => new PlayerSeat { PlayerId = PlayerId, SteamId = SteamId,
-            OperatorId = OperatorId, PlayerName = PlayerName, Color = Color };
+        public bool IsBot;
+        public BotSeatProfile BotProfile;
+
+        public MatchSaveSeat Clone() => new MatchSaveSeat
+        {
+            PlayerId = PlayerId,
+            SteamId = SteamId,
+            OperatorId = OperatorId,
+            PlayerName = PlayerName,
+            Color = Color,
+            IsBot = IsBot,
+            BotProfile = BotProfile?.Clone()
+        };
+
+        public PlayerSeat ToSeat() => new PlayerSeat
+        {
+            PlayerId = PlayerId,
+            SteamId = SteamId,
+            OperatorId = OperatorId,
+            PlayerName = PlayerName,
+            Color = Color,
+            IsBot = IsBot,
+            BotProfile = BotProfile?.Clone()
+        };
     }
 
     /// <summary>本机存档。规则原包使用正式 Host 序列化器；联机续接原包不得进入房间广播。</summary>
@@ -86,9 +108,10 @@ namespace YC.Application.Sessions
                     baseline = data.SimulationBaselineJson; checkpoint = data.SimulationCheckpointJson;
                     replayCommands = data.ReplayCommandsJson; botState = data.BotStateJson;
                     previewJson = data.Preview == null ? null : JsonConvert.SerializeObject(data.Preview);
-                    seats = data.Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId,
-                        SteamId = s.SteamId, OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToArray();
+                    seats = data.Seats?.Select(s => s?.Clone()).ToArray();
+                    botProfilesJson = data.Seats?.Select(s => s?.BotProfile == null ? string.Empty : JsonConvert.SerializeObject(s.BotProfile)).ToArray();
                 }
+                private readonly string[] botProfilesJson;
                 public bool Matches(MatchSaveData data)
                 {
                     if (!ReferenceEquals(source, data) || format != data.Format || version != data.Version || ticks != data.SavedUtcTicks ||
@@ -107,7 +130,9 @@ namespace YC.Application.Sessions
                         var a = seats[i]; var b = data.Seats[i];
                         if (a == null || b == null) { if (!ReferenceEquals(a, b)) return false; continue; }
                         if (a.PlayerId != b.PlayerId || a.SteamId != b.SteamId || a.OperatorId != b.OperatorId ||
-                            a.PlayerName != b.PlayerName || a.Color != b.Color) return false;
+                            a.PlayerName != b.PlayerName || a.Color != b.Color || a.IsBot != b.IsBot) return false;
+                        string currentBotJson = b.BotProfile == null ? string.Empty : JsonConvert.SerializeObject(b.BotProfile);
+                        if (!string.Equals(botProfilesJson[i], currentBotJson, StringComparison.Ordinal)) return false;
                     }
                     return true;
                 }
@@ -177,8 +202,7 @@ namespace YC.Application.Sessions
             var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
                 Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
                 ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
-                Seats = header.Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId,
-                    OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToList() };
+                Seats = header.Seats?.Select(s => s?.Clone()).ToList() };
             return Task.Run(() => {
                 var source = capture.Archive.Snapshot.State;
                 validation?.Source(source.EffectRuntime?.StateRevision ?? 0);
@@ -204,8 +228,7 @@ namespace YC.Application.Sessions
             var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
                 Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
                 ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
-                Seats = header.Seats?.Select(s => new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId, OperatorId = s.OperatorId,
-                    PlayerName = s.PlayerName, Color = s.Color }).ToList() };
+                Seats = header.Seats?.Select(s => s?.Clone()).ToList() };
             validation?.Point("save.checkpoint.begin");
             SimulationRecoveryCheckpointDto checkpoint;
             try { checkpoint = await point.CreateCheckpointAsync().ConfigureAwait(false); }
@@ -236,8 +259,7 @@ namespace YC.Application.Sessions
             var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
                 Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
                 ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
-                Seats = header.Seats?.Select(seat => seat == null ? null : new MatchSaveSeat { PlayerId = seat.PlayerId, SteamId = seat.SteamId,
-                    OperatorId = seat.OperatorId, PlayerName = seat.PlayerName, Color = seat.Color }).ToList() };
+                Seats = header.Seats?.Select(seat => seat?.Clone()).ToList() };
             validation?.Point("save.checkpoint.begin");
             SimulationRecoveryCheckpointDto checkpoint;
             try { checkpoint = await snapshot.CreateSaveCheckpointAsync().ConfigureAwait(false); }
@@ -619,14 +641,24 @@ namespace YC.Application.Sessions
                 throw new InvalidOperationException("存档席位颜色与规则玩家不一致。");
             if (Preview != null && !PreviewMatchesState(Preview, state, configuration, randomState, launchOrder))
                 throw new InvalidOperationException("存档预览摘要与规则快照不一致。");
+            foreach (var botSeat in Seats.Where(s => s.IsBot))
+            {
+                if (!BotSeatProfileCatalog.TryValidate(botSeat.BotProfile, out var botError))
+                    throw new InvalidOperationException(botError);
+            }
+            if (Seats.Any(s => s.PlayerId == LocalPlayerId && s.IsBot))
+                throw new InvalidOperationException("本地操作席位不能是人机。");
             SimulationConfirmedRecoveryInstaller.ReadContinuation(ContinuationJson);
             if (Mode == LaunchMode.Host)
             {
+                var humanSeats = Seats.Where(s => !s.IsBot).ToList();
                 if (string.IsNullOrEmpty(SimulationBaselineJson) || !string.IsNullOrEmpty(SimulationCheckpointJson) ||
-                    Seats.Any(s => s.SteamId == 0) || Seats.Select(s => s.SteamId).Distinct().Count() != Seats.Count ||
-                    !Seats.Any(s => s.PlayerId == LocalPlayerId && s.SteamId == HostSteamId))
+                    humanSeats.Count == 0 ||
+                    humanSeats.Any(s => s.SteamId == 0) || humanSeats.Select(s => s.SteamId).Distinct().Count() != humanSeats.Count ||
+                    Seats.Any(s => s.IsBot && s.SteamId != 0) ||
+                    !humanSeats.Any(s => s.PlayerId == LocalPlayerId && s.SteamId == HostSteamId))
                     throw new InvalidOperationException("联机存档缺少确认边界或操作者身份。");
-                if (LocalTestNetwork && (Seats.Any(s => string.IsNullOrEmpty(s.OperatorId)) || Seats.Select(s => s.OperatorId).Distinct().Count() != Seats.Count))
+                if (LocalTestNetwork && (humanSeats.Any(s => string.IsNullOrEmpty(s.OperatorId)) || humanSeats.Select(s => s.OperatorId).Distinct().Count() != humanSeats.Count))
                     throw new InvalidOperationException("本地联机存档缺少原操作者身份。");
                 var baseline = validation == null ? SimulationConfirmedRecoveryInstaller.ReadBaselineFromJson(SimulationBaselineJson)
                     : validation.ReadValidatedBaseline(SimulationBaselineJson);
@@ -672,10 +704,25 @@ namespace YC.Application.Sessions
         }
 
         public static DeterministicSimulationSessionOptions OptionsFor(SimulationRecoveryBaselineDto baseline, bool host, int playerId)
-            => new DeterministicSimulationSessionOptions { IsHost = host, LocalPlayerId = playerId,
-                GameId = baseline.GameId, ContentPackHash = baseline.ContentPackHash,
-                SimulationEpoch = baseline.SimulationEpoch, MembershipVersion = baseline.MembershipVersion,
-                CheckpointGlobalSequence = baseline.ConfirmedGlobalSequence, CheckpointPrefixDigest = baseline.CommandPrefixDigest,
-                FrozenPlayerIds = new List<int>(baseline.FrozenPlayerIds), RequiredReplicaIds = new List<string>(baseline.RequiredReplicaIds) };
+        {
+            var frozen = new List<int>(baseline.FrozenPlayerIds);
+            var required = new List<string>(baseline.RequiredReplicaIds);
+            var requiredSet = new HashSet<string>(required, StringComparer.Ordinal);
+            var bots = frozen.Where(id => !requiredSet.Contains(DeterministicSimulationSessionOptions.ReplicaIdForPlayer(id))).ToList();
+            return new DeterministicSimulationSessionOptions
+            {
+                IsHost = host,
+                LocalPlayerId = playerId,
+                GameId = baseline.GameId,
+                ContentPackHash = baseline.ContentPackHash,
+                SimulationEpoch = baseline.SimulationEpoch,
+                MembershipVersion = baseline.MembershipVersion,
+                CheckpointGlobalSequence = baseline.ConfirmedGlobalSequence,
+                CheckpointPrefixDigest = baseline.CommandPrefixDigest,
+                FrozenPlayerIds = frozen,
+                RequiredReplicaIds = required,
+                BotPlayerIds = bots
+            };
+        }
     }
 }

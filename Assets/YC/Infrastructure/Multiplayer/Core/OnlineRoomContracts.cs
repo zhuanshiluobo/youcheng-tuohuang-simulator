@@ -10,6 +10,14 @@ namespace YC.Infrastructure.Multiplayer
         Task<RoomConfigurationResult> RemoveLocalPlayerAsync(RemoveLocalRoomPlayerRequest request);
     }
 
+    public interface IRoomBotControl
+    {
+        bool SupportsBots { get; }
+        Task<RoomConfigurationResult> AddBotPlayerAsync(AddBotRoomPlayerRequest request);
+        Task<RoomConfigurationResult> RemoveBotPlayerAsync(RemoveBotRoomPlayerRequest request);
+        Task<RoomConfigurationResult> UpdateBotPlayerAsync(UpdateBotRoomPlayerRequest request);
+    }
+
     public interface IRoomNetworkingControl
     {
         bool IsOnline { get; }

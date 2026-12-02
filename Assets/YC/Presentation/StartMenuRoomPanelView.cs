@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using YC.Application.Sessions;
 using YC.Infrastructure.Lua;
 using YC.Infrastructure.Multiplayer;
 using Unity.Profiling;
@@ -130,7 +131,9 @@ namespace YC.Presentation
         private int viewerId;
         private bool requestPending, supportsInvites, bound;
         private bool online = true, canToggleNetworking;
-        private bool supportsLocalPlayers;
+        private bool supportsLocalPlayers, supportsBots;
+        private Button[] botConfigButtons;
+        private RoomBotSettingsDialog botSettingsDialog;
         private GameplayOptionsCatalog gameplayOptions;
         private ContentOption[] originalExpansions;
         private ContentOption[] originalRuleModes;
@@ -147,12 +150,16 @@ namespace YC.Presentation
         public event Action<int> InvitationRequested;
         public event Action<int, string> LocalPlayerAdditionRequested;
         public event Action<int> LocalPlayerRemovalRequested;
+        public event Action<int, BotSeatProfile> BotAdditionRequested;
+        public event Action<int> BotRemovalRequested;
+        public event Action<int, BotSeatProfile> BotUpdateRequested;
         public event Action<int, string> SeatStatusRequested;
         public event Action<int> SeatSwapRequested;
         public event Action<string, bool> SeatSwapConfirmationRequested;
 
         public void SetServiceAvailability(bool friendInvites) { supportsInvites = friendInvites; }
         public void SetLocalPlayerAvailability(bool available) { supportsLocalPlayers = available; }
+        public void SetBotAvailability(bool available) { supportsBots = available; }
         public void SetGameplayOptions(GameplayOptionsCatalog options)
         {
             if (ReferenceEquals(gameplayOptions, options)) return;
@@ -245,6 +252,7 @@ namespace YC.Presentation
 
         private void BindRequests()
         {
+            EnsureBotUi();
             if (bound) return;
             bound = true;
             foreach (var option in maps)
@@ -280,8 +288,20 @@ namespace YC.Presentation
                 });
                 seats[i].RemoveButton.onClick.AddListener(() =>
                 {
-                    if (CanConfigure && CanUseLocalPlayers && seats[index].RemoveButton.interactable)
-                        LocalPlayerRemovalRequested?.Invoke(index);
+                    if (!CanConfigure || !seats[index].RemoveButton.interactable) return;
+                    var occupant = renderedRoom?.SeatSlots[index]?.Occupant;
+                    if (occupant != null && occupant.IsBot)
+                    {
+                        if (supportsBots) BotRemovalRequested?.Invoke(index);
+                        return;
+                    }
+                    if (CanUseLocalPlayers) LocalPlayerRemovalRequested?.Invoke(index);
+                });
+                seats[i].BotButton.onClick.AddListener(() =>
+                {
+                    if (!CanConfigure || !supportsBots || !seats[index].BotButton.interactable) return;
+                    EnsureBotUi();
+                    botSettingsDialog?.OpenForAdd(index, BotSeatProfileCatalog.CreateDefault(index));
                 });
                 seats[i].InviteButton.onClick.AddListener(() =>
                 {
@@ -375,7 +395,8 @@ namespace YC.Presentation
                 resumeSeatsButton.gameObject.SetActive(host && room.Resume != null);
                 resumeSeatsButton.interactable = !requestPending && !room.HasStarted;
             }
-            inviteButton.interactable = CanConfigure && canToggleNetworking && (online || room.PlayerCount == 1);
+            var nonBotCount = room.Seats.Count(seat => !seat.IsBot);
+            inviteButton.interactable = CanConfigure && canToggleNetworking && (online || nonBotCount <= 1);
             var activeModes = room.Configuration.ActiveRuleModeIds;
             bool usesEntrepreneurs = activeModes.Contains("entrepreneur") || gameplayOptions?.Modes.Any(mode =>
                 activeModes.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")) == true;
@@ -384,23 +405,39 @@ namespace YC.Presentation
                 var slot = room.SeatSlots[i];
                 var occupant = slot.Occupant;
                 var portrait = occupant != null && !usesEntrepreneurs ? EntrepreneurPortraits.ForColor(occupant.Color) : null;
-                seats[i].Avatar?.BindSeat(online ? occupant : null, portrait);
+                seats[i].Avatar?.BindSeat(online && !occupant?.IsBot == true ? occupant : null, portrait);
                 var self = occupant != null && occupant.PlayerId == viewerId;
                 var label = occupant == null ? (slot.Status == "closed" ? closedCaption : emptyCaption) : occupant.PlayerName;
                 seats[i].NameText.text = string.Format(seatNameFormat, i + 1, label, self ? selfCaption : string.Empty);
                 seats[i].HostBadge.SetActive(occupant != null && occupant.PlayerId == room.HostPlayerId);
                 seats[i].InviteState.SetActive(occupant == null && slot.Status == "open" && invitedSeats.Contains(i));
-                seats[i].StateText.text = occupant == null ? (invitedSeats.Contains(i) && slot.Status == "open" ? invitingCaption : label) :
-                    (!online ? occupant.PlayerId == room.HostPlayerId ? localHostCaption : localPlayerCaption : occupant.TransportConnected && occupant.IdentityVerified ? connectedCaption : connectingCaption) + "\n" +
-                    (occupant.PlayerId == room.HostPlayerId ? hostCaption : CanUseLocalPlayers ? localReadyCaption : slot.IsUserReady && slot.ReadyConfigurationRevision == room.Configuration.ConfigurationRevision ? readyCaption : unreadyCaption);
+                if (occupant != null && occupant.IsBot)
+                {
+                    seats[i].StateText.text = BotSeatProfileCatalog.FormatSummary(occupant.BotProfile) + "\n" + readyCaption;
+                }
+                else
+                {
+                    seats[i].StateText.text = occupant == null ? (invitedSeats.Contains(i) && slot.Status == "open" ? invitingCaption : label) :
+                        (!online ? occupant.PlayerId == room.HostPlayerId ? localHostCaption : localPlayerCaption : occupant.TransportConnected && occupant.IdentityVerified ? connectedCaption : connectingCaption) + "\n" +
+                        (occupant.PlayerId == room.HostPlayerId ? hostCaption : CanUseLocalPlayers ? localReadyCaption : slot.IsUserReady && slot.ReadyConfigurationRevision == room.Configuration.ConfigurationRevision ? readyCaption : unreadyCaption);
+                }
                 if (room.Resume != null && occupant != null && !occupant.LobbyMemberPresent) seats[i].StateText.text = resumeAbsentCaption;
                 ShowButton(seats[i].SwapButton, self && room.Resume == null, !requestPending);
-                ShowButton(seats[i].RemoveButton, host && occupant != null && !self, CanUseLocalPlayers && CanConfigure);
+                var canRemove = occupant != null && (occupant.IsBot ? supportsBots && CanConfigure : CanUseLocalPlayers && CanConfigure);
+                ShowButton(seats[i].RemoveButton, host && occupant != null && !self, canRemove);
                 ShowButton(seats[i].InviteButton, host && occupant == null && slot.Status == "open", supportsInvites && !requestPending);
                 ShowButton(seats[i].HotSeatButton, host && occupant == null && slot.Status == "open", CanUseLocalPlayers && CanConfigure);
-                ShowButton(seats[i].BotButton, host && occupant == null && slot.Status == "open", false);
+                ShowButton(seats[i].BotButton, host && occupant == null && slot.Status == "open", supportsBots && CanConfigure);
                 ShowButton(seats[i].CloseButton, host && occupant == null && slot.Status == "open", CanConfigure);
                 ShowButton(seats[i].OpenButton, host && slot.Status == "closed", CanConfigure);
+                if (botConfigButtons != null && i < botConfigButtons.Length && botConfigButtons[i] != null)
+                {
+                    var isBot = occupant != null && occupant.IsBot;
+                    ShowButton(botConfigButtons[i], isBot, isBot && !requestPending);
+                    var configLabel = botConfigButtons[i].GetComponentInChildren<Text>(true);
+                    if (configLabel != null)
+                        configLabel.text = CanConfigure && supportsBots ? "人机设置" : "查看人机";
+                }
                 swapTargets[i].interactable = room.Resume == null && !requestPending && slot.Status != "closed" && !self;
                 swapTargets[i].GetComponentInChildren<Text>().text = seats[i].NameText.text;
                 swapHostBadges[i].SetActive(occupant != null && occupant.PlayerId == room.HostPlayerId);
@@ -476,8 +513,52 @@ namespace YC.Presentation
         private void Update()
         {
             if (!Input.GetKeyDown(KeyCode.Escape)) return;
-            if (helpPanel.activeSelf) helpPanel.SetActive(false);
+            if (botSettingsDialog != null && botSettingsDialog.IsVisible) botSettingsDialog.Hide();
+            else if (helpPanel.activeSelf) helpPanel.SetActive(false);
             else swapPanel.SetActive(false);
+        }
+
+        private void EnsureBotUi()
+        {
+            if (botSettingsDialog == null && swapPanel != null && helpPanel != null)
+            {
+                botSettingsDialog = RoomBotSettingsDialog.Create(swapPanel, helpPanel, (seatIndex, profile, isUpdate) =>
+                {
+                    if (isUpdate) BotUpdateRequested?.Invoke(seatIndex, profile);
+                    else BotAdditionRequested?.Invoke(seatIndex, profile);
+                });
+            }
+
+            if (botConfigButtons == null && seats != null)
+            {
+                botConfigButtons = new Button[seats.Length];
+                for (var i = 0; i < seats.Length; i++)
+                {
+                    var template = seats[i]?.RemoveButton;
+                    if (template == null) continue;
+                    var clone = Instantiate(template.gameObject, template.transform.parent, false);
+                    clone.name = "RoomSeat" + ((YC.Domain.Rules.PlayerColor)i) + "BotConfigButton";
+                    clone.SetActive(false);
+                    var button = clone.GetComponent<Button>();
+                    if (button == null) { Destroy(clone); continue; }
+                    button.onClick = new Button.ButtonClickedEvent();
+                    var index = i;
+                    button.onClick.AddListener(() =>
+                    {
+                        if (requestPending || renderedRoom == null) return;
+                        var occupant = renderedRoom.SeatSlots[index]?.Occupant;
+                        if (occupant == null || !occupant.IsBot) return;
+                        EnsureBotUi();
+                        var readOnly = !CanConfigure || !supportsBots;
+                        botSettingsDialog?.OpenForEdit(index, occupant.BotProfile, readOnly);
+                    });
+                    var label = clone.GetComponentInChildren<Text>(true);
+                    if (label != null) label.text = "人机设置";
+                    var seatLayout = template.GetComponentInParent<RoomSeatResponsiveLayout>();
+                    seatLayout?.RegisterBotConfigButton(clone.GetComponent<RectTransform>());
+                    botConfigButtons[i] = button;
+                }
+            }
         }
 
         public Text RoomCodeText => roomCodeText;

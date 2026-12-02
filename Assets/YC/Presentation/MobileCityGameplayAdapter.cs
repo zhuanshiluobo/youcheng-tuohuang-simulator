@@ -14,6 +14,7 @@ namespace YC.Presentation
         private readonly Func<bool> controlsCurrentPlayerLocally;
         private readonly Action<int> setLocalPlayerId;
         private readonly Func<CommandSubmissionController> getCommandSubmission;
+        private readonly Func<int, bool> isBotPlayer;
         private readonly IGameCommandPort commandPort;
         private readonly LocalPlayerResolver localPlayerResolver = new LocalPlayerResolver();
 
@@ -23,13 +24,15 @@ namespace YC.Presentation
             Func<bool> controlsCurrentPlayerLocally,
             Action<int> setLocalPlayerId,
             Func<CommandSubmissionController> getCommandSubmission,
-            Action refreshScoreTrack)
+            Action refreshScoreTrack,
+            Func<int, bool> isBotPlayer = null)
         {
             this.getState = getState ?? throw new ArgumentNullException(nameof(getState));
             this.getLocalPlayerId = getLocalPlayerId ?? throw new ArgumentNullException(nameof(getLocalPlayerId));
             this.controlsCurrentPlayerLocally = controlsCurrentPlayerLocally ?? throw new ArgumentNullException(nameof(controlsCurrentPlayerLocally));
             this.setLocalPlayerId = setLocalPlayerId ?? throw new ArgumentNullException(nameof(setLocalPlayerId));
             this.getCommandSubmission = getCommandSubmission ?? throw new ArgumentNullException(nameof(getCommandSubmission));
+            this.isBotPlayer = isBotPlayer;
             commandPort = new ScoreTrackRefreshingCommandPort(
                 this,
                 new DelegateCommandPort(SubmitToSession),
@@ -46,7 +49,8 @@ namespace YC.Presentation
                 var resolvedPlayerId = localPlayerResolver.Resolve(
                     getState(),
                     configuredPlayerId,
-                    controlsCurrentPlayerLocally());
+                    controlsCurrentPlayerLocally(),
+                    isBotPlayer);
                 if (resolvedPlayerId > 0 && resolvedPlayerId != configuredPlayerId)
                 {
                     setLocalPlayerId(resolvedPlayerId);
@@ -56,11 +60,13 @@ namespace YC.Presentation
             }
         }
 
-        public bool ControlsCurrentPlayerLocally => controlsCurrentPlayerLocally();
+        public bool ControlsCurrentPlayerLocally =>
+            controlsCurrentPlayerLocally() && !(isBotPlayer != null && isBotPlayer(LocalPlayerId));
         public bool CanSubmitCommands
         {
             get
             {
+                if (isBotPlayer != null && isBotPlayer(getLocalPlayerId())) return false;
                 var submission = getCommandSubmission();
                 return submission != null && (!submission.UsesNetworkProjection ||
                     (submission.IsSimulationReady && submission.CanSubmitForLocalPlayer));

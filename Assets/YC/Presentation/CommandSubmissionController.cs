@@ -36,6 +36,7 @@ namespace YC.Presentation
         private bool sessionNoticeSubscribed;
         private MirrorCommandTransport simulationTransport;
         private DeterministicSimulationCoordinator simulationCoordinator;
+        public DeterministicSimulationCoordinator ActiveSimulationCoordinator => simulationCoordinator;
         private readonly Dictionary<string, bool> simulationPermissions = new Dictionary<string, bool>(StringComparer.Ordinal);
         private bool usesDeterministicSimulation, simulationStopped, disposed;
         private LaunchMode simulationLaunchMode;
@@ -236,7 +237,9 @@ namespace YC.Presentation
             try
             {
                 var options = DeterministicSimulationSessionOptions.CreateInitial(launchContext.Mode == LaunchMode.Host,
-                    localPlayerId, session, launchContext.Players.Select(seat => seat.PlayerId));
+                    localPlayerId, session,
+                    launchContext.Players.Select(seat => seat.PlayerId),
+                    launchContext.Players.Where(seat => seat.IsBot).Select(seat => seat.PlayerId));
                 if (launchContext.ResumeInfo != null) options = launchContext.ResumeInfo.Options(launchContext.Mode == LaunchMode.Host, localPlayerId);
                 simulationGameId = options.GameId; simulationEpoch = options.SimulationEpoch;
                 simulationMembershipVersion = options.MembershipVersion;

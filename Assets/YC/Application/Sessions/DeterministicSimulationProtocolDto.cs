@@ -18,6 +18,7 @@ namespace YC.Application.Sessions
         public int MembershipVersion = 1;
         public List<int> FrozenPlayerIds = new List<int>();
         public List<string> RequiredReplicaIds = new List<string>();
+        public List<int> BotPlayerIds = new List<int>();
         public long CheckpointGlobalSequence;
         public string CheckpointPrefixDigest = string.Empty;
         public int MaximumQueuedCommands = 256;
@@ -28,20 +29,34 @@ namespace YC.Application.Sessions
         public int MaximumWindowBatchCommands = 4096;
         public int PumpCommandsPerFrame = 8;
 
+        public bool IsBotPlayer(int playerId) => BotPlayerIds != null && BotPlayerIds.Contains(playerId);
+        public bool IsLocallyControlledPlayer(int playerId) => playerId == LocalPlayerId || (IsHost && IsBotPlayer(playerId));
+
         public static string ReplicaIdForPlayer(int playerId) => "player." + playerId.ToString(CultureInfo.InvariantCulture);
-        public static DeterministicSimulationSessionOptions CreateInitial(bool isHost, int localPlayerId, GameSession session, IEnumerable<int> frozenPlayerIds)
+        public static DeterministicSimulationSessionOptions CreateInitial(
+            bool isHost,
+            int localPlayerId,
+            GameSession session,
+            IEnumerable<int> frozenPlayerIds,
+            IEnumerable<int> botPlayerIds = null)
         {
             if (session == null || frozenPlayerIds == null) throw new ArgumentNullException(nameof(session));
             var players = frozenPlayerIds.OrderBy(player => player).ToList();
+            var bots = botPlayerIds == null ? new List<int>() : botPlayerIds.Distinct().OrderBy(player => player).ToList();
+            var botSet = new HashSet<int>(bots);
             return new DeterministicSimulationSessionOptions { IsHost = isHost, LocalPlayerId = localPlayerId,
                 GameId = session.State.GameId, ContentPackHash = session.State.ContentPackHash, FrozenPlayerIds = players,
-                RequiredReplicaIds = players.Select(ReplicaIdForPlayer).ToList(), CheckpointPrefixDigest = OperationCommandCanonicalizer.EmptyPrefixDigest };
+                BotPlayerIds = bots,
+                RequiredReplicaIds = players.Where(id => !botSet.Contains(id)).Select(ReplicaIdForPlayer).ToList(),
+                CheckpointPrefixDigest = OperationCommandCanonicalizer.EmptyPrefixDigest };
         }
         public DeterministicSimulationSessionOptions Snapshot()
         {
             var copy = (DeterministicSimulationSessionOptions)MemberwiseClone();
             copy.FrozenPlayerIds = FrozenPlayerIds == null ? null : new List<int>(FrozenPlayerIds);
-            copy.RequiredReplicaIds = RequiredReplicaIds == null ? null : new List<string>(RequiredReplicaIds); return copy;
+            copy.RequiredReplicaIds = RequiredReplicaIds == null ? null : new List<string>(RequiredReplicaIds);
+            copy.BotPlayerIds = BotPlayerIds == null ? new List<int>() : new List<int>(BotPlayerIds);
+            return copy;
         }
     }
 

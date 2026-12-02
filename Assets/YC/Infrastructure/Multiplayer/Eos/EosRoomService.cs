@@ -8,7 +8,7 @@ using YC.Application.Sessions;
 
 namespace YC.Infrastructure.Multiplayer
 {
-    internal sealed class EosRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost
+    internal sealed class EosRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost, IRoomBotControl
     {
         private readonly IRoomContentCapabilityProvider content;
         private readonly RoomConfigurationService rules;
@@ -354,6 +354,7 @@ namespace YC.Infrastructure.Multiplayer
                     return;
                 }
                 bool returning = previousSteamSeats.TryGetValue(identity, out var previous);
+                while (!returning && RoomConfigurationService.FindSlot(room, nextPlayerId) != null) ++nextPlayerId;
                 int player = returning ? previous.id : nextPlayerId;
                 var candidate = NewSeat(player, identity, "玩家 " + player);
                 if (!rules.TryOccupySeat(room, candidate, out _, returning ? previous.slot : -1)) { runtime.RequestServerDisconnect(connectionId); return; }
@@ -619,6 +620,10 @@ namespace YC.Infrastructure.Multiplayer
         public Task<RoomConfigurationResult> SetSeatStatusAsync(SetRoomSeatStatusRequest r) => Send(r);
         public Task<RoomConfigurationResult> RequestSeatSwapAsync(RequestRoomSeatSwapRequest r) => Send(r);
         public Task<RoomConfigurationResult> ConfirmSeatSwapAsync(ConfirmRoomSeatSwapRequest r) => Send(r);
+        public bool SupportsBots => true;
+        public Task<RoomConfigurationResult> AddBotPlayerAsync(AddBotRoomPlayerRequest r) => Send(r);
+        public Task<RoomConfigurationResult> RemoveBotPlayerAsync(RemoveBotRoomPlayerRequest r) => Send(r);
+        public Task<RoomConfigurationResult> UpdateBotPlayerAsync(UpdateBotRoomPlayerRequest r) => Send(r);
         public Task<RoomConfigurationResult> StartConfiguredGameAsync(StartConfiguredGameRequest r) => Send(r);
         public async Task StartGameAsync()
         {
@@ -645,8 +650,8 @@ namespace YC.Infrastructure.Multiplayer
         private RoomConfigurationResult Execute(RoomConfigurationMessage msg, int player)
         {
             if (room == null || lobby.Owner != lobby.Session.LocalUserId) return RoomConfigurationService.Result(room, "not_room_host");
-            if (msg.ReadRequest() is StartConfiguredGameRequest && room.Seats.Any(s => !s.TransportConnected ||
-                !runtime.IsServerClientActive((int)s.NetworkClientId) || !Confirmed((int)s.NetworkClientId)))
+            if (msg.ReadRequest() is StartConfiguredGameRequest && room.Seats.Any(s => !s.IsBot && (!s.TransportConnected ||
+                !runtime.IsServerClientActive((int)s.NetworkClientId) || !Confirmed((int)s.NetworkClientId))))
                 return RoomConfigurationService.Result(room, "player_not_ready");
             var result = msg.Execute(room, player, rules);
             if (result.Success)

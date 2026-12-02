@@ -58,13 +58,20 @@ namespace YC.Infrastructure.Multiplayer
                 SimulationEpoch = SimulationEpoch, MembershipVersion = MembershipVersion,
                 CheckpointGlobalSequence = ConfirmedGlobalSequence, CheckpointPrefixDigest = CommandPrefixDigest,
                 FrozenPlayerIds = Seats.Select(s => s.PlayerId).OrderBy(id => id).ToList(),
-                RequiredReplicaIds = Seats.Select(s => s.PlayerId).OrderBy(id => id).Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer).ToList() };
+                RequiredReplicaIds = Seats.Where(s => !s.IsBot).Select(s => s.PlayerId).OrderBy(id => id).Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer).ToList(),
+                BotPlayerIds = Seats.Where(s => s.IsBot).Select(s => s.PlayerId).OrderBy(id => id).ToList() };
         }
         public void Validate()
         {
-            if (Seats == null || Seats.Count < 2 || Seats.Count > 4 || Seats.Any(s => s == null || s.PlayerId <= 0 || s.SteamId == 0) ||
-                Seats.Select(s => s.PlayerId).Distinct().Count() != Seats.Count || Seats.Select(s => s.SteamId).Distinct().Count() != Seats.Count ||
-                Seats.Select(s => s.Color).Distinct().Count() != Seats.Count || !Seats.Any(s => s.PlayerId == HostPlayerId) ||
+            var humanSeats = Seats?.Where(s => s != null && !s.IsBot).ToList();
+            if (Seats == null || Seats.Count < 2 || Seats.Count > 4 || Seats.Any(s => s == null || s.PlayerId <= 0) ||
+                humanSeats == null || humanSeats.Count == 0 ||
+                humanSeats.Any(s => s.SteamId == 0) ||
+                Seats.Any(s => s.IsBot && (s.SteamId != 0 || !BotSeatProfileCatalog.TryValidate(s.BotProfile, out _))) ||
+                Seats.Select(s => s.PlayerId).Distinct().Count() != Seats.Count ||
+                humanSeats.Select(s => s.SteamId).Distinct().Count() != humanSeats.Count ||
+                Seats.Select(s => s.Color).Distinct().Count() != Seats.Count ||
+                !humanSeats.Any(s => s.PlayerId == HostPlayerId) ||
                 Configuration == null || !Configuration.TryValidateFrozenShape(out _) || Configuration.PlayerCount != Seats.Count ||
                 Configuration.MapId != MapId || Configuration.ContentPackHash != ContentHash || string.IsNullOrEmpty(ContentHash) ||
                 !TurnOrderService.IsValidPlayerOrder(LaunchPlayerOrder, Seats.Select(s => s.PlayerId)) ||
@@ -90,7 +97,16 @@ namespace YC.Infrastructure.Multiplayer
                 slot.Status = "occupied"; slot.Occupant = saved.PlayerId == HostPlayerId ? host.Clone() : saved.ToSeat();
                 slot.Occupant.Color = saved.Color; slot.Occupant.ContentPackHash = ContentHash;
                 slot.Occupant.RuleContractVersion = Configuration.RuleContractVersion;
-                if (saved.PlayerId != HostPlayerId) slot.Occupant.LobbyMemberPresent = false;
+                if (saved.IsBot)
+                {
+                    slot.Occupant.LobbyMemberPresent = true;
+                    slot.Occupant.TransportConnected = false;
+                    slot.Occupant.IdentityVerified = false;
+                    slot.Occupant.IsReady = true;
+                    slot.IsUserReady = true;
+                    slot.ReadyConfigurationRevision = room.Configuration.ConfigurationRevision;
+                }
+                else if (saved.PlayerId != HostPlayerId) slot.Occupant.LobbyMemberPresent = false;
             }
             room.StateRevision++;
         }

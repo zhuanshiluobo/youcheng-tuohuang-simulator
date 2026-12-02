@@ -274,6 +274,8 @@ namespace YC.Application.Sessions
         private readonly Dictionary<long, SimulationWindowPermitDto> permits = new Dictionary<long, SimulationWindowPermitDto>();
         private readonly SortedDictionary<long, CommandValidationPrefixDto> validations = new SortedDictionary<long, CommandValidationPrefixDto>();
         private OperationCommandProposalDto pendingLocal;
+        private readonly Dictionary<int, string> botPendingCommandIds = new Dictionary<int, string>();
+        private readonly object botPendingGate = new object();
         private SimulationProtocolFaultDto lastFault;
         private long nextLocalSubmission = 1, validatedThrough, publishedValidation;
         private bool begun, stopped, pumping, requiresRecovery;
@@ -335,7 +337,11 @@ namespace YC.Application.Sessions
                 value.FrozenPlayerIds.Any(id => id <= 0) || value.FrozenPlayerIds.Distinct().Count() != value.FrozenPlayerIds.Count ||
                 !value.FrozenPlayerIds.OrderBy(id => id).SequenceEqual(identityState.Players.Select(player => player.PlayerId).OrderBy(id => id)) ||
                 !value.FrozenPlayerIds.Contains(value.LocalPlayerId) || value.RequiredReplicaIds == null ||
-                !value.RequiredReplicaIds.OrderBy(id => id, StringComparer.Ordinal).SequenceEqual(value.FrozenPlayerIds.Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer).OrderBy(id => id, StringComparer.Ordinal)) ||
+                value.BotPlayerIds != null && (value.BotPlayerIds.Distinct().Count() != value.BotPlayerIds.Count ||
+                    value.BotPlayerIds.Any(id => !value.FrozenPlayerIds.Contains(id)) || value.IsBotPlayer(value.LocalPlayerId)) ||
+                !value.RequiredReplicaIds.OrderBy(id => id, StringComparer.Ordinal).SequenceEqual(
+                    value.FrozenPlayerIds.Where(id => !value.IsBotPlayer(id)).Select(DeterministicSimulationSessionOptions.ReplicaIdForPlayer).OrderBy(id => id, StringComparer.Ordinal)) ||
+                value.RequiredReplicaIds.Count == 0 ||
                 value.MaximumQueuedCommands <= 0 || value.MaximumLogCommands <= 0 || value.MaximumRegisteredWindows <= 0 ||
                 value.MaximumBoundaryFacts <= 0 || value.MaximumWindowBatchCommands <= 0 || value.MaximumWindowBatchCommands > 4096 || value.PumpCommandsPerFrame <= 0)
                 throw new ArgumentException("simulation_options_invalid");
@@ -374,14 +380,115 @@ namespace YC.Application.Sessions
             finally { deferNotifications = false; deferredNotifications.Clear(); }
         }
 
+        public bool HasPendingBotCommand(int botPlayerId)
+        {
+            lock (botPendingGate) return botPendingCommandIds.ContainsKey(botPlayerId);
+        }
+
+        private bool TryTrackBotPending(int botPlayerId, string commandId)
+        {
+            lock (botPendingGate)
+            {
+                if (botPendingCommandIds.ContainsKey(botPlayerId)) return false;
+                botPendingCommandIds[botPlayerId] = commandId;
+                return true;
+            }
+        }
+
+        private void ClearBotPending(int playerId, string commandId = null)
+        {
+            lock (botPendingGate)
+            {
+                if (!botPendingCommandIds.TryGetValue(playerId, out var existing)) return;
+                if (commandId == null || string.Equals(existing, commandId, StringComparison.Ordinal))
+                    botPendingCommandIds.Remove(playerId);
+            }
+        }
+
+        public bool TryQueryBotView(int botPlayerId, Action<GameStateView> reply)
+        {
+            if (reply == null || !begun || stopped || !options.IsHost || !options.IsBotPlayer(botPlayerId)) return false;
+            if (background == null)
+            {
+                reply(session.ProjectFor(GameStateViewer.Player(botPlayerId)));
+                return true;
+            }
+            if (OnBackgroundMainThread)
+            {
+                var loop = background;
+                return loop.TryEnqueue(() =>
+                {
+                    if (!begun || stopped) { loop.AddNotification(() => reply(null)); return; }
+                    var view = session.ProjectFor(GameStateViewer.Player(botPlayerId));
+                    loop.AddNotification(() => reply(view));
+                });
+            }
+            reply(session.ProjectFor(GameStateViewer.Player(botPlayerId)));
+            return true;
+        }
+
+        public bool TrySubmitBotCommand(GameCommand command, out CommandResult result)
+        {
+            result = null;
+            if (!begun || stopped || recoveryFrozen || coordinatedReconnectBarrier || !options.IsHost ||
+                command == null || !options.IsBotPlayer(command.PlayerId))
+            {
+                result = CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.WrongPhase, "当前模拟不接受该人机命令。"));
+                return false;
+            }
+            if (HasPendingBotCommand(command.PlayerId))
+            {
+                result = CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.WrongPhase, "上一条人机命令尚未执行。"));
+                return false;
+            }
+            if (TrySubmitWindowExecution(command, out result)) return true;
+            if (!TryCreateBotProposal(command, out var proposal, out var validation))
+            {
+                result = CommandResult.Invalid(validation);
+                return false;
+            }
+            var admission = AdmitProposal(command.PlayerId, proposal);
+            if (admission.Status == OperationAdmissionStatus.Rejected ||
+                admission.Status == OperationAdmissionStatus.Backpressure ||
+                admission.Status == OperationAdmissionStatus.MissingSubmission)
+            {
+                ClearBotPending(command.PlayerId, proposal.Command.CommandId);
+                result = CommandResult.Invalid(ValidationResult.Failure(admission.ErrorCode, admission.Reason));
+                return false;
+            }
+            result = CommandResult.SuccessResult(null, "人机命令已受理。");
+            return true;
+        }
+
+        private bool TryCreateBotProposal(GameCommand command, out OperationCommandProposalDto proposal, out ValidationResult validation)
+        {
+            if (OnBackgroundMainThread) return TryCreateBackgroundProposalCore(command, true, out proposal, out validation);
+            return TryCreateProposalCore(command, true, out proposal, out validation);
+        }
+
         public bool TryCreateLocalProposal(GameCommand command, out OperationCommandProposalDto proposal, out ValidationResult validation)
         {
-            if (OnBackgroundMainThread) return TryCreateBackgroundProposal(command, out proposal, out validation);
+            if (OnBackgroundMainThread) return TryCreateBackgroundProposalCore(command, false, out proposal, out validation);
+            return TryCreateProposalCore(command, false, out proposal, out validation);
+        }
+
+        private bool TryCreateProposalCore(GameCommand command, bool isHostBot, out OperationCommandProposalDto proposal, out ValidationResult validation)
+        {
             proposal = null;
             validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "当前模拟未就绪或已停止。");
             if (!begun || stopped || recoveryFrozen || coordinatedReconnectBarrier || command == null) return false;
-            if (pendingLocal != null) { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条本地命令尚未执行。"); return false; }
-            if (command.PlayerId != options.LocalPlayerId) { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "只能提交本人命令。"); return false; }
+            if (isHostBot)
+            {
+                if (!options.IsHost || !options.IsBotPlayer(command.PlayerId) || sequencer == null)
+                { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "无效的人机提交者。"); return false; }
+                if (HasPendingBotCommand(command.PlayerId))
+                { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条人机命令尚未执行。"); return false; }
+            }
+            else
+            {
+                if (pendingLocal != null) { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条本地命令尚未执行。"); return false; }
+                if (command.PlayerId != options.LocalPlayerId) { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "只能提交本人命令。"); return false; }
+            }
             int revision = session.RuleState.EffectRuntime?.StateRevision ?? 0;
             if (command.Parameters != null && command.Parameters.TryGetValue("expectedRevision", out var expected) &&
                 (!int.TryParse(expected, out var expectedRevision) || expectedRevision != revision))
@@ -391,11 +498,18 @@ namespace YC.Application.Sessions
             { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "当前操作窗口尚未汇合就绪，或该玩家已无当前操作资格。"); return false; }
             try
             {
+                long submissionSequence = isHostBot ? sequencer.ReadNextSubmissionSequence(command.PlayerId) : nextLocalSubmission;
                 proposal = OperationCommandCanonicalizer.SnapshotProposal(new OperationCommandProposalDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch,
-                    MembershipVersion = options.MembershipVersion, ClientSubmissionSequence = nextLocalSubmission, ObservedGlobalSequence = LastAppliedSequence,
+                    MembershipVersion = options.MembershipVersion, ClientSubmissionSequence = submissionSequence, ObservedGlobalSequence = LastAppliedSequence,
                     ObservedStateRevision = revision, OperationWindowId = context.OperationWindowId, WindowGeneration = context.WindowGeneration, Command = GameCommandDto.FromCommand(command) });
                 OperationCommandCanonicalizer.CanonicalProposalDigest(proposal);
-                pendingLocal = OperationCommandCanonicalizer.SnapshotProposal(proposal); validation = ValidationResult.Success; return true;
+                if (isHostBot)
+                {
+                    if (!TryTrackBotPending(command.PlayerId, proposal.Command.CommandId))
+                    { proposal = null; validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条人机命令尚未执行。"); return false; }
+                }
+                else pendingLocal = OperationCommandCanonicalizer.SnapshotProposal(proposal);
+                validation = ValidationResult.Success; return true;
             }
             catch (ArgumentException exception) { proposal = null; validation = new ValidationResult(false, CommandErrorCode.UnknownCommand, exception.Message); return false; }
         }
@@ -537,6 +651,7 @@ namespace YC.Application.Sessions
                     if (options.IsHost) { validatedThrough = LastAppliedSequence; if (boundaries.ContainsKey(validatedThrough)) TryPermit(validatedThrough); }
                     queue.Remove(command.GlobalCommandSequence);
                     if (pendingLocal?.Command.CommandId == command.Command.CommandId) pendingLocal = null;
+                    if (options.IsHost && options.IsBotPlayer(command.Command.PlayerId)) ClearBotPending(command.Command.PlayerId, command.Command.CommandId);
                     using (BeginWaitStage("pump.notifications", command))
                     using (new ProtocolExecutionSample(session.ExecutionTimings, "pump.notifications"))
                     {

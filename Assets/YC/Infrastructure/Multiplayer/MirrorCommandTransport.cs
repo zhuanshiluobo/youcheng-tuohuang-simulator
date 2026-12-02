@@ -172,10 +172,11 @@ namespace YC.Infrastructure.Multiplayer
         public int InitialLoadingTotalBytes => checkpointChannel?.ExpectedBytes ?? 0;
         public bool IsInitialLoadingStateInstalled => mode == LaunchMode.Host
             ? checkpointChannel?.IsHostArchivePrepared == true : HasInstalledInitialSimulationCheckpoint;
-        public int InitialLoadingPlayerCount => simulationOptions?.FrozenPlayerIds?.Count ?? 0;
+        public int InitialLoadingPlayerCount => simulationOptions?.FrozenPlayerIds?.Count(id => !IsBotPlayer(id)) ?? 0;
         public int InitialLoadingReadyPlayerCount => simulationOptions == null ? 0 :
-            simulationOptions.FrozenPlayerIds.Count(id => id == localPlayerId
+            simulationOptions.FrozenPlayerIds.Where(id => !IsBotPlayer(id)).Count(id => id == localPlayerId
                 ? IsInitialLoadingStateInstalled : checkpointChannel?.IsPeerInstalled(id) == true);
+        private bool IsBotPlayer(int playerId) => simulationOptions != null && simulationOptions.IsBotPlayer(playerId);
         public string InitialLoadingFailure { get; private set; }
 
         public void InitializeDeterministicSimulation(GameSession session, LaunchMode launchMode, int playerId, IList<PlayerSeat> seats,
@@ -1192,7 +1193,7 @@ namespace YC.Infrastructure.Multiplayer
                         request.WindowOwnerPlayerId != 0 || !string.IsNullOrEmpty(request.GrantId)) return;
                     if (part.Purpose == "coordinated-reconnect-cancel") simulationCoordinator.CancelCoordinatedReconnect(playerId, request.RequestId);
                     else if (recoveryFailed || HasCompletedSettlement || recoveryInstaller == null || !recoveryInstaller.IsBoundTo(session, simulationOptions) ||
-                        !simulationOptions.FrozenPlayerIds.All(id => id == localPlayerId || checkpointChannel.IsPeerInstalled(id) || recoveryFinished && recoveryInstalled.Contains(id)) ||
+                        !simulationOptions.FrozenPlayerIds.All(id => id == localPlayerId || IsBotPlayer(id) || checkpointChannel.IsPeerInstalled(id) || recoveryFinished && recoveryInstalled.Contains(id)) ||
                         !simulationCoordinator.RequestCoordinatedReconnect(playerId, request.RequestId))
                         SendSimulationHost(connection, "coordinated-reconnect-refused", request);
                 }
@@ -1579,7 +1580,7 @@ namespace YC.Infrastructure.Multiplayer
         private void TryCommitAllRecoveredMembers()
         {
             if (mode != LaunchMode.Host || recoveryCommitIssued || recoveryFailed || recoveryNotice == null ||
-                !simulationOptions.FrozenPlayerIds.All(recoveryPrepared.Contains)) return;
+                !simulationOptions.FrozenPlayerIds.All(id => IsBotPlayer(id) || recoveryPrepared.Contains(id))) return;
             recoveryCommitIssued = true; BroadcastRecovery(SimulationRecoveryPhase.Commit); InstallLocalRecovery(); TryReleaseRecoveredMembers();
         }
 
@@ -1601,7 +1602,7 @@ namespace YC.Infrastructure.Multiplayer
         private void TryReleaseRecoveredMembers()
         {
             if (mode != LaunchMode.Host || recoveryFailed || recoveryFinished || !recoveryCommitIssued ||
-                !simulationOptions.FrozenPlayerIds.All(recoveryInstalled.Contains)) return;
+                !simulationOptions.FrozenPlayerIds.All(id => IsBotPlayer(id) || recoveryInstalled.Contains(id))) return;
             using var releaseObservation = NetworkExecutionObservation.Begin("recovery.release", ReadObservationContext(), true, session.ExecutionTimings);
             recoveryFinished = true; simulationCoordinator.CompleteConfirmedRecovery(recoveryNotice.ResumeAllowed);
             BroadcastRecovery(SimulationRecoveryPhase.Installed);

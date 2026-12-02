@@ -549,12 +549,23 @@ namespace YC.Application.Sessions
                 backgroundRequestAuthorities, ReadWindowExecutionFrame(), unchangedState);
         }
 
-        private bool TryCreateBackgroundProposal(GameCommand command, out OperationCommandProposalDto proposal, out ValidationResult validation)
+        private bool TryCreateBackgroundProposalCore(GameCommand command, bool isHostBot, out OperationCommandProposalDto proposal, out ValidationResult validation)
         {
             proposal = null; validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "当前固定版本或窗口尚未就绪。");
-            if (background.IsStopping || backgroundRecoveryRequested || coordinatedReconnectBarrier || backgroundPendingLocal != null || !TryReadPublishedSnapshot(out var snapshot) ||
+            if (background.IsStopping || backgroundRecoveryRequested || coordinatedReconnectBarrier || !TryReadPublishedSnapshot(out var snapshot) ||
                 snapshot.IsStopped || snapshot.IsRecoveringConfirmedPrefix || command == null) return false;
-            if (command.PlayerId != options.LocalPlayerId) { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "只能提交本人命令。"); return false; }
+            if (isHostBot)
+            {
+                if (!options.IsHost || !options.IsBotPlayer(command.PlayerId) || sequencer == null)
+                { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "无效的人机提交者。"); return false; }
+                if (HasPendingBotCommand(command.PlayerId))
+                { validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条人机命令尚未执行。"); return false; }
+            }
+            else
+            {
+                if (backgroundPendingLocal != null) return false;
+                if (command.PlayerId != options.LocalPlayerId) { validation = new ValidationResult(false, CommandErrorCode.InvalidPlayer, "只能提交本人命令。"); return false; }
+            }
             if (command.Parameters != null && command.Parameters.TryGetValue("expectedRevision", out var expected) &&
                 (!int.TryParse(expected, out var revision) || revision != snapshot.StateRevision))
             { validation = new ValidationResult(false, CommandErrorCode.StateRevisionMismatch, "选择基于旧版本，请保留原选择并刷新。"); return false; }
@@ -576,13 +587,20 @@ namespace YC.Application.Sessions
                     else if (authorityValidation.Reason != "request_contract_profile_not_supported")
                     { validation = authorityValidation; return false; }
                 }
+                long submissionSequence = isHostBot ? sequencer.ReadNextSubmissionSequence(command.PlayerId) : backgroundNextSubmission;
                 proposal = OperationCommandCanonicalizer.SnapshotProposal(new OperationCommandProposalDto { GameId = options.GameId,
                     SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
-                    ClientSubmissionSequence = backgroundNextSubmission, ObservedGlobalSequence = snapshot.LastAppliedSequence,
+                    ClientSubmissionSequence = submissionSequence, ObservedGlobalSequence = snapshot.LastAppliedSequence,
                     ObservedStateRevision = snapshot.StateRevision, OperationWindowId = context.OperationWindowId,
                     WindowGeneration = context.WindowGeneration, Command = ownedCommand });
                 OperationCommandCanonicalizer.CanonicalProposalDigest(proposal);
-                backgroundPendingLocal = OperationCommandCanonicalizer.SnapshotProposal(proposal); backgroundPendingValidationLocal = false; validation = ValidationResult.Success; return true;
+                if (isHostBot)
+                {
+                    if (!TryTrackBotPending(command.PlayerId, proposal.Command.CommandId))
+                    { proposal = null; validation = new ValidationResult(false, CommandErrorCode.WrongPhase, "上一条人机命令尚未执行。"); return false; }
+                }
+                else { backgroundPendingLocal = OperationCommandCanonicalizer.SnapshotProposal(proposal); backgroundPendingValidationLocal = false; }
+                validation = ValidationResult.Success; return true;
             }
             catch (ArgumentException exception) { validation = new ValidationResult(false, CommandErrorCode.UnknownCommand, exception.Message); proposal = null; return false; }
         }
@@ -696,6 +714,9 @@ namespace YC.Application.Sessions
                 DeliverRetirement(SimulationProposalResultProduced, result); return;
             }
             if (result.Proposal?.Command.PlayerId == options.LocalPlayerId) ReceiveBackgroundProposalResult(result);
+            else if (options.IsHost && result.Proposal != null && options.IsBotPlayer(result.Proposal.Command.PlayerId) &&
+                result.Status != OperationAdmissionStatus.Accepted && result.Status != OperationAdmissionStatus.Duplicate && result.Status != OperationAdmissionStatus.PendingValidation)
+                ClearBotPending(result.Proposal.Command.PlayerId, result.Proposal.Command.CommandId);
             Deliver(SimulationProposalResultProduced, GameStateCloneService.DeepClone(result));
         }
         private void RetirePendingAdmissions(string reason)
@@ -709,6 +730,8 @@ namespace YC.Application.Sessions
                     HostSequencedThrough = LastSequencedSequence, ExpectedClientSubmissionSequence = sequencer.ReadNextSubmissionSequence(entry.PlayerId), Reason = reason };
                 if (entry.PlayerId == options.LocalPlayerId && backgroundPendingLocal?.Command.CommandId == entry.Proposal.Command.CommandId)
                 { backgroundPendingLocal = null; backgroundPendingValidationLocal = false; DeliverRetirement(SimulationProposalRejected, result); }
+                if (options.IsHost && options.IsBotPlayer(entry.PlayerId))
+                    ClearBotPending(entry.PlayerId, entry.Proposal.Command.CommandId);
                 DeliverRetirement(SimulationProposalResultProduced, result);
             }
             if (backgroundPendingValidationLocal && backgroundPendingLocal != null)
@@ -778,6 +801,8 @@ namespace YC.Application.Sessions
                     backgroundNextSubmission = Math.Max(backgroundNextSubmission, command.ClientSubmissionSequence + 1);
                 if (background != null && backgroundPendingLocal?.Command.CommandId == notice.Command.CommandId)
                 { backgroundPendingLocal = null; backgroundPendingValidationLocal = false; }
+                if (options.IsHost && options.IsBotPlayer(notice.Command.PlayerId))
+                    ClearBotPending(notice.Command.PlayerId, notice.Command.CommandId);
                 Deliver(SimulationCommandApplied, notice);
             });
         }

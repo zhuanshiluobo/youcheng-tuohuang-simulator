@@ -1,6 +1,7 @@
 #if !UNITY_ANDROID || UNITY_EDITOR
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Steamworks;
 using YC.Application.Sessions;
@@ -8,7 +9,7 @@ using YC.Domain.Rules;
 using UnityEngine;
 namespace YC.Infrastructure.Multiplayer
 {
-    public sealed class SteamRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost
+    public sealed class SteamRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost, IRoomBotControl
     {
         public bool SupportsFriendInvites => true;
         private IRoomContentCapabilityProvider content;
@@ -98,7 +99,7 @@ namespace YC.Infrastructure.Multiplayer
         public Task<RoomState> CreateRoomFromSnapshotAsync(RoomState localRoom)
         {
             if (!RoomStateSerializer.TryValidate(localRoom, out var reason)) throw new InvalidOperationException(reason);
-            if (localRoom.HasStarted || localRoom.PlayerCount != 1 || localRoom.LocalPlayerId != localRoom.HostPlayerId)
+            if (localRoom.HasStarted || localRoom.Seats.Count(s => !s.IsBot) != 1 || localRoom.LocalPlayerId != localRoom.HostPlayerId)
                 throw new InvalidOperationException("configuration_stale");
             return BeginCreateRoom(RoomConfigurationService.FindSlot(localRoom, localRoom.HostPlayerId).Occupant.PlayerName,
                 localRoom.Configuration.MapId == "map-four-players" ? 4 : 3, localRoom);
@@ -149,6 +150,10 @@ namespace YC.Infrastructure.Multiplayer
         public Task<RoomConfigurationResult> SetSeatStatusAsync(SetRoomSeatStatusRequest request) => SendConfigurationAsync(request);
         public Task<RoomConfigurationResult> RequestSeatSwapAsync(RequestRoomSeatSwapRequest request) => SendConfigurationAsync(request);
         public Task<RoomConfigurationResult> ConfirmSeatSwapAsync(ConfirmRoomSeatSwapRequest request) => SendConfigurationAsync(request);
+        public bool SupportsBots => true;
+        public Task<RoomConfigurationResult> AddBotPlayerAsync(AddBotRoomPlayerRequest request) => SendConfigurationAsync(request);
+        public Task<RoomConfigurationResult> RemoveBotPlayerAsync(RemoveBotRoomPlayerRequest request) => SendConfigurationAsync(request);
+        public Task<RoomConfigurationResult> UpdateBotPlayerAsync(UpdateBotRoomPlayerRequest request) => SendConfigurationAsync(request);
         public Task<RoomConfigurationResult> StartConfiguredGameAsync(StartConfiguredGameRequest request) => SendConfigurationAsync(request);
         private async Task<RoomConfigurationResult> SendConfigurationAsync(RoomConfigurationRequest request)
         {
@@ -179,7 +184,7 @@ namespace YC.Infrastructure.Multiplayer
                     var validation = message.ValidateStart(currentRoom, playerId, configurationService);
                     if (!validation.Success) return validation;
                     foreach (var player in currentRoom.Seats)
-                        if (!subscribedRuntime.IsServerClientActive((int)player.NetworkClientId))
+                        if (!player.IsBot && !subscribedRuntime.IsServerClientActive((int)player.NetworkClientId))
                             return RoomConfigurationService.Result(currentRoom, "player_not_ready");
                     if (!LobbyStartCommitPolicy.TryCommit(
                         joinable => SteamMatchmaking.SetLobbyJoinable(lobbyId, joinable),
@@ -298,13 +303,17 @@ namespace YC.Infrastructure.Multiplayer
                 {
                     currentRoom = RoomHostSnapshot.Create(pendingHostSnapshot, currentRoom.RoomId,
                         currentRoom.Seats[0], content);
+                    nextPlayerId = Math.Max(2, currentRoom.Seats.Max(s => s.PlayerId) + 1);
                     pendingHostSnapshot = null;
                 }
                 playerIdsBySteamId[originalHostSteamId] = hostPlayerId;
                 if (pendingResume != null)
                 {
                     pendingResume.ApplyTo(currentRoom, currentRoom.Seats[0], content);
-                    foreach (var saved in pendingResume.Seats) playerIdsBySteamId[saved.SteamId] = saved.PlayerId;
+                    foreach (var saved in pendingResume.Seats)
+                        if (!saved.IsBot && saved.SteamId != 0)
+                            playerIdsBySteamId[saved.SteamId] = saved.PlayerId;
+                    nextPlayerId = Math.Max(2, currentRoom.Seats.Max(s => s.PlayerId) + 1);
                     pendingResume = null;
                 }
                 SetData("roomState", RoomStateSerializer.Serialize(currentRoom));
@@ -449,7 +458,7 @@ namespace YC.Infrastructure.Multiplayer
             var count = SteamMatchmaking.GetNumLobbyMembers(lobbyId);
             for (var i = 0; i < count; i++) members.Add(SteamMatchmaking.GetLobbyMemberByIndex(lobbyId, i).m_SteamID);
             foreach (var player in currentRoom.Seats)
-                if (player.LobbyMemberPresent && !members.Contains(player.SteamId)) configurationService.VacateSeat(currentRoom, player.PlayerId);
+                if (!player.IsBot && player.LobbyMemberPresent && !members.Contains(player.SteamId)) configurationService.VacateSeat(currentRoom, player.PlayerId);
             if (currentRoom.Resume != null)
             {
                 if (currentRoom.WaitingMembers.RemoveAll(m => !ulong.TryParse(m.MemberId, out var id) || !members.Contains(id)) > 0) currentRoom.StateRevision++;
@@ -469,7 +478,11 @@ namespace YC.Infrastructure.Multiplayer
             foreach (var steamId in sorted)
             {
                 if (currentRoom.Seats.Exists(p => p.SteamId == steamId)) continue;
-                if (!playerIdsBySteamId.TryGetValue(steamId, out var playerId)) playerId = nextPlayerId++;
+                if (!playerIdsBySteamId.TryGetValue(steamId, out var playerId))
+                {
+                    while (RoomConfigurationService.FindSlot(currentRoom, nextPlayerId) != null) nextPlayerId++;
+                    playerId = nextPlayerId++;
+                }
                 if (configurationService.TryOccupySeat(currentRoom, new PlayerSeat
                 {
                     PlayerId = playerId, SteamId = steamId, LobbyMemberPresent = true,

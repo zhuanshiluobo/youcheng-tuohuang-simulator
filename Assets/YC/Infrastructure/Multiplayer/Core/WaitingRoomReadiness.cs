@@ -97,6 +97,16 @@ namespace YC.Infrastructure.Multiplayer
                 for (var i = 0; i < room.Seats.Count; i++)
                 {
                     var seat = room.Seats[i];
+                    if (seat.IsBot)
+                    {
+                        seat.SteamId = 0UL;
+                        seat.LobbyMemberPresent = true;
+                        seat.TransportConnected = false;
+                        seat.IdentityVerified = false;
+                        seat.NetworkClientId = 0UL;
+                        seat.IsReady = true;
+                        continue;
+                    }
                     var connectionId = -1;
                     var hasConnection = active && bindings.TryGetConnection(seat.PlayerId, out connectionId);
                     seat.TransportConnected = hasConnection && transportConnections.Contains(connectionId);
@@ -115,7 +125,9 @@ namespace YC.Infrastructure.Multiplayer
             if (isConnectionActive == null) return true;
             for (var i = 0; i < room.Seats.Count; i++)
             {
-                var connectionId = (int)room.Seats[i].NetworkClientId;
+                var seat = room.Seats[i];
+                if (seat.IsBot) continue;
+                var connectionId = (int)seat.NetworkClientId;
                 if (isConnectionActive(connectionId)) continue;
                 reason = "存在正在断开或已经失效的 Mirror 连接。";
                 return false;
@@ -139,7 +151,7 @@ namespace YC.Infrastructure.Multiplayer
             if (seats == null) return expected;
             foreach (var seat in seats)
             {
-                if (seat != null && seat.LobbyMemberPresent && seat.PlayerId > 0 && seat.SteamId > 0)
+                if (seat != null && !seat.IsBot && seat.LobbyMemberPresent && seat.PlayerId > 0 && seat.SteamId > 0)
                     expected.Add(new KeyValuePair<int, ulong>(seat.PlayerId, seat.SteamId));
             }
             return expected;
@@ -152,9 +164,18 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (!TryValidateTransport(room, out reason)) return false;
             foreach (var slot in room.SeatSlots)
-                if (slot.Occupant != null && slot.Occupant.PlayerId != room.HostPlayerId &&
+            {
+                if (slot.Occupant == null) continue;
+                if (slot.Occupant.IsBot)
+                {
+                    if (!BotSeatProfileCatalog.TryValidate(slot.Occupant.BotProfile, out _))
+                    { reason = "人机席位配置无效。"; return false; }
+                    continue;
+                }
+                if (slot.Occupant.PlayerId != room.HostPlayerId &&
                     (!slot.IsUserReady || slot.ReadyConfigurationRevision != room.Configuration.ConfigurationRevision))
                 { reason = "player_not_ready"; return false; }
+            }
             return true;
         }
 
@@ -188,6 +209,17 @@ namespace YC.Infrastructure.Multiplayer
                     reason = "房间包含无效或重复的席位。";
                     return false;
                 }
+                if (seat.IsBot)
+                {
+                    if (seat.PlayerId == room.HostPlayerId || seat.SteamId != 0 ||
+                        seat.TransportConnected || seat.IdentityVerified || seat.NetworkClientId != 0UL ||
+                        !seat.IsReady || !BotSeatProfileCatalog.TryValidate(seat.BotProfile, out _))
+                    {
+                        reason = "人机席位状态无效。";
+                        return false;
+                    }
+                    continue;
+                }
                 if (!seat.LobbyMemberPresent || seat.SteamId == 0 || !identities.Add(seat.SteamId))
                 {
                     reason = "等待所有目标席位进入 Lobby。";
@@ -216,7 +248,7 @@ namespace YC.Infrastructure.Multiplayer
             }
 
             var host = FindSeat(room.Seats, room.HostPlayerId);
-            if (host == null || host.NetworkClientId != 0)
+            if (host == null || host.IsBot || host.NetworkClientId != 0)
             {
                 reason = "房主本地 Mirror 连接映射无效。";
                 return false;

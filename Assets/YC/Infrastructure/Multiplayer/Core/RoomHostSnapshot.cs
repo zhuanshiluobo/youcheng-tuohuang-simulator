@@ -19,19 +19,39 @@ namespace YC.Infrastructure.Multiplayer
             room.PendingSeatSwaps.Clear();
             foreach (var slot in room.SeatSlots)
             {
-                slot.Occupant = slot.SeatIndex == hostSlot.SeatIndex ? host.Clone() : null;
+                if (slot.SeatIndex == hostSlot.SeatIndex)
+                    slot.Occupant = host.Clone();
+                else if (slot.Occupant != null && slot.Occupant.IsBot)
+                {
+                    slot.Occupant = slot.Occupant.Clone();
+                    slot.Occupant.SteamId = 0UL;
+                    slot.Occupant.LobbyMemberPresent = true;
+                    slot.Occupant.TransportConnected = false;
+                    slot.Occupant.IdentityVerified = false;
+                    slot.Occupant.NetworkClientId = 0UL;
+                    slot.Occupant.IsReady = true;
+                }
+                else
+                    slot.Occupant = null;
                 slot.Status = slot.Occupant != null ? "occupied" : slot.Status == "closed" ? "closed" : "open";
-                slot.IsUserReady = false;
+                slot.IsUserReady = slot.Occupant != null && slot.Occupant.IsBot;
                 slot.ReadyConfigurationRevision = -1;
             }
             var occupant = room.SeatSlots[hostSlot.SeatIndex].Occupant;
             occupant.Color = RoomConfigurationService.GetSeatColor(hostSlot.SeatIndex);
-            room.Configuration.PlayerCount = 1;
+            room.Configuration.PlayerCount = room.PlayerCount;
             room.Configuration.ConfigurationRevision++;
             room.StateRevision++;
             room.Configuration.ContentPackHash = content.GetContentPackHash(room.Configuration);
-            occupant.ContentPackHash = room.Configuration.ContentPackHash;
-            occupant.RuleContractVersion = room.Configuration.RuleContractVersion;
+            foreach (var slot in room.SeatSlots)
+            {
+                if (slot.Occupant == null) continue;
+                slot.Occupant.Color = RoomConfigurationService.GetSeatColor(slot.SeatIndex);
+                slot.Occupant.ContentPackHash = room.Configuration.ContentPackHash;
+                slot.Occupant.RuleContractVersion = room.Configuration.RuleContractVersion;
+                if (slot.Occupant.IsBot)
+                    slot.ReadyConfigurationRevision = room.Configuration.ConfigurationRevision;
+            }
             return room;
         }
     }
