@@ -14,7 +14,7 @@ namespace YC.AI.Valuation
             var profile = new ValueProfile
             {
                 ProfileVersion = profileVersion,
-                ActionOpportunityCostScale = 1.0,
+                ActionOpportunityCostScale = 0.9125,
                 OpponentHarmWeight = 0.35,
                 ScoringConfig = new EndgameScoringConfig
                 {
@@ -64,11 +64,11 @@ namespace YC.AI.Valuation
             AddRef("facility.build", 30.0, 30.0, 30.0, true, true, "1 次建设约 30（已含平均宣告分预算）");
 
             // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1）
-            // 前中期金券经营流通性较高，土/碎/铁保留适度可用性；后期（7-8回合）向计分兑现收敛
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.25, 0.20, 0.15, 0.08, 0.00, -0.15, -0.45, -0.75 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.15, 0.12, 0.08, 0.04, -0.02, -0.12, -0.28, -0.40 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.18, 0.14, 0.10, 0.05, -0.02, -0.10, -0.25, -0.35 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.15, 0.12, 0.08, 0.04, 0.00, -0.08, -0.20, -0.32 };
+            // R1-R2 保持金券略高于基础资源以满足前期流通性（KP-03），R3 起基础资源高于金券，中后期显著下调金券权重促进向至纯源石/基建/高分样式转化
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.20, 0.14, 0.04, -0.08, -0.28, -0.50, -0.65, -0.80 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.14, 0.12, 0.08, 0.02, -0.10, -0.22, -0.26, -0.32 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.16, 0.14, 0.10, 0.03, -0.08, -0.20, -0.24, -0.30 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.15, 0.13, 0.09, 0.03, -0.06, -0.18, -0.22, -0.28 };
             profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.00, 0.00, 0.00, 0.02, 0.04, 0.05, 0.05, 0.02 };
             profile.RoundConversionCurves[AssetValueKind.Score] = new[] { -0.05, -0.05, -0.03, 0.00, 0.02, 0.04, 0.05, 0.05 };
 
@@ -89,15 +89,73 @@ namespace YC.AI.Valuation
                 Note = "骰子通用估算"
             };
 
-            profile.CategoryFallbackPriors["enterprise.special"] = 14.0;
+            profile.CategoryFallbackPriors["enterprise.special"] = 16.0;
             profile.CategoryFallbackPriors["use_character"] = 12.0;
+            profile.CategoryFallbackPriors["ability_action:quick"] = 13.0;
             profile.CategoryFallbackPriors["ability_action"] = 11.0;
+            profile.CategoryFallbackPriors["facility.entry_effect"] = 12.0;
             profile.CategoryFallbackPriors["settlement_option"] = 8.0;
             profile.CategoryFallbackPriors["settlement_insertion"] = 4.0;
             profile.CategoryFallbackPriors["special_action"] = 14.0;
             profile.CategoryFallbackPriors["event"] = 9.0;
             profile.CategoryFallbackPriors["unknown"] = 2.0;
 
+            ValidateProfile(profile);
+            return profile;
+        }
+
+        /// <summary>
+        /// 蹲坑基建路线预设（含已验证的 4 席训练参数 + 浅区控与动数溢出移城区控能力）。
+        /// </summary>
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v1")
+        {
+            var profile = CreateDefault(profileVersion);
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.28, 0.23, 0.14, 0.04, -0.16, -0.43, -0.50, -0.64 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.08, 0.06, 0.03, 0.00, -0.13, -0.30, -0.35, -0.43 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.11, 0.09, 0.05, 0.02, -0.10, -0.26, -0.30, -0.38 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.08, 0.06, 0.04, 0.02, -0.09, -0.24, -0.28, -0.35 };
+            profile.OpponentHarmWeight = 0.27;
+            profile.ActionOpportunityCostScale = 1.40;
+            profile.RedZoneApproachPotential = 3.5;
+            profile.RedZoneEntryBonus = 2.0;
+            profile.CityMoveBaseBonus = 0.0;
+            profile.UnrevealedCityMoveEventScale = 0.90;
+            profile.HarvestSpatialScale = 0.65;
+            profile.RegionControlScale = 0.85;
+            profile.RegionEarlyWeight = 0.30;
+            profile.RegionAbandonDeficit = 3.0;
+            profile.RegionSafeLead = 2.5;
+            profile.CityStyleGapScale = 1.42;
+            profile.BuildFacilityBoardProgressBonus = 8.5;
+            profile.SpecialActionScale = 1.00;
+            ValidateProfile(profile);
+            return profile;
+        }
+
+        /// <summary>
+        /// 主动进红区路线预设（强化移城开图、R3 红区边缘定位与 R4+ 进红区开矿/翻红事件，同时保留浅区控与基建转换）。
+        /// </summary>
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v1")
+        {
+            var profile = CreateDefault(profileVersion);
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.26, 0.20, 0.10, 0.00, -0.18, -0.44, -0.52, -0.68 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.10, 0.08, 0.04, 0.00, -0.12, -0.28, -0.33, -0.40 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.15, 0.13, 0.09, 0.04, -0.08, -0.22, -0.27, -0.34 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.11, 0.09, 0.06, 0.02, -0.08, -0.22, -0.26, -0.32 };
+            profile.OpponentHarmWeight = 0.27;
+            profile.ActionOpportunityCostScale = 1.20;
+            profile.RedZoneApproachPotential = 11.0;
+            profile.RedZoneEntryBonus = 14.0;
+            profile.CityMoveBaseBonus = 9.0;
+            profile.UnrevealedCityMoveEventScale = 1.35;
+            profile.HarvestSpatialScale = 0.80;
+            profile.RegionControlScale = 0.95;
+            profile.RegionEarlyWeight = 0.30;
+            profile.RegionAbandonDeficit = 3.0;
+            profile.RegionSafeLead = 2.5;
+            profile.CityStyleGapScale = 1.25;
+            profile.BuildFacilityBoardProgressBonus = 5.5;
+            profile.SpecialActionScale = 1.05;
             ValidateProfile(profile);
             return profile;
         }

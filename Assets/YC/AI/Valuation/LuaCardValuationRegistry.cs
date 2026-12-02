@@ -49,23 +49,23 @@ namespace YC.AI.Valuation
                 s => { s.SelfDelta.PlaceInfluenceCount = 1; s.SelfDelta.GoldVoucher = 2; });
 
             Add("infected.character.lin.strategy", "lua/characters/infected.character.lin.strategy.lua",
-                "136fdd9f2fb24a83d253294655f8657506bcf4f1cfda54aca8abd861419662a8",
+                "eff75fbe8ad2048f577f060e8f4a99e00422d534f0fc17bf890a8b0ef79010f9",
                 s => { s.IsExchange = true; s.SelfDelta.GoldVoucher = -130; s.SelfDelta.PureOriginium = 10; });
 
-            Add("operator.elysium.strategy", "lua/characters/elysium.strategy.lua",
-                "3a56df7d66ab286b0e8131203dd48379746499b817eeea843938001c2ece37f6",
+            Add("elysium.strategy", "lua/characters/elysium.strategy.lua",
+                "65bbe46261b1997a37b3c8360885a78dbb83062a2df4f82ea8060e5e57ab8475",
                 s => { s.SelfDelta.GoldVoucher = 4; });
 
-            Add("operator.liskarm.strategy", "lua/characters/liskarm.strategy.lua",
-                "c79e38ab06112be3f2604b7bd82d26c1e7d906ba9ecdcbb41aa7880ae5d69733",
+            Add("liskarm.strategy", "lua/characters/liskarm.strategy.lua",
+                "b53656f375170e051e3c7d1cef742e1761602024753eef34118befeb0b4983a8",
                 s => { s.SelfDelta.PlaceInfluenceCount = 2; });
 
             Add("facility.replace_one_influence", "lua/facilities/replace_one_influence.lua",
-                "044aad99b4ee47aff2f11b1cd9cf69769e85a7dc961bd20cab1902d436a2c711",
+                "21ffccd07c341afb582dff1f53ce08f837e2d6e54e5d72095a82e3ea3ecd9b79",
                 s => { s.SelfDelta.ReplaceInfluenceCount = 1; });
 
             Add("facility.deploy_two", "lua/facilities/deploy_two.lua",
-                "cb0701ea4b2a1a9e3ab8b64244a9687cb0c1c0d9a4d61ad624db4d44d3d12047",
+                "0f96af037bc31e5a4ba19f01fd2333d29e350b2b39047031ed8c39a07ce9bd77",
                 s => { s.SelfDelta.PlaceInfluenceCount = 2; });
 
             return bindings;
@@ -118,8 +118,10 @@ namespace YC.AI.Valuation
         public static string ComputeFileSha256(string filePath)
         {
             using var sha = SHA256.Create();
-            using var stream = File.OpenRead(filePath);
-            byte[] hash = sha.ComputeHash(stream);
+            string text = File.ReadAllText(filePath, System.Text.Encoding.UTF8);
+            if (text.Length > 0 && text[0] == '\ufeff') text = text.Substring(1);
+            string canonical = text.Replace("\r\n", "\n");
+            byte[] hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(canonical));
             return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
         }
     }

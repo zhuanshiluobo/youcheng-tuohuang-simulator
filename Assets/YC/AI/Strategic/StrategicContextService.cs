@@ -275,10 +275,10 @@ namespace YC.AI.Strategic
 
             if (round <= 3)
             {
-                // 前期经营：适度偏好经济与部署类角色，不覆盖基础单价重复奖励
-                ctx.RolePreferences["operator.elysium"] = 5.0;
-                ctx.RolePreferences["operator.liskarm"] = 5.0;
-                ctx.RolePreferences["operator.texas"] = 4.0;
+                // 前期经营：适度偏好经济与部署类角色（匹配真实 definitionId，不覆盖基础单价重复奖励）
+                ctx.RolePreferences["elysium"] = 5.0;
+                ctx.RolePreferences["liskarm"] = 5.0;
+                ctx.RolePreferences["texas"] = 4.0;
             }
             else if (round >= 5)
             {
@@ -340,9 +340,8 @@ namespace YC.AI.Strategic
                 gaps?.Add("missing_entrepreneur_id");
                 return 0.0;
             }
-            // 先保留统一基准估值，不针对单个昵称硬编码，按能力标签差异微调
+            // 保持官方企业家与 DIY 企业家完全平权，不做具体卡名/编号特判
             double score = 30.0;
-            if (entDef.Contains("M13", StringComparison.OrdinalIgnoreCase)) score += 2.0; // 马丁城市化联动
             if (seatOrderIdx == 0) score += 1.5;
             return score;
         }

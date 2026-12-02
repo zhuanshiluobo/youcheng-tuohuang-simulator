@@ -23,12 +23,19 @@ namespace YC.AI.Config
         Vindictive  // λ = 10, H = 20, L = 20
     }
 
+    public enum BotRouteStrategyId
+    {
+        RedZone,    // 主动进红区路线（默认主路线，对局中与蹲坑路线保持 3:1 或 4:0 比例）
+        Camp        // 蹲坑基建路线（保留动数溢出与关键翻盘时的移城区控价值）
+    }
+
     [Serializable]
     public sealed class BotParameterBundle
     {
-        public string BundleVersion = "yc.bot_bundle.v1";
+        public string BundleVersion = "yc.bot_bundle.v2";
         public string DifficultyId = "hard";
         public string StyleId = "balanced";
+        public string RouteStrategyId = "redzone";
         public string FallbackBundleId = "random_baseline";
         public ValueProfile ValueProfile;
         public TacticalScoringOptions ScoringOptions = new TacticalScoringOptions();
@@ -47,7 +54,14 @@ namespace YC.AI.Config
     {
         public static BotParameterBundle CreateBundle(BotDifficultyId difficulty, BotRelationStyleId style)
         {
-            var profile = ValueProfileFactory.CreateDefault();
+            return CreateBundle(difficulty, style, BotRouteStrategyId.RedZone);
+        }
+
+        public static BotParameterBundle CreateBundle(BotDifficultyId difficulty, BotRelationStyleId style, BotRouteStrategyId route)
+        {
+            var profile = difficulty == BotDifficultyId.Hard || difficulty == BotDifficultyId.Normal
+                ? (route == BotRouteStrategyId.Camp ? ValueProfileFactory.CreateCampRouteProfile() : ValueProfileFactory.CreateRedZoneRouteProfile())
+                : ValueProfileFactory.CreateDefault();
             var opts = new TacticalScoringOptions();
 
             switch (difficulty)
@@ -108,9 +122,35 @@ namespace YC.AI.Config
             {
                 DifficultyId = difficulty.ToString().ToLowerInvariant(),
                 StyleId = StyleName(style),
+                RouteStrategyId = RouteName(route),
                 ValueProfile = profile,
                 ScoringOptions = opts
             };
+        }
+
+        /// <summary>
+        /// 按对局推荐比例分配人机路线：4 人机局按 3:1（75% 概率）或 4:0（25% 概率）分配主动进红区与蹲坑路线；
+        /// 少于 4 名人机时优先进红区、至多 1 名蹲坑。
+        /// </summary>
+        public static BotRouteStrategyId[] AssignRoutesForBots(int botCount, int seed)
+        {
+            if (botCount <= 0) return Array.Empty<BotRouteStrategyId>();
+            var routes = new BotRouteStrategyId[botCount];
+            for (int i = 0; i < botCount; i++) routes[i] = BotRouteStrategyId.RedZone;
+            var rng = new Random(seed);
+            if (botCount >= 4)
+            {
+                // 3:1 或 4:0
+                if (rng.Next(4) < 3)
+                {
+                    routes[rng.Next(botCount)] = BotRouteStrategyId.Camp;
+                }
+            }
+            else if (botCount >= 2 && rng.Next(4) == 0)
+            {
+                routes[rng.Next(botCount)] = BotRouteStrategyId.Camp;
+            }
+            return routes;
         }
 
         public static void ApplyStyle(TacticalScoringOptions opts, BotRelationStyleId style)
@@ -141,12 +181,19 @@ namespace YC.AI.Config
 
         public static IBotPolicy CreatePolicy(BotDifficultyId difficulty, BotRelationStyleId style, IMapQueryService mapQuery)
         {
+            return CreatePolicy(difficulty, style, BotRouteStrategyId.RedZone, mapQuery);
+        }
+
+        public static IBotPolicy CreatePolicy(BotDifficultyId difficulty, BotRelationStyleId style, BotRouteStrategyId route, IMapQueryService mapQuery)
+        {
             if (difficulty == BotDifficultyId.RandomBaseline)
                 return new RandomBaselinePolicy();
-            var bundle = CreateBundle(difficulty, style);
-            return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, bundle.DifficultyId);
+            var bundle = CreateBundle(difficulty, style, route);
+            string policyId = $"{bundle.DifficultyId}_{bundle.RouteStrategyId}";
+            return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, policyId);
         }
 
         private static string StyleName(BotRelationStyleId style) => style.ToString().ToLowerInvariant();
+        private static string RouteName(BotRouteStrategyId route) => route == BotRouteStrategyId.Camp ? "camp" : "redzone";
     }
 }

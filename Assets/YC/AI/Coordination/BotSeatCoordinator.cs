@@ -13,6 +13,7 @@ using YC.AI.Tactical;
 using YC.AI.Valuation;
 using YC.Application.Sessions;
 using YC.Domain.Maps;
+using YC.Domain.Presentation;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
@@ -32,7 +33,9 @@ namespace YC.AI.Coordination
         public string LastDiagnostic = string.Empty;
         public string LastTurnBucketKey = string.Empty;
         public Dictionary<string, int> TurnCandidateInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        public Dictionary<string, int> TurnCandidateRejectCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public Dictionary<string, int> InteractionInsertionInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        public bool TurnMoveCityCostRejected;
     }
 
     public sealed class BotRunReport
@@ -54,9 +57,9 @@ namespace YC.AI.Coordination
         private readonly StrategicContextService strategicService;
         private readonly ValueProfileService defaultValueProfile = new ValueProfileService();
 
-        public BotSeatCoordinator(IMapQueryService mapQuery, GameContentDefinitions publicDefinitions = null)
+        public BotSeatCoordinator(IMapQueryService mapQuery, GameContentDefinitions publicDefinitions = null, IGameplayTextCatalog textCatalog = null)
         {
-            candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions);
+            candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog);
             strategicService = new StrategicContextService(mapQuery, defaultValueProfile);
         }
 
@@ -101,7 +104,7 @@ namespace YC.AI.Coordination
 
             beforeDecision?.Invoke(runtime, observation);
 
-            var candidates = candidateAdapter.EnumerateCandidates(observation, runtime.OperationIntent);
+            var candidates = candidateAdapter.EnumerateCandidates(observation, runtime.OperationIntent, allowOptionalInsertions: true, valueProfileService: profileSvc);
             if (candidates.Count == 0) return false;
 
             string turnBucket = $"{observation.Round}:{observation.Phase}:{observation.ActionRound}";
@@ -109,14 +112,18 @@ namespace YC.AI.Coordination
             {
                 runtime.LastTurnBucketKey = turnBucket;
                 runtime.TurnCandidateInvokeCounts.Clear();
+                runtime.TurnCandidateRejectCounts.Clear();
                 runtime.InteractionInsertionInvokeCounts.Clear();
+                runtime.TurnMoveCityCostRejected = false;
             }
 
             List<BotCandidate> selectable;
             if (observation.OpenRequests.Count == 0)
             {
                 selectable = candidates.Where(c =>
-                    !runtime.TurnCandidateInvokeCounts.TryGetValue(c.CandidateId, out int cnt) || cnt < 2).ToList();
+                    (!runtime.TurnMoveCityCostRejected || c.CommandKind != GameCommandKind.MoveCity) &&
+                    (!runtime.TurnCandidateRejectCounts.TryGetValue(c.CandidateId, out int rej) || rej < 1) &&
+                    (!runtime.TurnCandidateInvokeCounts.TryGetValue(c.CandidateId, out int cnt) || cnt < 6)).ToList();
             }
             else
             {
@@ -171,6 +178,23 @@ namespace YC.AI.Coordination
             {
                 runtime.RejectedCommands++;
                 runtime.LastDiagnostic = $"{outcome.ErrorCode}:{outcome.Reason}";
+                // 被规则拒绝的候选项单独计入拒绝计数，避免重复命中同一非法候选而卡死，同时不误伤合法可多次触发的快速能力
+                if (observation.OpenRequests.Count == 0)
+                {
+                    runtime.TurnCandidateRejectCounts.TryGetValue(selected.CandidateId, out int prevRej);
+                    runtime.TurnCandidateRejectCounts[selected.CandidateId] = prevRej + 1;
+                    if (selected.CommandKind == GameCommandKind.MoveCity &&
+                        (outcome.ErrorCode == CommandErrorCode.InsufficientResource ||
+                         (observation.Self?.Resources?.OriginiumShard ?? 0) < 2))
+                    {
+                        runtime.TurnMoveCityCostRejected = true;
+                    }
+                }
+                else if (selected.Category == "settlement.optional_insertion")
+                {
+                    runtime.InteractionInsertionInvokeCounts.TryGetValue(selected.CandidateId, out int prev);
+                    runtime.InteractionInsertionInvokeCounts[selected.CandidateId] = prev + 1;
+                }
             }
             else
             {
@@ -268,7 +292,8 @@ namespace YC.AI.Coordination
                         // 尝试回退一次随机合法候选，防止同一坏候选死循环
                         var view = session.ProjectFor(GameStateViewer.Player(pid));
                         var obs = BotObservationBuilder.Build(view, pid);
-                        var all = candidateAdapter.EnumerateCandidates(obs, seats[pid].OperationIntent);
+                        var retryProfile = (seats[pid].Policy as TacticalDecisionService)?.ValueProfile ?? defaultValueProfile;
+                        var all = candidateAdapter.EnumerateCandidates(obs, seats[pid].OperationIntent, allowOptionalInsertions: true, valueProfileService: retryProfile);
                         foreach (var alt in all.Where(c => c.CandidateId != decision?.SelectedCandidateId))
                         {
                             var retry = BotCommandAdapter.SubmitWithRevalidation(session, obs, alt);

@@ -90,18 +90,46 @@ namespace YC.AI.Tactical
 
                 if (afterFit > beforeFit)
                 {
+                    // 回归简洁基准尺度（每步缺口收窄以 6.0 为基准按样式分温和倾斜），具体强度交由 ValueProfile.CityStyleGapScale 离线训练校准
+                    double scoreTilt = 0.75 + Math.Min(1.25, styleDef.Score * 0.15);
                     result.BestGapReduction = Math.Max(result.BestGapReduction, afterFit - beforeFit);
-                    result.BonusScore = Math.Max(result.BonusScore, (afterFit - beforeFit) * 6.0 * styleWeight);
+                    result.BonusScore = Math.Max(result.BonusScore, (afterFit - beforeFit) * 6.0 * scoreTilt * styleWeight);
                 }
             }
 
             if (result.ImmediateDeclarationReady)
             {
-                // 立即达成可宣告：给予接近该样式真实分数一半的即时激励（仍不虚构完整宣告分以免与独立宣告动作重复计值）
+                // 立即达成可宣告：给予接近该样式真实分数一半的即时激励（不压过前期地图占点与高产采集引擎）
                 result.BonusScore = Math.Max(result.BonusScore, result.MatchedStyleScore * 7.5 + 8.0);
             }
 
             return result;
+        }
+
+        public StyleMatchEvaluationResult EvaluateBestSlotForFacility(
+            GameStateView view,
+            int playerId,
+            string facilityDefinitionId,
+            string preferredStyleId = "")
+        {
+            var best = new StyleMatchEvaluationResult();
+            if (view == null || string.IsNullOrEmpty(facilityDefinitionId)) return best;
+            var occupied = new HashSet<int>();
+            if (view.Map?.Facilities != null)
+            {
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f.PlayerId == playerId && f.CityBoardSlotIndex >= 0)
+                        occupied.Add(f.CityBoardSlotIndex);
+                }
+            }
+            for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
+            {
+                if (occupied.Contains(slot)) continue;
+                var eval = EvaluatePlacement(view, playerId, facilityDefinitionId, slot, preferredStyleId);
+                if (eval.BonusScore > best.BonusScore) best = eval;
+            }
+            return best;
         }
 
         private static List<string> CollectPublicStyleIds(GameStateView view)

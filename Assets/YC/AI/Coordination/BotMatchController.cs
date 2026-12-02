@@ -5,6 +5,7 @@ using YC.AI.Contracts;
 using YC.AI.Persistence;
 using YC.Application.Sessions;
 using YC.Domain.Maps;
+using YC.Domain.Presentation;
 using YC.Domain.Rules;
 
 namespace YC.AI.Coordination
@@ -14,6 +15,7 @@ namespace YC.AI.Coordination
         public int PlayerId;
         public BotDifficultyId Difficulty = BotDifficultyId.Hard;
         public BotRelationStyleId Style = BotRelationStyleId.Balanced;
+        public BotRouteStrategyId RouteStrategy = BotRouteStrategyId.RedZone;
         public int BotRngSeed;
     }
 
@@ -30,10 +32,14 @@ namespace YC.AI.Coordination
         public LaunchMode LaunchMode { get; }
         public BotSeatCoordinator Coordinator { get; }
 
-        public BotMatchController(LaunchMode launchMode, IMapQueryService mapQuery, GameContentDefinitions publicDefinitions = null)
+        public BotMatchController(
+            LaunchMode launchMode,
+            IMapQueryService mapQuery,
+            GameContentDefinitions publicDefinitions = null,
+            IGameplayTextCatalog textCatalog = null)
         {
             LaunchMode = launchMode;
-            Coordinator = new BotSeatCoordinator(mapQuery, publicDefinitions);
+            Coordinator = new BotSeatCoordinator(mapQuery, publicDefinitions, textCatalog);
         }
 
         public static bool CanDriveBots(LaunchMode mode)
@@ -49,8 +55,28 @@ namespace YC.AI.Coordination
                 throw new InvalidOperationException("联机客户端禁止运行 Bot 控制权，必须由房主唯一驱动。");
             }
             configs[config.PlayerId] = config;
-            var policy = BotDifficultyCatalog.CreatePolicy(config.Difficulty, config.Style, mapQuery);
+            var policy = BotDifficultyCatalog.CreatePolicy(config.Difficulty, config.Style, config.RouteStrategy, mapQuery);
             Coordinator.RegisterBotSeat(config.PlayerId, policy, config.BotRngSeed, gameId);
+        }
+
+        /// <summary>
+        /// 按 3:1 或 4:0 的推荐比例（主动进红区 vs 蹲坑）批量配置整桌人机席位，供 Unity 对局入口一键调用。
+        /// </summary>
+        public void ConfigureBotSeatsWithRouteMix(
+            IReadOnlyList<BotSeatConfiguration> seatConfigs,
+            IMapQueryService mapQuery,
+            int matchSeed,
+            string gameId = "")
+        {
+            if (seatConfigs == null || seatConfigs.Count == 0) return;
+            var routes = BotDifficultyCatalog.AssignRoutesForBots(seatConfigs.Count, matchSeed);
+            for (int i = 0; i < seatConfigs.Count; i++)
+            {
+                var cfg = seatConfigs[i];
+                if (cfg == null) continue;
+                cfg.RouteStrategy = routes[i];
+                ConfigureBotSeat(cfg, mapQuery, gameId);
+            }
         }
 
         public bool TryStep(GameSession session, int playerId, out BotDecision decision, out Execution.BotCommandSubmissionOutcome outcome)

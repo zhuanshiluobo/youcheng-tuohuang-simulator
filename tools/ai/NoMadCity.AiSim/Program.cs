@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -40,6 +41,8 @@ namespace NoMadCity.AiSim
 
             switch (cmd)
             {
+                case "check-content":
+                    return RunCheckContent(opts);
                 case "benchmark":
                     return RunBenchmark(opts);
                 case "verify-headless":
@@ -62,11 +65,12 @@ namespace NoMadCity.AiSim
         private static void PrintUsage()
         {
             Console.WriteLine("NoMadCity.AiSim commands:");
-            Console.WriteLine("  benchmark [--games 12] [--parallel 4] [--players 4] [--mode entrepreneur] [--policy random_baseline|hard] [--seed 1001]");
-            Console.WriteLine("  verify-headless [--seed 2026] [--players 4] [--mode entrepreneur] [--verbose]");
+            Console.WriteLine("  check-content [--content <dir>]");
+            Console.WriteLine("  benchmark [--games 12] [--seeds 1001,1002] [--parallel 4] [--in-process] [--players 4] [--mode core|enterprise|standard|entrepreneur] [--expansions core,enterprise] [--policy random_baseline|easy|normal|hard] [--policy-config <json>] [--seed 1001] [--out <json>]");
+            Console.WriteLine("  verify-headless [--seed 2026] [--players 4] [--mode core|enterprise|standard|entrepreneur] [--expansions ...] [--verbose]");
             Console.WriteLine("  replay --save <path-to-save.json>");
-            Console.WriteLine("  duel --candidate <policy-id> [--candidate-config <json>] [--baseline <policy-id>] [--seeds 101,102,103] [--rotations 4] [--parallel 4] [--out <json>]");
-            Console.WriteLine("  gauntlet --candidate <policy-id> [--seeds 201,202] [--parallel 4] [--out <json>]");
+            Console.WriteLine("  duel --candidate <policy-id> [--candidate-config <json>] [--baseline <policy-id>] [--mode core|enterprise|standard|entrepreneur] [--expansions ...] [--seeds 101,102,103] [--rotations 4] [--parallel 4] [--in-process] [--out <json>]");
+            Console.WriteLine("  gauntlet --candidate <policy-id> [--candidate-config <json>] [--mode ...] [--expansions ...] [--seeds 201,202] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  quiz [--file tools/ai/benchmarks/key_positions.json] [--policy hard]");
         }
 
@@ -94,13 +98,69 @@ namespace NoMadCity.AiSim
         private static string GetStr(Dictionary<string, string> opts, string key, string def)
             => opts.TryGetValue(key, out string v) && !string.IsNullOrWhiteSpace(v) ? v : def;
 
-        private static List<string> ExpansionsForMode(string mode)
+        private static string ResolveContentRoot(Dictionary<string, string> opts)
         {
-            return mode == "core"
-                ? new List<string> { "core" }
-                : mode == "enterprise"
-                    ? new List<string> { "core", "enterprise" }
-                    : new List<string> { "core", "enterprise", "infected" };
+            string explicitRoot = GetStr(opts, "content", null);
+            return !string.IsNullOrWhiteSpace(explicitRoot)
+                ? Path.GetFullPath(explicitRoot)
+                : HeadlessMatchSessionFactory.ResolveDefaultContentRoot();
+        }
+
+        private sealed class ResolvedModeConfig
+        {
+            public string ModeLabel;
+            public string RuleModeId;
+            public List<string> Expansions;
+        }
+
+        private static ResolvedModeConfig ResolveModeConfig(Dictionary<string, string> opts, string defaultMode = "entrepreneur")
+        {
+            string rawMode = GetStr(opts, "mode", defaultMode).Trim().ToLowerInvariant();
+            string rawExps = GetStr(opts, "expansions", null);
+
+            string ruleModeId;
+            List<string> defaultExps;
+            switch (rawMode)
+            {
+                case "core":
+                    ruleModeId = "standard";
+                    defaultExps = new List<string> { "core" };
+                    break;
+                case "enterprise":
+                    ruleModeId = "standard";
+                    defaultExps = new List<string> { "core", "enterprise" };
+                    break;
+                case "standard":
+                case "enterprise_infected":
+                case "infected":
+                    ruleModeId = "standard";
+                    defaultExps = new List<string> { "core", "enterprise", "infected" };
+                    break;
+                case "entrepreneur":
+                    ruleModeId = "entrepreneur";
+                    defaultExps = new List<string> { "core", "enterprise", "infected" };
+                    break;
+                default:
+                    throw new ArgumentException($"Unsupported --mode '{rawMode}'. Expected: core | enterprise | standard | enterprise_infected | entrepreneur.");
+            }
+
+            List<string> expansions = defaultExps;
+            if (!string.IsNullOrWhiteSpace(rawExps))
+            {
+                expansions = rawExps.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => s.Trim().ToLowerInvariant())
+                    .Where(s => !string.IsNullOrEmpty(s))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                if (!expansions.Contains("core")) expansions.Insert(0, "core");
+            }
+
+            return new ResolvedModeConfig
+            {
+                ModeLabel = rawMode,
+                RuleModeId = ruleModeId,
+                Expansions = expansions
+            };
         }
 
         private static IBotPolicy CreatePolicy(string policyId, IMapQueryService mapQuery, string configPath = null)
@@ -115,6 +175,18 @@ namespace NoMadCity.AiSim
                     if (vpToken["ProfileVersion"] != null) profile.ProfileVersion = vpToken["ProfileVersion"].Value<string>();
                     if (vpToken["OpponentHarmWeight"] != null) profile.OpponentHarmWeight = vpToken["OpponentHarmWeight"].Value<double>();
                     if (vpToken["ActionOpportunityCostScale"] != null) profile.ActionOpportunityCostScale = vpToken["ActionOpportunityCostScale"].Value<double>();
+                    if (vpToken["RedZoneApproachPotential"] != null) profile.RedZoneApproachPotential = vpToken["RedZoneApproachPotential"].Value<double>();
+                    if (vpToken["RedZoneEntryBonus"] != null) profile.RedZoneEntryBonus = vpToken["RedZoneEntryBonus"].Value<double>();
+                    if (vpToken["CityMoveBaseBonus"] != null) profile.CityMoveBaseBonus = vpToken["CityMoveBaseBonus"].Value<double>();
+                    if (vpToken["UnrevealedCityMoveEventScale"] != null) profile.UnrevealedCityMoveEventScale = vpToken["UnrevealedCityMoveEventScale"].Value<double>();
+                    if (vpToken["HarvestSpatialScale"] != null) profile.HarvestSpatialScale = vpToken["HarvestSpatialScale"].Value<double>();
+                    if (vpToken["RegionControlScale"] != null) profile.RegionControlScale = vpToken["RegionControlScale"].Value<double>();
+                    if (vpToken["RegionEarlyWeight"] != null) profile.RegionEarlyWeight = vpToken["RegionEarlyWeight"].Value<double>();
+                    if (vpToken["RegionAbandonDeficit"] != null) profile.RegionAbandonDeficit = vpToken["RegionAbandonDeficit"].Value<double>();
+                    if (vpToken["RegionSafeLead"] != null) profile.RegionSafeLead = vpToken["RegionSafeLead"].Value<double>();
+                    if (vpToken["CityStyleGapScale"] != null) profile.CityStyleGapScale = vpToken["CityStyleGapScale"].Value<double>();
+                    if (vpToken["BuildFacilityBoardProgressBonus"] != null) profile.BuildFacilityBoardProgressBonus = vpToken["BuildFacilityBoardProgressBonus"].Value<double>();
+                    if (vpToken["SpecialActionScale"] != null) profile.SpecialActionScale = vpToken["SpecialActionScale"].Value<double>();
                     if (vpToken["RoundConversionCurves"] is JObject curves)
                     {
                         foreach (var prop in curves.Properties())
@@ -167,121 +239,371 @@ namespace NoMadCity.AiSim
 
                 case "with_ledger":
                 case "hard":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, mapQuery);
+                case "hard_redzone":
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
+
+                case "hard_camp":
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Camp, mapQuery);
 
                 case "hard_vindictive":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Vindictive, mapQuery);
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Vindictive, BotRouteStrategyId.RedZone, mapQuery);
 
                 case "normal":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Normal, BotRelationStyleId.Balanced, mapQuery);
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Normal, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
 
                 case "easy":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Easy, BotRelationStyleId.Balanced, mapQuery);
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Easy, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
 
                 default:
                     throw new ArgumentException("Unknown policy id: " + policyId);
             }
         }
 
+        private static ProcessStartInfo BuildSelfProcessStartInfo(IEnumerable<string> childArgs)
+        {
+            string procPath = Environment.ProcessPath;
+            string entryDll = Assembly.GetExecutingAssembly().Location;
+            bool runningUnderDotnetHost = !string.IsNullOrEmpty(procPath) &&
+                Path.GetFileNameWithoutExtension(procPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = !string.IsNullOrEmpty(procPath) ? procPath : "dotnet",
+                WorkingDirectory = Directory.GetCurrentDirectory(),
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            if (runningUnderDotnetHost || string.IsNullOrEmpty(procPath))
+            {
+                psi.ArgumentList.Add(entryDll);
+            }
+            foreach (string a in childArgs)
+            {
+                psi.ArgumentList.Add(a);
+            }
+            return psi;
+        }
+
+        private static List<T> RunMultiProcessWorkers<T>(
+            string subcommand,
+            IReadOnlyList<string> commonArgs,
+            int workerCount,
+            Func<int, string, List<string>> buildSliceArgs,
+            Func<string, List<T>> parseWorkerOutput)
+        {
+            string tmpDir = Path.Combine(Path.GetTempPath(), "nomad_aisim_mp_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                var tasks = new List<Task<List<T>>>(workerCount);
+                for (int w = 0; w < workerCount; w++)
+                {
+                    int workerIndex = w;
+                    string workerOut = Path.Combine(tmpDir, $"worker_{workerIndex}.json");
+                    var args = new List<string> { subcommand };
+                    args.AddRange(commonArgs);
+                    args.Add("--in-process");
+                    args.Add("--parallel");
+                    args.Add("1");
+                    args.Add("--out");
+                    args.Add(workerOut);
+                    args.AddRange(buildSliceArgs(workerIndex, tmpDir));
+
+                    tasks.Add(Task.Run(() =>
+                    {
+                        var psi = BuildSelfProcessStartInfo(args);
+                        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to spawn worker process.");
+                        var errTask = proc.StandardError.ReadToEndAsync();
+                        var outTask = proc.StandardOutput.ReadToEndAsync();
+                        proc.WaitForExit();
+                        string err = errTask.GetAwaiter().GetResult();
+                        string stdOut = outTask.GetAwaiter().GetResult();
+                        if (!string.IsNullOrWhiteSpace(err))
+                        {
+                            lock (Console.Error)
+                            {
+                                Console.Error.Write(err);
+                            }
+                        }
+                        if (!File.Exists(workerOut))
+                        {
+                            throw new InvalidOperationException($"Worker {workerIndex} exited with code {proc.ExitCode} without output.\nSTDERR:\n{err}\nSTDOUT:\n{stdOut}");
+                        }
+                        return parseWorkerOutput(workerOut);
+                    }));
+                }
+
+                Task.WaitAll(tasks.ToArray());
+                return tasks.SelectMany(t => t.Result).ToList();
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); }
+                catch { }
+            }
+        }
+
+        private static int RunCheckContent(Dictionary<string, string> opts)
+        {
+            string contentRoot = ResolveContentRoot(opts);
+            var pack = ExternalContentPack.Load(contentRoot);
+            var bindings = LuaCardValuationRegistry.BuildBuiltinBindings();
+            var issues = LuaCardValuationRegistry.ValidateScriptHashes(bindings, contentRoot);
+
+            var result = new
+            {
+                ContentRoot = contentRoot,
+                PackId = pack.PackId,
+                SchemaVersion = pack.SchemaVersion,
+                ContentHash = pack.ContentHash,
+                LuaValuationBindings = bindings.Count,
+                LuaValuationIssues = issues,
+                Passed = issues.Count == 0
+            };
+            Console.WriteLine(JsonConvert.SerializeObject(result, Formatting.Indented));
+            return issues.Count == 0 ? 0 : 2;
+        }
+
         private static int RunBenchmark(Dictionary<string, string> opts)
         {
-            int games = GetInt(opts, "games", 12);
             int parallel = Math.Max(1, GetInt(opts, "parallel", 4));
             int players = GetInt(opts, "players", 4);
-            string mode = GetStr(opts, "mode", "entrepreneur");
+            var modeCfg = ResolveModeConfig(opts, "entrepreneur");
             string policyId = GetStr(opts, "policy", "random_baseline");
-            int baseSeed = GetInt(opts, "seed", 1001);
-            string contentRoot = GetStr(opts, "content", HeadlessMatchSessionFactory.ResolveDefaultContentRoot());
+            string policyConfig = GetStr(opts, "policy-config", null);
+            int maxCmds = GetInt(opts, "max-commands", 3000);
+            bool verbose = GetBool(opts, "verbose");
+            bool inProcess = GetBool(opts, "in-process");
+            string outPath = GetStr(opts, "out", null);
+            string contentRoot = ResolveContentRoot(opts);
+
+            List<int> seeds;
+            string seedsRaw = GetStr(opts, "seeds", null);
+            if (!string.IsNullOrWhiteSpace(seedsRaw))
+            {
+                seeds = seedsRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => int.Parse(s.Trim(), CultureInfo.InvariantCulture))
+                    .ToList();
+            }
+            else
+            {
+                int games = Math.Max(1, GetInt(opts, "games", 12));
+                int baseSeed = GetInt(opts, "seed", 1001);
+                seeds = Enumerable.Range(0, games).Select(i => baseSeed + i).ToList();
+            }
 
             var totalSw = Stopwatch.StartNew();
-            var threadPack = new ThreadLocal<ExternalContentPack>(() => ExternalContentPack.Load(contentRoot));
-            var reports = new ConcurrentBag<BotRunReport>();
+            List<BenchmarkGameOutcome> list;
 
-            Parallel.For(0, games, new ParallelOptions { MaxDegreeOfParallelism = parallel }, idx =>
+            if (parallel > 1 && seeds.Count > 1 && !inProcess)
             {
-                int seed = baseSeed + idx;
-                var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+                int workerCount = Math.Min(parallel, seeds.Count);
+                var buckets = Enumerable.Range(0, workerCount).Select(_ => new List<int>()).ToArray();
+                for (int i = 0; i < seeds.Count; i++) buckets[i % workerCount].Add(seeds[i]);
+
+                var commonArgs = new List<string>
                 {
-                    ContentRoot = contentRoot,
-                    PreloadedPack = threadPack.Value,
-                    PlayerCount = players,
-                    RuleModeId = mode,
-                    EnabledExpansionIds = ExpansionsForMode(mode),
-                    ExplicitSeed = seed,
-                    GameId = $"bench-{mode}-{players}-{seed}",
-                    FastMode = true,
-                    FullValidationMode = false
+                    "--players", players.ToString(CultureInfo.InvariantCulture),
+                    "--mode", modeCfg.ModeLabel,
+                    "--expansions", string.Join(",", modeCfg.Expansions),
+                    "--policy", policyId,
+                    "--max-commands", maxCmds.ToString(CultureInfo.InvariantCulture),
+                    "--content", contentRoot
+                };
+                if (!string.IsNullOrWhiteSpace(policyConfig))
+                {
+                    commonArgs.Add("--policy-config");
+                    commonArgs.Add(Path.GetFullPath(policyConfig));
+                }
+                if (verbose) commonArgs.Add("--verbose");
+
+                list = RunMultiProcessWorkers(
+                    "benchmark",
+                    commonArgs,
+                    workerCount,
+                    (w, _) => new List<string> { "--seeds", string.Join(",", buckets[w]) },
+                    path => JObject.Parse(File.ReadAllText(path))["GamesDetail"]?.ToObject<List<BenchmarkGameOutcome>>() ?? new List<BenchmarkGameOutcome>());
+            }
+            else
+            {
+                var threadPack = new ThreadLocal<ExternalContentPack>(() => ExternalContentPack.Load(contentRoot));
+                var outcomes = new ConcurrentBag<BenchmarkGameOutcome>();
+
+                Parallel.ForEach(seeds, new ParallelOptions { MaxDegreeOfParallelism = parallel }, seed =>
+                {
+                    var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+                    {
+                        ContentRoot = contentRoot,
+                        PreloadedPack = threadPack.Value,
+                        PlayerCount = players,
+                        RuleModeId = modeCfg.RuleModeId,
+                        EnabledExpansionIds = new List<string>(modeCfg.Expansions),
+                        ExplicitSeed = seed,
+                        GameId = $"bench-{modeCfg.ModeLabel}-{players}-{seed}",
+                        FastMode = true,
+                        FullValidationMode = false
+                    });
+
+                    var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+                    bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
+                                          string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase);
+                    var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
+                    var sharedPolicy = useMixedRoutes ? null : CreatePolicy(policyId, headless.MapQuery, policyConfig);
+                    var stepSw = Stopwatch.StartNew();
+                    int stepCounter = 0;
+                    if (verbose)
+                    {
+                        headless.Session.CommandCommitted += (cmd, round, rev) =>
+                        {
+                            stepCounter++;
+                            if (stepCounter <= 20 || stepCounter % 50 == 0)
+                            {
+                                Console.Error.WriteLine($"  [Seed {seed} Step {stepCounter}] t={stepSw.Elapsed.TotalSeconds:F2}s R{round} {headless.Session.State.Phase} P{cmd.PlayerId} {cmd.Kind} {string.Join(",", cmd.OptionIds.Take(2))} rev={rev}");
+                            }
+                        };
+                    }
+                    for (int p = 1; p <= players; p++)
+                    {
+                        var seatPolicy = useMixedRoutes
+                            ? BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1], headless.MapQuery)
+                            : sharedPolicy;
+                        coordinator.RegisterBotSeat(p, seatPolicy, seed * 31 + p, headless.Session.State.GameId);
+                    }
+
+                    var rep = coordinator.RunHeadlessEpisode(headless.Session, seed, maxCommands: maxCmds);
+                    var st = headless.Session.State;
+                    var gameOut = new BenchmarkGameOutcome
+                    {
+                        Seed = seed,
+                        Succeeded = rep.Succeeded,
+                        FailureReason = rep.FailureReason,
+                        CompletedRounds = rep.Episode.CompletedRounds,
+                        TotalCommands = rep.Episode.TotalCommands,
+                        ElapsedSeconds = Math.Round(rep.Episode.ElapsedSeconds, 3),
+                        FullValuations = rep.Episode.FullValuationCount,
+                        PartialValuations = rep.Episode.PartialValuationCount,
+                        UncoveredValuations = rep.Episode.UncoveredValuationCount,
+                        FallbackCount = rep.Episode.FallbackCount,
+                        WinnerPlayerIds = new List<int>(rep.Episode.WinnerPlayerIds)
+                    };
+
+                    foreach (var pl in st.Players)
+                    {
+                        var fs = st.FinalScoring?.PlayerScores?.FirstOrDefault(x => x.PlayerId == pl.PlayerId);
+                        gameOut.Players.Add(new SeatScoreBreakdown
+                        {
+                            PlayerId = pl.PlayerId,
+                            TotalScore = fs != null ? fs.TotalScore : pl.Score,
+                            BaseScore = fs?.BaseScore ?? 0,
+                            RegionScore = fs?.RegionScore ?? 0,
+                            ResourceScore = fs?.ResourceScore ?? 0,
+                            FacilityScore = fs?.FacilityScore ?? 0,
+                            CityStyleScore = fs?.CityStyleScore ?? 0,
+                            GoldVoucher = pl.Resources.GoldVoucher,
+                            PureOriginium = pl.Resources.PureOriginium,
+                            FacilitiesBuilt = st.Map.Facilities.Count(f => f.PlayerId == pl.PlayerId),
+                            DeclaredStyles = pl.DeclaredCityStyles.Count
+                        });
+                    }
+
+                    outcomes.Add(gameOut);
                 });
 
-                var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions);
-                var policy = CreatePolicy(policyId, headless.MapQuery);
-                bool verbose = GetBool(opts, "verbose");
-                int maxCmds = GetInt(opts, "max-commands", 3000);
-                var stepSw = Stopwatch.StartNew();
-                int stepCounter = 0;
-                if (verbose)
-                {
-                    headless.Session.CommandCommitted += (cmd, round, rev) =>
-                    {
-                        stepCounter++;
-                        if (stepCounter <= 20 || stepCounter % 50 == 0)
-                        {
-                            Console.Error.WriteLine($"  [Seed {seed} Step {stepCounter}] t={stepSw.Elapsed.TotalSeconds:F2}s R{round} {headless.Session.State.Phase} P{cmd.PlayerId} {cmd.Kind} {string.Join(",", cmd.OptionIds.Take(2))} rev={rev}");
-                        }
-                    };
-                }
-                for (int p = 1; p <= players; p++)
-                {
-                    coordinator.RegisterBotSeat(p, policy, seed * 31 + p, headless.Session.State.GameId);
-                }
-
-                var rep = coordinator.RunHeadlessEpisode(headless.Session, seed, maxCommands: maxCmds);
-                reports.Add(rep);
-            });
+                list = outcomes.ToList();
+            }
 
             totalSw.Stop();
-            var list = reports.OrderBy(r => r.Episode.Seed).ToList();
-            var durations = list.Select(r => r.Episode.ElapsedSeconds * 1000.0).OrderBy(x => x).ToList();
-            int passed = list.Count(r => r.Succeeded);
+            list = list.OrderBy(r => r.Seed).ToList();
+            var ok = list.Where(r => r.Succeeded).ToList();
+            var durations = list.Select(r => r.ElapsedSeconds * 1000.0).OrderBy(x => x).ToList();
             double p50 = durations.Count > 0 ? durations[durations.Count / 2] : 0;
             double p95 = durations.Count > 0 ? durations[(int)Math.Min(durations.Count - 1, Math.Floor(durations.Count * 0.95))] : 0;
 
+            var allSeats = ok.SelectMany(g => g.Players).ToList();
+            var allScores = allSeats.Select(p => p.TotalScore).OrderBy(x => x).ToList();
+            var winnerScores = ok.Where(g => g.Players.Count > 0).Select(g => g.Players.Max(p => p.TotalScore)).ToList();
+            var lowestScores = ok.Where(g => g.Players.Count > 0).Select(g => g.Players.Min(p => p.TotalScore)).ToList();
+            double MedianInt(List<int> sorted) => sorted.Count == 0 ? 0.0 : (sorted.Count % 2 == 1 ? sorted[sorted.Count / 2] : (sorted[sorted.Count / 2 - 1] + sorted[sorted.Count / 2]) / 2.0);
+            double AvgSeat(Func<SeatScoreBreakdown, double> sel) => allSeats.Count == 0 ? 0.0 : Math.Round(allSeats.Average(sel), 2);
+
+            long totalVals = ok.Sum(m => (long)m.FullValuations + m.PartialValuations + m.UncoveredValuations);
+            long totalCmds = ok.Sum(m => (long)m.TotalCommands);
+
             var summary = new
             {
-                Mode = mode,
+                Mode = modeCfg.ModeLabel,
+                RuleModeId = modeCfg.RuleModeId,
+                Expansions = modeCfg.Expansions,
                 Policy = policyId,
                 Players = players,
-                Games = games,
+                Games = list.Count,
                 Parallelism = parallel,
-                Succeeded = passed,
-                Failed = games - passed,
+                ExecutionModel = (parallel > 1 && list.Count > 1 && !inProcess) ? "multi_process" : "in_process",
+                Succeeded = ok.Count,
+                Failed = list.Count - ok.Count,
+                CompletionRate = list.Count == 0 ? 0.0 : Math.Round((double)ok.Count / list.Count, 4),
                 TotalWallSeconds = Math.Round(totalSw.Elapsed.TotalSeconds, 3),
-                ThroughputGamesPerSec = Math.Round(games / Math.Max(0.001, totalSw.Elapsed.TotalSeconds), 3),
+                ThroughputGamesPerSec = Math.Round(list.Count / Math.Max(0.001, totalSw.Elapsed.TotalSeconds), 3),
                 SingleGameAvgMs = Math.Round(durations.DefaultIfEmpty(0).Average(), 1),
                 SingleGameP50Ms = Math.Round(p50, 1),
                 SingleGameP95Ms = Math.Round(p95, 1),
-                AvgCommands = Math.Round(list.Select(r => (double)r.Episode.TotalCommands).DefaultIfEmpty(0).Average(), 1),
-                Failures = list.Where(r => !r.Succeeded).Select(r => new { r.Episode.Seed, r.FailureReason }).ToList()
+                AvgCommands = Math.Round(list.Select(r => (double)r.TotalCommands).DefaultIfEmpty(0).Average(), 1),
+                AllSeatAvgScore = allScores.Count == 0 ? 0.0 : Math.Round(allScores.Average(), 2),
+                AllSeatMedianScore = Math.Round(MedianInt(allScores), 2),
+                AllSeatMinScore = allScores.Count == 0 ? 0 : allScores.First(),
+                AllSeatMaxScore = allScores.Count == 0 ? 0 : allScores.Last(),
+                WinnerAvgScore = winnerScores.Count == 0 ? 0.0 : Math.Round(winnerScores.Average(), 2),
+                WinnerScores = winnerScores,
+                LowestSeatAvgScore = lowestScores.Count == 0 ? 0.0 : Math.Round(lowestScores.Average(), 2),
+                ScoreBreakdownAvg = new
+                {
+                    Base = AvgSeat(p => p.BaseScore),
+                    Region = AvgSeat(p => p.RegionScore),
+                    Resource = AvgSeat(p => p.ResourceScore),
+                    Facility = AvgSeat(p => p.FacilityScore),
+                    CityStyle = AvgSeat(p => p.CityStyleScore)
+                },
+                BoardAvg = new
+                {
+                    FacilitiesBuilt = AvgSeat(p => p.FacilitiesBuilt),
+                    DeclaredStyles = AvgSeat(p => p.DeclaredStyles),
+                    GoldVoucher = AvgSeat(p => p.GoldVoucher),
+                    PureOriginium = AvgSeat(p => p.PureOriginium)
+                },
+                ValuationFullRatio = totalVals == 0 ? 0.0 : Math.Round(ok.Sum(m => (double)m.FullValuations) / totalVals, 4),
+                FallbackRate = totalCmds == 0 ? 0.0 : Math.Round(ok.Sum(m => (double)m.FallbackCount) / totalCmds, 4),
+                GamesDetail = list,
+                Failures = list.Where(r => !r.Succeeded).Select(r => new { r.Seed, r.FailureReason }).ToList()
             };
 
-            Console.WriteLine(JsonConvert.SerializeObject(summary, Formatting.Indented));
-            return passed == games ? 0 : 2;
+            string json = JsonConvert.SerializeObject(summary, Formatting.Indented);
+            if (!string.IsNullOrWhiteSpace(outPath))
+            {
+                string fullOut = Path.GetFullPath(outPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(fullOut));
+                File.WriteAllText(fullOut, json);
+            }
+            Console.WriteLine(json);
+            return ok.Count == list.Count ? 0 : 2;
         }
 
         private static int RunVerifyHeadless(Dictionary<string, string> opts)
         {
             int seed = GetInt(opts, "seed", 2026);
             int players = GetInt(opts, "players", 4);
-            string mode = GetStr(opts, "mode", "entrepreneur");
+            var modeCfg = ResolveModeConfig(opts, "entrepreneur");
             bool verbose = GetBool(opts, "verbose");
-            string contentRoot = GetStr(opts, "content", HeadlessMatchSessionFactory.ResolveDefaultContentRoot());
+            string contentRoot = ResolveContentRoot(opts);
 
             var fastSession = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
             {
                 ContentRoot = contentRoot,
                 PlayerCount = players,
-                RuleModeId = mode,
-                EnabledExpansionIds = ExpansionsForMode(mode),
+                RuleModeId = modeCfg.RuleModeId,
+                EnabledExpansionIds = new List<string>(modeCfg.Expansions),
                 ExplicitSeed = seed,
                 LaunchPlayerOrder = null,
                 GameId = "verify-headless-equivalence-" + seed,
@@ -303,7 +625,7 @@ namespace NoMadCity.AiSim
                 }
             };
 
-            var coordinator = new BotSeatCoordinator(fastSession.MapQuery, fastSession.ActiveCatalog.ContentDefinitions);
+            var coordinator = new BotSeatCoordinator(fastSession.MapQuery, fastSession.ActiveCatalog.ContentDefinitions, fastSession.ActiveCatalog.TextCatalog);
             var policy = new RandomBaselinePolicy();
             for (int p = 1; p <= players; p++)
             {
@@ -350,8 +672,12 @@ namespace NoMadCity.AiSim
 
             var output = new
             {
+                Mode = modeCfg.ModeLabel,
+                RuleModeId = modeCfg.RuleModeId,
+                Expansions = modeCfg.Expansions,
                 Seed = seed,
                 CommandsReplayed = replayedResults.Count,
+                ElapsedSeconds = Math.Round(stepSw.Elapsed.TotalSeconds, 2),
                 ScoresEqual = scoresEqual,
                 RevisionEqual = revisionEqual,
                 PhaseEqual = phaseEqual,
@@ -364,6 +690,12 @@ namespace NoMadCity.AiSim
             return scoresEqual && revisionEqual && phaseEqual ? 0 : 3;
         }
 
+        private sealed class DuelJobSpec
+        {
+            public int Seed;
+            public int CandidateSeat;
+        }
+
         private static int RunDuel(Dictionary<string, string> opts)
         {
             string candidateId = GetStr(opts, "candidate", "hard");
@@ -373,90 +705,141 @@ namespace NoMadCity.AiSim
             int rotations = Math.Max(1, Math.Min(4, GetInt(opts, "rotations", 4)));
             int parallel = Math.Max(1, GetInt(opts, "parallel", 4));
             int players = GetInt(opts, "players", 4);
-            string mode = GetStr(opts, "mode", "entrepreneur");
+            var modeCfg = ResolveModeConfig(opts, "entrepreneur");
+            bool inProcess = GetBool(opts, "in-process");
             string outPath = GetStr(opts, "out", null);
-            string contentRoot = GetStr(opts, "content", HeadlessMatchSessionFactory.ResolveDefaultContentRoot());
+            string jobsFile = GetStr(opts, "worker-jobs-file", null);
+            string contentRoot = ResolveContentRoot(opts);
 
-            var seeds = seedsRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => int.Parse(s.Trim(), CultureInfo.InvariantCulture))
-                .ToList();
-
-            var jobs = new List<(int Seed, int CandidateSeat)>();
-            foreach (int s in seeds)
+            List<DuelJobSpec> jobs;
+            List<int> seeds;
+            if (!string.IsNullOrWhiteSpace(jobsFile) && File.Exists(jobsFile))
             {
-                for (int r = 0; r < rotations; r++)
+                jobs = JsonConvert.DeserializeObject<List<DuelJobSpec>>(File.ReadAllText(jobsFile)) ?? new List<DuelJobSpec>();
+                seeds = jobs.Select(j => j.Seed).Distinct().OrderBy(s => s).ToList();
+            }
+            else
+            {
+                seeds = seedsRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => int.Parse(s.Trim(), CultureInfo.InvariantCulture))
+                    .ToList();
+                jobs = new List<DuelJobSpec>();
+                foreach (int s in seeds)
                 {
-                    jobs.Add((s, (r % players) + 1));
+                    for (int r = 0; r < rotations; r++)
+                    {
+                        jobs.Add(new DuelJobSpec { Seed = s, CandidateSeat = (r % players) + 1 });
+                    }
                 }
             }
 
             var sw = Stopwatch.StartNew();
-            var threadPack = new ThreadLocal<ExternalContentPack>(() => ExternalContentPack.Load(contentRoot));
-            var matches = new ConcurrentBag<DuelMatchOutcome>();
+            List<DuelMatchOutcome> list;
 
-            Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = parallel }, job =>
+            if (parallel > 1 && jobs.Count > 1 && !inProcess)
             {
-                var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+                int workerCount = Math.Min(parallel, jobs.Count);
+                var buckets = Enumerable.Range(0, workerCount).Select(_ => new List<DuelJobSpec>()).ToArray();
+                for (int i = 0; i < jobs.Count; i++) buckets[i % workerCount].Add(jobs[i]);
+
+                var commonArgs = new List<string>
                 {
-                    ContentRoot = contentRoot,
-                    PreloadedPack = threadPack.Value,
-                    PlayerCount = players,
-                    RuleModeId = mode,
-                    EnabledExpansionIds = ExpansionsForMode(mode),
-                    ExplicitSeed = job.Seed,
-                    GameId = $"crn-{mode}-{players}-{job.Seed}",
-                    FastMode = true,
-                    FullValidationMode = false
+                    "--candidate", candidateId,
+                    "--baseline", baselineId,
+                    "--players", players.ToString(CultureInfo.InvariantCulture),
+                    "--mode", modeCfg.ModeLabel,
+                    "--expansions", string.Join(",", modeCfg.Expansions),
+                    "--content", contentRoot
+                };
+                if (!string.IsNullOrWhiteSpace(candidateConfig))
+                {
+                    commonArgs.Add("--candidate-config");
+                    commonArgs.Add(Path.GetFullPath(candidateConfig));
+                }
+
+                list = RunMultiProcessWorkers(
+                    "duel",
+                    commonArgs,
+                    workerCount,
+                    (w, tmpDir) =>
+                    {
+                        string sliceFile = Path.Combine(tmpDir, $"jobs_{w}.json");
+                        File.WriteAllText(sliceFile, JsonConvert.SerializeObject(buckets[w]));
+                        return new List<string> { "--worker-jobs-file", sliceFile };
+                    },
+                    path => JObject.Parse(File.ReadAllText(path))["Matches"]?.ToObject<List<DuelMatchOutcome>>() ?? new List<DuelMatchOutcome>());
+            }
+            else
+            {
+                var threadPack = new ThreadLocal<ExternalContentPack>(() => ExternalContentPack.Load(contentRoot));
+                var matches = new ConcurrentBag<DuelMatchOutcome>();
+
+                Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = parallel }, job =>
+                {
+                    var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+                    {
+                        ContentRoot = contentRoot,
+                        PreloadedPack = threadPack.Value,
+                        PlayerCount = players,
+                        RuleModeId = modeCfg.RuleModeId,
+                        EnabledExpansionIds = new List<string>(modeCfg.Expansions),
+                        ExplicitSeed = job.Seed,
+                        GameId = $"crn-{modeCfg.ModeLabel}-{players}-{job.Seed}",
+                        FastMode = true,
+                        FullValidationMode = false
+                    });
+
+                    var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+                    var candPolicy = CreatePolicy(candidateId, headless.MapQuery, candidateConfig);
+                    var basePolicy = CreatePolicy(baselineId, headless.MapQuery);
+
+                    for (int p = 1; p <= players; p++)
+                    {
+                        bool isCand = p == job.CandidateSeat;
+                        coordinator.RegisterBotSeat(p, isCand ? candPolicy : basePolicy, job.Seed * 97 + p * 13, headless.Session.State.GameId);
+                    }
+
+                    var report = coordinator.RunHeadlessEpisode(headless.Session, job.Seed, maxCommands: 3000);
+                    var outcome = new DuelMatchOutcome
+                    {
+                        Seed = job.Seed,
+                        CandidateSeat = job.CandidateSeat,
+                        Succeeded = report.Succeeded,
+                        FailureReason = report.FailureReason,
+                        TotalCommands = report.Episode.TotalCommands,
+                        ElapsedSeconds = Math.Round(report.Episode.ElapsedSeconds, 3),
+                        FullValuations = report.Episode.FullValuationCount,
+                        PartialValuations = report.Episode.PartialValuationCount,
+                        UncoveredValuations = report.Episode.UncoveredValuationCount,
+                        FallbackCount = report.Episode.FallbackCount
+                    };
+
+                    if (report.Succeeded && report.Episode.FinalScores.TryGetValue(job.CandidateSeat, out int candScore))
+                    {
+                        var oppScores = report.Episode.FinalScores.Where(kv => kv.Key != job.CandidateSeat).Select(kv => kv.Value).ToList();
+                        outcome.CandidateScore = candScore;
+                        outcome.BaselineAvgScore = oppScores.Count > 0 ? oppScores.Average() : 0.0;
+                        outcome.ScoreMargin = candScore - outcome.BaselineAvgScore;
+
+                        // 四人名次分：第一 3，第二 2，第三 1，第四 0（并列取均分）
+                        var ordered = report.Episode.FinalScores.Values.OrderByDescending(v => v).ToList();
+                        int higher = ordered.Count(v => v > candScore);
+                        int tied = ordered.Count(v => v == candScore);
+                        double rankSum = 0.0;
+                        for (int k = 0; k < tied; k++) rankSum += Math.Max(0, (players - 1) - (higher + k));
+                        outcome.RankScore = rankSum / Math.Max(1, tied);
+                        outcome.IsWinner = report.Episode.WinnerPlayerIds.Contains(job.CandidateSeat);
+                        outcome.WinShare = outcome.IsWinner ? 1.0 / Math.Max(1, report.Episode.WinnerPlayerIds.Count) : 0.0;
+                    }
+
+                    matches.Add(outcome);
                 });
 
-                var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions);
-                var candPolicy = CreatePolicy(candidateId, headless.MapQuery, candidateConfig);
-                var basePolicy = CreatePolicy(baselineId, headless.MapQuery);
-
-                for (int p = 1; p <= players; p++)
-                {
-                    bool isCand = p == job.CandidateSeat;
-                    coordinator.RegisterBotSeat(p, isCand ? candPolicy : basePolicy, job.Seed * 97 + p * 13, headless.Session.State.GameId);
-                }
-
-                var report = coordinator.RunHeadlessEpisode(headless.Session, job.Seed, maxCommands: 3000);
-                var outcome = new DuelMatchOutcome
-                {
-                    Seed = job.Seed,
-                    CandidateSeat = job.CandidateSeat,
-                    Succeeded = report.Succeeded,
-                    FailureReason = report.FailureReason,
-                    TotalCommands = report.Episode.TotalCommands,
-                    ElapsedSeconds = report.Episode.ElapsedSeconds,
-                    FullValuations = report.Episode.FullValuationCount,
-                    PartialValuations = report.Episode.PartialValuationCount,
-                    UncoveredValuations = report.Episode.UncoveredValuationCount,
-                    FallbackCount = report.Episode.FallbackCount
-                };
-
-                if (report.Succeeded && report.Episode.FinalScores.TryGetValue(job.CandidateSeat, out int candScore))
-                {
-                    var oppScores = report.Episode.FinalScores.Where(kv => kv.Key != job.CandidateSeat).Select(kv => kv.Value).ToList();
-                    outcome.CandidateScore = candScore;
-                    outcome.BaselineAvgScore = oppScores.Count > 0 ? oppScores.Average() : 0.0;
-                    outcome.ScoreMargin = candScore - outcome.BaselineAvgScore;
-
-                    // 四人名次分：第一 3，第二 2，第三 1，第四 0（并列取均分）
-                    var ordered = report.Episode.FinalScores.Values.OrderByDescending(v => v).ToList();
-                    int higher = ordered.Count(v => v > candScore);
-                    int tied = ordered.Count(v => v == candScore);
-                    double rankSum = 0.0;
-                    for (int k = 0; k < tied; k++) rankSum += Math.Max(0, (players - 1) - (higher + k));
-                    outcome.RankScore = rankSum / Math.Max(1, tied);
-                    outcome.IsWinner = report.Episode.WinnerPlayerIds.Contains(job.CandidateSeat);
-                    outcome.WinShare = outcome.IsWinner ? 1.0 / Math.Max(1, report.Episode.WinnerPlayerIds.Count) : 0.0;
-                }
-
-                matches.Add(outcome);
-            });
+                list = matches.ToList();
+            }
 
             sw.Stop();
-            var list = matches.OrderBy(m => m.Seed).ThenBy(m => m.CandidateSeat).ToList();
+            list = list.OrderBy(m => m.Seed).ThenBy(m => m.CandidateSeat).ToList();
             var ok = list.Where(m => m.Succeeded).ToList();
 
             double Mean(IEnumerable<double> vals) { var arr = vals.ToList(); return arr.Count == 0 ? 0.0 : arr.Average(); }
@@ -473,10 +856,14 @@ namespace NoMadCity.AiSim
             {
                 Candidate = candidateId,
                 Baseline = baselineId,
-                Mode = mode,
+                Mode = modeCfg.ModeLabel,
+                RuleModeId = modeCfg.RuleModeId,
+                Expansions = modeCfg.Expansions,
                 Players = players,
                 Seeds = seeds,
                 RotationsPerSeed = rotations,
+                Parallelism = parallel,
+                ExecutionModel = (parallel > 1 && jobs.Count > 1 && !inProcess) ? "multi_process" : "in_process",
                 TotalMatches = list.Count,
                 SucceededMatches = ok.Count,
                 CompletionRate = list.Count == 0 ? 0.0 : Math.Round((double)ok.Count / list.Count, 4),
@@ -500,8 +887,9 @@ namespace NoMadCity.AiSim
             string json = JsonConvert.SerializeObject(reportObj, Formatting.Indented);
             if (!string.IsNullOrWhiteSpace(outPath))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)));
-                File.WriteAllText(outPath, json);
+                string fullOut = Path.GetFullPath(outPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(fullOut));
+                File.WriteAllText(fullOut, json);
             }
             Console.WriteLine(json);
             return ok.Count == list.Count ? 0 : 2;
@@ -513,6 +901,7 @@ namespace NoMadCity.AiSim
             string seedsRaw = GetStr(opts, "seeds", "201,202");
             int parallel = Math.Max(1, GetInt(opts, "parallel", 4));
             string outPath = GetStr(opts, "out", null);
+            var modeCfg = ResolveModeConfig(opts, "entrepreneur");
             var pool = new[] { "random_baseline", "fixed_ref_price", "easy", "normal" };
             var results = new List<JObject>();
 
@@ -523,7 +912,7 @@ namespace NoMadCity.AiSim
                     ["candidate"] = candidateId,
                     ["baseline"] = opp,
                     ["seeds"] = seedsRaw,
-                    ["rotations"] = "2",
+                    ["rotations"] = GetInt(opts, "rotations", 2).ToString(CultureInfo.InvariantCulture),
                     ["parallel"] = parallel.ToString(CultureInfo.InvariantCulture),
                     ["out"] = string.Empty
                 };
@@ -538,6 +927,9 @@ namespace NoMadCity.AiSim
             var report = new
             {
                 Candidate = candidateId,
+                Mode = modeCfg.ModeLabel,
+                RuleModeId = modeCfg.RuleModeId,
+                Expansions = modeCfg.Expansions,
                 Pool = pool,
                 AvgWinRate = Math.Round(results.Average(r => r["CandidateWinRate"].Value<double>()), 4),
                 AvgRankScore = Math.Round(results.Average(r => r["CandidateAvgRankScore"].Value<double>()), 4),
@@ -547,8 +939,9 @@ namespace NoMadCity.AiSim
             string json = JsonConvert.SerializeObject(report, Formatting.Indented);
             if (!string.IsNullOrWhiteSpace(outPath))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)));
-                File.WriteAllText(outPath, json);
+                string fullOut = Path.GetFullPath(outPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(fullOut));
+                File.WriteAllText(fullOut, json);
             }
             Console.WriteLine(json);
             return 0;
@@ -715,12 +1108,44 @@ namespace NoMadCity.AiSim
                 Console.Error.WriteLine("Save file not found: " + savePath);
                 return 1;
             }
+            string contentRoot = ResolveContentRoot(opts);
             var raw = JsonConvert.DeserializeObject<Dictionary<string, object>>(File.ReadAllText(savePath));
             var payload = raw != null && raw.TryGetValue("Payload", out var p) ? p?.ToString() : File.ReadAllText(savePath);
             var saveData = JsonConvert.DeserializeObject<MatchSaveData>(payload);
-            var verify = MatchReplayVerifier.Verify(saveData);
+            var verify = MatchReplayVerifier.Verify(saveData, contentRoot);
             Console.WriteLine(JsonConvert.SerializeObject(verify, Formatting.Indented));
             return verify.Succeeded ? 0 : 4;
+        }
+
+        private sealed class SeatScoreBreakdown
+        {
+            public int PlayerId;
+            public int TotalScore;
+            public int BaseScore;
+            public int RegionScore;
+            public int ResourceScore;
+            public int FacilityScore;
+            public int CityStyleScore;
+            public int GoldVoucher;
+            public int PureOriginium;
+            public int FacilitiesBuilt;
+            public int DeclaredStyles;
+        }
+
+        private sealed class BenchmarkGameOutcome
+        {
+            public int Seed;
+            public bool Succeeded;
+            public string FailureReason;
+            public int CompletedRounds;
+            public int TotalCommands;
+            public double ElapsedSeconds;
+            public int FullValuations;
+            public int PartialValuations;
+            public int UncoveredValuations;
+            public int FallbackCount;
+            public List<int> WinnerPlayerIds = new List<int>();
+            public List<SeatScoreBreakdown> Players = new List<SeatScoreBreakdown>();
         }
 
         private sealed class DuelMatchOutcome

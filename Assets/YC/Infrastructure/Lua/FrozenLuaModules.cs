@@ -36,7 +36,14 @@ namespace YC.Infrastructure.Lua
                     !Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z") || modules.ContainsKey(id + "\n" + version))
                     throw new InvalidDataException("frozen_lua_module_identity_invalid");
                 ValidateModulePath(path); LoadScript(path); string source = scripts[path];
-                if (LuaContentHasher.ComputeSha256(source) != hash) throw new InvalidDataException("frozen_lua_module_hash_mismatch:" + id);
+                if (LuaContentHasher.ComputeSha256(source) != hash)
+                {
+                    string lfSource = source.Replace("\r\n", "\n");
+                    string crlfSource = lfSource.Replace("\n", "\r\n");
+                    if (LuaContentHasher.ComputeSha256(lfSource) != hash &&
+                        LuaContentHasher.ComputeSha256(crlfSource) != hash)
+                        throw new InvalidDataException("frozen_lua_module_hash_mismatch:" + id);
+                }
                 modules.Add(id + "\n" + version, new FrozenModule { Id = id, Version = version, Path = path, Hash = hash, Source = source });
             }
             var targets = new HashSet<string>(StringComparer.Ordinal);

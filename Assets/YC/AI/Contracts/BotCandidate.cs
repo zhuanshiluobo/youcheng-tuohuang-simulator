@@ -85,6 +85,7 @@ namespace YC.AI.Contracts
         public string FacilityDefinitionId = string.Empty;
         public int CityBoardSlotIndex = -1;
         public string CityStyleId = string.Empty;
+        public double MechanismScoreBonus;
         public List<DirectPlayerImpact> DirectPlayerImpacts = new List<DirectPlayerImpact>();
         public ValuationCoverageLevel CoverageLevel = ValuationCoverageLevel.Full;
         public List<string> CoverageGaps = new List<string>();

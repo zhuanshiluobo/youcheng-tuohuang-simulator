@@ -15,14 +15,20 @@
 # 1. 编译发布版（自动从 NuGet 还原 Newtonsoft.Json 与 MoonSharp，不依赖 Library/）
 dotnet build tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release
 
-# 2. 关键局 32 题回归（要求 32/32 通过）
+# 2. 内容包与 Lua 估值哈希一致性校验（兼容 Windows CRLF / Linux LF）
+dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
+  check-content
+
+# 3. 关键局 32 题回归（要求 32/32 通过）
 dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
   quiz --file tools/ai/benchmarks/key_positions.json --policy hard
 
-# 3. 无头快通道 vs 全校验重放等价性校验
+# 4. 无头快通道 vs 全校验重放等价性校验（支持 core / enterprise / standard / entrepreneur）
 dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
   verify-headless --seed 2026 --players 4 --mode entrepreneur
 ```
+
+> 说明：`benchmark` 与 `duel` 在 `--parallel > 1` 时默认采用**多进程隔离并行**（规避同进程静态表锁与 GC 争用）；如需单进程多线程调试可显式传 `--in-process`。`--mode` 支持 `core`（纯基础）、`enterprise`（标准模式 + 企业扩）、`standard`/`enterprise_infected`（标准模式 + 企业 + 感染者扩）与 `entrepreneur`（企业家模式），也可用 `--expansions` 显式覆盖扩展列表。
 
 ## 3. 正式离线参数训练（多核推荐用法）
 

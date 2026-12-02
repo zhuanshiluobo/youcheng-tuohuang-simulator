@@ -131,7 +131,13 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 3. 对抗净值（对方显式公开损失按统一系数计入，不把对方损失算成本人获得）
+            if (Math.Abs(summary.MechanismScoreBonus) > 1e-9)
+            {
+                breakdown.BaseNetValue += summary.MechanismScoreBonus;
+                breakdown.Sources.Add("mechanism_bonus");
+            }
+
+            // 3. 对抗净值（对方显式公开损益按统一系数计入，不把对方损失算成本人获得；给对手送资源/过路费则适度扣分）
             if (summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
             {
                 foreach (var impact in summary.DirectPlayerImpacts)
@@ -142,6 +148,11 @@ namespace YC.AI.Tactical
                     {
                         breakdown.BaseNetValue += (-oppVal) * valueProfileService.Profile.OpponentHarmWeight;
                         breakdown.Sources.Add($"opponent_harm:p{impact.TargetPlayerId}");
+                    }
+                    else if (oppVal > 0)
+                    {
+                        breakdown.BaseNetValue -= oppVal * valueProfileService.Profile.OpponentHarmWeight * 0.6;
+                        breakdown.Sources.Add($"opponent_benefit_penalty:p{impact.TargetPlayerId}");
                     }
                 }
             }
@@ -154,15 +165,37 @@ namespace YC.AI.Tactical
                     breakdown.Sources.Add("local_spatial");
             }
 
-            // 5. 一步可达城市样式匹配
-            if (options.EnableOneStepStyleEval && candidate.Category == "build_facility" &&
-                !string.IsNullOrEmpty(summary.FacilityDefinitionId) && summary.CityBoardSlotIndex >= 0)
+            // 5. 一步可达城市样式匹配（同时覆盖主动建设、额外/免费建设选牌与建造落位）
+            if (options.EnableOneStepStyleEval && !string.IsNullOrEmpty(summary.FacilityDefinitionId))
             {
                 string preferredStyle = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
-                var styleRes = styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle);
-                breakdown.StyleMatchBonus = styleRes.BonusScore;
-                if (Math.Abs(breakdown.StyleMatchBonus) > 1e-9)
-                    breakdown.Sources.Add(styleRes.ImmediateDeclarationReady ? "style_match:immediate_declare" : "style_match:gap_reduced");
+                StyleMatchEvaluationResult styleRes = summary.CityBoardSlotIndex >= 0
+                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle)
+                    : summary.CityBoardSlotIndex == -2
+                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle)
+                        : null;
+                if (styleRes != null)
+                {
+                    double styleScale = styleRes.ImmediateDeclarationReady ? 1.0 : valueProfileService.Profile.CityStyleGapScale;
+                    breakdown.StyleMatchBonus = styleRes.BonusScore * styleScale;
+                    if (Math.Abs(breakdown.StyleMatchBonus) > 1e-9)
+                        breakdown.Sources.Add(styleRes.ImmediateDeclarationReady ? "style_match:immediate_declare" : "style_match:gap_reduced");
+                }
+            }
+
+            if (candidate.Category == "build_facility" && Math.Abs(valueProfileService.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
+            {
+                breakdown.BaseNetValue += valueProfileService.Profile.BuildFacilityBoardProgressBonus;
+                breakdown.Sources.Add("profile:build_board_progress");
+            }
+
+            if ((candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
+                summary.ConsumesMainAction &&
+                Math.Abs(valueProfileService.Profile.SpecialActionScale - 1.0) > 1e-6)
+            {
+                double scaledBase = breakdown.BaseNetValue * valueProfileService.Profile.SpecialActionScale;
+                breakdown.BaseNetValue = scaledBase;
+                breakdown.Sources.Add("profile:special_action_scale");
             }
 
             // 6. 条件式左右成对评估
@@ -173,6 +206,7 @@ namespace YC.AI.Tactical
                 {
                     breakdown.BaseNetValue = condEval.NetPairedValue;
                     breakdown.ConversionDelta = 0.0;
+                    breakdown.PriorFallbackValue = 0.0;
                     breakdown.Sources.Add(condEval.RightSideEmptyOrUnachievable ? "condition_pair:right_empty" : "condition_pair:paired");
                 }
             }

@@ -74,6 +74,19 @@ namespace YC.AI.Contracts
         public EndgameScoringConfig ScoringConfig = new EndgameScoringConfig();
         public double ActionOpportunityCostScale = 1.0;
         public double OpponentHarmWeight = 0.35;
+        /// <summary>可训练公共空间/策略势能系数（均按通用地图拓扑与规则机制定义，由离线自对弈训练校准）。</summary>
+        public double RedZoneApproachPotential = 0.0;
+        public double RedZoneEntryBonus = 0.0;
+        public double CityMoveBaseBonus = 0.0;
+        public double UnrevealedCityMoveEventScale = 1.0;
+        public double HarvestSpatialScale = 1.0;
+        public double RegionControlScale = 1.0;
+        public double RegionEarlyWeight = 0.35;
+        public double RegionAbandonDeficit = 3.0;
+        public double RegionSafeLead = 2.5;
+        public double CityStyleGapScale = 1.0;
+        public double BuildFacilityBoardProgressBonus = 0.0;
+        public double SpecialActionScale = 1.0;
 
         public static AssetValueKind ToAssetKind(ResourceType resourceType)
         {

@@ -33,8 +33,14 @@ namespace YC.AI.Tactical
             if (observation?.View == null || candidate == null || valueProfile == null)
                 return result;
 
+            if (candidate.EffectSummary?.IsDeclineOrEnd == true)
+            {
+                return result;
+            }
+
             if (candidate.RequestKind != "effect.condition.confirm" &&
-                candidate.RequestKind != "effect.resource.payment_confirmation")
+                candidate.RequestKind != "effect.resource.payment_confirmation" &&
+                candidate.RequestKind != "action.decline_effect")
             {
                 return result;
             }
@@ -44,60 +50,161 @@ namespace YC.AI.Tactical
             if (request == null) return result;
 
             var ownerNode = view.Effects?.FirstOrDefault(e => e.EffectId == request.OwnerEffectId);
-            if (ownerNode == null) return result;
+
+            // 检查 PromptParameters 中是否显式标注 canPay == false
+            var canPayVal = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "canPay")?.Value;
+            if (canPayVal?.Kind == NormalizedValueKind.Boolean && !canPayVal.BooleanValue)
+            {
+                result.IsConditionEntry = true;
+                result.RightSideEmptyOrUnachievable = true;
+                return result;
+            }
+
+            // 若 BotCandidateAdapter 已通过公开文本目录精确解析了条件式的左右资产变化（Full 覆盖且有净变化），
+            // 直接交由 TacticalDecisionService 的统一 AssetDelta / 终局取整公式计价，不再用粗略先验覆盖！
+            if (candidate.EffectSummary != null &&
+                candidate.EffectSummary.CoverageLevel == ValuationCoverageLevel.Full &&
+                (!candidate.EffectSummary.SelfDelta.IsZero() || Math.Abs(candidate.EffectSummary.MechanismScoreBonus) > 1e-6))
+            {
+                return result;
+            }
+
+            string sourceKind = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "sourceKind")?.Value?.StringValue ?? string.Empty;
+            string authKind = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "authorizationKind")?.Value?.StringValue ?? string.Empty;
+            string ruleCondOwnerId = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "ruleConditionOwnerEffectId")?.Value?.StringValue ?? string.Empty;
+
+            EffectNodeView conditionNode = null;
+            if (!string.IsNullOrEmpty(ruleCondOwnerId))
+            {
+                conditionNode = view.Effects?.FirstOrDefault(e => e.EffectId == ruleCondOwnerId);
+            }
+            if (conditionNode == null && ownerNode != null)
+            {
+                conditionNode = ownerNode.EffectTypeId == EffectTypeIds.Condition
+                    ? ownerNode
+                    : view.Effects?.FirstOrDefault(e => e.EffectId == ownerNode.ParentEffectId && e.EffectTypeId == EffectTypeIds.Condition);
+            }
+
+            bool isDeclineGate = candidate.RequestKind == "action.decline_effect";
+            if (conditionNode == null && !isDeclineGate && ownerNode == null)
+            {
+                return result;
+            }
 
             result.IsConditionEntry = true;
             int round = Math.Max(1, observation.Round);
 
-            // 检查是否属于 Condition 节点或有 Condition 父节点
-            EffectNodeView conditionNode = ownerNode.EffectTypeId == EffectTypeIds.Condition
-                ? ownerNode
-                : view.Effects.FirstOrDefault(e => e.EffectId == ownerNode.ParentEffectId && e.EffectTypeId == EffectTypeIds.Condition);
-
-            if (conditionNode != null)
+            // 1. 提取左式/当前支付成本：优先读 PromptParameters.remainingCost / cost，再回退 ownerNode 参数
+            AssetDelta leftCost = ExtractCostFromPromptParams(request.PromptParameters);
+            if (leftCost.IsZero() && ownerNode != null)
             {
-                // 从当前可见请求或节点参数读取左式成本与右式类型/数量
-                AssetDelta leftCost = ExtractNodeAssetDelta(ownerNode);
-                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDelta(leftCost, round, isExchange: false).TotalValue);
+                leftCost = ExtractNodeAssetDelta(ownerNode);
+            }
 
-                // 查找是否同源兄弟或条件参数提示右式目标
-                var rightHint = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "rightEffectSummary")?.Value;
-                if (rightHint != null && rightHint.Kind == NormalizedValueKind.Object)
+            if (round >= 7 && !leftCost.IsZero())
+            {
+                var negCost = new AssetDelta
                 {
-                    var rightDelta = ExtractDeltaFromObject(rightHint);
-                    result.RightRewardValue = valueProfile.EvaluateDelta(rightDelta, round, isExchange: false).TotalValue;
-                }
-                else
+                    Originium = -leftCost.Originium,
+                    OriginiumShard = -leftCost.OriginiumShard,
+                    Iron = -leftCost.Iron,
+                    PureOriginium = -leftCost.PureOriginium,
+                    GoldVoucher = -leftCost.GoldVoucher,
+                    Score = -leftCost.Score
+                };
+                result.LeftCostValue = Math.Abs(valueProfile.EvaluateEndgameRoundingDelta(observation.Self?.Resources, negCost).TotalValue);
+            }
+            else
+            {
+                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDelta(leftCost, round, isExchange: false).TotalValue);
+            }
+
+            // 2. 若是玩家已主动选择的主行动/建设支付确认且可支付，不应在支付门口自我反悔
+            if ((string.Equals(sourceKind, "main_action", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(authKind, "main_action", StringComparison.OrdinalIgnoreCase)) &&
+                conditionNode == null)
+            {
+                result.RightRewardValue = result.LeftCostValue + 8.0;
+                return result;
+            }
+
+            // 3. 估算右式/可选效果收益
+            var rightHint = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "rightEffectSummary")?.Value;
+            if (rightHint != null && rightHint.Kind == NormalizedValueKind.Object)
+            {
+                var rightDelta = ExtractDeltaFromObject(rightHint);
+                result.RightRewardValue = valueProfile.EvaluateDelta(rightDelta, round, isExchange: false).TotalValue;
+            }
+            else
+            {
+                string rightType = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "rightEffectType")?.Value?.StringValue ?? string.Empty;
+                if (rightType.Contains("remove", StringComparison.OrdinalIgnoreCase))
                 {
-                    // 根据当前可见盘面检查右式常见目标是否为空（例如移除他人影响力但场上无对手影响力）
-                    string rightType = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "rightEffectType")?.Value?.StringValue ?? string.Empty;
-                    if (rightType.Contains("remove", StringComparison.OrdinalIgnoreCase))
+                    bool anyOpponentInfluence = view.Map?.Influences?.Any(i => i.PlayerId != observation.SeatPlayerId) == true;
+                    if (!anyOpponentInfluence)
                     {
-                        bool anyOpponentInfluence = view.Map?.Influences?.Any(i => i.PlayerId != observation.SeatPlayerId) == true;
-                        if (!anyOpponentInfluence)
-                        {
-                            result.RightSideEmptyOrUnachievable = true;
-                            return result;
-                        }
-                        result.RightRewardValue = valueProfile.GetEffectReferenceValue("influence.remove");
+                        result.RightSideEmptyOrUnachievable = true;
+                        return result;
                     }
-                    else if (rightType.Contains("place", StringComparison.OrdinalIgnoreCase))
+                    result.RightRewardValue = valueProfile.GetEffectReferenceValue("influence.remove");
+                }
+                else if (rightType.Contains("place", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (observation.Self.InfluenceSupply <= 0)
                     {
-                        if (observation.Self.InfluenceSupply <= 0)
-                        {
-                            result.RightSideEmptyOrUnachievable = true;
-                            return result;
-                        }
-                        result.RightRewardValue = valueProfile.GetEffectReferenceValue("influence.place");
+                        result.RightSideEmptyOrUnachievable = true;
+                        return result;
+                    }
+                    result.RightRewardValue = valueProfile.GetEffectReferenceValue("influence.place");
+                }
+                else if (conditionNode != null ||
+                         string.Equals(sourceKind, "condition", StringComparison.OrdinalIgnoreCase) ||
+                         (isDeclineGate && !leftCost.IsZero()))
+                {
+                    // 当文本目录未覆盖具体右式或右式为复杂机制时：
+                    // 若左式直接消耗高分硬资产（至纯源石或直接扣分），保持保守估值避免盲目自损；
+                    // 否则规则设计中的条件式/付费触发通常为正期望兑换（如锡人 12/15 金券买至纯源石、高阶企业特效等），按略高于左式成本估值以免误拒。
+                    if (leftCost.PureOriginium > 0 || leftCost.Score > 0)
+                    {
+                        result.RightRewardValue = 12.0;
+                    }
+                    else if (round >= 7 && leftCost.Originium == 0 && leftCost.OriginiumShard == 0 && leftCost.Iron == 0)
+                    {
+                        result.RightRewardValue = Math.Max(10.0, result.LeftCostValue + 6.0);
                     }
                     else
                     {
-                        result.RightRewardValue = valueProfile.GetCategoryPrior(candidate.EffectSummary?.SourceCategory);
+                        result.RightRewardValue = Math.Max(18.0, result.LeftCostValue * 1.15);
                     }
+                }
+                else
+                {
+                    // 无成本的通用可选效果（如可选额外操作/奖励）：积极执行
+                    double prior = valueProfile.GetCategoryPrior(candidate.EffectSummary?.SourceCategory);
+                    result.RightRewardValue = Math.Max(prior, 8.0);
                 }
             }
 
             return result;
+        }
+
+        private static AssetDelta ExtractCostFromPromptParams(NormalizedValue promptParams)
+        {
+            var delta = new AssetDelta();
+            if (promptParams?.Kind != NormalizedValueKind.Object) return delta;
+            var rem = promptParams.Properties.FirstOrDefault(p => p.Name == "remainingCost")?.Value;
+            if (rem?.Kind == NormalizedValueKind.Object)
+            {
+                var d = ExtractDeltaFromObject(rem);
+                if (!d.IsZero()) return d;
+            }
+            var cost = promptParams.Properties.FirstOrDefault(p => p.Name == "cost")?.Value;
+            if (cost?.Kind == NormalizedValueKind.Object)
+            {
+                var d = ExtractDeltaFromObject(cost);
+                if (!d.IsZero()) return d;
+            }
+            return delta;
         }
 
         private static AssetDelta ExtractNodeAssetDelta(EffectNodeView node)
