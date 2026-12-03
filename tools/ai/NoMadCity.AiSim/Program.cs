@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -55,6 +56,8 @@ namespace NoMadCity.AiSim
                     return RunGauntlet(opts);
                 case "quiz":
                     return RunQuiz(opts);
+                case "probe-values":
+                    return ValueProbeRunner.Run(opts);
                 default:
                     Console.Error.WriteLine("Unknown command: " + cmd);
                     PrintUsage();
@@ -72,6 +75,7 @@ namespace NoMadCity.AiSim
             Console.WriteLine("  duel --candidate <policy-id> [--candidate-config <json>] [--baseline <policy-id>] [--mode core|enterprise|standard|entrepreneur] [--expansions ...] [--seeds 101,102,103] [--rotations 4] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  gauntlet --candidate <policy-id> [--candidate-config <json>] [--mode ...] [--expansions ...] [--seeds 201,202] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  quiz [--file tools/ai/benchmarks/key_positions.json] [--policy hard]");
+            Console.WriteLine("  probe-values [--mode core|enterprise|enterprise_infected|entrepreneur] [--policy hard_mix] [--policy-config <json>] [--seeds 1001,1002] [--rounds 1,2,3,4,5,6,7,8] [--action-rounds 1,2] [--seats 1] [--probes all|...] [--parallel 4] [--out <json>]");
         }
 
         private static Dictionary<string, string> ParseArgs(string[] args)
@@ -89,16 +93,16 @@ namespace NoMadCity.AiSim
             return dict;
         }
 
-        private static int GetInt(Dictionary<string, string> opts, string key, int def)
+        internal static int GetInt(Dictionary<string, string> opts, string key, int def)
             => opts.TryGetValue(key, out string v) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n : def;
 
-        private static bool GetBool(Dictionary<string, string> opts, string key)
+        internal static bool GetBool(Dictionary<string, string> opts, string key)
             => opts.TryGetValue(key, out string v) && (v.Equals("true", StringComparison.OrdinalIgnoreCase) || v == "1");
 
-        private static string GetStr(Dictionary<string, string> opts, string key, string def)
+        internal static string GetStr(Dictionary<string, string> opts, string key, string def)
             => opts.TryGetValue(key, out string v) && !string.IsNullOrWhiteSpace(v) ? v : def;
 
-        private static string ResolveContentRoot(Dictionary<string, string> opts)
+        internal static string ResolveContentRoot(Dictionary<string, string> opts)
         {
             string explicitRoot = GetStr(opts, "content", null);
             return !string.IsNullOrWhiteSpace(explicitRoot)
@@ -106,14 +110,14 @@ namespace NoMadCity.AiSim
                 : HeadlessMatchSessionFactory.ResolveDefaultContentRoot();
         }
 
-        private sealed class ResolvedModeConfig
+        internal sealed class ResolvedModeConfig
         {
             public string ModeLabel;
             public string RuleModeId;
             public List<string> Expansions;
         }
 
-        private static ResolvedModeConfig ResolveModeConfig(Dictionary<string, string> opts, string defaultMode = "entrepreneur")
+        internal static ResolvedModeConfig ResolveModeConfig(Dictionary<string, string> opts, string defaultMode = "entrepreneur")
         {
             string rawMode = GetStr(opts, "mode", defaultMode).Trim().ToLowerInvariant();
             string rawExps = GetStr(opts, "expansions", null);
@@ -163,7 +167,7 @@ namespace NoMadCity.AiSim
             };
         }
 
-        private static IBotPolicy CreatePolicy(string policyId, IMapQueryService mapQuery, string configPath = null)
+        internal static IBotPolicy CreatePolicy(string policyId, IMapQueryService mapQuery, string configPath = null)
         {
             if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
             {
@@ -197,6 +201,48 @@ namespace NoMadCity.AiSim
                             }
                         }
                     }
+                    if (vpToken["ReferencePrices"] is JObject refPrices)
+                    {
+                        foreach (var prop in refPrices.Properties())
+                        {
+                            if (Enum.TryParse<AssetValueKind>(prop.Name, true, out var kind) &&
+                                (prop.Value.Type == JTokenType.Float || prop.Value.Type == JTokenType.Integer))
+                            {
+                                profile.ReferencePrices[kind] = prop.Value.Value<double>();
+                            }
+                        }
+                    }
+                    if (vpToken["EffectReferenceValues"] is JObject effRefs)
+                    {
+                        foreach (var prop in effRefs.Properties())
+                        {
+                            double? val = null;
+                            if (prop.Value.Type == JTokenType.Float || prop.Value.Type == JTokenType.Integer)
+                                val = prop.Value.Value<double>();
+                            else if (prop.Value is JObject obj && obj["DefaultValue"] != null)
+                                val = obj["DefaultValue"].Value<double>();
+                            if (val.HasValue && !double.IsNaN(val.Value) && !double.IsInfinity(val.Value))
+                            {
+                                if (profile.EffectReferenceValues.TryGetValue(prop.Name, out var entry) && entry != null)
+                                {
+                                    entry.DefaultValue = val.Value;
+                                    entry.MinValue = Math.Min(entry.MinValue, val.Value);
+                                    entry.MaxValue = Math.Max(entry.MaxValue, val.Value);
+                                }
+                                else
+                                {
+                                    profile.EffectReferenceValues[prop.Name] = new EffectReferenceEntry
+                                    {
+                                        EffectKey = prop.Name,
+                                        DefaultValue = val.Value,
+                                        MinValue = val.Value,
+                                        MaxValue = val.Value
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    ValueProfileFactory.ValidateProfile(profile);
                 }
                 var opts = root["ScoringOptions"] != null
                     ? root["ScoringOptions"].ToObject<TacticalScoringOptions>()
@@ -287,7 +333,7 @@ namespace NoMadCity.AiSim
             return psi;
         }
 
-        private static List<T> RunMultiProcessWorkers<T>(
+        internal static List<T> RunMultiProcessWorkers<T>(
             string subcommand,
             IReadOnlyList<string> commonArgs,
             int workerCount,
@@ -382,7 +428,18 @@ namespace NoMadCity.AiSim
 
             List<int> seeds;
             string seedsRaw = GetStr(opts, "seeds", null);
-            if (!string.IsNullOrWhiteSpace(seedsRaw))
+            int randomSeedCount = GetInt(opts, "random-seeds", 0);
+            if (randomSeedCount > 0)
+            {
+                var set = new HashSet<int>();
+                seeds = new List<int>(randomSeedCount);
+                while (seeds.Count < randomSeedCount)
+                {
+                    int s = RandomNumberGenerator.GetInt32(100000, 99999999);
+                    if (set.Add(s)) seeds.Add(s);
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(seedsRaw))
             {
                 seeds = seedsRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(s => int.Parse(s.Trim(), CultureInfo.InvariantCulture))
@@ -951,6 +1008,7 @@ namespace NoMadCity.AiSim
         {
             string file = GetStr(opts, "file", Path.Combine("tools", "ai", "benchmarks", "key_positions.json"));
             string policyId = GetStr(opts, "policy", "hard");
+            string policyConfig = GetStr(opts, "policy-config", null);
             if (!File.Exists(file))
             {
                 Console.Error.WriteLine("Quiz file not found: " + file);
@@ -959,7 +1017,7 @@ namespace NoMadCity.AiSim
 
             var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
             var mapQuery = new MapQueryService(map);
-            var tactical = CreatePolicy(policyId, mapQuery) as TacticalDecisionService
+            var tactical = CreatePolicy(policyId, mapQuery, policyConfig) as TacticalDecisionService
                 ?? new TacticalDecisionService(mapQuery, ValueProfileFactory.CreateDefault());
 
             var doc = JObject.Parse(File.ReadAllText(file));

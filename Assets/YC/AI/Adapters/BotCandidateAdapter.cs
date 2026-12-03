@@ -1831,6 +1831,13 @@ namespace YC.AI.Adapters
             List<BotCandidate> output)
         {
             var clientState = CreateClientState(view);
+            var budgetService = new MainActionBudgetService();
+            bool canSpecial = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Special);
+            bool canBuild = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Build);
+            bool canMove = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.MoveCity);
+            bool canExplore = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Explore);
+            bool canDispatch = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Dispatch);
+            bool canDeploy = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Deploy);
 
             // A. 宣告城市样式（免费/即时收益）
             EnumerateDeclareCityStyleCandidates(clientState, playerId, output);
@@ -1838,7 +1845,7 @@ namespace YC.AI.Adapters
             // B. 特殊行动（仅旧目录模式通过 SpecialActionOptionQueryService 枚举；新能力目录已统一走 AbilityActions）
             var influenceQuery = new InfluenceService(mapQuery);
             var travelCost = new TravelCostService(mapQuery);
-            if (!view.HasAbilityActionCatalog)
+            if (!view.HasAbilityActionCatalog && canSpecial)
             {
                 var movementQuery = new CityMovementService(mapQuery, influenceQuery, travelCost);
                 var specialQuery = new SpecialActionOptionQueryService(mapQuery, influenceQuery, movementQuery, new SpecialActionLifecycleService());
@@ -1874,7 +1881,9 @@ namespace YC.AI.Adapters
                 }
             }
 
-            // C. 建设设施（公开供应区）
+            // C. 建设设施（公开供应区；受限主行动额度仅允许 Build 时才枚举）
+            if (canBuild)
+            {
             var buildService = new BuildFacilityService();
             var supplyIds = YC.Domain.Items.ItemZoneLegacyProjection.IsActive(clientState)
                 ? FacilityLayerQuery.Supply(clientState).Select(s => s.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
@@ -1988,6 +1997,7 @@ namespace YC.AI.Adapters
                 }
                 return 0;
             });
+            }
 
             // D. 使用角色牌（仅旧目录模式下使用 UseCharacterCard；新能力目录已迁移至 AbilityActions）
             int actionSeq = CharacterLifecycleService.GetActionRoundSequence(clientState);
@@ -2023,12 +2033,12 @@ namespace YC.AI.Adapters
                 }
             }
 
-            // E. 可用的通用能力动作（AbilityActions：按通用机制区分免费快速/主行动/企业升级/企业特效）
-            EnumerateAbilityActionCandidates(observation, playerId, quickOnly: false, output);
+            // E. 可用的通用能力动作（AbilityActions：当当前仅剩受限主行动额度且不允许 special 时，仅枚举免费快速动作）
+            EnumerateAbilityActionCandidates(observation, playerId, quickOnly: !canSpecial, output);
 
             // F. 移动城市（按真实规则允许驶入相邻未揭开地块含开放后红区；不硬卡源石碎片>=2，允许减费/支付替代来源尝试移城）
             string selfCityLoc = observation.Self.CityLocationId;
-            if (!string.IsNullOrEmpty(selfCityLoc) && !observation.Self.HasMovedCityThisRound)
+            if (canMove && !string.IsNullOrEmpty(selfCityLoc) && !observation.Self.HasMovedCityThisRound)
             {
                 int moveBaseCost = travelCost.GetCityMoveBaseCost().OriginiumShard;
                 int curShards = observation.Self.Resources?.OriginiumShard ?? 0;
@@ -2094,7 +2104,7 @@ namespace YC.AI.Adapters
 
             // G. 探索地点（3 跳前沿 BFS 探索，枚举全部周边最经济可达落点，过路费优先付银行或非领先者）
             var routeService = new RouteResourceSelectionService(mapQuery);
-            if (routeService.TryCreateExplorationPreview(clientState, playerId, out var expSession, out var expDraft, out _).IsValid)
+            if (canExplore && routeService.TryCreateExplorationPreview(clientState, playerId, out var expSession, out var expDraft, out _).IsValid)
             {
                 var eligible = RouteResourceSelectionEffectExecutor.GetSelectableLocations(clientState, expSession, mapQuery)
                     .Where(id => expSession.SelectableLocationUpperBound.Contains(id)).ToArray();
@@ -2170,7 +2180,7 @@ namespace YC.AI.Adapters
             }
 
             // H. 调度影响力（移动已有影响力；同一玩家所有自有影响力的合法目标槽集合由 placementRule 决定，仅计算一次）
-            var ownInfluences = clientState.Map.Influences.Where(i => i.PlayerId == playerId).ToList();
+            var ownInfluences = canDispatch ? clientState.Map.Influences.Where(i => i.PlayerId == playerId).ToList() : new List<InfluencePlacement>();
             if (ownInfluences.Count > 0)
             {
                 bool legacyProjectionActive = YC.Domain.Items.ItemZoneLegacyProjection.IsActive(clientState);
@@ -2216,6 +2226,8 @@ namespace YC.AI.Adapters
             }
 
             // I. 部署影响力（放置影响力到空位）
+            if (canDeploy)
+            {
             foreach (string slot in influenceQuery.GetLegalPlacementSlotIds(clientState, playerId))
             {
                 var cmd = new GameCommand
@@ -2238,6 +2250,30 @@ namespace YC.AI.Adapters
                         TargetSlotId = slot,
                         SelfDelta = new AssetDelta { PlaceInfluenceCount = 1 },
                         ConsumesMainAction = true,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
+            }
+
+            // J. 当处于受限主行动额度（例如额外获得的受限建设/探索额度且无可执行目标）或当前无其它合法主行动时，提供安全结束回合回退
+            if (observation.Self.RestrictedMainActionsThisTurn > 0 ||
+                !canSpecial || !canBuild || !canMove || !canExplore || !canDispatch || !canDeploy ||
+                output.Count == 0)
+            {
+                var endCmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.EndAction };
+                TagBotActor(endCmd);
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "end_action:turn",
+                    Category = "end_action",
+                    CommandKind = GameCommandKind.EndAction,
+                    Command = endCmd,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        IsDeclineOrEnd = true,
+                        IsOptional = true,
+                        SourceCategory = "end_action",
                         CoverageLevel = ValuationCoverageLevel.Full
                     }
                 });
@@ -3240,6 +3276,20 @@ namespace YC.AI.Adapters
 
             // 4. 其余未带公开结构化文本的角色面保持完全对称的中性基线
             return NeutralFaceBaseline;
+        }
+
+        public double EstimateCharacterCardValue(GameStateView view, int playerId, string cardDefId, ValueProfileService valueProfile = null)
+        {
+            var prev = activeValueProfile;
+            if (valueProfile != null) activeValueProfile = valueProfile;
+            try
+            {
+                return EstimateCharacterDefinitionValue(view, playerId, cardDefId);
+            }
+            finally
+            {
+                activeValueProfile = prev;
+            }
         }
 
         private double EstimateCharacterDefinitionValue(GameStateView view, int playerId, string cardDefId)

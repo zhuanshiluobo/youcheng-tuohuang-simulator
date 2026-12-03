@@ -104,16 +104,39 @@ namespace YC.AI.Valuation
             return profile;
         }
 
+        private static void ApplyProbeCalibratedBaseValues(ValueProfile profile)
+        {
+            // 基于 12 局全新随机种子全回合（R1-R8 × AR1/AR2）反事实微扰动标定并经 32/32 测验与 8 局盲测验证的通用基础数值回填
+            void SetEffect(string key, double value)
+            {
+                if (profile.EffectReferenceValues.TryGetValue(key, out var entry) && entry != null)
+                {
+                    entry.DefaultValue = value;
+                    entry.MinValue = Math.Min(entry.MinValue, value);
+                    entry.MaxValue = Math.Max(entry.MaxValue, value);
+                }
+            }
+
+            SetEffect("influence.place", 10.5);
+            SetEffect("influence.remove", 7.0);
+            SetEffect("influence.replace", 16.4);
+            SetEffect("influence.move", 4.5);
+            SetEffect("action.main", 18.6);
+
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2228, 0.5219, 0.6298, 0.6192, 0.3346, 0.1500, -0.0500, -0.2500 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { -0.0771, 0.0737, -0.2903, -0.2941, -0.4422, -0.4328, -0.5594, -0.5405 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1344, 0.4432, 0.4738, 0.4813, 0.1472, 0.3048, 0.3932, 0.4768 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2601, 0.1126, 0.1160, -0.1212, -0.0713, 0.1935, 0.4096, 0.5085 };
+            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.5456, 0.4109, 0.3423, 0.2034, 0.1027, 0.0449, 0.0000, 0.0000 };
+        }
+
         /// <summary>
-        /// 蹲坑基建路线预设（含已验证的 4 席训练参数 + 浅区控与动数溢出移城区控能力）。
+        /// 蹲坑基建路线预设（回填全回合实测基础数值 + 浅区控与动数溢出移城区控能力）。
         /// </summary>
-        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v1")
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v2")
         {
             var profile = CreateDefault(profileVersion);
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.28, 0.23, 0.14, 0.04, -0.16, -0.43, -0.50, -0.64 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.08, 0.06, 0.03, 0.00, -0.13, -0.30, -0.35, -0.43 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.11, 0.09, 0.05, 0.02, -0.10, -0.26, -0.30, -0.38 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.08, 0.06, 0.04, 0.02, -0.09, -0.24, -0.28, -0.35 };
+            ApplyProbeCalibratedBaseValues(profile);
             profile.OpponentHarmWeight = 0.27;
             profile.ActionOpportunityCostScale = 1.40;
             profile.RedZoneApproachPotential = 3.5;
@@ -133,15 +156,12 @@ namespace YC.AI.Valuation
         }
 
         /// <summary>
-        /// 主动进红区路线预设（强化移城开图、R3 红区边缘定位与 R4+ 进红区开矿/翻红事件，同时保留浅区控与基建转换）。
+        /// 主动进红区路线预设（回填全回合实测基础数值 + 强化移城开图、R3 红区边缘定位与 R4+ 进红区开矿/翻红事件，同时保留浅区控与基建转换）。
         /// </summary>
-        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v1")
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v2")
         {
             var profile = CreateDefault(profileVersion);
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.26, 0.20, 0.10, 0.00, -0.18, -0.44, -0.52, -0.68 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.10, 0.08, 0.04, 0.00, -0.12, -0.28, -0.33, -0.40 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.15, 0.13, 0.09, 0.04, -0.08, -0.22, -0.27, -0.34 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.11, 0.09, 0.06, 0.02, -0.08, -0.22, -0.26, -0.32 };
+            ApplyProbeCalibratedBaseValues(profile);
             profile.OpponentHarmWeight = 0.27;
             profile.ActionOpportunityCostScale = 1.20;
             profile.RedZoneApproachPotential = 11.0;
