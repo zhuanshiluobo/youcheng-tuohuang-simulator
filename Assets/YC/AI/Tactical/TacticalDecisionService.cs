@@ -343,6 +343,42 @@ namespace YC.AI.Tactical
                     scored.Add((c, ScoreCandidate(observation, c, strategicContext, ledger, operationIntent)));
             }
 
+            // 复合特殊行动动态主行动下界：若某特殊行动附带额外/立即执行主行动（如“白嫖资源+立即执行1次建设/探索/移城”），
+            // 当本回合已有评分高于静态 action.main 的实际基础主行动时，按差值抬升该复合特殊行动，避免 AI 放着严格占优的特殊行动不用去裸建房/裸移城。
+            if (observation.OpenRequests.Count == 0 && scored.Count > 1)
+            {
+                double bestBasicMain = double.NegativeInfinity;
+                for (int i = 0; i < scored.Count; i++)
+                {
+                    string cat = scored[i].Candidate.Category;
+                    if (cat == "build_facility" || cat == "explore_location" || cat == "move_city" ||
+                        cat == "deploy_influence" || cat == "dispatch_influence")
+                    {
+                        if (scored[i].Breakdown.FinalScore > bestBasicMain)
+                            bestBasicMain = scored[i].Breakdown.FinalScore;
+                    }
+                }
+                double mainRef = valueProfileService.Profile.EffectReferenceValues.TryGetValue("action.main", out var mainRefEntry) && mainRefEntry != null
+                    ? mainRefEntry.DefaultValue
+                    : 20.0;
+                if (bestBasicMain > mainRef)
+                {
+                    double uplift = Math.Min(18.0, bestBasicMain - mainRef);
+                    for (int i = 0; i < scored.Count; i++)
+                    {
+                        var cand = scored[i].Candidate;
+                        var sum = cand.EffectSummary;
+                        if ((cand.Category == "ability_action" || cand.Category == "use_special_action") &&
+                            sum != null && sum.ConsumesMainAction && sum.SelfDelta != null && sum.SelfDelta.MainActionCount > 0)
+                        {
+                            scored[i].Breakdown.BaseNetValue += uplift * sum.SelfDelta.MainActionCount;
+                            scored[i].Breakdown.FinalScore += uplift * sum.SelfDelta.MainActionCount;
+                            scored[i].Breakdown.Sources.Add("composite_special:best_main_floor");
+                        }
+                    }
+                }
+            }
+
             int chosenIdx = 0;
             double prob = 1.0;
 

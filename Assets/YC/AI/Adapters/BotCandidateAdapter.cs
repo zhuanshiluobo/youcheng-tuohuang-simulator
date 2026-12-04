@@ -350,24 +350,44 @@ namespace YC.AI.Adapters
             }
 
             // 特例 2：支付草稿选项（effect.resource.payment_choice）
+            // V2 合计支付草稿（PromptParameters 含 paymentDemand）或 V1 中草稿已选中为当前 candidateId 时，直接 AnswerInteraction 确认支付；
+            // 仅 V1 尚未选中该草稿时，发 PreparePaymentDraft(select_cost) 选定草稿，避免 payment_draft_context_invalid 拒收。
             if (request.Kind == ResourcePaymentChoiceEffectExecutor.InteractionTypeId)
             {
+                bool isV2TotalDraft = request.PromptParameters?.Properties != null &&
+                                      request.PromptParameters.Properties.Any(p => p.Name == "paymentDemand");
+                string currentDraftCandidateId = request.PromptParameters?.Properties
+                    ?.FirstOrDefault(p => p.Name == "paymentDraft")?.Value?.Properties
+                    ?.FirstOrDefault(p => p.Name == "candidateId")?.Value?.StringValue ?? string.Empty;
+
                 foreach (string candidateId in request.CandidateIds)
                 {
-                    var cmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.PreparePaymentDraft };
-                    cmd.Parameters["operation"] = "select_option";
-                    cmd.Parameters["ownerEffectId"] = request.OwnerEffectId;
-                    cmd.Parameters["interactionId"] = request.InteractionId;
-                    cmd.Parameters["candidateId"] = candidateId;
-                    cmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
-                    TagBotActor(cmd);
+                    bool confirmDirectly = isV2TotalDraft ||
+                                           (!string.IsNullOrEmpty(currentDraftCandidateId) &&
+                                            string.Equals(currentDraftCandidateId, candidateId, StringComparison.Ordinal));
+                    GameCommand cmd;
+                    if (confirmDirectly)
+                    {
+                        cmd = CreateBaseAnswerCommand(request, playerId);
+                        cmd.OptionIds.Add(candidateId);
+                    }
+                    else
+                    {
+                        cmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.PreparePaymentDraft };
+                        cmd.Parameters["operation"] = "select_cost";
+                        cmd.Parameters["ownerEffectId"] = request.OwnerEffectId;
+                        cmd.Parameters["interactionId"] = request.InteractionId;
+                        cmd.Parameters["candidateId"] = candidateId;
+                        cmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
+                        TagBotActor(cmd);
+                    }
 
                     var costDelta = TryParsePaymentChoiceDelta(candidateId);
                     output.Add(new BotCandidate
                     {
                         CandidateId = "payment_choice:" + candidateId,
                         Category = "payment.choice",
-                        CommandKind = GameCommandKind.PreparePaymentDraft,
+                        CommandKind = cmd.Kind,
                         Command = cmd,
                         RequestId = request.InteractionId,
                         RequestKind = request.Kind,
@@ -386,6 +406,13 @@ namespace YC.AI.Adapters
                 {
                     AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
                 }
+                return;
+            }
+
+            // 特例 2b：常规付费效果建设选牌（facility.build.normal 必须通过 PreparePaymentDraft prepare_effect_build 发起付款准备，禁止直接 AnswerInteraction）
+            if (request.Kind == FacilitySelectionEffectExecutor.NormalBuildInteractionType)
+            {
+                EnumerateNormalEffectBuildCandidates(view, request, playerId, output);
                 return;
             }
 
@@ -1687,9 +1714,12 @@ namespace YC.AI.Adapters
                     ConsumesMainAction = isSpecial
                 };
 
-                bool isUpgrade = actionId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 abilityId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool isEnterpriseSpecial = (abilityId.IndexOf(".special", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                bool isCityStyleSource = defId.IndexOf("city_style", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isUpgrade = !isCityStyleSource &&
+                                 (actionId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  abilityId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0);
+                bool isEnterpriseSpecial = !isCityStyleSource &&
+                                           (abilityId.IndexOf(".special", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                             actionId.IndexOf("enterprise.special", StringComparison.OrdinalIgnoreCase) >= 0) &&
                                            defId.IndexOf("enterprise", StringComparison.OrdinalIgnoreCase) >= 0;
 
@@ -1793,10 +1823,48 @@ namespace YC.AI.Adapters
                         string afterText = ResolveTextRefTemplate(ability.EntryAfterEffectsDescriptionRef);
                         if (string.IsNullOrWhiteSpace(afterText)) afterText = ability.EntryAfterEffectsDescription;
 
-                        if (!string.IsNullOrWhiteSpace(costText))
+                        // 若 matchedSpecial 已通过结构化字段计入费用/额外主行动/免费移动，则仅解析文本中尚未被结构化覆盖的增量，避免双倍计分
+                        int prevMain = summary.SelfDelta.MainActionCount;
+                        int prevPlace = summary.SelfDelta.PlaceInfluenceCount;
+                        double prevMech = summary.MechanismScoreBonus;
+                        bool hasStructCost = matchedSpecial != null &&
+                                             ((matchedSpecial.FixedCost != null && matchedSpecial.FixedCost.Enumerate().Any(kv => kv.Value > 0)) ||
+                                              matchedSpecial.FlexibleOriginiumAndIronCost > 0);
+                        bool hasStructFreeMove = matchedSpecial != null && matchedSpecial.FreeMoveCount > 0;
+                        bool hasStructExtraMain = matchedSpecial != null && matchedSpecial.ExtraMainActionCount > 0;
+
+                        if (!hasStructCost && !string.IsNullOrWhiteSpace(costText))
                             parsed |= ApplyGenericRuleTextToSummary(costText, summary, defaultAsCost: true, styleMarkerCount: styleMarkers, influenceSupply: infSupply, view: observation.View, selfPlayerId: playerId);
+
                         if (!string.IsNullOrWhiteSpace(descText))
-                            parsed |= ApplyGenericRuleTextToSummary(descText, summary, defaultAsCost: false, styleMarkerCount: styleMarkers, influenceSupply: infSupply, view: observation.View, selfPlayerId: playerId);
+                        {
+                            var textSum = new CandidateEffectSummary();
+                            if (ApplyGenericRuleTextToSummary(descText, textSum, defaultAsCost: false, styleMarkerCount: styleMarkers, influenceSupply: infSupply, view: observation.View, selfPlayerId: playerId))
+                            {
+                                if (hasStructCost)
+                                {
+                                    if (textSum.SelfDelta.Originium < 0) textSum.SelfDelta.Originium = 0;
+                                    if (textSum.SelfDelta.OriginiumShard < 0) textSum.SelfDelta.OriginiumShard = 0;
+                                    if (textSum.SelfDelta.Iron < 0) textSum.SelfDelta.Iron = 0;
+                                    if (textSum.SelfDelta.GoldVoucher < 0) textSum.SelfDelta.GoldVoucher = 0;
+                                    if (textSum.SelfDelta.PureOriginium < 0) textSum.SelfDelta.PureOriginium = 0;
+                                }
+                                if (hasStructFreeMove)
+                                {
+                                    textSum.SelfDelta.PlaceInfluenceCount = Math.Max(0, textSum.SelfDelta.PlaceInfluenceCount - matchedSpecial.FreeMoveCount);
+                                    textSum.MechanismScoreBonus = Math.Max(0.0, textSum.MechanismScoreBonus - matchedSpecial.FreeMoveCount * 8.0);
+                                }
+                                if (hasStructExtraMain)
+                                {
+                                    textSum.SelfDelta.MainActionCount = Math.Max(0, textSum.SelfDelta.MainActionCount - matchedSpecial.ExtraMainActionCount);
+                                }
+                                AddAssetDelta(summary.SelfDelta, textSum.SelfDelta);
+                                summary.MechanismScoreBonus += textSum.MechanismScoreBonus;
+                                if (textSum.IncludesWholeActionBudget) summary.IncludesWholeActionBudget = true;
+                                if (textSum.DirectPlayerImpacts.Count > 0) summary.DirectPlayerImpacts.AddRange(textSum.DirectPlayerImpacts);
+                                parsed = true;
+                            }
+                        }
                         if (!string.IsNullOrWhiteSpace(afterText))
                             parsed |= ApplyGenericRuleTextToSummary(afterText, summary, defaultAsCost: false, styleMarkerCount: styleMarkers, influenceSupply: infSupply, view: observation.View, selfPlayerId: playerId);
                     }
@@ -2042,24 +2110,7 @@ namespace YC.AI.Adapters
             {
                 int moveBaseCost = travelCost.GetCityMoveBaseCost().OriginiumShard;
                 int curShards = observation.Self.Resources?.OriginiumShard ?? 0;
-                bool hasAlternativeMoveCostSource = false;
-                if (curShards < moveBaseCost && view.HasAbilityActionCatalog && view.ItemZones?.Zones != null && view.ItemZones.Items != null)
-                {
-                    var activeModZones = new HashSet<string>(
-                        view.ItemZones.Zones
-                            .Where(z => z?.Zone != null &&
-                                (z.Zone.TemplateId == "core.zone.character_persistent" ||
-                                 z.Zone.TemplateId == "core.zone.player_rewards" ||
-                                 z.Zone.TemplateId == "core.zone.entrepreneur_cards"))
-                            .Select(z => z.Zone.ZoneId),
-                        StringComparer.Ordinal);
-                    hasAlternativeMoveCostSource = activeModZones.Count > 0 &&
-                        view.ItemZones.Items.Any(i => i != null &&
-                            activeModZones.Contains(i.ZoneId) &&
-                            i.ControllerSubject != null &&
-                            i.ControllerSubject.Kind == ItemSubjectKind.Player &&
-                            i.ControllerSubject.PlayerId == playerId);
-                }
+                bool hasAlternativeMoveCostSource = curShards < moveBaseCost && HasActivePaymentSubstitutionText(view, playerId, isMoveCity: true);
                 if (curShards >= moveBaseCost || hasAlternativeMoveCostSource)
                 {
                     var otherCities = new HashSet<string>(
@@ -2368,7 +2419,7 @@ namespace YC.AI.Adapters
         }
 
         private static readonly Regex EventAssetTokenRegex = new Regex(
-            @"(?<qty>\d+)\s*(?:个|枚|点|张)?\s*(?:你的|自己的|己方|任意)?\s*(?<asset>至纯源石|源石碎片|源岩|异铁|金券|分|影响力|手牌)",
+            @"(?<qty>\d+)\s*(?:个|枚|点|张|颗)?\s*(?:你的|自己的|己方|任意)?\s*(?<asset>至纯源石|源石碎片|源岩|异铁|金券|分|影响力|手牌|指令|声望|骰子)",
             RegexOptions.Compiled);
 
         private static readonly Regex CombinedBasicCostRegex = new Regex(
@@ -2380,7 +2431,7 @@ namespace YC.AI.Adapters
             RegexOptions.Compiled);
 
         private static readonly Regex ActionVerbInfluenceRegex = new Regex(
-            @"(?<verb>部署|放置|替换|移除|调度|移动)\s*(?:(?<qty>\d+)\s*(?:个|枚)?|(?<many>尽可能多的))?\s*(?<owner>你的|自己的|己方|你移动城市所在资源点|任意)?\s*(?:(?<qty2>\d+)\s*(?:个|枚)?)?\s*影响力",
+            @"(?<verb>部署|放置|替换|移除|调度|移动)\s*(?:(?<qty>\d+)\s*(?:个|枚)?|(?<many>尽可能多的))?\s*(?<owner>你的|自己的|己方|你移动城市所在资源点|对手的?|敌方的?|其他玩家的?|任意)?\s*(?:(?<qty2>\d+)\s*(?:个|枚)?)?\s*(?:非?帮派)?\s*影响力",
             RegexOptions.Compiled);
 
         private void EnumerateResourceSaleCandidates(
@@ -3146,26 +3197,260 @@ namespace YC.AI.Adapters
         {
             if (view == null) return 0;
             int count = 0;
-            var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
-            if (self?.DeclaredCityStyles != null && !string.IsNullOrEmpty(styleDefId))
+
+            // 优先从实体区域树统计真实放在该城市样式牌子区域上的本玩家标记数（避免 DeclaredCityStyles.Count 永远为 1 掩盖 2~3 枚真实标记）
+            if (view.ItemZones?.Zones != null && view.ItemZones.Items != null)
             {
-                count = self.DeclaredCityStyles.Count(d => d != null && string.Equals(d.CityStyleId, styleDefId, StringComparison.Ordinal));
-            }
-            if (count <= 0 && !string.IsNullOrEmpty(sourceItemId) && view.ItemZones?.Zones != null && view.ItemZones.Items != null)
-            {
-                var childZoneIds = new HashSet<string>(
-                    view.ItemZones.Zones
-                        .Where(z => z?.Zone != null && z.Zone.ParentKind == ZoneParentKind.Item && z.Zone.ParentId == sourceItemId)
-                        .Select(z => z.Zone.ZoneId),
-                    StringComparer.Ordinal);
-                if (childZoneIds.Count > 0)
+                var targetStyleItemIds = new HashSet<string>(StringComparer.Ordinal);
+                if (!string.IsNullOrEmpty(sourceItemId))
                 {
-                    count = view.ItemZones.Items.Count(i =>
-                        i != null && childZoneIds.Contains(i.ZoneId) &&
-                        i.OwnerSubject != null && i.OwnerSubject.Kind == ItemSubjectKind.Player && i.OwnerSubject.PlayerId == playerId);
+                    targetStyleItemIds.Add(sourceItemId);
+                }
+                if (targetStyleItemIds.Count == 0 && !string.IsNullOrEmpty(styleDefId))
+                {
+                    foreach (var it in view.ItemZones.Items)
+                    {
+                        if (it != null && string.Equals(it.DefinitionId, styleDefId, StringComparison.Ordinal))
+                            targetStyleItemIds.Add(it.ItemId);
+                    }
+                }
+                if (targetStyleItemIds.Count > 0)
+                {
+                    var childZoneIds = new HashSet<string>(
+                        view.ItemZones.Zones
+                            .Where(z => z?.Zone != null && z.Zone.ParentKind == ZoneParentKind.Item && targetStyleItemIds.Contains(z.Zone.ParentId))
+                            .Select(z => z.Zone.ZoneId),
+                        StringComparer.Ordinal);
+                    if (childZoneIds.Count > 0)
+                    {
+                        count = view.ItemZones.Items.Count(i =>
+                            i != null && childZoneIds.Contains(i.ZoneId) &&
+                            i.OwnerSubject != null && i.OwnerSubject.Kind == ItemSubjectKind.Player && i.OwnerSubject.PlayerId == playerId);
+                    }
+                }
+            }
+
+            if (count <= 0)
+            {
+                var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
+                if (self?.DeclaredCityStyles != null && !string.IsNullOrEmpty(styleDefId))
+                {
+                    count = self.DeclaredCityStyles.Count(d => d != null && string.Equals(d.CityStyleId, styleDefId, StringComparison.Ordinal));
                 }
             }
             return count;
+        }
+
+        private bool HasActivePaymentSubstitutionText(GameStateView view, int playerId, bool isMoveCity)
+        {
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null) return false;
+            var activeModZones = new HashSet<string>(
+                view.ItemZones.Zones
+                    .Where(z => z?.Zone != null &&
+                        (z.Zone.TemplateId == "core.zone.character_persistent" ||
+                         z.Zone.TemplateId == "core.zone.player_rewards" ||
+                         z.Zone.TemplateId == "core.zone.entrepreneur_cards"))
+                    .Select(z => z.Zone.ZoneId),
+                StringComparer.Ordinal);
+            if (activeModZones.Count == 0) return false;
+
+            foreach (var item in view.ItemZones.Items)
+            {
+                if (item == null || !activeModZones.Contains(item.ZoneId)) continue;
+                if (item.ControllerSubject == null || item.ControllerSubject.Kind != ItemSubjectKind.Player || item.ControllerSubject.PlayerId != playerId) continue;
+                string defId = item.DefinitionId ?? string.Empty;
+                if (defId.Length == 0) continue;
+
+                var texts = new List<string>();
+                var charDef = publicDefinitions?.Characters?.FirstOrDefault(c => c != null && string.Equals(c.CardId, defId, StringComparison.Ordinal))
+                           ?? CharacterCardDatabase.Get(defId);
+                if (charDef?.PersistentModes != null)
+                {
+                    foreach (var pm in charDef.PersistentModes)
+                    {
+                        if (pm != null && !string.IsNullOrEmpty(pm.DescriptionKey))
+                            texts.Add(ResolveTextKey(pm.DescriptionKey));
+                    }
+                }
+                var awardDef = publicDefinitions?.Awards?.FirstOrDefault(a => a != null && string.Equals(a.DefinitionId, defId, StringComparison.Ordinal));
+                if (awardDef != null && !string.IsNullOrEmpty(awardDef.DescriptionKey))
+                    texts.Add(ResolveTextKey(awardDef.DescriptionKey));
+
+                foreach (string raw in texts)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string txt = NormalizeIconMarkupToChinese(raw);
+                    bool mentionsSub = txt.Contains("替代") || txt.Contains("代替") || txt.Contains("减免") || txt.Contains("少支付") || txt.Contains("改为支付");
+                    if (!mentionsSub) continue;
+                    if (!isMoveCity || txt.Contains("移动城市") || txt.Contains("源石碎片") || txt.Contains("支付资源") || txt.Contains("任何费用") || txt.Contains("资源费用"))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private void EnumerateNormalEffectBuildCandidates(
+            GameStateView view,
+            InteractionView request,
+            int playerId,
+            List<BotCandidate> output)
+        {
+            var selfPlayer = view?.Players?.FirstOrDefault(p => p.PlayerId == playerId);
+            string promptExpectedZone = request.PromptParameters?.Properties
+                ?.FirstOrDefault(p => p.Name == "expectedSourceZoneId")?.Value?.StringValue ?? string.Empty;
+            bool hasPaymentSub = HasActivePaymentSubstitutionText(view, playerId, isMoveCity: false);
+
+            // 预收集本玩家已建唯一设施组与城市面板占用槽位，提前过滤必报 invalid_build_slot 的候选
+            var builtUniqueGroups = new HashSet<string>(StringComparer.Ordinal);
+            var occupiedSlots = new HashSet<int>();
+            if (view?.Map?.Facilities != null)
+            {
+                foreach (var bf in view.Map.Facilities)
+                {
+                    if (bf == null || bf.PlayerId != playerId) continue;
+                    if (bf.CityBoardSlotIndex >= 0) occupiedSlots.Add(bf.CityBoardSlotIndex);
+                    if (!string.IsNullOrEmpty(bf.FacilityCardId) &&
+                        FacilityCardDatabase.TryGet(bf.FacilityCardId, out var builtDef) &&
+                        builtDef != null && builtDef.Unique)
+                    {
+                        builtUniqueGroups.Add(string.IsNullOrEmpty(builtDef.UniqueGroupId) ? builtDef.FacilityId : builtDef.UniqueGroupId);
+                    }
+                }
+            }
+            bool boardFull = occupiedSlots.Count >= BuildFacilityService.CityBoardSlotCount;
+            bool allowStackBuild = view?.ItemZones?.Items != null &&
+                                   view.ItemZones.Items.Any(i => i != null &&
+                                       i.ControllerSubject != null && i.ControllerSubject.Kind == ItemSubjectKind.Player &&
+                                       i.ControllerSubject.PlayerId == playerId &&
+                                       !string.IsNullOrEmpty(i.DefinitionId) &&
+                                       i.DefinitionId.StartsWith("entrepreneur.", StringComparison.Ordinal));
+
+            int addedPayable = 0;
+            BotCandidate fallbackCandidate = null;
+            foreach (string cid in request.CandidateIds)
+            {
+                if (string.IsNullOrEmpty(cid) || cid == "choice.skip" || cid == "decline") continue;
+                var item = view?.ItemZones?.Items?.FirstOrDefault(i => i != null && string.Equals(i.ItemId, cid, StringComparison.Ordinal));
+                string sourceZoneId = !string.IsNullOrEmpty(promptExpectedZone) ? promptExpectedZone : (item?.ZoneId ?? string.Empty);
+                if (string.IsNullOrEmpty(sourceZoneId)) continue;
+
+                string defId = !string.IsNullOrEmpty(item?.DefinitionId) ? item.DefinitionId : ResolveCandidateDefinitionId(view, request, cid);
+                FacilityCardDefinition facDef = null;
+                if (!string.IsNullOrEmpty(defId)) FacilityCardDatabase.TryGet(defId, out facDef);
+                if (facDef != null && facDef.Unique && builtUniqueGroups.Contains(string.IsNullOrEmpty(facDef.UniqueGroupId) ? facDef.FacilityId : facDef.UniqueGroupId))
+                    continue;
+                if (boardFull && !allowStackBuild)
+                    continue;
+
+                var resCostDelta = new AssetDelta();
+                if (facDef?.ResourceCost != null)
+                {
+                    foreach (var kv in facDef.ResourceCost.Enumerate())
+                        resCostDelta.AddResource(kv.Key, -kv.Value);
+                }
+                var goldCostDelta = new AssetDelta { GoldVoucher = -(facDef?.GoldVoucherCost ?? 0) };
+                bool canPayRes = facDef != null && CanAffordDelta(selfPlayer?.Resources, resCostDelta);
+                bool canPayGold = facDef != null && facDef.GoldVoucherCost > 0 && CanAffordDelta(selfPlayer?.Resources, goldCostDelta);
+
+                var modesToEmit = new List<(string Mode, AssetDelta CostDelta)>();
+                if (canPayRes) modesToEmit.Add(("resources", resCostDelta));
+                if (canPayGold) modesToEmit.Add(("gold", goldCostDelta));
+                if (modesToEmit.Count == 0 && hasPaymentSub && facDef != null)
+                {
+                    modesToEmit.Add(("resources", resCostDelta));
+                }
+
+                // 为无原价可付且不允许放弃的极端场景保留一个兜底候选
+                if (modesToEmit.Count == 0 && !request.AllowDecline && fallbackCandidate == null)
+                {
+                    modesToEmit.Add(("resources", resCostDelta));
+                }
+
+                foreach (var (mode, costDelta) in modesToEmit)
+                {
+                    var cmd = new GameCommand
+                    {
+                        PlayerId = playerId,
+                        Kind = GameCommandKind.PreparePaymentDraft,
+                        TargetId = cid
+                    };
+                    cmd.Parameters["operation"] = "prepare_effect_build";
+                    cmd.Parameters["selectionOwnerEffectId"] = request.OwnerEffectId;
+                    cmd.Parameters["selectionInteractionId"] = request.InteractionId;
+                    cmd.Parameters["selectionCandidateSetId"] = request.CandidateSetId ?? string.Empty;
+                    cmd.Parameters["selectionCandidateSetVersion"] = Math.Max(1, request.CandidateSetVersion).ToString(CultureInfo.InvariantCulture);
+                    cmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
+                    cmd.Parameters["paymentMode"] = mode;
+                    cmd.Parameters["expectedSourceZoneId"] = sourceZoneId;
+                    TagBotActor(cmd);
+
+                    var summary = new CandidateEffectSummary
+                    {
+                        SourceCategory = request.Kind,
+                        SourceDefinitionId = defId ?? string.Empty,
+                        CoverageLevel = ValuationCoverageLevel.Partial
+                    };
+                    EnrichSingleChoiceSummary(view, request, playerId, cid, defId, summary);
+                    // 用明确选择的 paymentMode 精确覆盖默认成本估算（EnrichSingleChoiceSummary 里 facility.build.normal 已扣过一次更优成本，故先回补再按本次 mode 准确扣）
+                    if (facDef != null)
+                    {
+                        summary.SelfDelta = new AssetDelta { Score = facDef.Score };
+                        if (facDef.OnBuiltReward != null)
+                        {
+                            foreach (var kv in facDef.OnBuiltReward.Enumerate())
+                                summary.SelfDelta.AddResource(kv.Key, kv.Value);
+                        }
+                        AddAssetDelta(summary.SelfDelta, costDelta);
+                        if (facDef.HasEntryEffect)
+                        {
+                            string entryText = !string.IsNullOrWhiteSpace(facDef.EffectText) ? facDef.EffectText : facDef.Description;
+                            var tmpEntry = new CandidateEffectSummary();
+                            if (!string.IsNullOrWhiteSpace(entryText) &&
+                                ApplyGenericRuleTextToSummary(entryText, tmpEntry, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
+                            {
+                                AddAssetDelta(summary.SelfDelta, tmpEntry.SelfDelta);
+                                summary.MechanismScoreBonus += tmpEntry.MechanismScoreBonus;
+                                if (tmpEntry.IncludesWholeActionBudget) summary.IncludesWholeActionBudget = true;
+                                if (tmpEntry.DirectPlayerImpacts.Count > 0) summary.DirectPlayerImpacts.AddRange(tmpEntry.DirectPlayerImpacts);
+                            }
+                        }
+                    }
+
+                    var candidate = new BotCandidate
+                    {
+                        CandidateId = $"effect_build:{cid}:{mode}",
+                        Category = "interaction." + request.Kind,
+                        CommandKind = GameCommandKind.PreparePaymentDraft,
+                        Command = cmd,
+                        TargetId = cid,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        SourceId = defId ?? string.Empty,
+                        OptionIds = new List<string> { cid },
+                        KnownCost = NegateDelta(costDelta),
+                        EffectSummary = summary
+                    };
+
+                    if (canPayRes || canPayGold || hasPaymentSub)
+                    {
+                        output.Add(candidate);
+                        addedPayable++;
+                    }
+                    else if (fallbackCandidate == null)
+                    {
+                        fallbackCandidate = candidate;
+                    }
+                }
+            }
+
+            if (addedPayable == 0 && fallbackCandidate != null && !request.AllowDecline)
+            {
+                output.Add(fallbackCandidate);
+            }
+            if (request.AllowDecline)
+            {
+                AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+            }
         }
 
         private double EstimateCharacterModeValue(
@@ -3426,7 +3711,7 @@ namespace YC.AI.Adapters
             RegexOptions.Compiled);
 
         private static readonly Regex FreeCityMoveRegex = new Regex(
-            @"(?:连续执行\s*(?<qty>\d+)\s*次)?\s*免费\s*移动城市",
+            @"(?:连续执行\s*(?<qty>\d+)\s*次)?\s*免费\s*(?:移动城市|城市移动|移动(?:\s*(?<qty2>\d+|一|两)\s*次)?)",
             RegexOptions.Compiled);
 
         private static readonly Regex SameEnterpriseUpgradeRegex = new Regex(
@@ -3436,6 +3721,58 @@ namespace YC.AI.Adapters
         private static readonly Regex MoveXInfluenceRegex = new Regex(
             @"(?:移动|调度)\s*X\s*(?:个|枚)?\s*(?:自己的|你的|己方)?\s*影响力",
             RegexOptions.Compiled);
+
+        private static double EstimateMultiPointMarkerHarvestValue(
+            GameStateView view,
+            int selfPlayerId,
+            bool gangOnly,
+            ValueProfileService vp,
+            int round)
+        {
+            if (view?.Map?.Influences == null || view.Map.ResourceTokens == null || selfPlayerId <= 0 || vp == null)
+                return 0.0;
+
+            HashSet<string> gangItemIds = null;
+            if (gangOnly)
+            {
+                if (view.ItemZones?.Items == null) return 0.0;
+                gangItemIds = new HashSet<string>(
+                    view.ItemZones.Items
+                        .Where(i => i != null &&
+                                    i.OwnerSubject?.PlayerId == selfPlayerId &&
+                                    string.Equals(i.TypeId, "entrepreneur.gang_marker", StringComparison.Ordinal))
+                        .Select(i => i.ItemId),
+                    StringComparer.Ordinal);
+                if (gangItemIds.Count == 0) return 0.0;
+            }
+
+            var locIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var inf in view.Map.Influences)
+            {
+                if (inf == null || string.IsNullOrEmpty(inf.LocationId)) continue;
+                if (gangItemIds != null)
+                {
+                    if (!gangItemIds.Contains(inf.InfluenceId)) continue;
+                }
+                else if (inf.PlayerId != selfPlayerId)
+                {
+                    continue;
+                }
+                locIds.Add(inf.LocationId);
+            }
+            if (locIds.Count == 0) return 0.0;
+
+            var delta = new AssetDelta();
+            foreach (var tok in view.Map.ResourceTokens)
+            {
+                if (tok != null && tok.Amount > 0 && locIds.Contains(tok.LocationId))
+                {
+                    delta.AddResource(tok.ResourceType, tok.Amount);
+                }
+            }
+            if (delta.IsZero()) return 0.0;
+            return Math.Max(0.0, vp.EvaluateDelta(delta, round, isExchange: false).TotalValue);
+        }
 
         private bool ApplyGenericRuleTextToSummary(
             string desc,
@@ -3497,10 +3834,28 @@ namespace YC.AI.Adapters
                     var freeMove = FreeCityMoveRegex.Match(clause);
                     if (freeMove.Success)
                     {
-                        int mvCnt = freeMove.Groups["qty"].Success && int.TryParse(freeMove.Groups["qty"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mc) && mc > 0 ? mc : 1;
+                        int mvCnt = 1;
+                        if (freeMove.Groups["qty"].Success && int.TryParse(freeMove.Groups["qty"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mc) && mc > 0)
+                            mvCnt = mc;
+                        else if (freeMove.Groups["qty2"].Success)
+                        {
+                            string q2 = freeMove.Groups["qty2"].Value;
+                            if (q2 == "两") mvCnt = 2;
+                            else if (int.TryParse(q2, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mc2) && mc2 > 0) mvCnt = mc2;
+                        }
                         summary.SelfDelta.PlaceInfluenceCount += mvCnt;
                         summary.MechanismScoreBonus += mvCnt * 8.0;
                         extractedAny = true;
+                        continue;
+                    }
+                    if (clause.Contains("资源点对应资源") && (clause.Contains("所有") || clause.Contains("每个")))
+                    {
+                        double harvestEst = EstimateMultiPointMarkerHarvestValue(view, selfPlayerId, gangOnly: clause.Contains("帮派"), vp, round);
+                        if (harvestEst > 0.1)
+                        {
+                            summary.MechanismScoreBonus += harvestEst;
+                            extractedAny = true;
+                        }
                         continue;
                     }
                     if (clause.Contains("在源岩／源石碎片／异铁中") || clause.Contains("从源岩") && clause.Contains("异铁") || clause.Contains("补资源") || clause.Contains("补满"))
@@ -3638,6 +3993,26 @@ namespace YC.AI.Adapters
                     extractedAny = true;
                 }
 
+                // 通用规则机制收益（基金投资、未使用的战术行动、掷骰子触发）
+                if (!defaultAsCost)
+                {
+                    if (clause.Contains("基金投资"))
+                    {
+                        summary.MechanismScoreBonus += 12.0;
+                        extractedAny = true;
+                    }
+                    if (clause.Contains("战术行动"))
+                    {
+                        summary.MechanismScoreBonus += 10.0;
+                        extractedAny = true;
+                    }
+                    if (clause.Contains("掷") && clause.Contains("骰"))
+                    {
+                        summary.MechanismScoreBonus += 8.0;
+                        extractedAny = true;
+                    }
+                }
+
                 if (MoveXInfluenceRegex.IsMatch(clause))
                 {
                     summary.SelfDelta.MoveInfluenceCount += resolvedMarkers;
@@ -3651,7 +4026,8 @@ namespace YC.AI.Adapters
                     matchedInfluenceVerb = true;
                     string verb = im.Groups["verb"].Value;
                     string owner = im.Groups["owner"].Value;
-                    bool isSelfOwned = owner.Contains("你的") || owner.Contains("自己") || owner.Contains("己方") || owner.Contains("你移动城市");
+                    bool isCityLocationTarget = owner.Contains("移动城市");
+                    bool isSelfOwned = !isCityLocationTarget && (owner.Contains("你的") || owner.Contains("自己") || owner.Contains("己方"));
                     int qty = 1;
                     if (im.Groups["many"].Success)
                         qty = Math.Min(Math.Max(0, influenceSupply), hasMarkerCountScale ? resolvedMarkers : Math.Max(1, styleMarkerCount > 0 ? styleMarkerCount : 2));
@@ -3675,10 +4051,34 @@ namespace YC.AI.Adapters
                             extractedAny = true;
                             break;
                         case "移除":
-                            if (isSelfOwned || isCost)
+                            if (isCityLocationTarget && view?.Map?.Influences != null && selfPlayer != null && !string.IsNullOrEmpty(selfPlayer.CityLocationId))
+                            {
+                                // 真实查玩家移动城市当前资源点上的全部影响力构成（对手的归 RemoveInfluenceCount 正收益，己方的归 PlaceInfluenceCount 负成本）
+                                var cityInfs = view.Map.Influences
+                                    .Where(inf => inf != null && string.Equals(inf.LocationId, selfPlayer.CityLocationId, StringComparison.Ordinal))
+                                    .ToList();
+                                if (cityInfs.Count < qty)
+                                {
+                                    // 城下不足目标数，条件式无法达成，给予明确惩罚避免空触发
+                                    summary.MechanismScoreBonus -= 15.0;
+                                }
+                                else
+                                {
+                                    int oppAtCity = cityInfs.Count(inf => inf.PlayerId != selfPlayerId);
+                                    int oppRemoved = Math.Min(qty, oppAtCity);
+                                    int ownRemoved = Math.Max(0, qty - oppRemoved);
+                                    summary.SelfDelta.RemoveInfluenceCount += oppRemoved;
+                                    summary.SelfDelta.PlaceInfluenceCount -= ownRemoved;
+                                }
+                            }
+                            else if (isSelfOwned || isCost)
+                            {
                                 summary.SelfDelta.PlaceInfluenceCount -= qty;
+                            }
                             else
+                            {
                                 summary.SelfDelta.RemoveInfluenceCount += qty;
+                            }
                             extractedAny = true;
                             break;
                     }
@@ -3700,6 +4100,10 @@ namespace YC.AI.Adapters
                         case "金券": summary.SelfDelta.GoldVoucher += sign * qty; extractedAny = true; break;
                         case "分": summary.SelfDelta.Score += sign * qty; extractedAny = true; break;
                         case "手牌": summary.MechanismScoreBonus += sign * qty * 5.0; extractedAny = true; break;
+                        // 终局不计分的技能燃料（指令/声望/骰子）：获取具备正引擎价值，但消耗触发技能时的机会成本显著低于获取价，避免 AI 囤积不用
+                        case "指令": summary.MechanismScoreBonus += (sign > 0 ? 7.5 : -2.0) * qty; extractedAny = true; break;
+                        case "声望": summary.MechanismScoreBonus += (sign > 0 ? 6.5 : -2.0) * qty; extractedAny = true; break;
+                        case "骰子": summary.MechanismScoreBonus += (sign > 0 ? 6.0 : -2.0) * qty; extractedAny = true; break;
                         case "影响力":
                             if (!matchedInfluenceVerb)
                             {

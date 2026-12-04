@@ -85,7 +85,8 @@ namespace YC.AI.Coordination
             int playerId,
             out BotDecision decision,
             out BotCommandSubmissionOutcome outcome,
-            Action<BotSeatRuntime, BotObservation> beforeDecision = null)
+            Action<BotSeatRuntime, BotObservation> beforeDecision = null,
+            Action<BotSeatRuntime, BotObservation, BotCandidate, BotCommandSubmissionOutcome> afterSubmission = null)
         {
             decision = null;
             outcome = null;
@@ -173,6 +174,7 @@ namespace YC.AI.Coordination
             decision = chosenDecision;
 
             outcome = BotCommandAdapter.SubmitWithRevalidation(session, observation, selected);
+            afterSubmission?.Invoke(runtime, observation, selected, outcome);
             if (outcome.Submitted) runtime.SubmittedCommands++;
             if (!outcome.Accepted)
             {
@@ -219,7 +221,8 @@ namespace YC.AI.Coordination
             int seed,
             int maxCommands = 3000,
             bool recordDecisions = false,
-            Action<BotSeatRuntime, BotObservation> beforeDecision = null)
+            Action<BotSeatRuntime, BotObservation> beforeDecision = null,
+            Action<BotSeatRuntime, BotObservation, BotCandidate, BotCommandSubmissionOutcome> afterSubmission = null)
         {
             if (session == null) throw new ArgumentNullException(nameof(session));
             var sw = Stopwatch.StartNew();
@@ -261,19 +264,26 @@ namespace YC.AI.Coordination
                 }
 
                 bool progressed = false;
-                foreach (int pid in orderedSeats)
+                // 优先调度当前存在未决开放交互（含旁路响应）的席位，避免主操作玩家在他人待选择期间提交常规行动触发 PendingChoiceRequired 并误伤当轮候选
+                bool AnyOpenForSeat(int seatId) => state.EffectRuntime.InteractionRequests.Any(r =>
+                    r.Status == "open" && r.AnsweringPlayerId == seatId &&
+                    !r.Kind.StartsWith(YC.Domain.State.InteractionRequest.MainlineCompletionInteractionPrefix, StringComparison.Ordinal) &&
+                    r.Kind != "collection.task");
+                bool anySeatHasOpen = orderedSeats.Any(AnyOpenForSeat);
+
+                foreach (int pid in orderedSeats.OrderByDescending(id => AnyOpenForSeat(id) ? 1 : 0))
                 {
-                    // 快通道剪枝：当前无本人开放请求、非收集阶段且非当前操作玩家时，跳过无效的完整视图投影
-                    bool hasOpenForSeat = state.EffectRuntime.InteractionRequests.Any(r =>
-                        r.Status == "open" && r.AnsweringPlayerId == pid &&
-                        !r.Kind.StartsWith(YC.Domain.State.InteractionRequest.MainlineCompletionInteractionPrefix, StringComparison.Ordinal) &&
-                        r.Kind != "collection.task");
+                    bool hasOpenForSeat = AnyOpenForSeat(pid);
+                    if (anySeatHasOpen && !hasOpenForSeat)
+                    {
+                        continue;
+                    }
                     if (!hasOpenForSeat && state.Phase != GamePhase.ResourceCollection && state.CurrentPlayerId != pid)
                     {
                         continue;
                     }
 
-                    if (TryStepSingleSeat(session, pid, out var decision, out var outcome, beforeDecision))
+                    if (TryStepSingleSeat(session, pid, out var decision, out var outcome, beforeDecision, afterSubmission))
                     {
                         steps++;
                         if (decision != null)

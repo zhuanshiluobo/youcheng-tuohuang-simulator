@@ -58,6 +58,8 @@ namespace NoMadCity.AiSim
                     return RunQuiz(opts);
                 case "probe-values":
                     return ValueProbeRunner.Run(opts);
+                case "audit-actions":
+                    return RunAuditActions(opts);
                 default:
                     Console.Error.WriteLine("Unknown command: " + cmd);
                     PrintUsage();
@@ -1156,6 +1158,311 @@ namespace NoMadCity.AiSim
             };
             Console.WriteLine(JsonConvert.SerializeObject(summary, Formatting.Indented));
             return passed == positions.Count ? 0 : 2;
+        }
+
+        private sealed class AbilityAuditStats
+        {
+            public string EntryKind = string.Empty;
+            public string ActionId = string.Empty;
+            public string DefinitionId = string.Empty;
+            public string AbilityId = string.Empty;
+            public string Description = string.Empty;
+            public int EnabledCount;
+            public int DisabledCount;
+            public int EnumeratedCount;
+            public int SelectedCount;
+            public int CommittedCount;
+            public double ScoreSum;
+            public double ScoreMin = double.PositiveInfinity;
+            public double ScoreMax = double.NegativeInfinity;
+            public double GapToWinnerSum;
+            public string SampleSourceCategory = string.Empty;
+            public string SampleCoverage = string.Empty;
+            public Dictionary<string, int> DisabledReasons = new Dictionary<string, int>(StringComparer.Ordinal);
+        }
+
+        private static int RunAuditActions(Dictionary<string, string> opts)
+        {
+            var modeCfg = ResolveModeConfig(opts, "enterprise");
+            string policyId = GetStr(opts, "policy", "hard_mix");
+            string policyConfig = GetStr(opts, "policy-config", null);
+            int players = GetInt(opts, "players", 4);
+            int seed = GetInt(opts, "seed", 0);
+            if (seed <= 0) seed = RandomNumberGenerator.GetInt32(100000, 99999999);
+            string contentRoot = ResolveContentRoot(opts);
+
+            var pack = ExternalContentPack.Load(contentRoot);
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = players,
+                RuleModeId = modeCfg.RuleModeId,
+                EnabledExpansionIds = new List<string>(modeCfg.Expansions),
+                ExplicitSeed = seed,
+                GameId = $"audit-{modeCfg.ModeLabel}-{seed}",
+                FastMode = false,
+                FullValidationMode = false
+            });
+
+            var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+            bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
+                                  string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase);
+            var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
+            var sharedPolicy = useMixedRoutes ? null : CreatePolicy(policyId, headless.MapQuery, policyConfig);
+            var seatPolicies = new Dictionary<int, IBotPolicy>();
+            for (int p = 1; p <= players; p++)
+            {
+                var sp = useMixedRoutes
+                    ? BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1], headless.MapQuery)
+                    : sharedPolicy;
+                seatPolicies[p] = sp;
+                coordinator.RegisterBotSeat(p, sp, seed * 31 + p, headless.Session.State.GameId);
+            }
+
+            var adapter = new YC.AI.Adapters.BotCandidateAdapter(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+            var statsByKey = new Dictionary<string, AbilityAuditStats>(StringComparer.Ordinal);
+            var cmdCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var optionIdToKey = new Dictionary<string, string>(StringComparer.Ordinal);
+            var rejectionStats = new Dictionary<string, (int Count, string SampleCand, string SamplePhase)>(StringComparer.Ordinal);
+            var settlementOptStats = new Dictionary<string, (int Seen, int Selected, double ScoreSum, string Cov, string Desc)>(StringComparer.Ordinal);
+            var openReqStats = new Dictionary<string, (int Total, int Declined, int Accepted, double ScoreSum)>(StringComparer.Ordinal);
+            int endedSettlementWithOptions = 0;
+            bool hasAbilityCatalogSeen = false;
+            int actionRoundTurnsAudited = 0;
+
+            AbilityAuditStats GetStat(YC.Domain.Effects.AbilityActionOption a)
+            {
+                string defId = a.SourceRef?.DefinitionId ?? string.Empty;
+                string abId = a.SourceRef?.AbilityId ?? string.Empty;
+                string key = $"{a.EntryKind}|{a.ActionId}|{defId}|{abId}";
+                if (!statsByKey.TryGetValue(key, out var st))
+                {
+                    st = new AbilityAuditStats
+                    {
+                        EntryKind = a.EntryKind ?? string.Empty,
+                        ActionId = a.ActionId ?? string.Empty,
+                        DefinitionId = defId,
+                        AbilityId = abId,
+                        Description = (string.IsNullOrEmpty(a.EntryCostDescription) ? "" : "[COST:" + a.EntryCostDescription + "] ") + (a.Description ?? string.Empty)
+                    };
+                    statsByKey[key] = st;
+                }
+                if (!string.IsNullOrEmpty(a.OptionId)) optionIdToKey[a.OptionId] = key;
+                return st;
+            }
+
+            headless.Session.CommandCommitted += (cmd, _, __) =>
+            {
+                string k = cmd.Kind.ToString();
+                cmdCounts.TryGetValue(k, out int c);
+                cmdCounts[k] = c + 1;
+                if (cmd.Kind == GameCommandKind.InvokeSettlementOption && cmd.Parameters != null)
+                {
+                    if (cmd.Parameters.TryGetValue("optionId", out string optId) &&
+                        !string.IsNullOrEmpty(optId) &&
+                        optionIdToKey.TryGetValue(optId, out string aKey) &&
+                        statsByKey.TryGetValue(aKey, out var st))
+                    {
+                        st.CommittedCount++;
+                    }
+                }
+            };
+
+            var rep = coordinator.RunHeadlessEpisode(
+                headless.Session,
+                seed,
+                maxCommands: 3000,
+                recordDecisions: true,
+                beforeDecision: (runtime, obs) =>
+                {
+                    if (obs?.View == null) return;
+                    var tac = runtime.Policy as TacticalDecisionService;
+
+                    // 审计收尾/结算窗口候选项评分
+                    if (obs.OpenRequests.Count == 0 && !string.IsNullOrEmpty(obs.View.ActiveSettlementWindowId) && tac != null)
+                    {
+                        var scands = adapter.EnumerateCandidates(obs, runtime.OperationIntent, allowOptionalInsertions: true, valueProfileService: tac.ValueProfile);
+                        foreach (var sc in scands.Where(c => c.Category == "settlement.option"))
+                        {
+                            var brk = tac.ScoreCandidate(obs, sc, runtime.StrategicContext, runtime.Ledger, runtime.OperationIntent);
+                            string skey = $"{sc.SourceId}|{sc.EffectSummary?.SourceCategory}|{string.Join(",", sc.EffectSummary?.CoverageGaps ?? new List<string>())}";
+                            settlementOptStats.TryGetValue(skey, out var cur);
+                            settlementOptStats[skey] = (cur.Seen + 1, cur.Selected, cur.ScoreSum + brk.FinalScore,
+                                sc.EffectSummary?.CoverageLevel.ToString() ?? "", sc.CandidateId);
+                        }
+                        return;
+                    }
+
+                    if (obs.OpenRequests.Count > 0) return;
+                    if (obs.Phase != GamePhase.ActionRound1 && obs.Phase != GamePhase.ActionRound2) return;
+                    actionRoundTurnsAudited++;
+                    if (obs.View.HasAbilityActionCatalog) hasAbilityCatalogSeen = true;
+
+                    var allAbilities = obs.View.AbilityActions ?? new List<YC.Domain.Effects.AbilityActionOption>();
+                    foreach (var a in allAbilities)
+                    {
+                        if (a == null) continue;
+                        var st = GetStat(a);
+                        if (a.Enabled) st.EnabledCount++;
+                        else
+                        {
+                            st.DisabledCount++;
+                            string dr = string.IsNullOrEmpty(a.DisabledReason) ? "disabled" : a.DisabledReason;
+                            st.DisabledReasons.TryGetValue(dr, out int dc);
+                            st.DisabledReasons[dr] = dc + 1;
+                        }
+                    }
+
+                    if (tac == null) return;
+                    var cands = adapter.EnumerateCandidates(obs, runtime.OperationIntent, allowOptionalInsertions: true, valueProfileService: tac.ValueProfile);
+                    if (cands.Count == 0) return;
+
+                    var scored = cands.Select(c => (Cand: c, Brk: tac.ScoreCandidate(obs, c, runtime.StrategicContext, runtime.Ledger, runtime.OperationIntent))).ToList();
+                    double maxScore = scored.Max(x => x.Brk.FinalScore);
+
+                    foreach (var item in scored)
+                    {
+                        if (item.Cand.Category != "ability_action") continue;
+                        string optId = item.Cand.CandidateId.StartsWith("ability:", StringComparison.Ordinal)
+                            ? item.Cand.CandidateId.Substring("ability:".Length)
+                            : string.Empty;
+                        if (!optionIdToKey.TryGetValue(optId, out string aKey) || !statsByKey.TryGetValue(aKey, out var st)) continue;
+                        st.EnumeratedCount++;
+                        double s = item.Brk.FinalScore;
+                        st.ScoreSum += s;
+                        if (s < st.ScoreMin) st.ScoreMin = s;
+                        if (s > st.ScoreMax) st.ScoreMax = s;
+                        st.GapToWinnerSum += (s - maxScore);
+                        if (string.IsNullOrEmpty(st.SampleSourceCategory)) st.SampleSourceCategory = item.Cand.EffectSummary?.SourceCategory ?? string.Empty;
+                        if (string.IsNullOrEmpty(st.SampleCoverage)) st.SampleCoverage = item.Cand.EffectSummary?.CoverageLevel.ToString() ?? string.Empty;
+                    }
+                },
+                afterSubmission: (runtime, obs, selected, outcome) =>
+                {
+                    if (outcome != null && outcome.Submitted && !outcome.Accepted)
+                    {
+                        string rk = $"{selected?.CommandKind}|{selected?.Category}|{outcome.ErrorCode}|{outcome.Reason}";
+                        rejectionStats.TryGetValue(rk, out var cur);
+                        rejectionStats[rk] = (cur.Count + 1, selected?.CandidateId ?? "", $"R{obs?.Round}:{obs?.Phase}");
+                    }
+                    if (selected != null && obs != null)
+                    {
+                        if (selected.Category == "settlement.option")
+                        {
+                            string skey = $"{selected.SourceId}|{selected.EffectSummary?.SourceCategory}|{string.Join(",", selected.EffectSummary?.CoverageGaps ?? new List<string>())}";
+                            settlementOptStats.TryGetValue(skey, out var cur);
+                            settlementOptStats[skey] = (cur.Seen, cur.Selected + 1, cur.ScoreSum, cur.Cov ?? "", cur.Desc ?? selected.CandidateId);
+                        }
+                        else if (selected.CandidateId == "end_action:settlement_window" &&
+                                 obs.SettlementOptions.Any(o => o.EntryKind != "optional_insertion"))
+                        {
+                            endedSettlementWithOptions++;
+                        }
+                        else if (obs.OpenRequests.Count > 0)
+                        {
+                            var req = obs.OpenRequests.FirstOrDefault(r => r.InteractionId == selected.RequestId) ?? obs.OpenRequests[0];
+                            string ik = $"{req.Kind}|{req.PromptKey}";
+                            bool isDecl = selected.EffectSummary?.IsDeclineOrEnd == true || selected.Category == "interaction.decline";
+                            openReqStats.TryGetValue(ik, out var cur);
+                            openReqStats[ik] = (cur.Total + 1, cur.Declined + (isDecl ? 1 : 0), cur.Accepted + (isDecl ? 0 : 1), cur.ScoreSum);
+                        }
+                    }
+                });
+
+            foreach (var dec in rep.Episode.Decisions)
+            {
+                if (dec?.SelectedCandidateId != null && dec.SelectedCandidateId.StartsWith("ability:", StringComparison.Ordinal))
+                {
+                    string optId = dec.SelectedCandidateId.Substring("ability:".Length);
+                    if (optionIdToKey.TryGetValue(optId, out string aKey) && statsByKey.TryGetValue(aKey, out var st))
+                    {
+                        st.SelectedCount++;
+                    }
+                }
+            }
+
+            var stFinal = headless.Session.State;
+            var seatSummary = stFinal.Players.Select(pl =>
+            {
+                var fs = stFinal.FinalScoring?.PlayerScores?.FirstOrDefault(x => x.PlayerId == pl.PlayerId);
+                var rt = coordinator.Seats[pl.PlayerId];
+                return new
+                {
+                    pl.PlayerId,
+                    TotalScore = fs != null ? fs.TotalScore : pl.Score,
+                    Facilities = stFinal.Map.Facilities.Count(f => f.PlayerId == pl.PlayerId),
+                    DeclaredStyles = pl.DeclaredCityStyles.Select(s => s.CityStyleId).ToList(),
+                    rt.SubmittedCommands,
+                    rt.RejectedCommands,
+                    rt.FallbackCount,
+                    rt.LastDiagnostic
+                };
+            }).ToList();
+
+            var abilityRows = statsByKey.Values
+                .OrderByDescending(x => x.EntryKind == "special")
+                .ThenByDescending(x => x.EnabledCount)
+                .ThenBy(x => x.ActionId, StringComparer.Ordinal)
+                .Select(x => new
+                {
+                    x.EntryKind,
+                    x.ActionId,
+                    x.DefinitionId,
+                    x.AbilityId,
+                    x.Description,
+                    x.EnabledCount,
+                    x.DisabledCount,
+                    x.EnumeratedCount,
+                    x.SelectedCount,
+                    x.CommittedCount,
+                    AvgScore = x.EnumeratedCount > 0 ? Math.Round(x.ScoreSum / x.EnumeratedCount, 2) : 0.0,
+                    MinScore = x.EnumeratedCount > 0 ? Math.Round(x.ScoreMin, 2) : 0.0,
+                    MaxScore = x.EnumeratedCount > 0 ? Math.Round(x.ScoreMax, 2) : 0.0,
+                    AvgGapToWinner = x.EnumeratedCount > 0 ? Math.Round(x.GapToWinnerSum / x.EnumeratedCount, 2) : 0.0,
+                    x.SampleSourceCategory,
+                    x.SampleCoverage,
+                    TopDisabledReasons = x.DisabledReasons.OrderByDescending(kv => kv.Value).Take(3).ToDictionary(kv => kv.Key, kv => kv.Value)
+                }).ToList();
+
+            var report = new
+            {
+                Mode = modeCfg.ModeLabel,
+                Seed = seed,
+                Succeeded = rep.Succeeded,
+                FailureReason = rep.FailureReason,
+                HasAbilityActionCatalog = hasAbilityCatalogSeen,
+                ActionRoundTurnsAudited = actionRoundTurnsAudited,
+                CommandCounts = cmdCounts.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                Seats = seatSummary,
+                Rejections = rejectionStats.OrderByDescending(kv => kv.Value.Count).Select(kv => new
+                {
+                    Key = kv.Key,
+                    Count = kv.Value.Count,
+                    SampleCandidate = kv.Value.SampleCand,
+                    SampleWhen = kv.Value.SamplePhase
+                }).ToList(),
+                EndedSettlementWithOptionsCount = endedSettlementWithOptions,
+                SettlementOptions = settlementOptStats.OrderByDescending(kv => kv.Value.Seen).Select(kv => new
+                {
+                    Key = kv.Key,
+                    Seen = kv.Value.Seen,
+                    Selected = kv.Value.Selected,
+                    AvgScore = kv.Value.Seen > 0 ? Math.Round(kv.Value.ScoreSum / kv.Value.Seen, 2) : 0.0,
+                    Coverage = kv.Value.Cov
+                }).ToList(),
+                OpenRequests = openReqStats.OrderByDescending(kv => kv.Value.Declined).ThenByDescending(kv => kv.Value.Total).Select(kv => new
+                {
+                    Key = kv.Key,
+                    Total = kv.Value.Total,
+                    Accepted = kv.Value.Accepted,
+                    Declined = kv.Value.Declined
+                }).ToList(),
+                AbilityActions = abilityRows
+            };
+
+            Console.WriteLine(JsonConvert.SerializeObject(report, Formatting.Indented));
+            return rep.Succeeded ? 0 : 2;
         }
 
         private static int RunReplay(Dictionary<string, string> opts)
