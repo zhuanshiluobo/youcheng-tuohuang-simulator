@@ -57,9 +57,13 @@ namespace YC.AI.Coordination
         private readonly StrategicContextService strategicService;
         private readonly ValueProfileService defaultValueProfile = new ValueProfileService();
 
-        public BotSeatCoordinator(IMapQueryService mapQuery, GameContentDefinitions publicDefinitions = null, IGameplayTextCatalog textCatalog = null)
+        public BotSeatCoordinator(
+            IMapQueryService mapQuery,
+            GameContentDefinitions publicDefinitions = null,
+            IGameplayTextCatalog textCatalog = null,
+            YC.Domain.Effects.EffectRegistry effectRegistry = null)
         {
-            candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog);
+            candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog, effectRegistry);
             strategicService = new StrategicContextService(mapQuery, defaultValueProfile);
         }
 

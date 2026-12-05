@@ -32,7 +32,7 @@ namespace YC.AI.Valuation
             profile.ReferencePrices[AssetValueKind.OriginiumShard] = 3.0;
             profile.ReferencePrices[AssetValueKind.Iron] = 4.0;
             profile.ReferencePrices[AssetValueKind.GoldVoucher] = 1.0;
-            profile.ReferencePrices[AssetValueKind.Score] = 15.0;
+            profile.ReferencePrices[AssetValueKind.Score] = 12.0;
             profile.ReferencePrices[AssetValueKind.PureOriginium] = 15.0;
 
             // 2. 基础效果与整体行动参考值（区间与约数保留原口径）
@@ -193,17 +193,19 @@ namespace YC.AI.Valuation
         public static ValueProfile CreateEndgameBoundaryProfile()
         {
             var profile = CreateDefault("yc.value_profile.endgame_boundary.v1");
+            double scorePrice = profile.ReferencePrices[AssetValueKind.Score];
             for (int r = 0; r < 8; r++)
             {
                 profile.RoundConversionCurves[AssetValueKind.GoldVoucher][r] = -1.0;
                 profile.RoundConversionCurves[AssetValueKind.Score][r] = 0.0;
-                profile.RoundConversionCurves[AssetValueKind.PureOriginium][r] = 0.0;
-                // 6 铁参考 24，计分 15 => 15/24 - 1 = -0.375
-                profile.RoundConversionCurves[AssetValueKind.Iron][r] = -0.375;
-                // 8 碎参考 24，计分 15 => 15/24 - 1 = -0.375
-                profile.RoundConversionCurves[AssetValueKind.OriginiumShard][r] = -0.375;
-                // 9 土参考 27，计分 15 => 15/27 - 1 = -4/9
-                profile.RoundConversionCurves[AssetValueKind.Originium][r] = 15.0 / 27.0 - 1.0;
+                // 1 矿账面 15，计分 scorePrice => scorePrice/15 - 1（K=12 时为 -0.20）
+                profile.RoundConversionCurves[AssetValueKind.PureOriginium][r] = scorePrice / 15.0 - 1.0;
+                // 6 铁参考 24，计分 scorePrice => scorePrice/24 - 1（K=12 时为 -0.50）
+                profile.RoundConversionCurves[AssetValueKind.Iron][r] = scorePrice / 24.0 - 1.0;
+                // 8 碎参考 24，计分 scorePrice => scorePrice/24 - 1（K=12 时为 -0.50）
+                profile.RoundConversionCurves[AssetValueKind.OriginiumShard][r] = scorePrice / 24.0 - 1.0;
+                // 9 土参考 27，计分 scorePrice => scorePrice/27 - 1（K=12 时为 -5/9）
+                profile.RoundConversionCurves[AssetValueKind.Originium][r] = scorePrice / 27.0 - 1.0;
             }
             return profile;
         }

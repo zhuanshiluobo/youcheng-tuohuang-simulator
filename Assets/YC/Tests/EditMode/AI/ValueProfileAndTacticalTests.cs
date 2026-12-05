@@ -35,12 +35,12 @@ namespace YC.Tests.EditMode.AI
                 Assert.That(direct.ConversionDelta, Is.EqualTo(0.0));
             }
 
-            // 终局边界：c钱=-1, c分=c矿=0, 6铁=-0.375
+            // 终局边界（按 Score=12 锚点：c钱=-1, c分=0, 1矿=-0.20, 6铁=8碎=-0.50, 9土=-5/9）
             var boundarySvc = new ValueProfileService(ValueProfileFactory.CreateEndgameBoundaryProfile());
-            Assert.That(boundarySvc.EvaluateDelta(lin, 8, true).TotalValue, Is.EqualTo(150.0).Within(1e-6));
-            Assert.That(boundarySvc.EvaluateDelta(trade, 8, true).TotalValue, Is.EqualTo(-15.0).Within(1e-6));
-            Assert.That(boundarySvc.EvaluateDelta(johnMom, 8, true).TotalValue, Is.EqualTo(-15.0).Within(1e-6));
-            Assert.That(boundarySvc.EvaluateDelta(buyIron, 8, true).TotalValue, Is.EqualTo(15.0).Within(1e-6));
+            Assert.That(boundarySvc.EvaluateDelta(lin, 8, true).TotalValue, Is.EqualTo(120.0).Within(1e-6));
+            Assert.That(boundarySvc.EvaluateDelta(trade, 8, true).TotalValue, Is.EqualTo(-12.0).Within(1e-6));
+            Assert.That(boundarySvc.EvaluateDelta(johnMom, 8, true).TotalValue, Is.EqualTo(-12.0).Within(1e-6));
+            Assert.That(boundarySvc.EvaluateDelta(buyIron, 8, true).TotalValue, Is.EqualTo(12.0).Within(1e-6));
         }
 
         [Test]
@@ -81,7 +81,7 @@ namespace YC.Tests.EditMode.AI
             double step5To6 = svc.EvaluateEndgameRoundingDelta(inv5, new AssetDelta { Iron = 1 }).TotalValue;
             double step6To7 = svc.EvaluateEndgameRoundingDelta(inv6, new AssetDelta { Iron = 1 }).TotalValue;
 
-            Assert.That(step5To6, Is.GreaterThan(10.0));
+            Assert.That(step5To6, Is.GreaterThan(8.0));
             Assert.That(step6To7, Is.LessThan(2.0));
             Assert.That(step5To6, Is.GreaterThan(step6To7 * 5.0));
         }

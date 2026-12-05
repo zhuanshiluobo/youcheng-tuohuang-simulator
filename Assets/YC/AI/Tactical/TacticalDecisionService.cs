@@ -193,8 +193,9 @@ namespace YC.AI.Tactical
                 summary.ConsumesMainAction &&
                 Math.Abs(valueProfileService.Profile.SpecialActionScale - 1.0) > 1e-6)
             {
-                double scaledBase = breakdown.BaseNetValue * valueProfileService.Profile.SpecialActionScale;
-                breakdown.BaseNetValue = scaledBase;
+                double scale = valueProfileService.Profile.SpecialActionScale;
+                breakdown.BaseNetValue *= scale;
+                breakdown.ConversionDelta *= scale;
                 breakdown.Sources.Add("profile:special_action_scale");
             }
 
@@ -211,14 +212,33 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 7. 长期倾向修正（若存在）
+            // 7. 长期倾向修正（若存在；弃牌/退还场景取反号，避免把高偏好角色优先弃掉）
             if (options.EnableStrategicBonus && strategicContext != null)
             {
-                if (!string.IsNullOrEmpty(summary.SourceDefinitionId) &&
+                bool isDiscardOrReturn = candidate.RequestKind == YC.Domain.Rules.ExpansionSetupFlow.BasicCharacterInteraction ||
+                                         candidate.RequestKind == "operator.dispatch.return" ||
+                                         (!string.IsNullOrEmpty(candidate.RequestKind) &&
+                                          candidate.RequestKind.IndexOf("discard", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!isDiscardOrReturn &&
+                    !string.IsNullOrEmpty(summary.SourceDefinitionId) &&
                     strategicContext.RolePreferences.TryGetValue(summary.SourceDefinitionId, out double rolePref))
                 {
                     breakdown.StrategicBonus += rolePref;
                     breakdown.Sources.Add("strategic:role_pref");
+                }
+                else if (isDiscardOrReturn && candidate.OptionIds != null && candidate.OptionIds.Count > 0)
+                {
+                    foreach (string optId in candidate.OptionIds)
+                    {
+                        var item = observation.View?.ItemZones?.Items?.FirstOrDefault(i => i.ItemId == optId);
+                        string defKey = item?.DefinitionId ?? string.Empty;
+                        if (!string.IsNullOrEmpty(defKey) &&
+                            strategicContext.RolePreferences.TryGetValue(defKey, out double discPref))
+                        {
+                            breakdown.StrategicBonus -= discPref;
+                            breakdown.Sources.Add("strategic:keep_role_pref");
+                        }
+                    }
                 }
                 if (!string.IsNullOrEmpty(summary.CityStyleId) &&
                     strategicContext.PrimaryStyleDirection?.CityStyleId == summary.CityStyleId)

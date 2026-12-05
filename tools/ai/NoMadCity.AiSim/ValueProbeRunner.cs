@@ -37,7 +37,7 @@ namespace NoMadCity.AiSim
     /// </summary>
     internal static class ValueProbeRunner
     {
-        private const double ScoreGoldAnchor = 15.0;
+        private const double ScoreGoldAnchor = 12.0;
 
         private sealed class ProbeSpec
         {
@@ -116,46 +116,173 @@ namespace NoMadCity.AiSim
         {
             return new List<ProbeSpec>
             {
-                // 1. 基础资源锚点与边际估值
+                // 1. 等账面规模基础资源净增探针（统一对齐到账面 12~15，消除小额门槛偏差与方差放大）
                 new ProbeSpec
                 {
                     ProbeId = "res.originium",
                     Group = "resource",
-                    UnitScale = 2.0,
-                    Description = "+2 源石（按每 1 单位归一化）",
-                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.Originium += 2; return true; }
+                    UnitScale = 4.0,
+                    Description = "+4 源岩（账面 12，按每 1 单位归一化）",
+                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.Originium += 4; return true; }
                 },
                 new ProbeSpec
                 {
                     ProbeId = "res.shard",
                     Group = "resource",
-                    UnitScale = 2.0,
-                    Description = "+2 源石碎片（按每 1 单位归一化）",
-                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.OriginiumShard += 2; return true; }
+                    UnitScale = 4.0,
+                    Description = "+4 源石碎片（账面 12，按每 1 单位归一化）",
+                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.OriginiumShard += 4; return true; }
                 },
                 new ProbeSpec
                 {
                     ProbeId = "res.iron",
                     Group = "resource",
-                    UnitScale = 2.0,
-                    Description = "+2 精炼铁（按每 1 单位归一化）",
-                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.Iron += 2; return true; }
+                    UnitScale = 3.0,
+                    Description = "+3 异铁（账面 12，按每 1 单位归一化）",
+                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.Iron += 3; return true; }
                 },
                 new ProbeSpec
                 {
                     ProbeId = "res.gold",
                     Group = "resource",
-                    UnitScale = 4.0,
-                    Description = "+4 金票（按每 1 单位归一化，终局理论下界 1.0 金票/单位）",
-                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.GoldVoucher += 4; return true; }
+                    UnitScale = 12.0,
+                    Description = "+12 金券（账面 12，按每 1 单位归一化）",
+                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.GoldVoucher += 12; return true; }
                 },
                 new ProbeSpec
                 {
                     ProbeId = "res.pure",
                     Group = "resource",
                     UnitScale = 1.0,
-                    Description = "+1 至纯源石（终局理论下界 1.0 分 = 15 金票）",
+                    Description = "+1 至纯源石（账面 15，终局保底 1.0 VP）",
                     Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Resources.PureOriginium += 1; return true; }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "res.score",
+                    Group = "resource",
+                    UnitScale = 1.0,
+                    Description = "+1 分数（锚点自检，理论恒定 ~1.0 VP）",
+                    Apply = (ctx, _) => { ctx.State.FindPlayer(ctx.SeatId).Score += 1; return true; }
+                },
+
+                // 1b. 直接等账面转化探针（账面 B = 0，直接测每 1 账面单位转换的真实 ΔVP，即 w[产出] - w[投入]）
+                new ProbeSpec
+                {
+                    ProbeId = "swap.ori_to_gold",
+                    Group = "swap",
+                    UnitScale = 6.0,
+                    Description = "-2 源岩 +6 金券（账面 6，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.Originium < 2) { ctx.SkipReason = "insufficient_ori"; return false; }
+                        r.Originium -= 2; r.GoldVoucher += 6; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.gold_to_ori",
+                    Group = "swap",
+                    UnitScale = 6.0,
+                    Description = "-6 金券 +2 源岩（账面 6，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.GoldVoucher < 6) { ctx.SkipReason = "insufficient_gold"; return false; }
+                        r.GoldVoucher -= 6; r.Originium += 2; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.shard_to_gold",
+                    Group = "swap",
+                    UnitScale = 6.0,
+                    Description = "-2 源石碎片 +6 金券（账面 6，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.OriginiumShard < 2) { ctx.SkipReason = "insufficient_shard"; return false; }
+                        r.OriginiumShard -= 2; r.GoldVoucher += 6; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.gold_to_shard",
+                    Group = "swap",
+                    UnitScale = 6.0,
+                    Description = "-6 金券 +2 源石碎片（账面 6，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.GoldVoucher < 6) { ctx.SkipReason = "insufficient_gold"; return false; }
+                        r.GoldVoucher -= 6; r.OriginiumShard += 2; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.iron_to_gold",
+                    Group = "swap",
+                    UnitScale = 8.0,
+                    Description = "-2 异铁 +8 金券（账面 8，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.Iron < 2) { ctx.SkipReason = "insufficient_iron"; return false; }
+                        r.Iron -= 2; r.GoldVoucher += 8; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.gold_to_iron",
+                    Group = "swap",
+                    UnitScale = 8.0,
+                    Description = "-8 金券 +2 异铁（账面 8，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.GoldVoucher < 8) { ctx.SkipReason = "insufficient_gold"; return false; }
+                        r.GoldVoucher -= 8; r.Iron += 2; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.pure_to_gold",
+                    Group = "swap",
+                    UnitScale = 15.0,
+                    Description = "-1 至纯源石 +15 金券（账面 15，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.PureOriginium < 1) { ctx.SkipReason = "insufficient_pure"; return false; }
+                        r.PureOriginium -= 1; r.GoldVoucher += 15; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.gold_to_pure",
+                    Group = "swap",
+                    UnitScale = 15.0,
+                    Description = "-15 金券 +1 至纯源石（账面 15，归一化为每 1 账面单位转化 ΔVP）",
+                    Apply = (ctx, _) =>
+                    {
+                        var r = ctx.State.FindPlayer(ctx.SeatId).Resources;
+                        if (r.GoldVoucher < 15) { ctx.SkipReason = "insufficient_gold"; return false; }
+                        r.GoldVoucher -= 15; r.PureOriginium += 1; return true;
+                    }
+                },
+                new ProbeSpec
+                {
+                    ProbeId = "swap.score_to_gold",
+                    Group = "swap",
+                    UnitScale = 1.0,
+                    Description = "-1 分数 +15 金券（整笔 ΔVP，直接检验 15 金券相对 1 分的净盈亏）",
+                    Apply = (ctx, _) =>
+                    {
+                        var pl = ctx.State.FindPlayer(ctx.SeatId);
+                        if (pl.Score < 1) { ctx.SkipReason = "insufficient_score"; return false; }
+                        pl.Score -= 1; pl.Resources.GoldVoucher += 15; return true;
+                    }
                 },
 
                 // 2. 核心通用效果
@@ -527,7 +654,7 @@ namespace NoMadCity.AiSim
                 var h = CreateSession(localPack);
                 var pols = BuildSeatPolicies(players, seed, policyId, policyConfig, h.MapQuery);
                 var sp = new SpatialValuationService(h.MapQuery);
-                var ad = new BotCandidateAdapter(h.MapQuery, h.ActiveCatalog.ContentDefinitions, h.ActiveCatalog.TextCatalog);
+                var ad = new BotCandidateAdapter(h.MapQuery, h.ActiveCatalog.ContentDefinitions, h.ActiveCatalog.TextCatalog, h.EffectRegistry);
                 return (h, pols, sp, ad);
             });
 
@@ -694,16 +821,35 @@ namespace NoMadCity.AiSim
         private static List<IBotPolicy> BuildSeatPolicies(int players, int seed, string policyId, string policyConfig, IMapQueryService mapQuery)
         {
             bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
-                                  string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase);
+                                  (string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(policyId, "hard_clean_mix", StringComparison.OrdinalIgnoreCase));
+            bool cleanPrior = string.Equals(policyId, "hard_clean_mix", StringComparison.OrdinalIgnoreCase);
             var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
             var shared = useMixedRoutes ? null : Program.CreatePolicy(policyId, mapQuery, policyConfig);
 
             var list = new List<IBotPolicy>(players);
             for (int p = 1; p <= players; p++)
             {
-                list.Add(useMixedRoutes
-                    ? BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1], mapQuery)
-                    : shared);
+                if (!useMixedRoutes)
+                {
+                    list.Add(shared);
+                }
+                else if (!cleanPrior)
+                {
+                    list.Add(BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1], mapQuery));
+                }
+                else
+                {
+                    // 干净单调先验混合策略：保留红区/蹲坑路线空间骨架，但将基础效果与资源转化曲线重置回 CreateDefault() 干净单调先验，
+                    // 彻底剥离旧版失真探针曲线，避免采样被歪策略自激污染。
+                    var bundle = BotDifficultyCatalog.CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1]);
+                    var cleanBase = ValueProfileFactory.CreateDefault("yc.value_profile.clean_prior.v1");
+                    bundle.ValueProfile.RoundConversionCurves = cleanBase.RoundConversionCurves;
+                    bundle.ValueProfile.EffectReferenceValues = cleanBase.EffectReferenceValues;
+                    bundle.ValueProfile.ReferencePrices = cleanBase.ReferencePrices;
+                    bundle.ValueProfile.ProfileVersion = "yc.value_profile.clean_prior." + bundle.RouteStrategyId;
+                    list.Add(new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, "hard_clean_" + bundle.RouteStrategyId));
+                }
             }
             return list;
         }
@@ -717,7 +863,8 @@ namespace NoMadCity.AiSim
             var coord = new BotSeatCoordinator(
                 headless.MapQuery,
                 headless.ActiveCatalog.ContentDefinitions,
-                headless.ActiveCatalog.TextCatalog);
+                headless.ActiveCatalog.TextCatalog,
+                headless.EffectRegistry);
             for (int p = 1; p <= seatPolicies.Count; p++)
             {
                 coord.RegisterBotSeat(p, seatPolicies[p - 1], baseSeed + p, gameId);
@@ -1139,7 +1286,8 @@ namespace NoMadCity.AiSim
                     rMap["R" + r] = new
                     {
                         N = sub.Count,
-                        UnitMeanDeltaVP = Math.Round(rm, 4),
+                        UnitMeanDeltaVP = Math.Round(rm, 6),
+                        UnitStdErrVP = Math.Round(rse, 6),
                         UnitGoldEquiv = Math.Round(rm * ScoreGoldAnchor, 2),
                         UnitStdErrGold = Math.Round(rse * ScoreGoldAnchor, 2)
                     };
@@ -1154,7 +1302,8 @@ namespace NoMadCity.AiSim
                     arMap["AR" + ar] = new
                     {
                         N = sub.Count,
-                        UnitMeanDeltaVP = Math.Round(am, 4),
+                        UnitMeanDeltaVP = Math.Round(am, 6),
+                        UnitStdErrVP = Math.Round(ase, 6),
                         UnitGoldEquiv = Math.Round(am * ScoreGoldAnchor, 2),
                         UnitStdErrGold = Math.Round(ase * ScoreGoldAnchor, 2)
                     };

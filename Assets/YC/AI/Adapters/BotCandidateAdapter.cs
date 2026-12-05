@@ -35,6 +35,7 @@ namespace YC.AI.Adapters
         private readonly IMapQueryService mapQuery;
         private readonly GameContentDefinitions publicDefinitions;
         private readonly IGameplayTextCatalog textCatalog;
+        private readonly EffectRegistry effectRegistry;
         private readonly ValueProfileService defaultValueProfile = new ValueProfileService();
         private readonly OneStepCityStyleEvaluator styleEvaluator = new OneStepCityStyleEvaluator();
         private ValueProfileService activeValueProfile;
@@ -55,11 +56,13 @@ namespace YC.AI.Adapters
         public BotCandidateAdapter(
             IMapQueryService mapQuery,
             GameContentDefinitions publicDefinitions = null,
-            IGameplayTextCatalog textCatalog = null)
+            IGameplayTextCatalog textCatalog = null,
+            EffectRegistry effectRegistry = null)
         {
             this.mapQuery = mapQuery ?? throw new ArgumentNullException(nameof(mapQuery));
             this.publicDefinitions = publicDefinitions ?? new GameContentDefinitions();
             this.textCatalog = textCatalog;
+            this.effectRegistry = effectRegistry;
             activeValueProfile = defaultValueProfile;
             eventOptionIndex = BuildEventOptionIndex(this.publicDefinitions);
         }
@@ -1953,9 +1956,15 @@ namespace YC.AI.Adapters
             if (canBuild)
             {
             var buildService = new BuildFacilityService();
+            if (effectRegistry != null)
+            {
+                buildService.UseQueries(new FacilityBuildQueryService(effectRegistry));
+            }
             var supplyIds = YC.Domain.Items.ItemZoneLegacyProjection.IsActive(clientState)
                 ? FacilityLayerQuery.Supply(clientState).Select(s => s.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
                 : clientState.Decks.FacilitySupply.ToList();
+            try
+            {
             buildService.WithReadOnlyQuery(clientState, playerId, supplyIds.ToArray(), q =>
             {
                 foreach (string facilityItemId in supplyIds)
@@ -2065,6 +2074,11 @@ namespace YC.AI.Adapters
                 }
                 return 0;
             });
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "facility_query_registry_required" || ex.Message == "facility_built_facts_source_missing")
+            {
+                // 无 EffectRegistry 注入的纯视图模式在城市面板存在叠加覆盖设施时安全跳过常规建房只读查询，避免未捕获异常中断对局
+            }
             }
 
             // D. 使用角色牌（仅旧目录模式下使用 UseCharacterCard；新能力目录已迁移至 AbilityActions）
@@ -2706,8 +2720,12 @@ namespace YC.AI.Adapters
                         bool canPayGold = facDef.GoldVoucherCost > 0 && CanAffordDelta(selfPlayer?.Resources, goldCostDelta);
                         if (canPayRes && canPayGold)
                         {
-                            double rCost = -vp.EvaluateDelta(resCostDelta, round, isExchange: false).TotalValue;
-                            double gCost = -vp.EvaluateDelta(goldCostDelta, round, isExchange: false).TotalValue;
+                            double rCost = round >= 7
+                                ? -vp.EvaluateEndgameRoundingDelta(selfPlayer?.Resources, resCostDelta).TotalValue
+                                : -vp.EvaluateDelta(resCostDelta, round, isExchange: false).TotalValue;
+                            double gCost = round >= 7
+                                ? -vp.EvaluateEndgameRoundingDelta(selfPlayer?.Resources, goldCostDelta).TotalValue
+                                : -vp.EvaluateDelta(goldCostDelta, round, isExchange: false).TotalValue;
                             AddAssetDelta(summary.SelfDelta, rCost <= gCost ? resCostDelta : goldCostDelta);
                         }
                         else if (canPayRes)
@@ -2979,13 +2997,30 @@ namespace YC.AI.Adapters
                 }
             }
 
-            // 7. 角色盖牌 / 干员特派选择 / 基础角色弃牌
-            if (request.Kind == "character.cover.card" ||
-                request.Kind == "operator.dispatch.choose" ||
-                request.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
+            // 7. 角色盖牌 / 干员特派选牌与退还 / 开局基础角色删牌
+            if (request.Kind == "character.cover.card")
             {
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
-                summary.MechanismScoreBonus = EstimateCharacterDefinitionValue(view, playerId, charDef);
+                summary.MechanismScoreBonus = EstimateCharacterDefinitionValue(view, playerId, charDef, checkCurrentAffordability: true);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "operator.dispatch.choose" ||
+                request.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
+            {
+                // 长期留牌/特派选牌：评估角色整局持有价值，不得因开局第 0 回合临时 0 钱而误杀带付费条件式的高价值角色（如山、极境等）
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
+                summary.MechanismScoreBonus = EstimateCharacterDefinitionValue(view, playerId, charDef, checkCurrentAffordability: false);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "operator.dispatch.return")
+            {
+                // 干员特派退还：退还价值越低的牌得分越高（负向估值），避免误退山/玛恩纳/高阶干员
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
+                summary.MechanismScoreBonus = -EstimateCharacterDefinitionValue(view, playerId, charDef, checkCurrentAffordability: false);
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;
@@ -3458,7 +3493,8 @@ namespace YC.AI.Adapters
             int playerId,
             string cardDefId,
             string mode,
-            InteractionView modeRequest = null)
+            InteractionView modeRequest = null,
+            bool checkCurrentAffordability = true)
         {
             const double NeutralFaceBaseline = 14.0;
             if (string.IsNullOrEmpty(cardDefId)) return NeutralFaceBaseline;
@@ -3478,7 +3514,7 @@ namespace YC.AI.Adapters
             {
                 if (!string.IsNullOrEmpty(lk) && LuaValuationByContentId.TryGetValue(lk, out var luaSum))
                 {
-                    if (!CanAffordDelta(self?.Resources, luaSum.SelfDelta))
+                    if (checkCurrentAffordability && !CanAffordDelta(self?.Resources, luaSum.SelfDelta))
                         return 2.0;
                     var vp = activeValueProfile ?? defaultValueProfile;
                     double lv = vp.EvaluateDelta(luaSum.SelfDelta, round, luaSum.IsExchange, luaSum.IncludesWholeActionBudget).TotalValue + luaSum.MechanismScoreBonus;
@@ -3526,7 +3562,7 @@ namespace YC.AI.Adapters
                 var parsedSum = new CandidateEffectSummary();
                 if (ApplyGenericRuleTextToSummary(modeText, parsedSum, defaultAsCost: false, influenceSupply: self?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
                 {
-                    if (!CanAffordDelta(self?.Resources, parsedSum.SelfDelta))
+                    if (checkCurrentAffordability && !CanAffordDelta(self?.Resources, parsedSum.SelfDelta))
                         return 2.0;
                     var vp = activeValueProfile ?? defaultValueProfile;
                     double v = vp.EvaluateDelta(parsedSum.SelfDelta, round, parsedSum.IsExchange, parsedSum.IncludesWholeActionBudget).TotalValue + parsedSum.MechanismScoreBonus;
@@ -3551,6 +3587,7 @@ namespace YC.AI.Adapters
                     case CharacterCardEffectKind.TexasSpecialDelivery: return 15.0;
                     case CharacterCardEffectKind.TexasRemoveAndDoubleMove: return 18.0;
                     case CharacterCardEffectKind.TinManEstablishPrestige:
+                        if (!checkCurrentAffordability) return 22.0;
                         int curG = self?.Resources?.GoldVoucher ?? 0;
                         return curG >= 27 ? 28.0 : curG >= 12 ? 23.0 : 16.5;
                     case CharacterCardEffectKind.TinManDeepPlanning: return 15.0;
@@ -3569,7 +3606,7 @@ namespace YC.AI.Adapters
             if (valueProfile != null) activeValueProfile = valueProfile;
             try
             {
-                return EstimateCharacterDefinitionValue(view, playerId, cardDefId);
+                return EstimateCharacterDefinitionValue(view, playerId, cardDefId, checkCurrentAffordability: false);
             }
             finally
             {
@@ -3577,10 +3614,10 @@ namespace YC.AI.Adapters
             }
         }
 
-        private double EstimateCharacterDefinitionValue(GameStateView view, int playerId, string cardDefId)
+        private double EstimateCharacterDefinitionValue(GameStateView view, int playerId, string cardDefId, bool checkCurrentAffordability = true)
         {
-            double s = EstimateCharacterModeValue(view, playerId, cardDefId, "strategy");
-            double t = EstimateCharacterModeValue(view, playerId, cardDefId, "tactic");
+            double s = EstimateCharacterModeValue(view, playerId, cardDefId, "strategy", checkCurrentAffordability: checkCurrentAffordability);
+            double t = EstimateCharacterModeValue(view, playerId, cardDefId, "tactic", checkCurrentAffordability: checkCurrentAffordability);
             return Math.Max(s, t) + Math.Min(s, t) * 0.25;
         }
 

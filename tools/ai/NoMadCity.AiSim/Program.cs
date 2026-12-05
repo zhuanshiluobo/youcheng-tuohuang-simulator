@@ -506,7 +506,7 @@ namespace NoMadCity.AiSim
                         FullValidationMode = false
                     });
 
-                    var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+                    var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
                     bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
                                           string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase);
                     var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
@@ -684,7 +684,7 @@ namespace NoMadCity.AiSim
                 }
             };
 
-            var coordinator = new BotSeatCoordinator(fastSession.MapQuery, fastSession.ActiveCatalog.ContentDefinitions, fastSession.ActiveCatalog.TextCatalog);
+            var coordinator = new BotSeatCoordinator(fastSession.MapQuery, fastSession.ActiveCatalog.ContentDefinitions, fastSession.ActiveCatalog.TextCatalog, fastSession.EffectRegistry);
             var policy = new RandomBaselinePolicy();
             for (int p = 1; p <= players; p++)
             {
@@ -848,7 +848,7 @@ namespace NoMadCity.AiSim
                         FullValidationMode = false
                     });
 
-                    var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+                    var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
                     var candPolicy = CreatePolicy(candidateId, headless.MapQuery, candidateConfig);
                     var basePolicy = CreatePolicy(baselineId, headless.MapQuery);
 
@@ -1205,7 +1205,7 @@ namespace NoMadCity.AiSim
                 FullValidationMode = false
             });
 
-            var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+            var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
             bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
                                   string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase);
             var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
@@ -1220,13 +1220,23 @@ namespace NoMadCity.AiSim
                 coordinator.RegisterBotSeat(p, sp, seed * 31 + p, headless.Session.State.GameId);
             }
 
-            var adapter = new YC.AI.Adapters.BotCandidateAdapter(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog);
+            var adapter = new YC.AI.Adapters.BotCandidateAdapter(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
             var statsByKey = new Dictionary<string, AbilityAuditStats>(StringComparer.Ordinal);
             var cmdCounts = new Dictionary<string, int>(StringComparer.Ordinal);
             var optionIdToKey = new Dictionary<string, string>(StringComparer.Ordinal);
             var rejectionStats = new Dictionary<string, (int Count, string SampleCand, string SamplePhase)>(StringComparer.Ordinal);
             var settlementOptStats = new Dictionary<string, (int Seen, int Selected, double ScoreSum, string Cov, string Desc)>(StringComparer.Ordinal);
             var openReqStats = new Dictionary<string, (int Total, int Declined, int Accepted, double ScoreSum)>(StringComparer.Ordinal);
+            var enterpriseSpecialChosenLevels = new Dictionary<int, int>();
+            var enterpriseSpecialMaxAvailLevels = new Dictionary<int, int>();
+            var enterpriseSpecialChosenById = new Dictionary<string, int>(StringComparer.Ordinal);
+            int enterpriseSpecialPickedMaxCount = 0;
+            int enterpriseSpecialPickedLowerThanMaxCount = 0;
+            var enterpriseSpecialLowerSamples = new List<string>();
+            var charCoverByCard = new Dictionary<string, int>(StringComparer.Ordinal);
+            var charUseModeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var charUseModeByCard = new Dictionary<string, int>(StringComparer.Ordinal);
+            var declineBySource = new Dictionary<string, (int Accepted, int Declined)>(StringComparer.Ordinal);
             int endedSettlementWithOptions = 0;
             bool hasAbilityCatalogSeen = false;
             int actionRoundTurnsAudited = 0;
@@ -1366,6 +1376,78 @@ namespace NoMadCity.AiSim
                             bool isDecl = selected.EffectSummary?.IsDeclineOrEnd == true || selected.Category == "interaction.decline";
                             openReqStats.TryGetValue(ik, out var cur);
                             openReqStats[ik] = (cur.Total + 1, cur.Declined + (isDecl ? 1 : 0), cur.Accepted + (isDecl ? 0 : 1), cur.ScoreSum);
+
+                            // 细粒度追踪：企业特效选择等级分布、角色牌盖放/使用模式、以及放弃来源分布
+                            if (req.Kind == "enterprise.special" && !isDecl && selected.OptionIds != null && selected.OptionIds.Count > 0)
+                            {
+                                string chosenCid = selected.OptionIds[0];
+                                var specArr = req.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "candidateSpecialIds")?.Value;
+                                int ParseSpecLevel(string specId, string cid)
+                                {
+                                    string raw = !string.IsNullOrEmpty(specId) ? specId : (cid ?? string.Empty);
+                                    var m = System.Text.RegularExpressions.Regex.Match(raw, @"(?:level|lv|l)[._-]?([1-5])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                    if (m.Success && int.TryParse(m.Groups[1].Value, out int lv)) return lv;
+                                    var m2 = System.Text.RegularExpressions.Regex.Match(raw, @"\.([1-5])\.special", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                    if (m2.Success && int.TryParse(m2.Groups[1].Value, out int lv2)) return lv2;
+                                    return 0;
+                                }
+                                int maxLv = 0;
+                                int chosenLv = 0;
+                                string chosenSpecId = chosenCid;
+                                for (int i = 0; i < req.CandidateIds.Count; i++)
+                                {
+                                    string sid = (specArr?.Kind == YC.Domain.State.NormalizedValueKind.Array && i < specArr.Items.Count)
+                                        ? (specArr.Items[i]?.StringValue ?? string.Empty)
+                                        : string.Empty;
+                                    int lv = ParseSpecLevel(sid, req.CandidateIds[i]);
+                                    if (lv > maxLv) maxLv = lv;
+                                    if (req.CandidateIds[i] == chosenCid)
+                                    {
+                                        chosenLv = lv;
+                                        if (!string.IsNullOrEmpty(sid)) chosenSpecId = sid;
+                                    }
+                                }
+                                enterpriseSpecialChosenLevels.TryGetValue(chosenLv, out int clc);
+                                enterpriseSpecialChosenLevels[chosenLv] = clc + 1;
+                                enterpriseSpecialMaxAvailLevels.TryGetValue(maxLv, out int mlc);
+                                enterpriseSpecialMaxAvailLevels[maxLv] = mlc + 1;
+                                enterpriseSpecialChosenById.TryGetValue(chosenSpecId, out int scnt);
+                                enterpriseSpecialChosenById[chosenSpecId] = scnt + 1;
+                                if (chosenLv >= maxLv) enterpriseSpecialPickedMaxCount++;
+                                else
+                                {
+                                    enterpriseSpecialPickedLowerThanMaxCount++;
+                                    if (enterpriseSpecialLowerSamples.Count < 15)
+                                        enterpriseSpecialLowerSamples.Add($"R{obs.Round}:P{obs.SeatPlayerId}:picked={chosenSpecId}(L{chosenLv})<maxL{maxLv}");
+                                }
+                            }
+                            else if (req.Kind == "character.cover.card" && selected.OptionIds != null && selected.OptionIds.Count > 0)
+                            {
+                                string itemId = selected.OptionIds[0];
+                                var item = obs.View?.ItemZones?.Items?.FirstOrDefault(it => it.ItemId == itemId);
+                                string cardKey = item?.DefinitionId ?? itemId;
+                                charCoverByCard.TryGetValue(cardKey, out int cc);
+                                charCoverByCard[cardKey] = cc + 1;
+                            }
+                            else if (req.Kind == "character.use.mode" && selected.OptionIds != null && selected.OptionIds.Count > 0)
+                            {
+                                string modeOpt = selected.OptionIds[0] ?? "unknown";
+                                charUseModeCounts.TryGetValue(modeOpt, out int mc);
+                                charUseModeCounts[modeOpt] = mc + 1;
+                                var ownerNode = headless.Session.State.EffectRuntime.EffectNodes.FirstOrDefault(e => e.EffectId == req.OwnerEffectId);
+                                string cardId = req.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "cardDefinitionId" || p.Name == "definitionId" || p.Name == "characterId")?.Value?.StringValue
+                                    ?? ownerNode?.SourceId ?? "unknown";
+                                string pairKey = $"{cardId}|{modeOpt}";
+                                charUseModeByCard.TryGetValue(pairKey, out int pc);
+                                charUseModeByCard[pairKey] = pc + 1;
+                            }
+                            else if (req.Kind == "action.decline_effect" || req.Kind == "effect.condition.confirm")
+                            {
+                                var ownerNode = headless.Session.State.EffectRuntime.EffectNodes.FirstOrDefault(e => e.EffectId == req.OwnerEffectId);
+                                string src = !string.IsNullOrEmpty(ownerNode?.SourceId) ? ownerNode.SourceId : (ownerNode?.EffectTypeId ?? req.PromptKey ?? "unknown");
+                                declineBySource.TryGetValue(src, out var ds);
+                                declineBySource[src] = (ds.Accepted + (isDecl ? 0 : 1), ds.Declined + (isDecl ? 1 : 0));
+                            }
                         }
                     }
                 });
@@ -1383,6 +1465,41 @@ namespace NoMadCity.AiSim
             }
 
             var stFinal = headless.Session.State;
+
+            // 终局企业等级分布 + EffectNodes 实际执行企业特效统计
+            var enterpriseFinalLevelDist = new Dictionary<int, int>();
+            var enterpriseFinalPerPlayer = new List<object>();
+            var entDefs = headless.EffectRegistry?.EnterpriseDefinitions;
+            if (entDefs != null)
+            {
+                var entQuery = new YC.Domain.Enterprises.EnterpriseStateQuery(entDefs);
+                var activeEntIds = entQuery.GetEnterpriseItemIds(stFinal);
+                if (activeEntIds != null)
+                {
+                    foreach (var pl in stFinal.Players)
+                    {
+                        var levels = new Dictionary<string, int>(StringComparer.Ordinal);
+                        foreach (string eid in activeEntIds)
+                        {
+                            int lv = entQuery.GetLevel(stFinal, pl.PlayerId, eid);
+                            if (lv < 0) continue;
+                            enterpriseFinalLevelDist.TryGetValue(lv, out int cnt);
+                            enterpriseFinalLevelDist[lv] = cnt + 1;
+                            var eItem = stFinal.ItemZones.Items.FirstOrDefault(it => it.ItemId == eid);
+                            levels[eItem?.DefinitionId ?? eid] = lv;
+                        }
+                        enterpriseFinalPerPlayer.Add(new { pl.PlayerId, Levels = levels });
+                    }
+                }
+            }
+
+            var entSpecialNodeStatus = stFinal.EffectRuntime.EffectNodes
+                .Where(n => n.EffectTypeId == YC.Domain.Effects.LuaDomainEffectTypeIds.ActivateEnterpriseSpecial ||
+                            n.EffectTypeId == YC.Domain.Enterprises.EnterpriseSpecialSelectionExecutor.UpgradeThenActivateTypeId ||
+                            n.EffectTypeId == YC.Domain.Enterprises.EnterpriseSpecialSelectionExecutor.ActivateAllTypeId)
+                .GroupBy(n => $"{n.EffectTypeId}|{n.Status}|{n.FailureReason ?? ""}", StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
             var seatSummary = stFinal.Players.Select(pl =>
             {
                 var fs = stFinal.FinalScoring?.PlayerScores?.FirstOrDefault(x => x.PlayerId == pl.PlayerId);
@@ -1458,6 +1575,26 @@ namespace NoMadCity.AiSim
                     Accepted = kv.Value.Accepted,
                     Declined = kv.Value.Declined
                 }).ToList(),
+                EnterpriseUtilization = new
+                {
+                    FinalLevelDist = enterpriseFinalLevelDist.OrderBy(kv => kv.Key).ToDictionary(kv => "L" + kv.Key, kv => kv.Value),
+                    FinalLevelsByPlayer = enterpriseFinalPerPlayer,
+                    SpecialChosenLevelDist = enterpriseSpecialChosenLevels.OrderBy(kv => kv.Key).ToDictionary(kv => "L" + kv.Key, kv => kv.Value),
+                    SpecialMaxAvailLevelDist = enterpriseSpecialMaxAvailLevels.OrderBy(kv => kv.Key).ToDictionary(kv => "L" + kv.Key, kv => kv.Value),
+                    SpecialPickedMaxCount = enterpriseSpecialPickedMaxCount,
+                    SpecialPickedLowerThanMaxCount = enterpriseSpecialPickedLowerThanMaxCount,
+                    SpecialLowerSamples = enterpriseSpecialLowerSamples,
+                    SpecialChosenById = enterpriseSpecialChosenById.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                    SpecialEffectNodeStatus = entSpecialNodeStatus
+                },
+                CharacterUtilization = new
+                {
+                    CoverByCard = charCoverByCard.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                    UseModeCounts = charUseModeCounts.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                    UseModeByCard = charUseModeByCard.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                    DeclineEffectBySource = declineBySource.OrderByDescending(kv => kv.Value.Declined).ThenByDescending(kv => kv.Value.Accepted)
+                        .ToDictionary(kv => kv.Key, kv => new { kv.Value.Accepted, kv.Value.Declined })
+                },
                 AbilityActions = abilityRows
             };
 

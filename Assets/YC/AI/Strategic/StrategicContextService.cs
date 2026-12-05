@@ -228,7 +228,7 @@ namespace YC.AI.Strategic
                 int reqCount = def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
                 if (reqCount <= 0) reqCount = Math.Max(1, def.DeclarationRequirement?.RequiredFacilityCount ?? 3);
                 // 优先选择性价比高且需求设施数适中的城市样式
-                double score = def.Score * 15.0 - reqCount * 6.0;
+                double score = def.Score * valueProfile.GetBaseUnitPrice(AssetValueKind.Score) - reqCount * 6.0;
                 ranked.Add((id, score, reqCount));
             }
 
