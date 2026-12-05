@@ -1730,6 +1730,7 @@ namespace YC.AI.Adapters
                 {
                     summary.SourceCategory = "enterprise.upgrade";
                     summary.SelfDelta.EnterpriseUpgradeCount = 1;
+                    summary.MechanismScoreBonus += EvaluateBestEnterpriseUpgradeProgressionDelta(observation.View, playerId, 1);
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                 }
                 else if (isEnterpriseSpecial)
@@ -1874,6 +1875,10 @@ namespace YC.AI.Adapters
 
                     if (parsed)
                     {
+                        if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                        {
+                            summary.MechanismScoreBonus += EvaluateBestEnterpriseUpgradeProgressionDelta(observation.View, playerId, summary.SelfDelta.EnterpriseUpgradeCount);
+                        }
                         summary.CoverageLevel = ValuationCoverageLevel.Full;
                     }
                     else
@@ -2322,9 +2327,7 @@ namespace YC.AI.Adapters
             }
 
             // J. 当处于受限主行动额度（例如额外获得的受限建设/探索额度且无可执行目标）或当前无其它合法主行动时，提供安全结束回合回退
-            if (observation.Self.RestrictedMainActionsThisTurn > 0 ||
-                !canSpecial || !canBuild || !canMove || !canExplore || !canDispatch || !canDeploy ||
-                output.Count == 0)
+            if (observation.Self.RestrictedMainActionsThisTurn > 0 || output.Count == 0)
             {
                 var endCmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.EndAction };
                 TagBotActor(endCmd);
@@ -2842,52 +2845,22 @@ namespace YC.AI.Adapters
                 }
             }
 
-            // 5. 企业升级选择：去掉过陡的线性滚雪球偏置，结合下一级真实文本奖励与+2级温和前瞻（官方与 DIY 企业通用）
+            // 5. 企业升级选择：引入四家企业当前等级维度，计算“解锁高阶特效相对当前全局最强特效的收益差 ΔS”+ 即时到达奖励 + 领先企业聚焦冲级（官方与 DIY 企业通用，不改基础表）
             if (request.Kind == "enterprise.upgrade" || request.Kind == "round.enterprise.upgrade")
             {
                 int level = GetPlayerEnterpriseLevel(view, playerId, cid);
                 if (level >= 0)
                 {
-                    var selfPlayer = view?.Players?.FirstOrDefault(p => p.PlayerId == playerId);
-                    int round = Math.Max(1, view?.Round ?? 1);
-                    var vp = activeValueProfile ?? defaultValueProfile;
-                    double baseMilestone = level == 0 ? 5.0
-                        : level == 1 ? 5.5
-                        : level == 2 ? 6.5
-                        : level == 3 ? 7.0
-                        : level == 4 ? 8.5
-                        : -5.0;
-                    summary.MechanismScoreBonus = baseMilestone;
-                    if (level < 5)
+                    string entDefId = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
+                    var allEntStates = GetAllPlayerEnterpriseStates(view, playerId);
+                    double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(view, playerId, allEntStates);
+                    int maxNonFullLevel = 0;
+                    foreach (var st in allEntStates)
                     {
-                        string entDefId = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
-                        string nextLevelText = ResolveTextKey("core:" + entDefId + ".level_" + (level + 1).ToString(CultureInfo.InvariantCulture) + ".description");
-                        if (!string.IsNullOrWhiteSpace(nextLevelText))
-                        {
-                            var nextSum = new CandidateEffectSummary();
-                            if (ApplyGenericRuleTextToSummary(nextLevelText, nextSum, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
-                            {
-                                double nextVal = vp.EvaluateDelta(nextSum.SelfDelta, round, nextSum.IsExchange, nextSum.IncludesWholeActionBudget).TotalValue + nextSum.MechanismScoreBonus;
-                                // 升级解锁的是可复用能力/特效或即时奖励；若带条件式扣费则只计正净期望，不因未立即支付而扣成负分
-                                if (nextVal > 0.0)
-                                    summary.MechanismScoreBonus += Math.Min(20.0, nextVal * 0.55);
-                            }
-                        }
-                        if (level + 2 <= 5)
-                        {
-                            string lookText = ResolveTextKey("core:" + entDefId + ".level_" + (level + 2).ToString(CultureInfo.InvariantCulture) + ".description");
-                            if (!string.IsNullOrWhiteSpace(lookText))
-                            {
-                                var lookSum = new CandidateEffectSummary();
-                                if (ApplyGenericRuleTextToSummary(lookText, lookSum, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
-                                {
-                                    double lookVal = vp.EvaluateDelta(lookSum.SelfDelta, round, lookSum.IsExchange, lookSum.IncludesWholeActionBudget).TotalValue + lookSum.MechanismScoreBonus;
-                                    if (lookVal > 0.0)
-                                        summary.MechanismScoreBonus += Math.Min(8.0, lookVal * 0.22);
-                                }
-                            }
-                        }
+                        if (st.Level < 5 && st.Level > maxNonFullLevel) maxNonFullLevel = st.Level;
                     }
+                    summary.MechanismScoreBonus = EvaluateEnterpriseUpgradeTargetScore(
+                        view, playerId, entDefId, level, maxNonFullLevel, curBestSpecial);
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                     summary.CoverageGaps.Clear();
                     return;
@@ -3220,6 +3193,224 @@ namespace YC.AI.Adapters
             return int.TryParse(marker.SlotId.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out int lvl) ? lvl : -1;
         }
 
+        private List<(string ItemId, string DefId, int Level)> GetAllPlayerEnterpriseStates(GameStateView view, int playerId)
+        {
+            var list = new List<(string ItemId, string DefId, int Level)>();
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null) return list;
+            string localId = "cooperation_" + playerId.ToString(CultureInfo.InvariantCulture);
+            foreach (var z in view.ItemZones.Zones)
+            {
+                if (z?.Zone == null ||
+                    z.Zone.ParentKind != ZoneParentKind.Item ||
+                    z.Zone.TemplateId != "core.zone.board_marker_track" ||
+                    z.Zone.LocalZoneId != localId ||
+                    z.Zone.OwnerPlayerId != playerId)
+                {
+                    continue;
+                }
+                var marker = view.ItemZones.Items.FirstOrDefault(i => i != null && i.ZoneId == z.Zone.ZoneId);
+                if (marker == null || string.IsNullOrEmpty(marker.SlotId) || !marker.SlotId.StartsWith("level_", StringComparison.Ordinal))
+                    continue;
+                if (!int.TryParse(marker.SlotId.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out int lvl))
+                    continue;
+                string entItemId = z.Zone.ParentId;
+                string entDefId = ResolveItemDefinitionId(view, entItemId);
+                list.Add((entItemId, entDefId, lvl));
+            }
+            return list;
+        }
+
+        private double EstimateEnterpriseLevelValue(
+            GameStateView view,
+            int playerId,
+            string entDefId,
+            int level,
+            out bool isSpecial,
+            out bool isReward)
+        {
+            isSpecial = false;
+            isReward = false;
+            if (string.IsNullOrEmpty(entDefId) || level < 1 || level > 5) return 0.0;
+
+            var entDef = effectRegistry?.EnterpriseDefinitions?.FindEnterprise(entDefId);
+            var lvDef = entDef?.Levels?.FirstOrDefault(x => x != null && x.Level == level);
+            if (lvDef != null)
+            {
+                isSpecial = string.Equals(lvDef.Kind, "special", StringComparison.OrdinalIgnoreCase);
+                isReward = string.Equals(lvDef.Kind, "reward", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase);
+            }
+
+            string desc = ResolveTextKey("core:" + entDefId + ".level_" + level.ToString(CultureInfo.InvariantCulture) + ".description");
+            if (string.IsNullOrWhiteSpace(desc) && isSpecial)
+                desc = ResolveTextKey("core:condition." + entDefId + ".level_" + level.ToString(CultureInfo.InvariantCulture) + ".special");
+
+            if (lvDef == null)
+            {
+                string condKey = ResolveTextKey("core:condition." + entDefId + ".level_" + level.ToString(CultureInfo.InvariantCulture) + ".special");
+                if (!string.IsNullOrWhiteSpace(condKey)) isSpecial = true;
+                else isReward = true;
+            }
+
+            double parsedVal = 0.0;
+            if (!string.IsNullOrWhiteSpace(desc))
+            {
+                var selfPlayer = view?.Players?.FirstOrDefault(p => p.PlayerId == playerId);
+                int round = Math.Max(1, view?.Round ?? 1);
+                var vp = activeValueProfile ?? defaultValueProfile;
+                var tmp = new CandidateEffectSummary();
+                if (ApplyGenericRuleTextToSummary(desc, tmp, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
+                {
+                    double raw = vp.EvaluateDelta(tmp.SelfDelta, round, tmp.IsExchange, tmp.IncludesWholeActionBudget).TotalValue + tmp.MechanismScoreBonus;
+                    if (raw > 0.0) parsedVal = raw;
+                }
+            }
+
+            if (isSpecial)
+            {
+                double tierFloor = 6.0 + level * 4.5;
+                return parsedVal > 0.0 ? Math.Max(tierFloor, parsedVal + level * 2.2) : tierFloor;
+            }
+            if (isReward)
+            {
+                bool isDeptReward = lvDef != null && string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase);
+                double rewardFloor = isDeptReward ? (8.0 + level * 3.0) : (7.0 + level * 3.0);
+                return Math.Max(rewardFloor, parsedVal);
+            }
+            return parsedVal;
+        }
+
+        private double ComputeBestUnlockedEnterpriseSpecialValue(
+            GameStateView view,
+            int playerId,
+            List<(string ItemId, string DefId, int Level)> allStates)
+        {
+            double best = 0.0;
+            if (allStates == null) return 0.0;
+            foreach (var st in allStates)
+            {
+                for (int lv = 1; lv <= st.Level && lv <= 5; lv++)
+                {
+                    double v = EstimateEnterpriseLevelValue(view, playerId, st.DefId, lv, out bool isSpec, out _);
+                    if (isSpec && v > best) best = v;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// 计算将某企业从 curLevel 升 1 级的客观全轨进度收益（不含集中冲级决胜加权）：
+        /// 1. 立即到达 curLevel+1 的奖励，或解锁特效相对当前四企业最强特效的净收益差 ΔS = max(0, S_new - S_best) × 预期触发次数；
+        /// 2. 全轨里程碑牵引（curLevel+2 .. L5）：越接近高级特效或 L5 大奖，前进一步带来的折现跃迁越大，自动跨过空白过渡级并持续聚焦冲顶；
+        /// 3. 残局（R7-R8）对剩余回合不可达的远期里程碑平滑衰减，避免 R8 浪费行动开空壳 L1。
+        /// </summary>
+        private double EvaluateEnterpriseUpgradeRawProgressionValue(
+            GameStateView view,
+            int playerId,
+            string entDefId,
+            int curLevel,
+            double curBestSpecial)
+        {
+            if (curLevel < 0 || curLevel >= 5) return -5.0;
+            int round = Math.Max(1, view?.Round ?? 1);
+            int maxReachableSteps = round <= 4 ? 5 : (round == 5 ? 4 : (round == 6 ? 3 : (round == 7 ? 2 : 1)));
+            double baseFutureTriggers = Math.Max(0.45, Math.Min(2.0, (9 - round) * 0.34));
+
+            double raw = 0.0;
+            for (int lv = curLevel + 1; lv <= 5; lv++)
+            {
+                int dist = lv - curLevel; // 1 = 本次升级立即到达；2..5 = 未来第 dist 步到达
+                double v = EstimateEnterpriseLevelValue(view, playerId, entDefId, lv, out bool isSpec, out bool isRew);
+                if (!isSpec && !isRew) continue; // empty 过渡级自身为 0，依靠后方里程碑牵引跨过
+
+                double milestoneVal = 0.0;
+                if (isRew)
+                {
+                    milestoneVal = Math.Min(40.0, v);
+                }
+                else if (isSpec)
+                {
+                    double delayedTriggers = Math.Max(0.35, baseFutureTriggers - (dist - 1) * 0.25);
+                    double specialGain = Math.Max(0.0, v - curBestSpecial);
+                    milestoneVal = Math.Min(36.0, specialGain * delayedTriggers + v * 0.15);
+                }
+
+                // 严格守恒的折现边际权重：d=1 拿全额到达收益，d=2..5 为前进一步带来的折现跃迁 (1-γ)γ^(d-1)，避免低级多段叠加虚高反超 L4→L5
+                double stepWeight = dist == 1 ? 1.00
+                    : dist == 2 ? 0.22
+                    : dist == 3 ? 0.13
+                    : dist == 4 ? 0.07
+                    : 0.04;
+                if (dist > maxReachableSteps)
+                {
+                    stepWeight *= 0.25;
+                }
+                raw += milestoneVal * stepWeight;
+            }
+            return raw;
+        }
+
+        private double EvaluateEnterpriseUpgradeTargetScore(
+            GameStateView view,
+            int playerId,
+            string entDefId,
+            int curLevel,
+            int maxNonFullLevel,
+            double curBestSpecial)
+        {
+            if (curLevel < 0 || curLevel >= 5) return -5.0;
+            double score = EvaluateEnterpriseUpgradeRawProgressionValue(view, playerId, entDefId, curLevel, curBestSpecial);
+
+            // 领先非满级企业集中冲级加权：在已有推进中的企业上持续砸级冲高级特效/L5大奖，不分散点成多个 L1
+            if (maxNonFullLevel > 0)
+            {
+                if (curLevel == maxNonFullLevel)
+                {
+                    score += 4.5 + curLevel * 1.8;
+                }
+                else if (curLevel > 0)
+                {
+                    score += curLevel * 0.9;
+                }
+            }
+            return score;
+        }
+
+        /// <summary>
+        /// 局部评估“此刻获得 N 次企业升级”相对中性基准升级的额外收益差（仅用于行动/事件/角色出牌判断，绝不改动基础数值表）。
+        /// </summary>
+        private double EvaluateBestEnterpriseUpgradeProgressionDelta(GameStateView view, int playerId, int upgradeCount)
+        {
+            if (upgradeCount <= 0) return 0.0;
+            var allStates = GetAllPlayerEnterpriseStates(view, playerId);
+            if (allStates.Count == 0) return 0.0;
+
+            var vp = activeValueProfile ?? defaultValueProfile;
+            int round = Math.Max(1, view?.Round ?? 1);
+            double baseRef = Math.Max(8.0, vp.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, isExchange: false).TotalValue);
+
+            bool anyUpgradeable = allStates.Any(s => s.Level >= 0 && s.Level < 5);
+            if (!anyUpgradeable) return -baseRef * upgradeCount;
+
+            double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(view, playerId, allStates);
+
+            double bestRawProg = 0.0;
+            foreach (var st in allStates)
+            {
+                if (st.Level < 0 || st.Level >= 5) continue;
+                double raw = EvaluateEnterpriseUpgradeRawProgressionValue(view, playerId, st.DefId, st.Level, curBestSpecial);
+                if (raw > bestRawProg) bestRawProg = raw;
+            }
+
+            // 温和有界修正：临近高阶特效 ΔS 跃迁或 L5 大奖时给适度正加成（最高 +5.5），不压垮建设/探索经济；
+            // R1-R6 只要尚有未满级企业下限为 0；R7-R8 无可达奖励时温和衰减（最低 -2.0）。
+            double neutralRef = baseRef * 1.45;
+            double delta = (bestRawProg - neutralRef) * 0.30;
+            double minDelta = round >= 7 ? -2.0 : 0.0;
+            double perUpgradeDelta = Math.Max(minDelta, Math.Min(5.5, delta));
+            return perUpgradeDelta * Math.Min(2, upgradeCount);
+        }
+
         private static string ResolveActiveCharacterDefinitionId(GameStateView view, InteractionView request, int playerId)
         {
             var use = view?.CharacterUses?.FirstOrDefault(u => u != null && u.OwnerEffectId == request.OwnerEffectId)
@@ -3518,6 +3709,10 @@ namespace YC.AI.Adapters
                         return 2.0;
                     var vp = activeValueProfile ?? defaultValueProfile;
                     double lv = vp.EvaluateDelta(luaSum.SelfDelta, round, luaSum.IsExchange, luaSum.IncludesWholeActionBudget).TotalValue + luaSum.MechanismScoreBonus;
+                    if (checkCurrentAffordability && luaSum.SelfDelta.EnterpriseUpgradeCount > 0)
+                    {
+                        lv += EvaluateBestEnterpriseUpgradeProgressionDelta(view, playerId, luaSum.SelfDelta.EnterpriseUpgradeCount);
+                    }
                     return Math.Max(4.0, lv);
                 }
             }
@@ -4217,6 +4412,10 @@ namespace YC.AI.Adapters
 
             if (extractedAny)
             {
+                if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                {
+                    summary.MechanismScoreBonus += EvaluateBestEnterpriseUpgradeProgressionDelta(view, selfPlayerId, summary.SelfDelta.EnterpriseUpgradeCount);
+                }
                 summary.SourceDefinitionId = card.CardId;
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
