@@ -820,12 +820,30 @@ namespace NoMadCity.AiSim
 
         private static List<IBotPolicy> BuildSeatPolicies(int players, int seed, string policyId, string policyConfig, IMapQueryService mapQuery)
         {
+            bool cleanAuto = string.IsNullOrWhiteSpace(policyConfig) &&
+                             string.Equals(policyId, "hard_clean_auto", StringComparison.OrdinalIgnoreCase);
             bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
                                   (string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase) ||
                                    string.Equals(policyId, "hard_clean_mix", StringComparison.OrdinalIgnoreCase));
             bool cleanPrior = string.Equals(policyId, "hard_clean_mix", StringComparison.OrdinalIgnoreCase);
             var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
-            var shared = useMixedRoutes ? null : Program.CreatePolicy(policyId, mapQuery, policyConfig);
+            IBotPolicy shared = null;
+            if (cleanAuto)
+            {
+                // 干净单调先验 + 第三层自主动态路线（hard_clean_auto）：
+                // 保留完整第三层自主路线/企业聚焦/连招能力，同时将第一层基础表重置为 CreateDefault()（K=12 干净单调先验）避免旧曲线自激
+                var bundle = BotDifficultyCatalog.CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto);
+                var cleanBase = ValueProfileFactory.CreateDefault("yc.value_profile.clean_prior.auto.v2");
+                bundle.ValueProfile.RoundConversionCurves = cleanBase.RoundConversionCurves;
+                bundle.ValueProfile.EffectReferenceValues = cleanBase.EffectReferenceValues;
+                bundle.ValueProfile.ReferencePrices = cleanBase.ReferencePrices;
+                bundle.ValueProfile.ProfileVersion = "yc.value_profile.clean_prior.auto.v2";
+                shared = new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, "hard_clean_auto");
+            }
+            else if (!useMixedRoutes)
+            {
+                shared = Program.CreatePolicy(policyId, mapQuery, policyConfig);
+            }
 
             var list = new List<IBotPolicy>(players);
             for (int p = 1; p <= players; p++)

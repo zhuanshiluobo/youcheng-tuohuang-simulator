@@ -87,13 +87,26 @@ R8_W_HI = {
 }
 
 
-def mean_se(vals: list[float]) -> tuple[int, float, float]:
+def mean_se(vals: list[float], trim: float = 0.0) -> tuple[int, float, float]:
     n = len(vals)
     if n == 0:
         return 0, 0.0, 0.0
-    m = sum(vals) / n
     if n == 1:
-        return 1, m, 0.0
+        return 1, vals[0], 0.0
+    if trim > 0.0 and n >= 5:
+        s = sorted(vals)
+        k = int(math.floor(n * trim))
+        if 2 * k < n - 1 and k > 0:
+            core = s[k:n - k]
+            m = sum(core) / len(core)
+            # Winsorized variance -> robust SE for trimmed mean
+            wins = [s[k]] * k + core + [s[n - k - 1]] * k
+            wm = sum(wins) / n
+            wvar = sum((x - wm) ** 2 for x in wins) / (n - 1)
+            denom = max(0.2, 1.0 - 2.0 * k / n)
+            se = math.sqrt(wvar / n) / denom
+            return n, m, se
+    m = sum(vals) / n
     var = sum((x - m) ** 2 for x in vals) / (n - 1)
     return n, m, math.sqrt(var / n)
 
@@ -152,7 +165,7 @@ def pool_buckets(by_mode: dict[str, dict[str, Any]], mode_list: list[str], label
     return pooled
 
 
-def aggregate_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
+def aggregate_samples(samples: list[dict[str, Any]], trim: float = 0.10) -> dict[str, Any]:
     by_probe: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for s in samples:
         by_probe[s["ProbeId"]].append(s)
@@ -160,22 +173,25 @@ def aggregate_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
     summary = {}
     for pid, recs in by_probe.items():
         all_vals = [float(x["UnitDeltaVP"]) for x in recs]
-        n, m, se = mean_se(all_vals)
+        n, m, se = mean_se(all_vals, trim=trim)
+        _, raw_m, raw_se = mean_se(all_vals, trim=0.0)
         by_r = {}
         for r in range(1, 9):
             rv = [float(x["UnitDeltaVP"]) for x in recs if int(x["Round"]) == r]
-            rn, rm, rse = mean_se(rv)
+            rn, rm, rse = mean_se(rv, trim=trim)
             by_r[r] = {"n": rn, "mean": rm, "se": rse}
         by_ar = {}
         for ar in (1, 2):
             av = [float(x["UnitDeltaVP"]) for x in recs if int(x["ActionRound"]) == ar]
-            an, am, ase = mean_se(av)
+            an, am, ase = mean_se(av, trim=trim)
             by_ar[ar] = {"n": an, "mean": am, "se": ase}
         summary[pid] = {
             "n": n,
             "mean": m,
             "se": se,
             "ci95": 1.96 * se,
+            "raw_mean": raw_m,
+            "raw_se": raw_se,
             "by_round": by_r,
             "by_ar": by_ar,
         }
@@ -186,7 +202,7 @@ def solve_joint_w(
     agg: dict[str, Any],
     smooth_lambda: float = 35.0,
     r8_anchor_lambda: float = 80.0,
-    enforce_monotone_after_r2: bool = True,
+    monotone_start_idx: int = 0,
     anti_arbitrage_pure_gold_margin: float = 0.008,
 ) -> dict[str, Any]:
     """在纯 VP/账面 空间 w[5][8] 上求解受约束加权最小二乘问题（无任何锚点 K 假设）。
@@ -278,10 +294,10 @@ def solve_joint_w(
         gi = ASSET_IDX["GoldVoucher"]
         pi = ASSET_IDX["PureOriginium"]
         for _ in range(8):
-            # 1. 逐资产非增投影（允许 R1->R2 略有爬坡，R2->R8 严格单调不增）
-            if enforce_monotone_after_r2:
+            # 1. 逐资产非增投影（默认 R1->R8 全程单调非增，避免 R1 采样噪声凹陷）
+            if monotone_start_idx >= 0:
                 for ai in range(5):
-                    mat[ai] = project_monotone_nonincreasing(mat[ai], start_idx=1)
+                    mat[ai] = project_monotone_nonincreasing(mat[ai], start_idx=monotone_start_idx)
             # 2. 盒约束（含 R8 物理上限与 Pure >= 1/15）
             for ai, a in enumerate(ASSETS):
                 lo = W_BOUNDS_LO[a]
@@ -361,6 +377,10 @@ def solve_joint_w(
             "R1_R8_all5": round(k_star_r1_r8_all, 3),
             "R1_R6_basic4": round(k_star_r1_r6_basic, 3),
             "R1_R6_gold_only": round(k_star_r1_r6_gold, 3),
+        },
+        "curves_at_K12": {
+            a: [round(12.0 * w[ASSET_IDX[a]][ri] - 1.0, 4) for ri in range(8)]
+            for a in ASSETS
         },
         "curves_at_K15": {
             a: [round(15.0 * w[ASSET_IDX[a]][ri] - 1.0, 4) for ri in range(8)]
@@ -500,8 +520,8 @@ def render_comparison_markdown(
         lines.append("")
 
         for k_label, k_val, c_key in [
-            (f"按实测锚点 $K^*={kstar:.2f}$", kstar, "curves_at_Kstar"),
-            ("按现行锚点 $K=15.0$", 15.0, "curves_at_K15"),
+            ("按已定锚点 $K=12.0$（正式标定基准）", 12.0, "curves_at_K12"),
+            (f"按实测反推锚点 $K^*={kstar:.2f}$", kstar, "curves_at_Kstar"),
         ]:
             lines.append(f"### 5.2 回合转化曲线 `c[x, r]`（{k_label}）")
             lines.append("")
@@ -532,21 +552,25 @@ def main() -> None:
     parser.add_argument("--out-md", required=True, help="输出人类可读对照报告 Markdown")
     parser.add_argument("--smooth", type=float, default=35.0, help="二阶差分曲率平滑权重")
     parser.add_argument("--r8-anchor", type=float, default=80.0, help="R8 终局物理计分锚点权重")
+    parser.add_argument("--trim", type=float, default=0.10, help="双侧截尾比例（默认 0.10 即 10% 截尾均值，抗极端蝴蝶效应离群点）")
+    parser.add_argument("--monotone-start", type=int, default=0, help="单调非增起始回合索引（0=R1起全程单调，1=R2起单调）")
     args = parser.parse_args()
 
     by_mode = load_shards_by_mode(args.shards)
-    agg_by_mode = {m: aggregate_samples(b["Samples"]) for m, b in by_mode.items()}
+    agg_by_mode = {m: aggregate_samples(b["Samples"], trim=args.trim) for m, b in by_mode.items()}
 
     pool3 = pool_buckets(by_mode, ["core", "enterprise", "enterprise_infected"], "standard_3modes")
     pool4 = pool_buckets(by_mode, ["core", "enterprise", "enterprise_infected", "entrepreneur"], "all_4modes")
 
-    agg3 = aggregate_samples(pool3["Samples"])
-    agg4 = aggregate_samples(pool4["Samples"])
+    agg3 = aggregate_samples(pool3["Samples"], trim=args.trim)
+    agg4 = aggregate_samples(pool4["Samples"], trim=args.trim)
 
-    res3 = solve_joint_w(agg3, smooth_lambda=args.smooth, r8_anchor_lambda=args.r8_anchor)
-    res4 = solve_joint_w(agg4, smooth_lambda=args.smooth, r8_anchor_lambda=args.r8_anchor)
+    res3 = solve_joint_w(agg3, smooth_lambda=args.smooth, r8_anchor_lambda=args.r8_anchor, monotone_start_idx=args.monotone_start)
+    res4 = solve_joint_w(agg4, smooth_lambda=args.smooth, r8_anchor_lambda=args.r8_anchor, monotone_start_idx=args.monotone_start)
 
     out_data = {
+        "trim": args.trim,
+        "monotone_start": args.monotone_start,
         "modes_summary": {
             m: {
                 "seeds": sorted(b["Seeds"]),
@@ -560,14 +584,14 @@ def main() -> None:
         },
         "standard_3modes": {
             "fit": res3,
+            "examples_K12": evaluate_four_examples(res3["w_vp_per_book"], 12.0),
             "examples_Kstar": evaluate_four_examples(res3["w_vp_per_book"], res3["implied_K"]["R1_R6_all5"]),
-            "examples_K15": evaluate_four_examples(res3["w_vp_per_book"], 15.0),
             "agg": agg3,
         },
         "all_4modes": {
             "fit": res4,
+            "examples_K12": evaluate_four_examples(res4["w_vp_per_book"], 12.0),
             "examples_Kstar": evaluate_four_examples(res4["w_vp_per_book"], res4["implied_K"]["R1_R6_all5"]),
-            "examples_K15": evaluate_four_examples(res4["w_vp_per_book"], 15.0),
             "agg": agg4,
         },
         "per_mode_agg": agg_by_mode,

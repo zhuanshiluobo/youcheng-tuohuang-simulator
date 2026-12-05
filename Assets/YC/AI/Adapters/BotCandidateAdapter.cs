@@ -40,6 +40,15 @@ namespace YC.AI.Adapters
         private readonly OneStepCityStyleEvaluator styleEvaluator = new OneStepCityStyleEvaluator();
         private ValueProfileService activeValueProfile;
         private StrategicContext activeStrategicContext;
+        private ValueProfileService cachedEnterpriseLevelProfile;
+        private readonly Dictionary<(string EntDefId, int Level, int Round, bool LowSupply), (double Val, bool IsSpec, bool IsRew)> enterpriseLevelEvalCache =
+            new Dictionary<(string, int, int, bool), (double, bool, bool)>();
+        private int cachedEntStatePlayerId = -1;
+        private long cachedEntStateRevision = -1;
+        private List<(string ItemId, string DefId, int Level)> cachedPlayerEnterpriseStates;
+        private double cachedUpgradeProgDelta1 = double.NaN;
+        private double cachedUpgradeProgDelta2 = double.NaN;
+        private bool? cachedHasSpecialTrigger;
         private readonly Dictionary<string, (EventCardDefinition Card, EventCardChoice Choice, int Index)> eventOptionIndex;
         private static readonly Dictionary<string, CandidateEffectSummary> LuaValuationByContentId = BuildLuaValuationIndex();
 
@@ -118,7 +127,18 @@ namespace YC.AI.Adapters
         {
             if (observation == null) throw new ArgumentNullException(nameof(observation));
             activeValueProfile = valueProfileService ?? defaultValueProfile;
+            if (!ReferenceEquals(cachedEnterpriseLevelProfile, activeValueProfile))
+            {
+                enterpriseLevelEvalCache.Clear();
+                cachedEnterpriseLevelProfile = activeValueProfile;
+            }
             activeStrategicContext = strategicContext;
+            cachedEntStatePlayerId = -1;
+            cachedEntStateRevision = -1;
+            cachedPlayerEnterpriseStates = null;
+            cachedUpgradeProgDelta1 = double.NaN;
+            cachedUpgradeProgDelta2 = double.NaN;
+            cachedHasSpecialTrigger = null;
             var view = observation.View;
             int playerId = observation.SeatPlayerId;
             var result = new List<BotCandidate>();
@@ -3213,6 +3233,10 @@ namespace YC.AI.Adapters
 
         private List<(string ItemId, string DefId, int Level)> GetAllPlayerEnterpriseStates(GameStateView view, int playerId)
         {
+            long rev = view?.StateRevision ?? -1;
+            if (cachedPlayerEnterpriseStates != null && cachedEntStatePlayerId == playerId && cachedEntStateRevision == rev)
+                return cachedPlayerEnterpriseStates;
+
             var list = new List<(string ItemId, string DefId, int Level)>();
             if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null) return list;
             string localId = "cooperation_" + playerId.ToString(CultureInfo.InvariantCulture);
@@ -3235,6 +3259,9 @@ namespace YC.AI.Adapters
                 string entDefId = ResolveItemDefinitionId(view, entItemId);
                 list.Add((entItemId, entDefId, lvl));
             }
+            cachedEntStatePlayerId = playerId;
+            cachedEntStateRevision = rev;
+            cachedPlayerEnterpriseStates = list;
             return list;
         }
 
@@ -3249,6 +3276,17 @@ namespace YC.AI.Adapters
             isSpecial = false;
             isReward = false;
             if (string.IsNullOrEmpty(entDefId) || level < 1 || level > 5) return 0.0;
+
+            int round = Math.Max(1, view?.Round ?? 1);
+            var selfPlayer = view?.Players?.FirstOrDefault(p => p.PlayerId == playerId);
+            bool lowSupply = (selfPlayer?.InfluenceSupply ?? 20) <= 2;
+            var cacheKey = (entDefId, level, round, lowSupply);
+            if (enterpriseLevelEvalCache.TryGetValue(cacheKey, out var cached))
+            {
+                isSpecial = cached.IsSpec;
+                isReward = cached.IsRew;
+                return cached.Val;
+            }
 
             var entDef = effectRegistry?.EnterpriseDefinitions?.FindEnterprise(entDefId);
             var lvDef = entDef?.Levels?.FirstOrDefault(x => x != null && x.Level == level);
@@ -3273,8 +3311,6 @@ namespace YC.AI.Adapters
             double parsedVal = 0.0;
             if (!string.IsNullOrWhiteSpace(desc))
             {
-                var selfPlayer = view?.Players?.FirstOrDefault(p => p.PlayerId == playerId);
-                int round = Math.Max(1, view?.Round ?? 1);
                 var vp = activeValueProfile ?? defaultValueProfile;
                 var tmp = new CandidateEffectSummary();
                 if (ApplyGenericRuleTextToSummary(desc, tmp, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
@@ -3284,18 +3320,20 @@ namespace YC.AI.Adapters
                 }
             }
 
+            double resultVal = parsedVal;
             if (isSpecial)
             {
                 double tierFloor = 6.0 + level * 4.5;
-                return parsedVal > 0.0 ? Math.Max(tierFloor, parsedVal + level * 2.2) : tierFloor;
+                resultVal = parsedVal > 0.0 ? Math.Max(tierFloor, parsedVal + level * 2.2) : tierFloor;
             }
-            if (isReward)
+            else if (isReward)
             {
                 bool isDeptReward = lvDef != null && string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase);
                 double rewardFloor = isDeptReward ? (8.0 + level * 3.0) : (7.0 + level * 3.0);
-                return Math.Max(rewardFloor, parsedVal);
+                resultVal = Math.Max(rewardFloor, parsedVal);
             }
-            return parsedVal;
+            enterpriseLevelEvalCache[cacheKey] = (resultVal, isSpecial, isReward);
+            return resultVal;
         }
 
         private double ComputeBestUnlockedEnterpriseSpecialValue(
@@ -3432,6 +3470,9 @@ namespace YC.AI.Adapters
 
         private bool HasEnterpriseSpecialTriggerInHandOrCovered(GameStateView view, int playerId)
         {
+            if (cachedHasSpecialTrigger.HasValue && cachedEntStatePlayerId == playerId && cachedEntStateRevision == (view?.StateRevision ?? -1))
+                return cachedHasSpecialTrigger.Value;
+            bool found = false;
             if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null || playerId <= 0) return false;
             var handOrCoveredZones = new HashSet<string>(
                 view.ItemZones.Zones
@@ -3440,29 +3481,38 @@ namespace YC.AI.Adapters
                                 (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_covered"))
                     .Select(z => z.Zone.ZoneId),
                 StringComparer.Ordinal);
-            if (handOrCoveredZones.Count == 0) return false;
+            if (handOrCoveredZones.Count == 0)
+            {
+                cachedHasSpecialTrigger = false;
+                return false;
+            }
 
             foreach (var item in view.ItemZones.Items)
             {
                 if (item == null || string.IsNullOrEmpty(item.DefinitionId) || !handOrCoveredZones.Contains(item.ZoneId))
                     continue;
                 string defId = item.DefinitionId;
-                foreach (string mode in new[] { "strategy", "tactic" })
+                for (int mi = 0; mi < 2; mi++)
                 {
+                    string mode = mi == 0 ? "strategy" : "tactic";
                     if (LuaValuationByContentId.TryGetValue(defId + "." + mode, out var luaSum) &&
                         luaSum?.SelfDelta != null &&
                         luaSum.SelfDelta.EnterpriseSpecialCount > 0)
                     {
-                        return true;
+                        found = true;
+                        break;
                     }
                     string txt = ResolveTextKey("core:character." + defId + "." + mode + ".description");
                     if (!string.IsNullOrWhiteSpace(txt) && (txt.Contains("enterprise_special") || txt.Contains("企业特效")))
                     {
-                        return true;
+                        found = true;
+                        break;
                     }
                 }
+                if (found) break;
             }
-            return false;
+            cachedHasSpecialTrigger = found;
+            return found;
         }
 
         /// <summary>
@@ -3471,6 +3521,14 @@ namespace YC.AI.Adapters
         private double EvaluateBestEnterpriseUpgradeProgressionDelta(GameStateView view, int playerId, int upgradeCount)
         {
             if (upgradeCount <= 0) return 0.0;
+            int clampedCount = Math.Min(2, upgradeCount);
+            long rev = view?.StateRevision ?? -1;
+            if (cachedEntStatePlayerId == playerId && cachedEntStateRevision == rev)
+            {
+                if (clampedCount == 1 && !double.IsNaN(cachedUpgradeProgDelta1)) return cachedUpgradeProgDelta1;
+                if (clampedCount == 2 && !double.IsNaN(cachedUpgradeProgDelta2)) return cachedUpgradeProgDelta2;
+            }
+
             var allStates = GetAllPlayerEnterpriseStates(view, playerId);
             if (allStates.Count == 0) return 0.0;
 
@@ -3497,7 +3555,9 @@ namespace YC.AI.Adapters
             double delta = (bestRawProg - neutralRef) * 0.30;
             double minDelta = round >= 7 ? -2.0 : 0.0;
             double perUpgradeDelta = Math.Max(minDelta, Math.Min(5.5, delta));
-            return perUpgradeDelta * Math.Min(2, upgradeCount);
+            cachedUpgradeProgDelta1 = perUpgradeDelta;
+            cachedUpgradeProgDelta2 = perUpgradeDelta * 2.0;
+            return perUpgradeDelta * clampedCount;
         }
 
         private static string ResolveActiveCharacterDefinitionId(GameStateView view, InteractionView request, int playerId)

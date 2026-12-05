@@ -174,7 +174,10 @@ namespace NoMadCity.AiSim
             if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
             {
                 var root = JObject.Parse(File.ReadAllText(configPath));
-                var profile = ValueProfileFactory.CreateDefault();
+                bool inheritCalibratedBase = root["InheritCurrentBaseProfile"]?.Value<bool>() == true;
+                var profile = inheritCalibratedBase
+                    ? ValueProfileFactory.CreateRedZoneRouteProfile("yc.value_profile.tuned_overlay")
+                    : ValueProfileFactory.CreateDefault();
                 var vpToken = root["ValueProfile"];
                 if (vpToken != null)
                 {

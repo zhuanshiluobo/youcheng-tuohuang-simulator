@@ -11,6 +11,37 @@ using YC.Domain.State;
 
 namespace YC.AI.Tactical
 {
+    [Serializable]
+    public sealed class RouteStanceOverlayParams
+    {
+        public double ActionOpportunityCostScale = 1.20;
+        public double RedZoneApproachPotential = 11.0;
+        public double RedZoneEntryBonus = 14.0;
+        public double CityMoveBaseBonus = 9.0;
+        public double UnrevealedCityMoveEventScale = 1.35;
+        public double HarvestSpatialScale = 0.80;
+        public double RegionControlScale = 0.95;
+        public double CityStyleGapScale = 1.25;
+        public double BuildFacilityBoardProgressBonus = 5.5;
+        public double SpecialActionScale = 1.05;
+
+        public static RouteStanceOverlayParams CreateDefaultRedZone() => new RouteStanceOverlayParams();
+
+        public static RouteStanceOverlayParams CreateDefaultCamp() => new RouteStanceOverlayParams
+        {
+            ActionOpportunityCostScale = 1.40,
+            RedZoneApproachPotential = 3.5,
+            RedZoneEntryBonus = 2.0,
+            CityMoveBaseBonus = 0.0,
+            UnrevealedCityMoveEventScale = 0.90,
+            HarvestSpatialScale = 0.65,
+            RegionControlScale = 0.85,
+            CityStyleGapScale = 1.42,
+            BuildFacilityBoardProgressBonus = 8.5,
+            SpecialActionScale = 1.00
+        };
+    }
+
     public sealed class TacticalScoringOptions
     {
         public bool EnableConversionCurve = true;
@@ -25,6 +56,8 @@ namespace YC.AI.Tactical
         public double RelationHalfScale = 30.0;
         public double RelationClampLimit = 12.0;
         public double Temperature = 0.0;
+        public RouteStanceOverlayParams RedZoneOverlay = RouteStanceOverlayParams.CreateDefaultRedZone();
+        public RouteStanceOverlayParams CampOverlay = RouteStanceOverlayParams.CreateDefaultCamp();
     }
 
     /// <summary>
@@ -53,20 +86,20 @@ namespace YC.AI.Tactical
             TacticalScoringOptions options = null,
             string policyId = "tactical_heuristic")
         {
+            this.options = options ?? new TacticalScoringOptions();
             valueProfileService = new ValueProfileService(profile);
-            redZoneRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, StrategicRouteStance.RedZone));
-            campRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, StrategicRouteStance.Camp));
+            redZoneRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, this.options.RedZoneOverlay ?? RouteStanceOverlayParams.CreateDefaultRedZone()));
+            campRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, this.options.CampOverlay ?? RouteStanceOverlayParams.CreateDefaultCamp()));
             spatialService = new SpatialValuationService(mapQuery);
             styleEvaluator = new OneStepCityStyleEvaluator();
-            this.options = options ?? new TacticalScoringOptions();
             PolicyId = policyId;
             phaseDecisionService = new PhaseDecisionService(this);
         }
 
-        private static ValueProfile BuildRouteOverlay(ValueProfile src, StrategicRouteStance stance)
+        private static ValueProfile BuildRouteOverlay(ValueProfile src, RouteStanceOverlayParams p)
         {
             // 仅覆盖路线姿态参数，100% 共享第一层 ReferencePrices / RoundConversionCurves / EffectReferenceValues
-            var overlay = new ValueProfile
+            return new ValueProfile
             {
                 ProfileVersion = src.ProfileVersion,
                 ReferencePrices = src.ReferencePrices,
@@ -79,35 +112,18 @@ namespace YC.AI.Tactical
                 OpponentHarmWeight = src.OpponentHarmWeight,
                 RegionEarlyWeight = src.RegionEarlyWeight,
                 RegionAbandonDeficit = src.RegionAbandonDeficit,
-                RegionSafeLead = src.RegionSafeLead
+                RegionSafeLead = src.RegionSafeLead,
+                ActionOpportunityCostScale = p.ActionOpportunityCostScale,
+                RedZoneApproachPotential = p.RedZoneApproachPotential,
+                RedZoneEntryBonus = p.RedZoneEntryBonus,
+                CityMoveBaseBonus = p.CityMoveBaseBonus,
+                UnrevealedCityMoveEventScale = p.UnrevealedCityMoveEventScale,
+                HarvestSpatialScale = p.HarvestSpatialScale,
+                RegionControlScale = p.RegionControlScale,
+                CityStyleGapScale = p.CityStyleGapScale,
+                BuildFacilityBoardProgressBonus = p.BuildFacilityBoardProgressBonus,
+                SpecialActionScale = p.SpecialActionScale
             };
-            if (stance == StrategicRouteStance.Camp)
-            {
-                overlay.ActionOpportunityCostScale = 1.40;
-                overlay.RedZoneApproachPotential = 3.5;
-                overlay.RedZoneEntryBonus = 2.0;
-                overlay.CityMoveBaseBonus = 0.0;
-                overlay.UnrevealedCityMoveEventScale = 0.90;
-                overlay.HarvestSpatialScale = 0.65;
-                overlay.RegionControlScale = 0.85;
-                overlay.CityStyleGapScale = 1.42;
-                overlay.BuildFacilityBoardProgressBonus = 8.5;
-                overlay.SpecialActionScale = 1.00;
-            }
-            else
-            {
-                overlay.ActionOpportunityCostScale = 1.20;
-                overlay.RedZoneApproachPotential = 11.0;
-                overlay.RedZoneEntryBonus = 14.0;
-                overlay.CityMoveBaseBonus = 9.0;
-                overlay.UnrevealedCityMoveEventScale = 1.35;
-                overlay.HarvestSpatialScale = 0.80;
-                overlay.RegionControlScale = 0.95;
-                overlay.CityStyleGapScale = 1.25;
-                overlay.BuildFacilityBoardProgressBonus = 5.5;
-                overlay.SpecialActionScale = 1.05;
-            }
-            return overlay;
         }
 
         private ValueProfileService ResolveRouteProfile(StrategicContext strategicContext)
