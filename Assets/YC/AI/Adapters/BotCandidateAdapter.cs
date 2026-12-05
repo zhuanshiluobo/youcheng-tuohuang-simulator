@@ -39,6 +39,7 @@ namespace YC.AI.Adapters
         private readonly ValueProfileService defaultValueProfile = new ValueProfileService();
         private readonly OneStepCityStyleEvaluator styleEvaluator = new OneStepCityStyleEvaluator();
         private ValueProfileService activeValueProfile;
+        private StrategicContext activeStrategicContext;
         private readonly Dictionary<string, (EventCardDefinition Card, EventCardChoice Choice, int Index)> eventOptionIndex;
         private static readonly Dictionary<string, CandidateEffectSummary> LuaValuationByContentId = BuildLuaValuationIndex();
 
@@ -112,10 +113,12 @@ namespace YC.AI.Adapters
             BotObservation observation,
             CurrentOperationIntent intent = null,
             bool allowOptionalInsertions = true,
-            ValueProfileService valueProfileService = null)
+            ValueProfileService valueProfileService = null,
+            StrategicContext strategicContext = null)
         {
             if (observation == null) throw new ArgumentNullException(nameof(observation));
             activeValueProfile = valueProfileService ?? defaultValueProfile;
+            activeStrategicContext = strategicContext;
             var view = observation.View;
             int playerId = observation.SeatPlayerId;
             var result = new List<BotCandidate>();
@@ -2940,6 +2943,21 @@ namespace YC.AI.Adapters
                         ? specialLevel * 3.8
                         : 6.0 + specialLevel * 5.2;
                     summary.MechanismScoreBonus += tierBonus;
+
+                    // 若该企业特效本身能再触发企业升级（如罗德岛 L1 另一家企业升 1 级 / 岩蹄 L2 / 同类 DIY 特效），
+                    // 计入对应企业升级的实时进度差与前期连招放大价值，但不锁死——高阶 L4/L5 强特效解锁后自然反超
+                    if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                    {
+                        summary.MechanismScoreBonus += EvaluateBestEnterpriseUpgradeProgressionDelta(view, playerId, summary.SelfDelta.EnterpriseUpgradeCount);
+                        if (round <= 5)
+                        {
+                            var allStatesForSpec = GetAllPlayerEnterpriseStates(view, playerId);
+                            if (allStatesForSpec.Count(s => s.Level < 5) >= 2)
+                            {
+                                summary.MechanismScoreBonus += 4.0;
+                            }
+                        }
+                    }
                 }
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
@@ -3359,21 +3377,92 @@ namespace YC.AI.Adapters
             double curBestSpecial)
         {
             if (curLevel < 0 || curLevel >= 5) return -5.0;
+            int round = Math.Max(1, view?.Round ?? 1);
             double score = EvaluateEnterpriseUpgradeRawProgressionValue(view, playerId, entDefId, curLevel, curBestSpecial);
 
-            // 领先非满级企业集中冲级加权：在已有推进中的企业上持续砸级冲高级特效/L5大奖，不分散点成多个 L1
+            // 1. 第三层战略软引导（不强制指定，仅提供跨回合主攻/次选偏向与前期“升 A 解锁加速特效再喂 B”连招识别）
+            var focus = activeStrategicContext?.EnterpriseFocus;
+            if (focus != null && !string.IsNullOrEmpty(entDefId))
+            {
+                if (string.Equals(entDefId, focus.PrimaryEnterpriseDefId, StringComparison.Ordinal))
+                {
+                    score += 4.5;
+                }
+                else if (string.Equals(entDefId, focus.SecondaryEnterpriseDefId, StringComparison.Ordinal))
+                {
+                    score += 1.5;
+                }
+
+                // 前期升级加速引擎解锁（例如罗德岛 L1 另一家企业升 1 级）：
+                // 仅在尚未解锁到目标级且前期尚有其他未满级企业可被喂养时生效；解锁完毕后立即归零，自然切回主攻企业冲顶！
+                if (!string.IsNullOrEmpty(focus.OpeningAcceleratorDefId) &&
+                    string.Equals(entDefId, focus.OpeningAcceleratorDefId, StringComparison.Ordinal) &&
+                    curLevel < focus.AcceleratorTargetLevel &&
+                    round <= 5)
+                {
+                    var allStates = GetAllPlayerEnterpriseStates(view, playerId);
+                    bool hasOtherNonFull = allStates.Any(s => !string.Equals(s.DefId, entDefId, StringComparison.Ordinal) && s.Level < 5);
+                    if (hasOtherNonFull)
+                    {
+                        double unlockBonus = focus.AcceleratorTargetLevel == 1 ? 8.5 : 5.0;
+                        // 若手牌/盖牌区持有可触发企业特效的角色（如山计谋“升1+触发特效”），解锁引擎可直接形成“升1出1变两升级”连招
+                        if (HasEnterpriseSpecialTriggerInHandOrCovered(view, playerId))
+                        {
+                            unlockBonus += 7.0;
+                        }
+                        score += unlockBonus;
+                    }
+                }
+            }
+
+            // 2. 领先非满级企业温和集中冲级加权（软倾向，不锁死其他高收益组合）
             if (maxNonFullLevel > 0)
             {
                 if (curLevel == maxNonFullLevel)
                 {
-                    score += 4.5 + curLevel * 1.8;
+                    score += 3.5 + curLevel * 1.5;
                 }
                 else if (curLevel > 0)
                 {
-                    score += curLevel * 0.9;
+                    score += curLevel * 0.8;
                 }
             }
             return score;
+        }
+
+        private bool HasEnterpriseSpecialTriggerInHandOrCovered(GameStateView view, int playerId)
+        {
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null || playerId <= 0) return false;
+            var handOrCoveredZones = new HashSet<string>(
+                view.ItemZones.Zones
+                    .Where(z => z?.Zone != null &&
+                                z.Zone.OwnerPlayerId == playerId &&
+                                (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_covered"))
+                    .Select(z => z.Zone.ZoneId),
+                StringComparer.Ordinal);
+            if (handOrCoveredZones.Count == 0) return false;
+
+            foreach (var item in view.ItemZones.Items)
+            {
+                if (item == null || string.IsNullOrEmpty(item.DefinitionId) || !handOrCoveredZones.Contains(item.ZoneId))
+                    continue;
+                string defId = item.DefinitionId;
+                foreach (string mode in new[] { "strategy", "tactic" })
+                {
+                    if (LuaValuationByContentId.TryGetValue(defId + "." + mode, out var luaSum) &&
+                        luaSum?.SelfDelta != null &&
+                        luaSum.SelfDelta.EnterpriseSpecialCount > 0)
+                    {
+                        return true;
+                    }
+                    string txt = ResolveTextKey("core:character." + defId + "." + mode + ".description");
+                    if (!string.IsNullOrWhiteSpace(txt) && (txt.Contains("enterprise_special") || txt.Contains("企业特效")))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>

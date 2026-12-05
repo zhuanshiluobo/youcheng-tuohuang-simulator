@@ -290,6 +290,9 @@ namespace NoMadCity.AiSim
                 case "hard_redzone":
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
 
+                case "hard_auto":
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery);
+
                 case "hard_camp":
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Camp, mapQuery);
 
@@ -1510,6 +1513,11 @@ namespace NoMadCity.AiSim
                     TotalScore = fs != null ? fs.TotalScore : pl.Score,
                     Facilities = stFinal.Map.Facilities.Count(f => f.PlayerId == pl.PlayerId),
                     DeclaredStyles = pl.DeclaredCityStyles.Select(s => s.CityStyleId).ToList(),
+                    RouteStance = rt.StrategicContext?.RouteStance.ToString() ?? "Undecided",
+                    RouteReason = rt.StrategicContext?.RouteReason ?? string.Empty,
+                    PrimaryEnterprise = rt.StrategicContext?.EnterpriseFocus?.PrimaryEnterpriseDefId ?? string.Empty,
+                    OpeningAccelerator = rt.StrategicContext?.EnterpriseFocus?.OpeningAcceleratorDefId ?? string.Empty,
+                    StrategySwitches = rt.StrategicContext?.InvalidationConditions ?? new List<string>(),
                     rt.SubmittedCommands,
                     rt.RejectedCommands,
                     rt.FallbackCount,

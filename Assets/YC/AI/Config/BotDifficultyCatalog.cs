@@ -25,8 +25,9 @@ namespace YC.AI.Config
 
     public enum BotRouteStrategyId
     {
-        RedZone,    // 主动进红区路线（默认主路线，对局中与蹲坑路线保持 3:1 或 4:0 比例）
-        Camp        // 蹲坑基建路线（保留动数溢出与关键翻盘时的移城区控价值）
+        RedZone,    // 显式指定进红区路线（用于对照测试或玩家手动指定）
+        Camp,       // 显式指定蹲坑基建路线（用于对照测试或玩家手动指定）
+        Auto        // 交由第三层 StrategicContext 根据地图、红区拥挤度、碎片与样式进度动态自主决策
     }
 
     [Serializable]
@@ -62,7 +63,11 @@ namespace YC.AI.Config
             var profile = difficulty == BotDifficultyId.Hard || difficulty == BotDifficultyId.Normal
                 ? (route == BotRouteStrategyId.Camp ? ValueProfileFactory.CreateCampRouteProfile() : ValueProfileFactory.CreateRedZoneRouteProfile())
                 : ValueProfileFactory.CreateDefault();
-            var opts = new TacticalScoringOptions();
+            var opts = new TacticalScoringOptions
+            {
+                EnableDynamicRouteStance = route == BotRouteStrategyId.Auto &&
+                                           (difficulty == BotDifficultyId.Hard || difficulty == BotDifficultyId.Normal)
+            };
 
             switch (difficulty)
             {
@@ -194,6 +199,9 @@ namespace YC.AI.Config
         }
 
         private static string StyleName(BotRelationStyleId style) => style.ToString().ToLowerInvariant();
-        private static string RouteName(BotRouteStrategyId route) => route == BotRouteStrategyId.Camp ? "camp" : "redzone";
+        private static string RouteName(BotRouteStrategyId route) =>
+            route == BotRouteStrategyId.Camp ? "camp"
+            : route == BotRouteStrategyId.Auto ? "auto"
+            : "redzone";
     }
 }

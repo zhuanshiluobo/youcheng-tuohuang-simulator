@@ -352,24 +352,13 @@ namespace YC.Presentation
 
         private void ConfigurePoliciesAndRestore(IReadOnlyList<PlayerSeat> botSeats, string savedBotStateJson)
         {
-            var gameSeed = ComputeStableSeed(gameId);
-            var autoSeats = botSeats
-                .Where(s => string.Equals(s.BotProfile?.RouteStyleId ?? BotSeatProfileCatalog.DefaultRouteStyleId, "auto", StringComparison.Ordinal))
-                .ToList();
-            var autoRoutes = autoSeats.Count > 0
-                ? BotDifficultyCatalog.AssignRoutesForBots(autoSeats.Count, gameSeed)
-                : Array.Empty<BotRouteStrategyId>();
-
-            var autoIndex = 0;
             var policies = new Dictionary<int, (IBotPolicy policy, int seed)>();
             foreach (var seat in botSeats)
             {
                 var profile = seat.BotProfile ?? BotSeatProfileCatalog.CreateDefault();
                 var diff = MapDifficulty(profile.DifficultyId);
                 var rel = MapRelationStyle(profile.RelationStyleId);
-                var route = string.Equals(profile.RouteStyleId, "auto", StringComparison.Ordinal)
-                    ? autoRoutes[autoIndex++]
-                    : MapRouteStrategy(profile.RouteStyleId);
+                var route = MapRouteStrategy(profile.RouteStyleId);
 
                 var bundle = BotDifficultyCatalog.CreateBundle(diff, rel, route);
                 ApplyEffectOverrides(bundle.ValueProfile, profile.EffectValueOverrides);
@@ -448,7 +437,8 @@ namespace YC.Presentation
             switch (routeStyleId)
             {
                 case "camp": return BotRouteStrategyId.Camp;
-                default: return BotRouteStrategyId.RedZone;
+                case "redzone": return BotRouteStrategyId.RedZone;
+                default: return BotRouteStrategyId.Auto;
             }
         }
 

@@ -64,7 +64,7 @@ namespace YC.AI.Coordination
             YC.Domain.Effects.EffectRegistry effectRegistry = null)
         {
             candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog, effectRegistry);
-            strategicService = new StrategicContextService(mapQuery, defaultValueProfile);
+            strategicService = new StrategicContextService(mapQuery, defaultValueProfile, textCatalog, effectRegistry);
         }
 
         public void RegisterBotSeat(int playerId, IBotPolicy policy, int botRngSeed, string gameId = "")
@@ -109,7 +109,12 @@ namespace YC.AI.Coordination
 
             beforeDecision?.Invoke(runtime, observation);
 
-            var candidates = candidateAdapter.EnumerateCandidates(observation, runtime.OperationIntent, allowOptionalInsertions: true, valueProfileService: profileSvc);
+            var candidates = candidateAdapter.EnumerateCandidates(
+                observation,
+                runtime.OperationIntent,
+                allowOptionalInsertions: true,
+                valueProfileService: profileSvc,
+                strategicContext: runtime.StrategicContext);
             if (candidates.Count == 0) return false;
 
             string turnBucket = $"{observation.Round}:{observation.Phase}:{observation.ActionRound}";

@@ -50,18 +50,40 @@ namespace YC.AI.Contracts
         public List<string> ValuationGaps = new List<string>();
     }
 
+    public enum StrategicRouteStance
+    {
+        Undecided,
+        RedZone,
+        Camp
+    }
+
+    [Serializable]
+    public sealed class EnterpriseFocusPlan
+    {
+        public string PrimaryEnterpriseDefId = string.Empty;
+        public string SecondaryEnterpriseDefId = string.Empty;
+        public string OpeningAcceleratorDefId = string.Empty;
+        public int AcceleratorTargetLevel;
+        public Dictionary<string, double> EnterpriseTrackScores = new Dictionary<string, double>(StringComparer.Ordinal);
+        public string SwitchCondition = string.Empty;
+    }
+
     [Serializable]
     public sealed class StrategicContext
     {
-        public string StrategyVersion = "yc.strategy.v1";
+        public string StrategyVersion = "yc.strategy.v2";
         public int SeatPlayerId = -1;
         public StrategicTriggerNode LastTriggerNode = StrategicTriggerNode.None;
         public int LastUpdatedRound;
         public int LastUpdatedRevision = -1;
         public bool Dirty;
         public bool EndgameModeActive;
+        public StrategicRouteStance RouteStance = StrategicRouteStance.Undecided;
+        public double RouteConfidence;
+        public string RouteReason = string.Empty;
         public string SelectedEntrepreneurId = string.Empty;
         public List<string> PreferredEnterpriseIds = new List<string>();
+        public EnterpriseFocusPlan EnterpriseFocus;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;
         public StyleDirectionPlan BackupStyleDirection;

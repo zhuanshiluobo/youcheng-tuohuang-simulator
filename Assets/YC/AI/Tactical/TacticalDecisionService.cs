@@ -19,6 +19,7 @@ namespace YC.AI.Tactical
         public bool EnableConditionPairEval = true;
         public bool EnableEndgameRoundingEval = true;
         public bool EnableStrategicBonus = true;
+        public bool EnableDynamicRouteStance = false;
         public bool EnableRelationBonus = true;
         public double RelationLambda = 5.0;
         public double RelationHalfScale = 30.0;
@@ -34,6 +35,8 @@ namespace YC.AI.Tactical
     public sealed class TacticalDecisionService : IBotPolicy
     {
         private readonly ValueProfileService valueProfileService;
+        private readonly ValueProfileService redZoneRouteOverlay;
+        private readonly ValueProfileService campRouteOverlay;
         private readonly SpatialValuationService spatialService;
         private readonly OneStepCityStyleEvaluator styleEvaluator;
         private readonly PhaseDecisionService phaseDecisionService;
@@ -51,11 +54,71 @@ namespace YC.AI.Tactical
             string policyId = "tactical_heuristic")
         {
             valueProfileService = new ValueProfileService(profile);
+            redZoneRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, StrategicRouteStance.RedZone));
+            campRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, StrategicRouteStance.Camp));
             spatialService = new SpatialValuationService(mapQuery);
             styleEvaluator = new OneStepCityStyleEvaluator();
             this.options = options ?? new TacticalScoringOptions();
             PolicyId = policyId;
             phaseDecisionService = new PhaseDecisionService(this);
+        }
+
+        private static ValueProfile BuildRouteOverlay(ValueProfile src, StrategicRouteStance stance)
+        {
+            // 仅覆盖路线姿态参数，100% 共享第一层 ReferencePrices / RoundConversionCurves / EffectReferenceValues
+            var overlay = new ValueProfile
+            {
+                ProfileVersion = src.ProfileVersion,
+                ReferencePrices = src.ReferencePrices,
+                RoundConversionCurves = src.RoundConversionCurves,
+                EffectReferenceValues = src.EffectReferenceValues,
+                SpecialMarkerValues = src.SpecialMarkerValues,
+                CategoryFallbackPriors = src.CategoryFallbackPriors,
+                LuaSummaryBindings = src.LuaSummaryBindings,
+                ScoringConfig = src.ScoringConfig,
+                OpponentHarmWeight = src.OpponentHarmWeight,
+                RegionEarlyWeight = src.RegionEarlyWeight,
+                RegionAbandonDeficit = src.RegionAbandonDeficit,
+                RegionSafeLead = src.RegionSafeLead
+            };
+            if (stance == StrategicRouteStance.Camp)
+            {
+                overlay.ActionOpportunityCostScale = 1.40;
+                overlay.RedZoneApproachPotential = 3.5;
+                overlay.RedZoneEntryBonus = 2.0;
+                overlay.CityMoveBaseBonus = 0.0;
+                overlay.UnrevealedCityMoveEventScale = 0.90;
+                overlay.HarvestSpatialScale = 0.65;
+                overlay.RegionControlScale = 0.85;
+                overlay.CityStyleGapScale = 1.42;
+                overlay.BuildFacilityBoardProgressBonus = 8.5;
+                overlay.SpecialActionScale = 1.00;
+            }
+            else
+            {
+                overlay.ActionOpportunityCostScale = 1.20;
+                overlay.RedZoneApproachPotential = 11.0;
+                overlay.RedZoneEntryBonus = 14.0;
+                overlay.CityMoveBaseBonus = 9.0;
+                overlay.UnrevealedCityMoveEventScale = 1.35;
+                overlay.HarvestSpatialScale = 0.80;
+                overlay.RegionControlScale = 0.95;
+                overlay.CityStyleGapScale = 1.25;
+                overlay.BuildFacilityBoardProgressBonus = 5.5;
+                overlay.SpecialActionScale = 1.05;
+            }
+            return overlay;
+        }
+
+        private ValueProfileService ResolveRouteProfile(StrategicContext strategicContext)
+        {
+            if (!options.EnableDynamicRouteStance || strategicContext == null)
+                return valueProfileService;
+            if (strategicContext.RouteStance == StrategicRouteStance.Camp)
+                return campRouteOverlay;
+            if (strategicContext.RouteStance == StrategicRouteStance.RedZone)
+                return redZoneRouteOverlay;
+            return valueProfileService;
         }
 
         public ScoreBreakdown ScoreCandidate(
@@ -157,10 +220,15 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 4. 轻量空间估值
+            // 4. 轻量空间估值（若启用第三层动态路线，自动按 StrategicContext.RouteStance 切换进红区/蹲坑姿态参数）
+            var routeProfileSvc = ResolveRouteProfile(strategicContext);
+            if (options.EnableDynamicRouteStance && strategicContext != null && strategicContext.RouteStance != StrategicRouteStance.Undecided)
+            {
+                breakdown.Sources.Add(strategicContext.RouteStance == StrategicRouteStance.Camp ? "strategic_route:camp" : "strategic_route:redzone");
+            }
             if (options.EnableLocalSpatialEval)
             {
-                breakdown.LocalSpatialBonus = spatialService.EvaluateCandidateSpatialDelta(observation, candidate, valueProfileService);
+                breakdown.LocalSpatialBonus = spatialService.EvaluateCandidateSpatialDelta(observation, candidate, routeProfileSvc);
                 if (Math.Abs(breakdown.LocalSpatialBonus) > 1e-9)
                     breakdown.Sources.Add("local_spatial");
             }
@@ -176,24 +244,24 @@ namespace YC.AI.Tactical
                         : null;
                 if (styleRes != null)
                 {
-                    double styleScale = styleRes.ImmediateDeclarationReady ? 1.0 : valueProfileService.Profile.CityStyleGapScale;
+                    double styleScale = styleRes.ImmediateDeclarationReady ? 1.0 : routeProfileSvc.Profile.CityStyleGapScale;
                     breakdown.StyleMatchBonus = styleRes.BonusScore * styleScale;
                     if (Math.Abs(breakdown.StyleMatchBonus) > 1e-9)
                         breakdown.Sources.Add(styleRes.ImmediateDeclarationReady ? "style_match:immediate_declare" : "style_match:gap_reduced");
                 }
             }
 
-            if (candidate.Category == "build_facility" && Math.Abs(valueProfileService.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
+            if (candidate.Category == "build_facility" && Math.Abs(routeProfileSvc.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
             {
-                breakdown.BaseNetValue += valueProfileService.Profile.BuildFacilityBoardProgressBonus;
+                breakdown.BaseNetValue += routeProfileSvc.Profile.BuildFacilityBoardProgressBonus;
                 breakdown.Sources.Add("profile:build_board_progress");
             }
 
             if ((candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
                 summary.ConsumesMainAction &&
-                Math.Abs(valueProfileService.Profile.SpecialActionScale - 1.0) > 1e-6)
+                Math.Abs(routeProfileSvc.Profile.SpecialActionScale - 1.0) > 1e-6)
             {
-                double scale = valueProfileService.Profile.SpecialActionScale;
+                double scale = routeProfileSvc.Profile.SpecialActionScale;
                 breakdown.BaseNetValue *= scale;
                 breakdown.ConversionDelta *= scale;
                 breakdown.Sources.Add("profile:special_action_scale");
@@ -288,7 +356,7 @@ namespace YC.AI.Tactical
             if (summary.ConsumesMainAction && !summary.IsDeclineOrEnd)
             {
                 // 若存在不耗主行动的免费宣告，自然让免费宣告净分更高；在耗主行动动作间比较时为统一常数偏移
-                breakdown.ActionOpportunityCost = 4.0 * valueProfileService.Profile.ActionOpportunityCostScale;
+                breakdown.ActionOpportunityCost = 4.0 * routeProfileSvc.Profile.ActionOpportunityCostScale;
             }
 
             breakdown.CoverageRatio = summary.CoverageLevel == ValuationCoverageLevel.Full ? 1.0 :
