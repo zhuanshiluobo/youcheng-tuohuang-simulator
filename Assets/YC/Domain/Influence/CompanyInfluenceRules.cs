@@ -16,11 +16,22 @@ namespace YC.Domain.Influence
         public const string ContractDefinitionId = "infected.contract.lifetime_security";
         private readonly IMapQueryService map;
         private readonly Func<GameState, string, bool> placementAllowed;
-        public CompanyInfluenceRules(IMapQueryService map = null, Func<GameState, string, bool> placementAllowed = null)
-        { this.map = map; this.placementAllowed = placementAllowed; }
+        private readonly IInfluenceRoadCoverageQuery roadCoverageQuery;
+        public CompanyInfluenceRules(IMapQueryService map = null, Func<GameState, string, bool> placementAllowed = null, IInfluenceRoadCoverageQuery roadCoverageQuery = null)
+        { this.map = map; this.placementAllowed = placementAllowed; this.roadCoverageQuery = roadCoverageQuery; }
 
-        public IReadOnlyList<string> GetPlacementSlotIds(GameState state) => new InfluenceSubjectQuery().GetLegalResourcePointSlotIds(
-            state, map ?? new MapQueryService(StaticMapDefinitions.Resolve(state.MapId)), slot => InfluenceLockRules.PlacementAllowed(state, slot) && placementAllowed?.Invoke(state, slot) != false);
+        public IReadOnlyList<string> GetPlacementSlotIds(GameState state)
+        {
+            var resolvedMap = map ?? new MapQueryService(StaticMapDefinitions.Resolve(state.MapId));
+            Func<string, bool> allowed = slot => InfluenceLockRules.PlacementAllowed(state, slot) && placementAllowed?.Invoke(state, slot) != false;
+            var query = new InfluenceSubjectQuery();
+            return query.GetLegalResourcePointSlotIds(state, resolvedMap, allowed)
+                .Concat(query.GetLegalRouteSlotIds(state, resolvedMap, allowed, roadCoverageQuery))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToList()
+                .AsReadOnly();
+        }
 
         public static bool HasContract(GameState state, int playerId) => state?.FindPlayer(playerId) != null && state.ItemZones.Items.Any(item =>
             item.DefinitionId == ContractDefinitionId && item.TypeId == ItemTypeRegistry.ContractTokenTypeId && item.PhysicalKind == ItemPhysicalKind.Token &&

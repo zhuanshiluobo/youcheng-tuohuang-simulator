@@ -207,8 +207,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(Place(state, 1, "location:mine:0").Status, Is.EqualTo(EffectNodeStatus.Failed));
             var company = ItemSubjectRef.Company("stonehoove_security");
             Assert.That(service.ValidateItemPlacement(state, company, "location:mine:0").Succeeded, Is.False);
-            Assert.That(service.ValidateItemPlacement(state, company, "route:channel_0:0").Succeeded, Is.False);
+            Assert.That(service.ValidateItemPlacement(state, company, "route:channel_0:0").Succeeded, Is.True);
             Assert.That(service.ValidateItemPlacement(state, company, "location:pier:0").Succeeded, Is.True);
+            Run(state, Road("channel_0"));
+            Assert.That(service.ValidateItemPlacement(state, company, "route:channel_0:0").Succeeded, Is.False);
         }
         [Test] public void TwoPlayerInitialInfluenceOffersRemoteAndClosedRegionRoutesAndCommitsOnce()
         {
@@ -489,8 +491,18 @@ namespace YC.Tests.EditMode.ExpansionRules
             var state = State(); var query = new InfluenceSubjectQuery(); var mapQuery = new MapQueryService(map);
             Assert.That(query.GetLegalResourcePointSlotIds(state, mapQuery), Does.Not.Contain("location:closed:0")); Place(state, 1, "location:quay:0");
             var city = state.ItemZones.Items.Single(item => item.PhysicalKind == ItemPhysicalKind.MobileCity && item.OwnerSubject.PlayerId == 1); SetPosition(state, city.ItemId, Child(state, "pier", "core.zone.map_location", "core.zone.city_dock").ZoneId);
+            Assert.That(query.GetLegalResourcePointSlotIds(state, mapQuery), Is.EquivalentTo(new[] { "location:mine:0", "location:mine:1", "location:quay:1" }));
+            CompanyPlace(state, "quay", 1);
             Assert.That(query.GetLegalResourcePointSlotIds(state, mapQuery), Is.EquivalentTo(new[] { "location:mine:0", "location:mine:1" }));
+            CompanyPlace(state, "mine", 0);
+            Assert.That(query.GetLegalResourcePointSlotIds(state, mapQuery), Is.EquivalentTo(new[] { "location:mine:1" }));
             Assert.That(query.GetLegalResourcePointSlotIds(state, mapQuery, slot => !slot.StartsWith("location:mine:", StringComparison.Ordinal)), Is.Empty);
+            Place(state, 1, "route:channel_1:0");
+            var routeSlots = query.GetLegalRouteSlotIds(state, mapQuery);
+            Assert.That(routeSlots, Does.Not.Contain("route:channel_1:0"));
+            Assert.That(routeSlots, Does.Contain("route:channel_1:1"));
+            Run(state, Road("channel_1"));
+            Assert.That(query.GetLegalRouteSlotIds(state, mapQuery), Does.Not.Contain("route:channel_1:1"));
         }
         [Test] public void NormalCompanyCollectionDeduplicatesAndExtraDoesNotInheritContract()
         {

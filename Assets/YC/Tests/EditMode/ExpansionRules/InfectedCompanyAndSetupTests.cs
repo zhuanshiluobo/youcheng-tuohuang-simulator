@@ -368,9 +368,13 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test]
         public void CompanyPlacementRejectsRoutesUnexploredOccupiedCityClosedAndLockedPoints()
         {
-            var state = State(); Assert.That(new CompanyInfluenceRules().GetPlacementSlotIds(state), Is.Empty); AddResourcePoints(state); DockCity(state, 1);
-            var rules = new CompanyInfluenceRules(); var candidates = rules.GetPlacementSlotIds(state); Assert.That(candidates, Is.Not.Empty);
-            Assert.That(candidates.Any(id => id.Contains("route")), Is.False);
+            var state = State(); var rules = new CompanyInfluenceRules();
+            var beforeExplore = rules.GetPlacementSlotIds(state);
+            Assert.That(beforeExplore.Any(id => id.StartsWith("location:", StringComparison.Ordinal)), Is.False);
+            Assert.That(beforeExplore.Any(id => id.StartsWith("route:", StringComparison.Ordinal)), Is.True);
+            AddResourcePoints(state); DockCity(state, 1);
+            var candidates = rules.GetPlacementSlotIds(state); Assert.That(candidates, Is.Not.Empty);
+            Assert.That(candidates.Any(id => id.StartsWith("route:", StringComparison.Ordinal)), Is.True);
             string cityLocation = state.FindPlayer(1).CityLocationId;
             Assert.That(candidates, Does.Not.Contain(InfluenceService.GetLocationSlotId(cityLocation, 0)));
             string closedLocation = map.Locations.First(l => !l.IsRedZone && l.LocationId != cityLocation).LocationId;
@@ -385,11 +389,71 @@ namespace YC.Tests.EditMode.ExpansionRules
             string locked = rules.GetPlacementSlotIds(state)[0]; registry.InfluenceService.PlacementAllowed = (s, target) => target != locked;
             Assert.That(new CompanyInfluenceRules(new MapQueryService(map), registry.InfluenceService.PlacementAllowed).GetPlacementSlotIds(state), Does.Not.Contain(locked));
             var node = Run(state, InfluenceEffectSpecFactory.MoveInfluence(1, item.ItemId, locked)); Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Failed));
-            var route = map.Routes.First(r => r.InfluenceSlotCount > 0); Assert.That(registry.InfluenceService.ValidateItemPlacement(state, item.OwnerSubject, InfluenceService.GetRouteSlotId(route.RouteId, 0)).Succeeded, Is.False);
+            var route = map.Routes.First(r => r.InfluenceSlotCount > 0);
+            string routeSlot = InfluenceService.GetRouteSlotId(route.RouteId, 0);
+            Assert.That(registry.InfluenceService.ValidateItemPlacement(state, item.OwnerSubject, routeSlot).Succeeded, Is.True);
+            registry.Register(new EffectRegistration("fixture.company.place_road", context => { registry.InfluenceService.PlaceRoad(context, route.RouteId); return EffectStepResult.Completed(); }));
+            Run(state, EffectSpec.Create("fixture.company.place_road", playerId: 1));
+            Assert.That(registry.InfluenceService.ValidateItemPlacement(state, item.OwnerSubject, routeSlot).Succeeded, Is.False);
+            Assert.That(registry.InfluenceService.GetLegalMovementSlotIds(state, item.ItemId), Does.Not.Contain(routeSlot));
             Assert.That(registry.InfluenceService.GetLegalMovementSlotIds(state, item.ItemId), Does.Not.Contain(locked));
             Run(state, EffectSpec.Create(InfluenceEffectTypeIds.MoveInfluence, Object("apiVersion", NormalizedValue.CreateInteger(3), "targetMode", NormalizedValue.CreateString("select"), "executingPlayer", NormalizedValue.CreateStableReference("player", "1"), "subjectFilter", NormalizedValue.CreateString("opponent")), 1));
             Assert.That(Open(state).CandidateIds.Any(id => id.EndsWith("|" + locked)), Is.False);
             Answer(state, Open(state).CandidateIds[0]);
+        }
+        [Test]
+        public void CompanyPlacementAndMovementAllowRemainingEmptySlotsOnOccupiedResourcePoints()
+        {
+            var state = State(); AddResourcePoints(state); DockCity(state, 1);
+            var mapQuery = new MapQueryService(map);
+            var rules = new CompanyInfluenceRules(mapQuery);
+            string cityLocation = state.FindPlayer(1).CityLocationId;
+            var openLocations = map.Locations.Where(l => !l.IsRedZone && l.LocationId != cityLocation && l.InfluenceSlotCount >= 2).Take(2).ToArray();
+            string playerOccupiedLocation = openLocations[0].LocationId;
+            string companyOccupiedLocation = openLocations[1].LocationId;
+            string playerSlot0 = InfluenceService.GetLocationSlotId(playerOccupiedLocation, 0);
+            string playerSlot1 = InfluenceService.GetLocationSlotId(playerOccupiedLocation, 1);
+            string companySlot0 = InfluenceService.GetLocationSlotId(companyOccupiedLocation, 0);
+            string companySlot1 = InfluenceService.GetLocationSlotId(companyOccupiedLocation, 1);
+
+            Run(state, InfluenceEffectSpecFactory.PlaceInfluence(1, playerSlot0));
+            var afterPlayer = rules.GetPlacementSlotIds(state);
+            Assert.That(afterPlayer, Does.Not.Contain(playerSlot0));
+            Assert.That(afterPlayer, Does.Contain(playerSlot1));
+            Assert.That(registry.InfluenceService.ValidateItemPlacement(state, ItemSubjectRef.Company(CompanyInfluenceRules.CompanyId), playerSlot1).Succeeded, Is.True);
+
+            PlaceCompany(state, playerSlot1);
+            var afterMixed = rules.GetPlacementSlotIds(state);
+            Assert.That(afterMixed, Does.Not.Contain(playerSlot0));
+            Assert.That(afterMixed, Does.Not.Contain(playerSlot1));
+
+            PlaceCompany(state, companySlot0);
+            var companyItem = state.ItemZones.Items.Single(i => i.TypeId == "infected.company_marker" && i.SlotId == companySlot0);
+            Assert.That(rules.GetPlacementSlotIds(state), Does.Not.Contain(companySlot0));
+            Assert.That(rules.GetPlacementSlotIds(state), Does.Contain(companySlot1));
+            Assert.That(registry.InfluenceService.GetLegalMovementSlotIds(state, companyItem.ItemId), Does.Contain(companySlot1));
+
+            PlaceCompany(state, companySlot1);
+            Assert.That(rules.GetPlacementSlotIds(state), Does.Not.Contain(companySlot1));
+            Run(state, InfluenceEffectSpecFactory.RemoveInfluence(1, state.ItemZones.Items.Single(i => i.SlotId == playerSlot1).ItemId));
+            var moveNode = Run(state, InfluenceEffectSpecFactory.MoveInfluence(1, companyItem.ItemId, playerSlot1));
+            Assert.That(moveNode.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(state.ItemZones.Items.Single(i => i.ItemId == companyItem.ItemId).SlotId, Is.EqualTo(playerSlot1));
+
+            var multiSlotRoute = map.Routes.First(r => r.InfluenceSlotCount >= 2);
+            string routeSlot0 = InfluenceService.GetRouteSlotId(multiSlotRoute.RouteId, 0);
+            string routeSlot1 = InfluenceService.GetRouteSlotId(multiSlotRoute.RouteId, 1);
+            Run(state, InfluenceEffectSpecFactory.PlaceInfluence(1, routeSlot0));
+            Assert.That(rules.GetPlacementSlotIds(state), Does.Not.Contain(routeSlot0));
+            Assert.That(rules.GetPlacementSlotIds(state), Does.Contain(routeSlot1));
+            PlaceCompany(state, routeSlot1);
+            Assert.That(rules.GetPlacementSlotIds(state), Does.Not.Contain(routeSlot1));
+            var routeCompany = state.ItemZones.Items.Single(i => i.TypeId == "infected.company_marker" && i.SlotId == routeSlot1);
+            var otherRoute = map.Routes.First(r => r.RouteId != multiSlotRoute.RouteId && r.InfluenceSlotCount > 0);
+            string otherRouteSlot0 = InfluenceService.GetRouteSlotId(otherRoute.RouteId, 0);
+            var routeMove = Run(state, InfluenceEffectSpecFactory.MoveInfluence(1, routeCompany.ItemId, otherRouteSlot0));
+            Assert.That(routeMove.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(state.ItemZones.Items.Single(i => i.ItemId == routeCompany.ItemId).SlotId, Is.EqualTo(otherRouteSlot0));
         }
         [TestCase(3, 1)] [TestCase(5, 2)]
         public void BothContractHoldersReceiveSameFlooredRegionContribution(int count, int expected)

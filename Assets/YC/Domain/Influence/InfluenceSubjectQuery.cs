@@ -59,6 +59,7 @@ namespace YC.Domain.Influence
             Func<string, bool> placementAllowed = null)
         {
             var result = new List<string>();
+            if (map?.Map?.Locations == null) return result.AsReadOnly();
             foreach (var location in map.Map.Locations)
             {
                 if (!state.Map.OpenLocationIds.Contains(location.LocationId)) continue;
@@ -66,10 +67,41 @@ namespace YC.Domain.Influence
                 if (parent == null) continue;
                 var children = state.ItemZones.Zones.Where(zone => zone.ParentId == parent.ZoneId).ToList();
                 if (!children.Any(zone => zone.TemplateId == "core.zone.resource_point_markers" && state.ItemZones.Items.Any(item => item.ZoneId == zone.ZoneId)) ||
-                    children.Any(zone => zone.TemplateId == "core.zone.city_dock" && state.ItemZones.Items.Any(item => item.ZoneId == zone.ZoneId)) ||
-                    children.Any(zone => zone.TemplateId == "core.zone.influence_slots" && state.ItemZones.Items.Any(item => item.ZoneId == zone.ZoneId && items.IsInfluence(state, item.ItemId)))) continue;
+                    children.Any(zone => zone.TemplateId == "core.zone.city_dock" && state.ItemZones.Items.Any(item => item.ZoneId == zone.ZoneId))) continue;
                 foreach (var zone in children.Where(zone => zone.TemplateId == "core.zone.influence_slots"))
-                    result.AddRange(zone.LegalSlotIds.Where(slot => placementAllowed == null || placementAllowed(slot)));
+                {
+                    var occupied = new HashSet<string>(
+                        state.ItemZones.Items.Where(item => item != null && item.ZoneId == zone.ZoneId && !string.IsNullOrEmpty(item.SlotId))
+                            .Select(item => item.SlotId),
+                        StringComparer.Ordinal);
+                    result.AddRange(zone.LegalSlotIds.Where(slot => !occupied.Contains(slot) && (placementAllowed == null || placementAllowed(slot))));
+                }
+            }
+            return result.OrderBy(id => id, StringComparer.Ordinal).ToList().AsReadOnly();
+        }
+        public IReadOnlyList<string> GetLegalRouteSlotIds(GameState state, IMapQueryService map,
+            Func<string, bool> placementAllowed = null, IInfluenceRoadCoverageQuery roadCoverageQuery = null)
+        {
+            var result = new List<string>();
+            if (map?.Map?.Routes == null) return result.AsReadOnly();
+            foreach (var route in map.Map.Routes)
+            {
+                if (route == null || string.IsNullOrEmpty(route.RouteId)) continue;
+                var parent = state.ItemZones.Zones.Find(zone => zone.TemplateId == "core.zone.map_route" && zone.LocalZoneId == route.RouteId);
+                if (parent == null) continue;
+                var children = state.ItemZones.Zones.Where(zone => zone.ParentId == parent.ZoneId).ToList();
+                bool covered = roadCoverageQuery != null && !(roadCoverageQuery is RuntimeStateRoadCoverageQuery)
+                    ? roadCoverageQuery.IsRouteCoveredByRoad(state, route.RouteId)
+                    : children.Any(zone => zone.TemplateId == "core.zone.route_road" && state.ItemZones.Items.Any(item => item.ZoneId == zone.ZoneId));
+                if (covered) continue;
+                foreach (var zone in children.Where(zone => zone.TemplateId == "core.zone.influence_slots"))
+                {
+                    var occupied = new HashSet<string>(
+                        state.ItemZones.Items.Where(item => item != null && item.ZoneId == zone.ZoneId && !string.IsNullOrEmpty(item.SlotId))
+                            .Select(item => item.SlotId),
+                        StringComparer.Ordinal);
+                    result.AddRange(zone.LegalSlotIds.Where(slot => !occupied.Contains(slot) && (placementAllowed == null || placementAllowed(slot))));
+                }
             }
             return result.OrderBy(id => id, StringComparer.Ordinal).ToList().AsReadOnly();
         }

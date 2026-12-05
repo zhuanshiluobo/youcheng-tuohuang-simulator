@@ -143,9 +143,16 @@ namespace YC.Tests.EditMode.ExpansionRules
             marker.SlotId = "location:A:0";
             Assert.That(f.Service.GetLegalPlacementSlotIds(f.State, 1), Does.Not.Contain(marker.SlotId));
             var companySlots = new CompanyInfluenceRules(f.Query, f.Service.PlacementAllowed).GetPlacementSlotIds(f.State);
+            Assert.That(companySlots, Does.Not.Contain("location:A:0"));
+            Assert.That(companySlots, Does.Contain("location:A:1"));
+            Assert.That(companySlots, Does.Contain("location:A:2"));
+            Assert.That(companySlots, Does.Contain("route:R0:0"));
             foreach (var slot in f.AllSlots())
                 Assert.That(f.Service.ValidateItemPlacement(f.State, company, slot).Succeeded, Is.EqualTo(companySlots.Contains(slot)), slot);
+            Assert.That(f.Service.ValidateItemPlacement(f.State, company, "route:R0:0").Succeeded, Is.True);
+            f.AddRoad("R0");
             Assert.That(f.Service.ValidateItemPlacement(f.State, company, "route:R0:0").Succeeded, Is.False);
+            Assert.That(f.Service.ValidateItemPlacement(f.State, company, "route:R1:0").Succeeded, Is.True);
             AssertEquivalent(f, 1);
         }
 

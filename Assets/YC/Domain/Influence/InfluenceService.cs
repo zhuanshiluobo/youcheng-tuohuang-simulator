@@ -44,7 +44,7 @@ namespace YC.Domain.Influence
             if (!PlacementAllowed(state, slotId)) return Failure(InfluenceFailureCode.InvalidSlot, "placement_prohibited", -1, slotId, false);
             if (owner.Kind == ItemSubjectKind.Company)
             {
-                bool legal = new CompanyInfluenceRules(mapQuery, PlacementAllowed).GetPlacementSlotIds(state).Contains(slotId);
+                bool legal = new CompanyInfluenceRules(mapQuery, PlacementAllowed, roadCoverageQuery).GetPlacementSlotIds(state).Contains(slotId);
                 return legal ? InfluenceOperationResult.Success(-1, slotId, false) : Failure(InfluenceFailureCode.InvalidSlot, "company_placement_rejected", -1, slotId, false);
             }
             if (owner.Kind != ItemSubjectKind.Player) return Failure(InfluenceFailureCode.InvalidPlayer, "unknown_subject", -1, slotId, false);
