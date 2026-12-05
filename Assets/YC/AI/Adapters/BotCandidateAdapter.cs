@@ -1902,6 +1902,27 @@ namespace YC.AI.Adapters
                         {
                             summary.MechanismScoreBonus += EvaluateBestEnterpriseUpgradeProgressionDelta(observation.View, playerId, summary.SelfDelta.EnterpriseUpgradeCount);
                         }
+                        // 第三层企业家跨回合闭环协同修正（保罗帮派循环喂 1AB/5AB；马丁 R1-R2 等 R3 双核塔再建图纸）
+                        var entPlan = activeStrategicContext?.EntrepreneurPlan;
+                        if (entPlan != null)
+                        {
+                            string abKey = (abilityId ?? string.Empty) + "|" + (ability.OptionId ?? string.Empty);
+                            if (entPlan.HasBlueprintStackPlan &&
+                                entPlan.WaitForCoreTowersBeforeBlueprintBuild &&
+                                abKey.IndexOf("M10", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                summary.MechanismScoreBonus -= 8.0;
+                            }
+                            if (entPlan.HasGangRecycleLoop)
+                            {
+                                if (abKey.IndexOf("P01", StringComparison.OrdinalIgnoreCase) >= 0 && entPlan.DeployedGangCount > 0)
+                                    summary.MechanismScoreBonus += 9.0;
+                                if ((abKey.IndexOf("P05", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     abKey.IndexOf("P06", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                    entPlan.NonGangAtCityCount >= 2)
+                                    summary.MechanismScoreBonus += 6.5;
+                            }
+                        }
                         summary.CoverageLevel = ValuationCoverageLevel.Full;
                     }
                     else
@@ -2068,6 +2089,23 @@ namespace YC.AI.Adapters
                                     selfDelta.AddResource(kv.Key, kv.Value);
                             }
                             selfDelta.BuildFacilityCount = 1;
+                            double buildStratBonus = 0.0;
+                            int curRound = Math.Max(1, view?.Round ?? 1);
+                            if (activeStrategicContext?.EntrepreneurPlan?.PreferResourceFacilitiesForStackBase == true &&
+                                facilityDef != null &&
+                                curRound <= 4)
+                            {
+                                bool hasResReward = facilityDef.OnBuiltReward != null && facilityDef.OnBuiltReward.Enumerate().Any(kv => kv.Value > 0);
+                                if (hasResReward) buildStratBonus += 4.5;
+                            }
+                            if (activeStrategicContext?.Consumption != null &&
+                                activeStrategicContext.Consumption.ScoreConversionBoost > 0.0 &&
+                                (facilityDef?.Score ?? 0) >= 2 &&
+                                payMode == BuildFacilityService.PaymentModeResources)
+                            {
+                                // 第三层消费预期：R5-R8 优先用普通资源直建高分设施换真分，减少终局资源折损
+                                buildStratBonus += activeStrategicContext.Consumption.ScoreConversionBoost * 0.55;
+                            }
                             var buildSummary = new CandidateEffectSummary
                             {
                                 SourceCategory = hasEntry ? "facility.entry_effect" : "build_facility",
@@ -2075,6 +2113,7 @@ namespace YC.AI.Adapters
                                 FacilityDefinitionId = defId,
                                 CityBoardSlotIndex = slot,
                                 SelfDelta = selfDelta,
+                                MechanismScoreBonus = buildStratBonus,
                                 ConsumesMainAction = true,
                                 CoverageLevel = facilityDef == null || (hasEntry && !entryFullyQuantified) ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full,
                                 CoverageGaps = hasEntry && !entryFullyQuantified ? new List<string> { "facility_entry:" + defId } : new List<string>()
@@ -2530,6 +2569,17 @@ namespace YC.AI.Adapters
 
                 var cmd = CreateBaseAnswerCommand(request, playerId);
                 cmd.OptionIds.AddRange(chosen);
+                // 第三层消费预期：R5-R8 持有高倍率换分通道（如林/老妈L4）或普通资源临近终局折损时，积极变现非矿基础资源换金券
+                double saleLiqBonus = 0.0;
+                var cons = activeStrategicContext?.Consumption;
+                if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && revenue > 0)
+                {
+                    int curGold = view?.Players?.FirstOrDefault(pl => pl.PlayerId == playerId)?.Resources?.GoldVoucher ?? 0;
+                    if (cons.HasGoldToScoreOutlet && curGold < cons.GoldReserveTarget)
+                        saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(10.0, revenue * 0.28);
+                    else
+                        saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(6.0, revenue * 0.16);
+                }
                 output.Add(new BotCandidate
                 {
                     CandidateId = "sell:" + tag,
@@ -2545,6 +2595,7 @@ namespace YC.AI.Adapters
                     {
                         SourceCategory = "resource_sell",
                         SelfDelta = delta,
+                        MechanismScoreBonus = saleLiqBonus,
                         IsExchange = true,
                         IsDeclineOrEnd = (o == 0 && s == 0 && i == 0 && p == 0),
                         CoverageLevel = ValuationCoverageLevel.Full
@@ -2669,6 +2720,23 @@ namespace YC.AI.Adapters
                 return;
             }
 
+            // 1b. 第三层保罗（P09）帮派循环目标优选：移除/替换己方影响力时优先选帮派标记，触发 P01 脚下免费补放非帮派子，净不损失影响力
+            if ((request.Kind == "effect.influence.remove.target" || request.Kind == "effect.influence.replace.target") &&
+                activeStrategicContext?.EntrepreneurPlan?.HasGangRecycleLoop == true &&
+                view?.ItemZones?.Items != null)
+            {
+                var targetItem = view.ItemZones.Items.FirstOrDefault(i => i != null && string.Equals(i.ItemId, cid, StringComparison.Ordinal));
+                if (targetItem != null &&
+                    targetItem.OwnerSubject?.PlayerId == playerId &&
+                    string.Equals(targetItem.TypeId, "entrepreneur.gang_marker", StringComparison.Ordinal))
+                {
+                    summary.MechanismScoreBonus += 14.0;
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+
             // 2. 角色使用模式/顺序（杜绝选 cancel/finish，优先 both，并对称评估策略与计谋两面）
             if (request.Kind == CharacterLifecycleService.ModeInteractionTypeId ||
                 request.Kind == CharacterLifecycleService.SecondModeInteractionTypeId)
@@ -2765,6 +2833,32 @@ namespace YC.AI.Adapters
                         else
                         {
                             AddAssetDelta(summary.SelfDelta, resCostDelta);
+                        }
+                    }
+
+                    // 第三层马丁（M13）图纸与叠放基建引导：
+                    // - 1AB 塞牌进图纸（blueprint.choose_supply）优先挑红/蓝城市化与高分设施；
+                    // - 常规建设多建资源类/低分垫底设施，为后续叠放与双核塔留底。
+                    var entPlanFac = activeStrategicContext?.EntrepreneurPlan;
+                    if (entPlanFac != null && entPlanFac.HasBlueprintStackPlan)
+                    {
+                        bool isRedOrBlue = string.Equals(facDef.Color, "red", StringComparison.OrdinalIgnoreCase) ||
+                                           string.Equals(facDef.Color, "blue", StringComparison.OrdinalIgnoreCase);
+                        bool isUrban = (!string.IsNullOrEmpty(facDef.Name) && facDef.Name.Contains("城市化")) ||
+                                       (!string.IsNullOrEmpty(facDef.FacilityId) && facDef.FacilityId.IndexOf("urban", StringComparison.OrdinalIgnoreCase) >= 0);
+                        if (request.Kind == "facility.supply.select" &&
+                            !string.IsNullOrEmpty(request.PromptKey) &&
+                            request.PromptKey.IndexOf("blueprint.choose_supply", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            entPlanFac.PreferUrbanizationRedBlueInBlueprint)
+                        {
+                            if (isRedOrBlue && isUrban) summary.MechanismScoreBonus += 13.0;
+                            else if (isRedOrBlue && facDef.Score >= 2) summary.MechanismScoreBonus += 6.5;
+                            else if (isUrban) summary.MechanismScoreBonus += 6.0;
+                        }
+                        else if (request.Kind == "facility.build.normal" && entPlanFac.PreferResourceFacilitiesForStackBase && Math.Max(1, view?.Round ?? 1) <= 4)
+                        {
+                            bool hasResReward = facDef.OnBuiltReward != null && facDef.OnBuiltReward.Enumerate().Any(kv => kv.Value > 0);
+                            if (hasResReward) summary.MechanismScoreBonus += 4.5;
                         }
                     }
 
@@ -2978,13 +3072,21 @@ namespace YC.AI.Adapters
                             }
                         }
                     }
+                    // 第三层消费预期：R5-R8 高倍率资源/金券换分企业特效（如老妈 L4 / 梅兰德 L3）优先变现换分
+                    var consSpec = activeStrategicContext?.Consumption;
+                    if (consSpec != null && consSpec.ScoreConversionBoost > 0.0 &&
+                        (summary.SelfDelta.Score > 0 || summary.SelfDelta.PureOriginium > 0) &&
+                        (summary.SelfDelta.GoldVoucher < 0 || summary.SelfDelta.Originium < 0 || summary.SelfDelta.Iron < 0 || summary.SelfDelta.OriginiumShard < 0))
+                    {
+                        summary.MechanismScoreBonus += consSpec.ScoreConversionBoost;
+                    }
                 }
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;
             }
 
-            // 6b. 企业家每回合抉择（round.entrepreneur.choose）：按文本目录通用解析候选能力描述（官方与 DIY 企业家平权）
+            // 6b. 企业家每回合抉择（round.entrepreneur.choose）：按文本目录通用解析候选能力描述 + 第三层跨回合节奏协同
             if (request.Kind == EntrepreneurFlow.FaceInteraction)
             {
                 var candsArr = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "abilitySourceCandidates")?.Value;
@@ -3000,6 +3102,14 @@ namespace YC.AI.Adapters
                         string faceText = ResolveEntrepreneurFaceText(faceDefId, faceId);
                         if (!string.IsNullOrWhiteSpace(faceText) && ApplyGenericRuleTextToSummary(faceText, summary, defaultAsCost: false, view: view, selfPlayerId: playerId))
                         {
+                            // 第三层跨回合抉择协同（骰子哥 R5 优先 D05 减声望；马丁 R3 优先核心指挥塔；保罗 R1 优先 P01 帮派循环）
+                            string normFace = NormalizeIconMarkupToChinese(faceText);
+                            if (normFace.Contains("少支付1声望") || normFace.Contains("支付声望获得分数时"))
+                                summary.MechanismScoreBonus += 12.0;
+                            if (normFace.Contains("核心指挥塔"))
+                                summary.MechanismScoreBonus += 12.0;
+                            if (normFace.Contains("帮派影响力被移除或替换后"))
+                                summary.MechanismScoreBonus += 11.0;
                             summary.CoverageLevel = ValuationCoverageLevel.Full;
                             summary.CoverageGaps.Clear();
                             return;
@@ -3098,24 +3208,29 @@ namespace YC.AI.Adapters
             }
 
             // 2. 从 Presentation / DescriptionKey / TitleKey / AwardDefinition 解析通用文本
+            //    注意：优先只取 Description，切勿把 Label 拼在后面（例如 Label 含“声望[条件式]分数”会引入第二个条件式把右式“获得1分”反号成 -1 分！）
             string text = string.Empty;
             if (opt.Presentation != null)
             {
                 string d = ResolveTextRefTemplate(opt.Presentation.Description);
                 string l = ResolveTextRefTemplate(opt.Presentation.Label);
-                text = (d + " " + l).Trim();
+                text = !string.IsNullOrWhiteSpace(d) ? d.Trim() : l.Trim();
             }
             if (string.IsNullOrWhiteSpace(text))
             {
                 string d = ResolveTextKey(opt.DescriptionKey);
                 string l = ResolveTextKey(opt.TitleKey);
-                text = (d + " " + l).Trim();
+                text = !string.IsNullOrWhiteSpace(d) ? d.Trim() : l.Trim();
             }
             if (string.IsNullOrWhiteSpace(text) && !string.IsNullOrEmpty(opt.SourceDefinitionId))
             {
                 var awardDef = publicDefinitions?.Awards?.FirstOrDefault(a => a != null && string.Equals(a.DefinitionId, opt.SourceDefinitionId, StringComparison.Ordinal));
                 if (awardDef != null)
-                    text = (ResolveTextKey(awardDef.DescriptionKey) + " " + ResolveTextKey(awardDef.TitleKey)).Trim();
+                {
+                    string d = ResolveTextKey(awardDef.DescriptionKey);
+                    string l = ResolveTextKey(awardDef.TitleKey);
+                    text = !string.IsNullOrWhiteSpace(d) ? d.Trim() : l.Trim();
+                }
                 if (string.IsNullOrWhiteSpace(text))
                     text = ResolveTextKey("core:settlement." + opt.SourceDefinitionId + ".description");
             }
@@ -3141,12 +3256,37 @@ namespace YC.AI.Adapters
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(normalized) &&
-                ApplyGenericRuleTextToSummary(normalized, summary, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
+            // 4. 收尾结算选项文本若同时包含“立即①/其余常驻段”与“收尾阶段”，只解析“收尾阶段”之后的真实本步效果，
+            //    避免把卡面前半段的立即扣分/减费误解析成当前收尾步成本（修复骰子哥 D01/D02 声望换分被误扣 -30 导致 0% 触发的 Bug）
+            string parseText = normalized;
+            if (!isOptionalInsertion && !string.IsNullOrWhiteSpace(parseText))
+            {
+                int cleanupPos = parseText.LastIndexOf("收尾阶段", StringComparison.Ordinal);
+                if (cleanupPos >= 0)
+                {
+                    parseText = parseText.Substring(cleanupPos);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(parseText) &&
+                ApplyGenericRuleTextToSummary(parseText, summary, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId))
             {
                 if (!CanAffordDelta(selfPlayer?.Resources, summary.SelfDelta))
                 {
                     summary.MechanismScoreBonus -= 30.0;
+                }
+                // 第三层骰子哥声望节奏控制：R1-R4 未拿到 5A（D05 减声望）且声望未溢出时暂缓 3:1 提前换分；拿到 D05 或终局 R7-R8 积极兑现
+                if (parseText.Contains("声望") && summary.SelfDelta.Score > 0)
+                {
+                    var entPlan = activeStrategicContext?.EntrepreneurPlan;
+                    if (entPlan != null && entPlan.HoldPrestigeForDiscount)
+                    {
+                        summary.MechanismScoreBonus -= 22.0;
+                    }
+                    else if (entPlan != null && (entPlan.HasPrestigeDiscount || round >= 7))
+                    {
+                        summary.MechanismScoreBonus += entPlan.HasPrestigeDiscount ? 8.0 : 4.0;
+                    }
                 }
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
@@ -3776,7 +3916,33 @@ namespace YC.AI.Adapters
                                 summary.SelfDelta.AddResource(kv.Key, kv.Value);
                         }
                         AddAssetDelta(summary.SelfDelta, costDelta);
-                        if (facDef.HasEntryEffect)
+                        // 第三层马丁（M13）图纸与叠放基建引导：
+                    // - 1AB 塞牌进图纸（blueprint.choose_supply）优先挑红/蓝城市化与高分设施；
+                    // - 常规建设多建资源类/低分垫底设施，为后续叠放与双核塔留底。
+                    var entPlanFac = activeStrategicContext?.EntrepreneurPlan;
+                    if (entPlanFac != null && entPlanFac.HasBlueprintStackPlan)
+                    {
+                        bool isRedOrBlue = string.Equals(facDef.Color, "red", StringComparison.OrdinalIgnoreCase) ||
+                                           string.Equals(facDef.Color, "blue", StringComparison.OrdinalIgnoreCase);
+                        bool isUrban = (!string.IsNullOrEmpty(facDef.Name) && facDef.Name.Contains("城市化")) ||
+                                       (!string.IsNullOrEmpty(facDef.FacilityId) && facDef.FacilityId.IndexOf("urban", StringComparison.OrdinalIgnoreCase) >= 0);
+                        if (request.Kind == "facility.supply.select" &&
+                            !string.IsNullOrEmpty(request.PromptKey) &&
+                            request.PromptKey.IndexOf("blueprint.choose_supply", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            entPlanFac.PreferUrbanizationRedBlueInBlueprint)
+                        {
+                            if (isRedOrBlue && isUrban) summary.MechanismScoreBonus += 13.0;
+                            else if (isRedOrBlue && facDef.Score >= 2) summary.MechanismScoreBonus += 6.5;
+                            else if (isUrban) summary.MechanismScoreBonus += 6.0;
+                        }
+                        else if (request.Kind == "facility.build.normal" && entPlanFac.PreferResourceFacilitiesForStackBase && Math.Max(1, view?.Round ?? 1) <= 4)
+                        {
+                            bool hasResReward = facDef.OnBuiltReward != null && facDef.OnBuiltReward.Enumerate().Any(kv => kv.Value > 0);
+                            if (hasResReward) summary.MechanismScoreBonus += 4.5;
+                        }
+                    }
+
+                    if (facDef.HasEntryEffect)
                         {
                             string entryText = !string.IsNullOrWhiteSpace(facDef.EffectText) ? facDef.EffectText : facDef.Description;
                             var tmpEntry = new CandidateEffectSummary();
@@ -3861,6 +4027,14 @@ namespace YC.AI.Adapters
                     if (checkCurrentAffordability && luaSum.SelfDelta.EnterpriseUpgradeCount > 0)
                     {
                         lv += EvaluateBestEnterpriseUpgradeProgressionDelta(view, playerId, luaSum.SelfDelta.EnterpriseUpgradeCount);
+                    }
+                    // 第三层消费预期：中后期高倍率资源/金券换分角色（如林策略 -130金->+10矿）优先变现换分
+                    var consChar = activeStrategicContext?.Consumption;
+                    if (checkCurrentAffordability && consChar != null && consChar.ScoreConversionBoost > 0.0 &&
+                        (luaSum.SelfDelta.Score > 0 || luaSum.SelfDelta.PureOriginium > 0) &&
+                        (luaSum.SelfDelta.GoldVoucher < 0 || luaSum.SelfDelta.Originium < 0 || luaSum.SelfDelta.Iron < 0 || luaSum.SelfDelta.OriginiumShard < 0))
+                    {
+                        lv += consChar.ScoreConversionBoost;
                     }
                     return Math.Max(4.0, lv);
                 }
@@ -4423,7 +4597,21 @@ namespace YC.AI.Adapters
                             extractedAny = true;
                             break;
                         case "替换":
-                            summary.SelfDelta.ReplaceInfluenceCount += qty;
+                            if (isSelfOwned)
+                            {
+                                // 替换“自己的”影响力（如保罗 P02）：不等同于替换对手(+16.4)；
+                                // 若已激活帮派循环(P01)且场上有己方帮派，替换帮派会在城下免费补放非帮派子并回收帮派，形成真实正循环
+                                var entPlanRep = activeStrategicContext?.EntrepreneurPlan;
+                                if (entPlanRep != null && entPlanRep.HasGangRecycleLoop && entPlanRep.DeployedGangCount > 0)
+                                {
+                                    summary.SelfDelta.PlaceInfluenceCount += qty;
+                                    summary.MechanismScoreBonus += 3.5;
+                                }
+                            }
+                            else
+                            {
+                                summary.SelfDelta.ReplaceInfluenceCount += qty;
+                            }
                             extractedAny = true;
                             break;
                         case "调度":

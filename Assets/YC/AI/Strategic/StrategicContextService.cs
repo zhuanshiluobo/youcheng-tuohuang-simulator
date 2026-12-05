@@ -154,13 +154,17 @@ namespace YC.AI.Strategic
                     break;
                 case StrategicTriggerNode.T1_EnterpriseSelectionAndReveal:
                     EvaluateT1EnterpriseSelection(ctx, obs);
+                    EvaluateEntrepreneurPlan(ctx, obs);
                     EvaluateEnterpriseFocus(ctx, obs);
+                    EvaluateConsumptionExpectation(ctx, obs);
                     break;
                 case StrategicTriggerNode.T2_BeforeEntrance:
                 case StrategicTriggerNode.T2b_AfterEntrance:
                     EvaluateStyleDirections(ctx, obs);
                     EvaluateRouteStance(ctx, obs);
+                    EvaluateEntrepreneurPlan(ctx, obs);
                     EvaluateEnterpriseFocus(ctx, obs);
+                    EvaluateConsumptionExpectation(ctx, obs);
                     break;
                 case StrategicTriggerNode.T3_RoundPrepare:
                 case StrategicTriggerNode.T3b_BeforeCover:
@@ -168,16 +172,22 @@ namespace YC.AI.Strategic
                 case StrategicTriggerNode.T4b_CharacterSetChanged:
                     EvaluateRoundAndRolePreferences(ctx, obs);
                     EvaluateRouteStance(ctx, obs);
+                    EvaluateEntrepreneurPlan(ctx, obs);
                     EvaluateEnterpriseFocus(ctx, obs);
+                    EvaluateConsumptionExpectation(ctx, obs);
                     break;
                 case StrategicTriggerNode.T5_ConditionInvalidated:
                     HandleT5StyleInvalidation(ctx, obs);
                     EvaluateRouteStance(ctx, obs);
+                    EvaluateEntrepreneurPlan(ctx, obs);
                     EvaluateEnterpriseFocus(ctx, obs);
+                    EvaluateConsumptionExpectation(ctx, obs);
                     break;
                 case StrategicTriggerNode.T6_EndgameTransition:
                     ActivateT6EndgameTransition(ctx, obs);
+                    EvaluateEntrepreneurPlan(ctx, obs);
                     EvaluateEnterpriseFocus(ctx, obs);
+                    EvaluateConsumptionExpectation(ctx, obs);
                     break;
             }
 
@@ -559,6 +569,13 @@ namespace YC.AI.Strategic
             {
                 if (string.IsNullOrEmpty(st.DefId)) continue;
                 double trackScore = EstimateEnterpriseRemainingTrackValue(st.DefId, st.Level, round);
+                // 马丁（蓝图叠放流）与岩蹄安保等高影响力/安保联动企业有天然协同（软偏向，不强制）
+                if (ctx.EntrepreneurPlan != null &&
+                    ctx.EntrepreneurPlan.HasBlueprintStackPlan &&
+                    st.DefId.IndexOf("stonehoove", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    trackScore += 6.5;
+                }
                 plan.EnterpriseTrackScores[st.DefId] = Math.Round(trackScore, 2);
                 if (st.Level < 5)
                 {
@@ -714,6 +731,253 @@ namespace YC.AI.Strategic
                 list.Add((entItemId, entDefId, lvl));
             }
             return list;
+        }
+
+        /// <summary>
+        /// 第三层通用消费预期：资源优先通过高效率渠道变现换分（林策略、约翰老妈 L4、梅兰德 L3、设施建设等），
+        /// 避免将大量普通资源留到终局承受 9土/8碎/6铁=1分 的严重折损。
+        /// </summary>
+        private void EvaluateConsumptionExpectation(StrategicContext ctx, BotObservation obs)
+        {
+            var view = obs?.View;
+            var self = obs?.Self;
+            if (view == null || self == null) return;
+
+            int round = Math.Max(1, obs.Round);
+            var exp = new ConsumptionExpectation();
+
+            // 1. 检测己方手牌/盖牌/弃牌区是否持有高倍率金券换分/矿角色（如林）
+            bool hasHighGoldConvertCard = false;
+            if (view.ItemZones?.Zones != null && view.ItemZones.Items != null)
+            {
+                var ownCardZones = new HashSet<string>(
+                    view.ItemZones.Zones
+                        .Where(z => z?.Zone != null &&
+                                    z.Zone.OwnerPlayerId == self.PlayerId &&
+                                    (z.Zone.LocalZoneId == "character_hand" ||
+                                     z.Zone.LocalZoneId == "character_covered" ||
+                                     z.Zone.LocalZoneId == "character_discard"))
+                        .Select(z => z.Zone.ZoneId),
+                    StringComparer.Ordinal);
+                foreach (var it in view.ItemZones.Items)
+                {
+                    if (it == null || !ownCardZones.Contains(it.ZoneId) || string.IsNullOrEmpty(it.DefinitionId))
+                        continue;
+                    if (it.DefinitionId.IndexOf(".lin", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        hasHighGoldConvertCard = true;
+                        break;
+                    }
+                }
+            }
+
+            // 2. 检测己方已解锁或临近解锁的高倍率企业特效（通过企业定义描述通用识别，零硬编码局限）
+            var entStates = GetPlayerEnterpriseStates(view, self.PlayerId);
+            bool hasGoldToScoreEnt = false;
+            bool hasBasicToScoreEnt = false;
+            foreach (var st in entStates)
+            {
+                if (string.IsNullOrEmpty(st.DefId)) continue;
+                int maxCheckLv = Math.Min(5, st.Level + 1);
+                for (int lv = 1; lv <= maxCheckLv; lv++)
+                {
+                    string txt = ResolveText("core:" + st.DefId + ".level_" + lv.ToString(CultureInfo.InvariantCulture) + ".description");
+                    if (string.IsNullOrWhiteSpace(txt) || !txt.Contains("syntax.condition")) continue;
+                    int idx = txt.IndexOf("syntax.condition", StringComparison.Ordinal);
+                    string left = txt.Substring(0, idx);
+                    string right = txt.Substring(idx);
+                    bool rightHasScore = right.Contains("resource.score") || right.Contains("pure_originium") || right.Contains("建造") || right.Contains("rule.build");
+                    if (!rightHasScore) continue;
+                    if (left.Contains("gold_voucher")) hasGoldToScoreEnt = true;
+                    if (left.Contains("orirock") || left.Contains("iron") || left.Contains("originium_shard")) hasBasicToScoreEnt = true;
+                }
+            }
+
+            exp.HasGoldToScoreOutlet = hasHighGoldConvertCard || hasGoldToScoreEnt;
+            exp.HasBasicToScoreOutlet = hasBasicToScoreEnt;
+            if (hasHighGoldConvertCard) exp.GoldReserveTarget = 130;
+            else if (hasGoldToScoreEnt) exp.GoldReserveTarget = 25;
+            else exp.GoldReserveTarget = 18;
+
+            // 3. 计算中后期普通资源积压变现压力（R5-R8 资源终局计分折损大，且若无保罗 P07 优惠计分则更应积极变现）
+            int ori = self.Resources?.Originium ?? 0;
+            int shard = self.Resources?.OriginiumShard ?? 0;
+            int iron = self.Resources?.Iron ?? 0;
+            int gold = self.Resources?.GoldVoucher ?? 0;
+            int basicBook = ori * 3 + shard * 3 + iron * 4;
+
+            bool hasP07ImprovedRatio = false;
+            var entPlayer = view.Entrepreneurs?.Players?.FirstOrDefault(p => p.PlayerId == self.PlayerId);
+            if (entPlayer?.RoundSlots != null)
+            {
+                hasP07ImprovedRatio = entPlayer.RoundSlots.Any(s =>
+                    s != null &&
+                    ((s.ActiveFaceId ?? string.Empty).IndexOf("P07", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     (s.SelectedCandidateId ?? string.Empty).IndexOf("P07", StringComparison.OrdinalIgnoreCase) >= 0));
+            }
+
+            double pressure = 0.0;
+            if (round >= 5)
+            {
+                double roundFactor = round == 5 ? 0.35 : round == 6 ? 0.60 : round == 7 ? 0.85 : 1.00;
+                if (exp.HasGoldToScoreOutlet && gold < exp.GoldReserveTarget && basicBook >= 12)
+                {
+                    pressure = Math.Min(1.0, roundFactor + 0.25);
+                }
+                else if (basicBook >= 20 && !hasP07ImprovedRatio)
+                {
+                    pressure = roundFactor * 0.75;
+                }
+                else if (round >= 7 && !hasP07ImprovedRatio && (ori % 9 >= 3 || shard % 8 >= 3 || iron % 6 >= 2))
+                {
+                    // R7-R8 零头基础资源在终局计分里完全浪费，优先变现凑金建房或换分
+                    pressure = Math.Max(pressure, 0.55);
+                }
+            }
+            exp.ExcessBasicLiquidationPressure = Math.Round(pressure, 3);
+            exp.ScoreConversionBoost = round >= 5
+                ? Math.Round(2.5 + pressure * 5.5 + (exp.HasGoldToScoreOutlet && gold >= 25 ? 2.5 : 0.0), 2)
+                : 0.0;
+            exp.Summary = $"R{round}:goldOut={exp.HasGoldToScoreOutlet},basicOut={exp.HasBasicToScoreOutlet},liq={exp.ExcessBasicLiquidationPressure:F2},convBoost={exp.ScoreConversionBoost:F1}";
+            ctx.Consumption = exp;
+        }
+
+        /// <summary>
+        /// 第三层企业家跨回合节奏与专属闭环规划（仅读本人公开状态与已选回合卡）：
+        /// - 骰子哥（D09）：R1-R4 留声望等 R5 拿 5A 减费（3:1 -> 2:1），拿到减费或终局集中兑现；
+        /// - 保罗（P09）：识别帮派循环闭环（移/换帮派触发 P01 脚下补非帮派子 -> 喂 1AB 调走或 5AB 刷资源）；
+        /// - 马丁（M13）：1AB 塞红蓝城市化进图纸，R1-R2 等 R3 双核心指挥塔再建，多建资源建筑做叠放底。
+        /// </summary>
+        private void EvaluateEntrepreneurPlan(StrategicContext ctx, BotObservation obs)
+        {
+            var view = obs?.View;
+            var self = obs?.Self;
+            if (view == null || self == null) return;
+
+            var entPlayer = view.Entrepreneurs?.Players?.FirstOrDefault(p => p.PlayerId == self.PlayerId);
+            string entDefId = entPlayer?.DefinitionId ?? ctx.SelectedEntrepreneurId ?? string.Empty;
+            if (string.IsNullOrEmpty(entDefId))
+            {
+                ctx.EntrepreneurPlan = null;
+                return;
+            }
+
+            int round = Math.Max(1, obs.Round);
+            var plan = new EntrepreneurStrategicPlan { EntrepreneurDefId = entDefId };
+
+            // 收集当前已激活的回合卡面文本与 ID
+            var activeFaceIds = new List<string>();
+            if (entPlayer?.RoundSlots != null)
+            {
+                foreach (var slot in entPlayer.RoundSlots)
+                {
+                    if (slot == null) continue;
+                    if (!string.IsNullOrEmpty(slot.ActiveFaceId)) activeFaceIds.Add(slot.ActiveFaceId);
+                    if (!string.IsNullOrEmpty(slot.SelectedCandidateId)) activeFaceIds.Add(slot.SelectedCandidateId);
+                }
+            }
+
+            // 1. 骰子哥（声望 / 基金投资体系）
+            string entDesc = ResolveText("core:" + entDefId + ".description");
+            bool isPrestigeEnt = entDefId.IndexOf("D09", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 (!string.IsNullOrWhiteSpace(entDesc) && entDesc.Contains("声望"));
+            if (isPrestigeEnt)
+            {
+                plan.HasPrestigeEngine = true;
+                bool hasDiscount = activeFaceIds.Any(f => f.IndexOf("D05", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!hasDiscount)
+                {
+                    foreach (string fid in activeFaceIds)
+                    {
+                        string ftxt = ResolveText("core:" + fid + ".description");
+                        if (!string.IsNullOrWhiteSpace(ftxt) && ftxt.Contains("少支付1声望"))
+                        {
+                            hasDiscount = true;
+                            break;
+                        }
+                    }
+                }
+                plan.HasPrestigeDiscount = hasDiscount;
+
+                // 统计企业家卡上的当前声望标记数
+                int prestigeCount = 0;
+                if (!string.IsNullOrEmpty(entPlayer?.AbilityItemId) && view.ItemZones?.Zones != null && view.ItemZones.Items != null)
+                {
+                    var abilityZoneIds = new HashSet<string>(
+                        view.ItemZones.Zones
+                            .Where(z => z?.Zone != null && z.Zone.ParentKind == ZoneParentKind.Item && z.Zone.ParentId == entPlayer.AbilityItemId)
+                            .Select(z => z.Zone.ZoneId),
+                        StringComparer.Ordinal);
+                    if (abilityZoneIds.Count > 0)
+                    {
+                        prestigeCount = view.ItemZones.Items.Count(i => i != null && abilityZoneIds.Contains(i.ZoneId));
+                    }
+                }
+                plan.CurrentPrestigeCount = prestigeCount;
+                // R1-R4 尚未拿到 5A（D05 减费）且声望未溢出时，暂不按 3:1 提前换分；R5 拿到减费或 R7-R8 终局集中兑现
+                plan.HoldPrestigeForDiscount = round <= 4 && !hasDiscount && prestigeCount < 6;
+            }
+
+            // 2. 保罗（帮派循环体系）
+            bool isGangEnt = entDefId.IndexOf("P09", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             (!string.IsNullOrWhiteSpace(entDesc) && entDesc.Contains("帮派标记"));
+            if (isGangEnt)
+            {
+                bool hasP01 = activeFaceIds.Any(f => f.IndexOf("P01", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                              round >= 1; // P01 为 R1 抉择面之一，若尚未到 R1 也检查场上帮派
+                if (activeFaceIds.Count > 0)
+                {
+                    hasP01 = activeFaceIds.Any(f => f.IndexOf("P01", StringComparison.OrdinalIgnoreCase) >= 0);
+                }
+                var gangItemIds = new HashSet<string>(StringComparer.Ordinal);
+                if (view.ItemZones?.Items != null)
+                {
+                    foreach (var it in view.ItemZones.Items)
+                    {
+                        if (it != null &&
+                            it.OwnerSubject?.PlayerId == self.PlayerId &&
+                            string.Equals(it.TypeId, "entrepreneur.gang_marker", StringComparison.Ordinal))
+                        {
+                            gangItemIds.Add(it.ItemId);
+                        }
+                    }
+                }
+                int deployedGangs = 0;
+                int nonGangAtCity = 0;
+                if (view.Map?.Influences != null)
+                {
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf == null || inf.PlayerId != self.PlayerId) continue;
+                        bool isGang = gangItemIds.Contains(inf.InfluenceId);
+                        if (isGang) deployedGangs++;
+                        else if (!string.IsNullOrEmpty(self.CityLocationId) && string.Equals(inf.LocationId, self.CityLocationId, StringComparison.Ordinal))
+                            nonGangAtCity++;
+                    }
+                }
+                plan.HasGangRecycleLoop = hasP01 && gangItemIds.Count > 0;
+                plan.DeployedGangCount = deployedGangs;
+                plan.NonGangAtCityCount = nonGangAtCity;
+            }
+
+            // 3. 马丁（建设图纸 + 核心指挥塔叠放体系）
+            bool isBlueprintEnt = entDefId.IndexOf("M13", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  (!string.IsNullOrWhiteSpace(entDesc) && entDesc.Contains("建设图纸"));
+            if (isBlueprintEnt)
+            {
+                plan.HasBlueprintStackPlan = true;
+                int coreTowers = view.Map?.Facilities?.Count(f =>
+                    f != null &&
+                    f.PlayerId == self.PlayerId &&
+                    !string.IsNullOrEmpty(f.FacilityCardId) &&
+                    f.FacilityCardId.IndexOf("core_tower", StringComparison.OrdinalIgnoreCase) >= 0) ?? 0;
+                plan.CoreTowerCount = coreTowers;
+                plan.WaitForCoreTowersBeforeBlueprintBuild = round <= 2 && coreTowers < 2;
+                plan.PreferUrbanizationRedBlueInBlueprint = true;
+                plan.PreferResourceFacilitiesForStackBase = true;
+            }
+
+            ctx.EntrepreneurPlan = plan;
         }
 
         private double ScoreEnterpriseBaseline(string empDef, List<string> gaps)

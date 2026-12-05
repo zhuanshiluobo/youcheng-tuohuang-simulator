@@ -69,9 +69,41 @@ namespace YC.AI.Contracts
     }
 
     [Serializable]
+    public sealed class ConsumptionExpectation
+    {
+        public bool HasGoldToScoreOutlet;
+        public bool HasBasicToScoreOutlet;
+        public int GoldReserveTarget;
+        public double ExcessBasicLiquidationPressure;
+        public double ScoreConversionBoost;
+        public string Summary = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class EntrepreneurStrategicPlan
+    {
+        public string EntrepreneurDefId = string.Empty;
+        // 骰子哥（D09）声望跨回合节奏：R1-R4 留声望等 5A 减费，拿到减费或终局集中兑现
+        public bool HasPrestigeEngine;
+        public bool HasPrestigeDiscount;
+        public bool HoldPrestigeForDiscount;
+        public int CurrentPrestigeCount;
+        // 保罗（P09）帮派循环闭环：移/换帮派触发脚下生子 -> 喂 1AB 调走或 5AB 刷资源
+        public bool HasGangRecycleLoop;
+        public int DeployedGangCount;
+        public int NonGangAtCityCount;
+        // 马丁（M13）图纸与核心指挥塔节奏：1AB 塞红蓝城市化，等 R3 双核塔再建，多建资源建筑做叠放底
+        public bool HasBlueprintStackPlan;
+        public int CoreTowerCount;
+        public bool WaitForCoreTowersBeforeBlueprintBuild;
+        public bool PreferUrbanizationRedBlueInBlueprint;
+        public bool PreferResourceFacilitiesForStackBase;
+    }
+
+    [Serializable]
     public sealed class StrategicContext
     {
-        public string StrategyVersion = "yc.strategy.v2";
+        public string StrategyVersion = "yc.strategy.v3";
         public int SeatPlayerId = -1;
         public StrategicTriggerNode LastTriggerNode = StrategicTriggerNode.None;
         public int LastUpdatedRound;
@@ -84,6 +116,8 @@ namespace YC.AI.Contracts
         public string SelectedEntrepreneurId = string.Empty;
         public List<string> PreferredEnterpriseIds = new List<string>();
         public EnterpriseFocusPlan EnterpriseFocus;
+        public ConsumptionExpectation Consumption;
+        public EntrepreneurStrategicPlan EntrepreneurPlan;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;
         public StyleDirectionPlan BackupStyleDirection;

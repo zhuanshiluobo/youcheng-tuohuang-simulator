@@ -1506,14 +1506,25 @@ namespace NoMadCity.AiSim
                 .GroupBy(n => $"{n.EffectTypeId}|{n.Status}|{n.FailureReason ?? ""}", StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
 
+            var entFinalProj = YC.Domain.Rules.EntrepreneurContent.Project(stFinal, GameStateViewer.Spectator);
+            var entByPlayer = (entFinalProj?.Players ?? new List<YC.Domain.Rules.EntrepreneurPlayerView>())
+                .ToDictionary(p => p.PlayerId, p => p.DefinitionId ?? string.Empty);
+
             var seatSummary = stFinal.Players.Select(pl =>
             {
                 var fs = stFinal.FinalScoring?.PlayerScores?.FirstOrDefault(x => x.PlayerId == pl.PlayerId);
                 var rt = coordinator.Seats[pl.PlayerId];
+                entByPlayer.TryGetValue(pl.PlayerId, out string entrepreneurId);
                 return new
                 {
                     pl.PlayerId,
+                    EntrepreneurId = entrepreneurId ?? string.Empty,
                     TotalScore = fs != null ? fs.TotalScore : pl.Score,
+                    BaseScore = fs?.BaseScore ?? 0,
+                    RegionScore = fs?.RegionScore ?? 0,
+                    ResourceScore = fs?.ResourceScore ?? 0,
+                    FacilityScore = fs?.FacilityScore ?? 0,
+                    CityStyleScore = fs?.CityStyleScore ?? 0,
                     Facilities = stFinal.Map.Facilities.Count(f => f.PlayerId == pl.PlayerId),
                     DeclaredStyles = pl.DeclaredCityStyles.Select(s => s.CityStyleId).ToList(),
                     RouteStance = rt.StrategicContext?.RouteStance.ToString() ?? "Undecided",
