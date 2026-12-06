@@ -146,7 +146,7 @@ namespace YC.Tests.EditMode
                 Assert.That(lookups, Is.Empty);
             }
             var core = Environment.GetEnvironmentVariable("YC_LEGACY_TEXT_CORE") ??
-                Path.Combine(TestContext.CurrentContext.WorkDirectory, "Assets", "StreamingAssets", "Content", "core");
+                Path.Combine(TestContext.CurrentContext.WorkDirectory ?? Directory.GetCurrentDirectory(), "Assets", "StreamingAssets", "Content", "core");
             var pack = ExternalContentPack.Load(core);
             var reference = new GameplayTextRef("core:action.character.use.name", new GameplayTextArgument {
                 Name = "card", Kind = "definition", Value = NormalizedValue.CreateStableReference("definition", "visible-discard") });
@@ -279,7 +279,7 @@ namespace YC.Tests.EditMode
         private static Func<GameplayTextRef, GameplayTextDocument> BusinessTextResolver()
         {
             var core = Environment.GetEnvironmentVariable("YC_LEGACY_TEXT_CORE") ??
-                Path.Combine(TestContext.CurrentContext.WorkDirectory, "Assets", "StreamingAssets", "Content", "core");
+                Path.Combine(TestContext.CurrentContext.WorkDirectory ?? Directory.GetCurrentDirectory(), "Assets", "StreamingAssets", "Content", "core");
             var pack = ExternalContentPack.Load(core);
             var resolver = new GameplayTextResolver(pack.Presentation);
             var context = new GameplayTextContext { Catalog = pack.Presentation, ContentHash = pack.Presentation.ContentHash,

@@ -59,7 +59,7 @@ namespace YC.Editor
         {
             var t = Rect(name,parent).gameObject.AddComponent<Text>(); t.text = text; t.font = font; t.fontSize = size;
             t.fontStyle = FontStyle.Normal; t.alignment = alignment; t.color = color; t.raycastTarget = false;
-            t.resizeTextForBestFit = true; t.resizeTextMinSize = Math.Min(20,size); t.resizeTextMaxSize = size;
+            t.resizeTextForBestFit = false; t.resizeTextMinSize = Math.Min(20,size); t.resizeTextMaxSize = size;
             t.horizontalOverflow = HorizontalWrapMode.Wrap; t.verticalOverflow = VerticalWrapMode.Truncate; return t;
         }
         private static void Bind(UnityEngine.Object target, params object[] fields)

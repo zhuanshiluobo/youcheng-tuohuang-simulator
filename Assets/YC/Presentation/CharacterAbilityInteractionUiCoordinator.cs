@@ -178,7 +178,8 @@ namespace YC.Presentation
                 throw new InvalidOperationException("角色首模式选择尚未接入原卡面，不能使用额外顺序选择页。");
             bool dedicatedUseSelection = RenderUseSelection != null &&
                 (CharacterCardPanelPresenter.UsesOriginalModeViewer(projection) ||
-                 projection.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId);
+                 projection.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId ||
+                 projection.InteractionTypeId == LuaDomainEffectTypeIds.CharacterCardModeInteraction);
             if (dedicatedUseSelection)
             {
                 if (sameRequest && !needsRefresh && projection.StateRevision == renderedRevision && ownsUseSelection) return;
@@ -545,6 +546,17 @@ namespace YC.Presentation
             return true;
         }
 
+        public bool TryDeclineUseSelection(InteractionRequestProjection request)
+        {
+            if (GameplayHudFrame.EffectInputSuspended || !string.IsNullOrEmpty(inFlightCommandId) || request == null ||
+                !request.AllowDecline || !CanRender(request) || !IsCurrent(request)) return false;
+            if (!TryGetRequest(out var current) || current.StateRevision != request.StateRevision) return false;
+            var observedRevision = GetVisibleState?.Invoke()?.StateRevision ?? getState()?.EffectRuntime?.StateRevision;
+            if (observedRevision.HasValue && observedRevision.Value != request.StateRevision) return false;
+            SubmitDecline(request);
+            return true;
+        }
+
         private void ShowCardDestination(InteractionRequestProjection projection)
         {
             var card = projection.Presentation?.Prompt?.Arguments.SingleOrDefault(argument => argument.Name == "card" && argument.Kind == "item");
@@ -611,13 +623,14 @@ namespace YC.Presentation
                 Label = candidateId => EffectDialogSelectionSpec.IsExecutionChoice(projection)
                     ? ResolveActionChoiceLabel(projection, candidateId, visible) : RequestLabel(candidateId, projection),
                 ResolveCardDefinition = id => ResolveCandidateDefinition(projection, id, visible),
+                ResolveCardFace = id => ResolveCandidateFace(projection, id, visible),
                 CardSprite = candidateId =>
                 {
                     var definitionId = ResolveCandidateDefinition(projection, candidateId, visible);
                     var catalog = ExpansionUi?.GetComponent<GameplayInteractionHudView>()?.DialogRegistry.CardVisualCatalog;
                     if (projection.InteractionTypeId == YC.Domain.Influence.RewardAcquisitionFlow.InteractionTypeId)
                         return catalog?.GetAward(definitionId);
-                    return catalog?.GetCharacterFront(definitionId) ?? catalog?.GetFacility(definitionId) ?? catalog?.GetEvent(definitionId) ?? catalog?.GetAward(definitionId);
+                    return catalog?.GetCardSprite(definitionId, ResolveCandidateFace(projection, candidateId, visible));
                 },
                 OptionNamePrefix = "Character Effect Option ",
                 IsCurrent = Current,
@@ -719,6 +732,13 @@ namespace YC.Presentation
         {
             var declared = GameplayExpansionUi.CandidateDefinition(request, id);
             return !string.IsNullOrEmpty(declared) ? declared : visible?.ItemZones?.Items.Find(item => item.ItemId == id)?.DefinitionId ?? id;
+        }
+
+        private static string ResolveCandidateFace(InteractionRequestProjection request, string id, GameStateView visible)
+        {
+            var declared = GameplayExpansionUi.CandidateFace(request, id);
+            if (!string.IsNullOrEmpty(declared)) return declared;
+            return PlayerDetailEntryProjector.SourceFaceId(visible?.ItemZones?.Items.Find(item => item.ItemId == id));
         }
 
         private void RememberDraft(IReadOnlyList<int> values)
@@ -846,6 +866,8 @@ namespace YC.Presentation
             }
             catch
             {
+                inFlightCommandId = string.Empty;
+                confirmedIntent.Reset();
                 needsRefresh = true;
                 throw;
             }
@@ -914,6 +936,7 @@ namespace YC.Presentation
         private static bool IsCharacterAbilityInteraction(string interactionTypeId)
         {
             return interactionTypeId == "lua.choice" ||
+                   interactionTypeId == LuaDomainEffectTypeIds.CharacterCardModeInteraction ||
                    interactionTypeId == AllocationEffects.InteractionType ||
                    interactionTypeId == "effect.choice.execute" ||
                    interactionTypeId == "effect.map.location.target" ||
@@ -1244,7 +1267,7 @@ namespace YC.Presentation
             switch (resourceId ?? string.Empty)
             {
                 case "originium": return "源岩";
-                case "originium-shard": return "源石碎片";
+                case "originium-shard": return "源石";
                 case "iron": return "异铁";
                 case "pure-originium": return "至纯源石";
                 case "choice.finish_character_use": return "结束角色牌使用";

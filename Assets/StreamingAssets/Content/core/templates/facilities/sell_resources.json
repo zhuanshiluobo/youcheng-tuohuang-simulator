@@ -21,7 +21,7 @@
     "effectId": "sell_resources",
     "effectType": "special_action",
     "description": "“在这不一定能寻到最好的价格，但一定可以解你燃眉之急。”",
-    "effectText": "你可以将任何资源用以下单价出售：源岩 3 金券、源石碎片 3 金券、异铁 4 金券、至纯源石 15 金券。",
+    "effectText": "你可以将任何资源用以下单价出售：源岩 3 金券、源石 3 金券、异铁 4 金券、至纯源石 15 金券。",
     "onBuiltReward": {
       "originium": 0,
       "originiumShard": 0,
@@ -32,6 +32,14 @@
     "unique": false,
     "uniqueGroupId": "",
     "effectScript": "lua/facilities/sell_resources.lua",
-    "completionHandlerId": "content.facility.sell_resources.completed"
+    "completionHandlerId": "content.facility.sell_resources.completed",
+    "effectTextRef": {
+      "key": "core:facility.template.sell_resources.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.sell_resources.description",
+      "arguments": []
+    }
   }
 }

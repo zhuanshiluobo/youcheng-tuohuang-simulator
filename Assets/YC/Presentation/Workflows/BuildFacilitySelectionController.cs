@@ -99,7 +99,7 @@ namespace YC.Presentation
             reason = string.Empty;
             if (Phase == BuildFacilityDraftPhase.Inactive || Phase == BuildFacilityDraftPhase.Dragging)
             {
-                reason = "当前不能从公共建设牌堆开始拖动。";
+                reason = "当前不能从设施供应区开始拖动。";
                 return false;
             }
 
@@ -112,7 +112,7 @@ namespace YC.Presentation
             var option = QueryOption(state, facilityId);
             if (option == null || !(IsEffectBuild ? option.PreparationValidation.IsValid : isAdditionalBuild ? option.CanBuild : CanPrepareOption(option)))
             {
-                reason = option == null ? "设施不在公共建设牌堆中。" : option.Reason;
+                reason = option == null ? "设施不在设施供应区中。" : option.Reason;
                 return false;
             }
 
@@ -164,7 +164,7 @@ namespace YC.Presentation
             reason = string.Empty;
             if (Phase != BuildFacilityDraftPhase.Dragging)
             {
-                reason = "当前没有正在拖动的建设卡。";
+                reason = "当前没有正在拖动的设施卡。";
                 return false;
             }
 

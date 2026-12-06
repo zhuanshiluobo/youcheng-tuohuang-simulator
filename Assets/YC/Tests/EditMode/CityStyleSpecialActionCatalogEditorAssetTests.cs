@@ -128,9 +128,9 @@ namespace YC.Tests.EditMode
             {
                 "special_action.city_style.military_industrial_area|city_style_military_industrial_area|军工化区域|放置尽可能多的影响力；数量等于本方在该样式上的标记数，最多 3 个。|1|0|0,0,0,0,0|0|3|0|0|0",
                 "special_action.city_style.mobilization_support_system|city_style_mobilization_support_system|动员配套体系|移除 1 个对手影响力，再尽量在原槽位放置自己的影响力。|1|1|0,0,0,0,0|0|1|0|0|0",
-                "special_action.city_style.composite_power_system|city_style_composite_power_system|复合动力系统|支付 1 源石碎片及合计 3 个源岩/异铁，免费移动一次，再在经过的航道放置影响力。|1|2|0,1,0,0,0|3|1|1|0|0",
+                "special_action.city_style.composite_power_system|city_style_composite_power_system|复合动力系统|支付 1 源石及合计 3 个源岩/异铁，免费移动一次，再在经过的航道放置影响力。|1|2|0,1,0,0,0|3|1|1|0|0",
                 "special_action.city_style.source_stone_industrial_hub|city_style_source_stone_industrial_hub|源石工业中枢|支付 6 金券，本玩家行动轮获得至多 2 次额外主要行动。|2|3|0,0,0,0,6|0|0|0|2|1",
-                "special_action.city_style.efficient_mobile_management_system|city_style_efficient_mobile_management_system|高效移动管理体系|支付 3 源石碎片，连续执行 2 次免费移动城市。|2|4|0,3,0,0,0|0|0|2|0|1"
+                "special_action.city_style.efficient_mobile_management_system|city_style_efficient_mobile_management_system|高效移动管理体系|支付 3 源石，连续执行 2 次免费移动城市。|2|4|0,3,0,0,0|0|0|2|0|1"
             }));
 
             Assert.That(

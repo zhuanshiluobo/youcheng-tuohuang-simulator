@@ -145,6 +145,24 @@ namespace YC.Tests.EditMode
             Assert.That(runtimeDiagnostics, Is.EqualTo(0)); Assert.That(resolver.ResolvedDocumentCount, Is.EqualTo(0));
         }
 
+        [Test] public void NonEffectNumericLiteralsAndLitTagRemainRegular()
+        {
+            var catalog = Catalog();
+            catalog.Add("core:code_nums", "1A·集中驻扎，区间0-7，旋转180°，加成20%，数值+1或-1，[lit]策略42[/lit]，获得3。");
+            var doc = new GameplayTextResolver(catalog).Resolve(new GameplayTextRef("core:code_nums"), Context(catalog));
+            Assert.That(doc.ToPlainText(), Is.EqualTo("1A·集中驻扎，区间0-7，旋转180°，加成20%，数值+1或-1，策略42，获得3。"));
+            var numbers = doc.Runs.OfType<NumberRun>().Select(r => r.Value).ToArray();
+            Assert.That(numbers, Is.EqualTo(new long[] { 1, 1, 3 }));
+            Assert.That(doc.Runs.Any(r => r.ToPlainText().Contains("策略42") && r.Style.SemanticRole == "Regular"), Is.True);
+        }
+
+        [Test] public void DocumentMeasurementIdentityFallsBackToIdentityWhenOmitted()
+        {
+            var doc = new GameplayTextDocument(new[] { new TextRun("示例") }, "doc-id-1");
+            Assert.That(doc.Identity, Is.EqualTo("doc-id-1"));
+            Assert.That(doc.MeasurementIdentity, Is.EqualTo("doc-id-1"));
+        }
+
         private static GameplayTextContext Context(TestCatalog catalog) => new GameplayTextContext { Catalog = catalog, ContentHash = catalog.ContentHash, Locale = catalog.Locale, ViewerPlayerId = 1, StateRevision = 3 };
         private static GameplayTextArgument Arg(string name, string kind, object value) => new GameplayTextArgument { Name = name, Kind = kind, Value = kind == "integer" ? NormalizedValue.CreateInteger(Convert.ToInt64(value)) : kind == "text" ? NormalizedValue.CreateString((string)value) : NormalizedValue.CreateStableReference(kind, (string)value) };
         private static TestCatalog Catalog()

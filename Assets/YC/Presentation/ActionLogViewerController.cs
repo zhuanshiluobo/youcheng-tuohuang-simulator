@@ -67,7 +67,7 @@ namespace YC.Presentation
             var entries = BuildDisplayEntries(stateProvider == null ? null : stateProvider());
             if (entries.Count == 0)
             {
-                CreateRow("\u6682\u65e0\u6210\u529f\u884c\u52a8\u8bb0\u5f55", UiTheme.LabelText, 68f);
+                CreateRow("暂无成功行动记录", UiTheme.LabelText, 68f);
                 return;
             }
 
@@ -94,6 +94,12 @@ namespace YC.Presentation
                     continue;
                 }
 
+                if (string.Equals(log.Kind, GameLogKinds.EndAction, StringComparison.Ordinal) ||
+                    string.Equals(log.Kind, GameLogKinds.CharacterCover, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 string message;
                 if (!TryPrepareDisplayMessage(log.Message, out message))
                 {
@@ -105,9 +111,7 @@ namespace YC.Presentation
                 {
                     Sequence = log.Sequence,
                     PlayerId = log.PlayerId,
-                    PlayerLabel = player == null
-                        ? "\u73a9\u5bb6 " + log.PlayerId
-                        : (string.IsNullOrEmpty(player.Name) ? GetColorName(player.Color) : player.Name),
+                    PlayerLabel = YC.Domain.Presentation.PlayerDisplayNameResolver.Resolve(player, log.PlayerId),
                     PlayerColor = player == null ? UiTheme.ValueText : UiTheme.GetPlayerColor(player.Color, 1f),
                     Message = message
                 });
@@ -164,8 +168,8 @@ namespace YC.Presentation
             if (message.Length == 0 ||
                 message.IndexOf("ended their action", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 message.IndexOf("began exploring", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                message.Contains("\u5df2\u76d6\u653e\u89d2\u8272\u724c") ||
-                message.Contains("\u76d6\u653e\u4e86\u89d2\u8272\u724c"))
+                message.Contains("已盖放角色牌") ||
+                message.Contains("盖放了角色牌"))
             {
                 message = string.Empty;
                 return false;
@@ -181,15 +185,15 @@ namespace YC.Presentation
             action = StripChinesePlayerPrefix(message);
             if (action != message)
             {
-                const string characterPrefix = "\u7684\u89d2\u8272\u724c";
+                const string characterPrefix = "的角色牌";
                 if (action.StartsWith(characterPrefix, StringComparison.Ordinal) &&
-                    action.Contains("\u5b8c\u6210\u5168\u90e8\u7ed3\u7b97"))
+                    action.Contains("完成全部结算"))
                 {
-                    var completedIndex = action.IndexOf("\u5df2\u5b8c\u6210", StringComparison.Ordinal);
+                    var completedIndex = action.IndexOf("已完成", StringComparison.Ordinal);
                     var cardText = completedIndex < 0
                         ? action.Substring(characterPrefix.Length)
                         : action.Substring(characterPrefix.Length, completedIndex - characterPrefix.Length);
-                    message = "\u53d1\u52a8\u4e86\u89d2\u8272\u724c" + cardText.Trim() + "\uff0c\u5df2\u5b8c\u6210\u5168\u90e8\u7ed3\u7b97\u3002";
+                    message = "发动了角色牌" + cardText.Trim() + "，已完成全部结算。";
                 }
                 else
                 {
@@ -211,54 +215,54 @@ namespace YC.Presentation
 
             if (action.StartsWith("built ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u5efa\u9020\u4e86\u5efa\u7b51\u201c" + TrimPeriod(action.Substring("built ".Length)) + "\u201d\u3002";
+                return "建设了设施卡“" + TrimPeriod(action.Substring("built ".Length)) + "”。";
             }
 
             if (action.StartsWith("deployed influence to ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u5728\u4f4d\u7f6e " + TrimPeriod(action.Substring("deployed influence to ".Length)) + " \u90e8\u7f72\u4e86 1 \u4e2a\u5f71\u54cd\u529b\u3002";
+                return "在位置 " + TrimPeriod(action.Substring("deployed influence to ".Length)) + " 部署了 1 个影响力。";
             }
 
             if (action.StartsWith("dispatched influence ", StringComparison.OrdinalIgnoreCase))
             {
                 var countText = TrimPeriod(action.Substring("dispatched influence ".Length));
                 countText = countText.Replace(" time(s)", string.Empty);
-                return "\u8c03\u5ea6\u4e86 " + countText + " \u6b21\u5f71\u54cd\u529b\u3002";
+                return "调度了 " + countText + " 次影响力。";
             }
 
             if (action.StartsWith("explored ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u63a2\u7d22\u4e86\u5730\u70b9 " + TrimPeriod(action.Substring("explored ".Length)) + "\u3002";
+                return "探索了地点 " + TrimPeriod(action.Substring("explored ".Length)) + "。";
             }
 
             if (action.StartsWith("moved city to ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u5c06\u57ce\u5e02\u79fb\u52a8\u81f3\u5730\u70b9 " + TrimPeriod(action.Substring("moved city to ".Length)) + "\u3002";
+                return "将移动城市移动至地点 " + TrimPeriod(action.Substring("moved city to ".Length)) + "。";
             }
 
             if (action.StartsWith("resolved exploration event ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u7ed3\u7b97\u4e86\u63a2\u7d22\u4e8b\u4ef6\u201c" + TrimPeriod(action.Substring("resolved exploration event ".Length)) + "\u201d\u3002";
+                return "结算了探索事件“" + TrimPeriod(action.Substring("resolved exploration event ".Length)) + "”。";
             }
 
             if (action.StartsWith("resolved move city event ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u7ed3\u7b97\u4e86\u79fb\u52a8\u4e8b\u4ef6\u201c" + TrimPeriod(action.Substring("resolved move city event ".Length)) + "\u201d\u3002";
+                return "结算了移动事件“" + TrimPeriod(action.Substring("resolved move city event ".Length)) + "”。";
             }
 
             if (action.Equals("collected resources.", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u5b8c\u6210\u4e86\u8d44\u6e90\u6536\u96c6\u3002";
+                return "完成了资源采集。";
             }
 
             if (action.StartsWith("was chosen as the start player", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u88ab\u9009\u4e3a\u8d77\u59cb\u73a9\u5bb6\uff0c\u5165\u573a\u9636\u6bb5\u5f00\u59cb\u3002";
+                return "被选为起始玩家，入场阶段开始。";
             }
 
             if (action.StartsWith("placed their initial city at ", StringComparison.OrdinalIgnoreCase))
             {
-                return "\u5c06\u521d\u59cb\u57ce\u5e02\u653e\u7f6e\u5728\u5730\u70b9 " + TrimPeriod(action.Substring("placed their initial city at ".Length)) + "\u3002";
+                return "将初始移动城市放置在地点 " + TrimPeriod(action.Substring("placed their initial city at ".Length)) + "。";
             }
 
             if (action.StartsWith("resolved entrance event ", StringComparison.OrdinalIgnoreCase))
@@ -270,7 +274,7 @@ namespace YC.Presentation
                     eventText = eventText.Substring(0, optionIndex);
                 }
 
-                return "\u7ed3\u7b97\u4e86\u5165\u573a\u4e8b\u4ef6\u201c" + eventText + "\u201d\u3002";
+                return "结算了入场事件“" + eventText + "”。";
             }
 
             return action;
@@ -290,7 +294,7 @@ namespace YC.Presentation
 
         private static string StripChinesePlayerPrefix(string value)
         {
-            const string prefix = "\u73a9\u5bb6 ";
+            const string prefix = "玩家 ";
             if (!value.StartsWith(prefix, StringComparison.Ordinal))
             {
                 return value;
@@ -323,18 +327,6 @@ namespace YC.Presentation
                 {
                     DestroyImmediate(child);
                 }
-            }
-        }
-
-        private static string GetColorName(YC.Domain.Rules.PlayerColor color)
-        {
-            switch (color)
-            {
-                case YC.Domain.Rules.PlayerColor.Blue: return "\u84dd\u8272\u73a9\u5bb6";
-                case YC.Domain.Rules.PlayerColor.Red: return "\u7ea2\u8272\u73a9\u5bb6";
-                case YC.Domain.Rules.PlayerColor.Green: return "\u7eff\u8272\u73a9\u5bb6";
-                case YC.Domain.Rules.PlayerColor.Yellow: return "\u9ec4\u8272\u73a9\u5bb6";
-                default: return "\u73a9\u5bb6";
             }
         }
     }

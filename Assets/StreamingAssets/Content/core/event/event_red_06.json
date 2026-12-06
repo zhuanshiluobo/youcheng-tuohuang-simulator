@@ -18,13 +18,17 @@
     "choices": [
       {
         "choiceId": "choice_01",
-        "description": "何必多想，这里的宝贝足够帮你解决眼前更棘手的问题：获得 1 源石碎片、1 至纯源石",
+        "description": "何必多想，这里的宝贝足够帮你解决眼前更棘手的问题：获得 1 源石、1 至纯源石",
         "button": {
           "topPercent": 65.833333,
           "bottomPercent": 79.166667
         },
         "script": "lua/events/choices/event_red_06.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_06.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
@@ -34,7 +38,11 @@
           "bottomPercent": 92.5
         },
         "script": "lua/events/choices/event_red_06.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_06.choice.choice_02.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -44,5 +52,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_red_06.description",
+      "arguments": []
+    }
+  }
 }

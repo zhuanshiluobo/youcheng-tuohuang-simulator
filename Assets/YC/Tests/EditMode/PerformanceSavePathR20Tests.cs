@@ -135,9 +135,9 @@ namespace YC.Tests.EditMode
                 controllerType.GetMethod("Unbind").Invoke(controller, null);
                 controllerType.GetMethod("Bind").Invoke(controller, new object[] { new GameSession(new GameState { GameId = "r20-second" }), launch });
                 Require(ReferenceEquals(store, controllerType.GetField("store", Private).GetValue(controller)), "重新绑定创建了第二套Store");
-                for (int i = 0; i < 6; i++)
+                for (int i = 0; i < 8; i++)
                 {
-                    string expected = Path.Combine(selected, (i < 3 ? "manual-" : "auto-") + (i % 3 + 1) + ".json");
+                    string expected = Path.Combine(selected, (i < 3 ? "manual-" + (i + 1) : "auto-" + (i - 2)) + ".meta.json");
                     Require((string)store.GetType().GetMethod("PathFor", Private).Invoke(store, new object[] { i }) == expected,
                         "自动/手动或读取槽位未使用相同选定目录");
                 }

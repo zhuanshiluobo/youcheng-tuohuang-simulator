@@ -32,6 +32,14 @@
     },
     "unique": true,
     "uniqueGroupId": "物流枢纽",
-    "effectScript": "lua/facilities/build_extension_hub.lua"
+    "effectScript": "lua/facilities/build_extension_hub.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.build_extension_hub.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.build_extension_hub.description",
+      "arguments": []
+    }
   }
 }

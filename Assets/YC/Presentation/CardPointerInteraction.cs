@@ -40,7 +40,7 @@ namespace YC.Presentation
             }
 
             var ghostObject = new GameObject(
-                "建设卡拖动虚影",
+                "设施卡拖动虚影",
                 typeof(RectTransform),
                 typeof(Canvas),
                 typeof(RawImage),
@@ -185,13 +185,15 @@ namespace YC.Presentation
 
             var text = textObject.GetComponent<Text>();
             text.text = value ?? string.Empty;
-            text.font = font;
+            Font emphasisFont = null;
+            try { emphasisFont = FontUtility.GetRoleFont(UiFontRole.Emphasis); } catch (InvalidOperationException) { }
+            text.font = emphasisFont != null ? emphasisFont : font;
             text.fontSize = 12;
-            text.fontStyle = FontStyle.Bold;
+            text.fontStyle = FontStyle.Normal;
             text.color = UiTheme.ValueText;
             text.alignment = TextAnchor.MiddleCenter;
-            text.resizeTextForBestFit = true;
-            text.resizeTextMinSize = 8;
+            text.resizeTextForBestFit = false;
+            text.resizeTextMinSize = 12;
             text.resizeTextMaxSize = 12;
             text.raycastTarget = false;
 

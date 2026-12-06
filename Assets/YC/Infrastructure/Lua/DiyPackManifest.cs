@@ -125,7 +125,7 @@ namespace YC.Infrastructure.Lua
 
     public static class DiyIdentifiers
     {
-        private static readonly Regex Pack = new Regex(@"^[a-z0-9]+(?:[._-][a-z0-9]+)*$", RegexOptions.CultureInvariant);
+        private static readonly Regex Pack = new Regex(@"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$", RegexOptions.CultureInvariant);
         private static readonly Regex Identity = new Regex(@"^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$", RegexOptions.CultureInvariant);
         public static bool ValidPackId(string value) => value != null && value.Length <= 128 && Pack.IsMatch(value);
         public static bool ValidIdentity(string value) => value != null && value.Length <= 192 && Identity.IsMatch(value);

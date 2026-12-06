@@ -99,8 +99,8 @@
 | `CharacterCardCovered` | 正常主链完成一位玩家盖牌 | 角色／通用来源；附加盖放不冒发此事件 |
 | `CharacterCoverCompleted` | 全体正常盖牌任务收口 | 通用来源；不同于单人盖牌 |
 | `CharacterEffectCompleted` | 单项角色能力结束的记录 | 当前生产者发为 `ResponseKind=None`，内核直接跳过分发；名称在白名单不代表可靠它获得 Lua 响应 |
-| `CharacterUseStarting` | 已确定角色实例，尚未选择策略／计谋 | 响应可返回 `Effect.SetCharacterDoubleUseRule({apiVersion=1,player=ctx.playerId,scope="current_use",enabled=true})`。事件携带 `useId`、`cardInstanceId`、`canDoubleUse` |
-| `CharacterUseFinished` | 整次角色使用结束 | 角色／通用来源；与一次策略／计谋完成不同 |
+| `CharacterUseStarting` | 已确定角色实例，尚未选择策略／计谋 | 响应可返回 `Effect.SetCharacterDoubleUseRule({apiVersion=1,player=ctx.playerId,scope="current_use",enabled=true})`。事件携带 `useId`、`cardInstanceId`、`canDoubleUse`。通过 `Effect.ActivateCharacterEffect` 单独触发角色效果时**不会**派发此事件 |
+| `CharacterUseFinished` | 整次角色使用结束 | 角色／通用来源；与一次策略／计谋完成不同；通过 `Effect.ActivateCharacterEffect` 单独触发角色效果时**不会**派发此事件 |
 | `EffectCompleted` | 某个具体效果提交完成／正常失败事实 | 通用来源须 completedEffectTypes；完成处理器走精确续接绑定；见第 5 节 |
 | `CollectionStarted` | 正常主链采集阶段开始 | 角色／通用来源；不是每次额外采集都重复发布的承诺 |
 | `OperatorDispatchStarting` | 特派读取配置后、抽牌前；此时尚未移动任何候选牌 | 角色持续订阅、通用来源 event、DIY 模式／扩展 ruleBindings；专门返回 `{drawCountDelta=整数}`，无效果子节点或页面 |

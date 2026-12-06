@@ -8,7 +8,9 @@
   "expansionId": "infected",
   "replaces": null,
   "itemTypeId": "entrepreneur.round_card",
-  "requiredMechanisms": ["entrepreneur_selection.v1"],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
   "requiredCapabilities": [
     "entrepreneur_selection.v1",
     "ability_sources.v1",
@@ -304,32 +306,66 @@
         "effectTextRef": {
           "key": "core:entrepreneur.D.D01.remaining"
         },
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false
       },
       {
         "abilityId": "entrepreneur.D01.exchange",
-        "displayName": "降本增效",
+        "displayName": "声望换分",
         "effectTextRef": {
           "key": "core:entrepreneur.D.exchange.description"
         },
         "displayCategory": "PlayerEffect",
         "activation": "Held",
         "storageLocalZoneIds": [],
-        "includeCoverSlots": false
+        "includeCoverSlots": false,
+        "ruleAggregation": {
+          "ruleScope": "entrepreneur",
+          "baseTemplateKey": "core:entrepreneur.D.exchange.detail",
+          "baseParameterNames": [
+            "count"
+          ],
+          "baseIntegers": {
+            "count": 3
+          },
+          "adjustments": [
+            {
+              "ruleRef": "entrepreneur.face.D05",
+              "parameter": "count",
+              "delta": -1
+            }
+          ]
+        }
       },
       {
         "abilityId": "entrepreneur.D02.exchange",
-        "displayName": "巨额贷款",
+        "displayName": "声望换分",
         "effectTextRef": {
           "key": "core:entrepreneur.D.exchange.description"
         },
         "displayCategory": "PlayerEffect",
         "activation": "Held",
         "storageLocalZoneIds": [],
-        "includeCoverSlots": false
+        "includeCoverSlots": false,
+        "ruleAggregation": {
+          "ruleScope": "entrepreneur",
+          "baseTemplateKey": "core:entrepreneur.D.exchange.detail",
+          "baseParameterNames": [
+            "count"
+          ],
+          "baseIntegers": {
+            "count": 3
+          },
+          "adjustments": [
+            {
+              "ruleRef": "entrepreneur.face.D05",
+              "parameter": "count",
+              "delta": -1
+            }
+          ]
+        }
       }
     ]
   },

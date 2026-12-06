@@ -506,7 +506,7 @@ namespace YC.Tests.EditMode
             var result = UseCurrentCharacter(state, registry, 1, cardId, CharacterEffectModes.Both, CharacterEffectOrders.StrategyFirst);
             Assert.That(result.Succeeded, Is.True, result.Validation?.Reason);
             var use = state.CharacterUses.Single(u => u.CardInstanceId == cardId);
-            Assert.That(use.SelectionProtocolVersion, Is.EqualTo(3));
+            Assert.That(use.SelectionProtocolVersion, Is.EqualTo(4));
             Assert.That(use.ModeOrder, Is.EqualTo(new[] { "strategy", "tactic" }));
             var firstPurchase = FindOpenInteraction(state, "action.decline_effect");
             Assert.That(firstPurchase, Is.Not.Null);

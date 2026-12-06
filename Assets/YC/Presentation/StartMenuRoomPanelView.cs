@@ -491,7 +491,7 @@ namespace YC.Presentation
             foreach (var id in ids) labels.Add(FindName(expansions, id));
             return string.Join(expansionNameSeparator, labels);
         }
-        public string ResolveReason(string code) => code == "resume_configuration_locked" ? resumePermissionCaption : code == "hotseat_requires_offline" ? hotseatRequiresOfflineCaption : Array.Find(reasons, r => r.Code == code)?.Caption ?? code;
+        public string ResolveReason(string code) => code == "resume_configuration_locked" ? resumePermissionCaption : code == "hotseat_requires_offline" ? hotseatRequiresOfflineCaption : Array.Find(reasons, r => r.Code == code)?.Caption ?? YC.Domain.Presentation.LocalizedErrorCatalog.ResolveRoomReason(code);
         public void ShowInvitationEntryOpened(int seatIndex)
         {
             if (seatIndex < 0 || seatIndex >= seats.Length || renderedRoom.SeatSlots[seatIndex].Status != "open") return;

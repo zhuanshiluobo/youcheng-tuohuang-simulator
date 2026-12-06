@@ -122,7 +122,7 @@ namespace YC.Domain.SpecialActions
             {
                 if (option.PaymentOptions.Count == 0)
                 {
-                    return Failure(CommandErrorCode.InsufficientResource, "无法支付 1 个源石碎片及合计 3 个源岩/异铁。");
+                    return Failure(CommandErrorCode.InsufficientResource, "无法支付 1 个源石及合计 3 个源岩/异铁。");
                 }
 
                 if (originiumAmount < 0 || ironAmount < 0 ||

@@ -21,7 +21,16 @@ namespace YC.Presentation
                 : new Color(0.04f, 0.025f, 0.015f, 0.34f);
             labelText.gameObject.name = "Final Score Detail " + scoreKey + " Label";
             labelText.text = label;
-            labelText.fontStyle = scoreKey == "Total" ? FontStyle.Bold : FontStyle.Normal;
+            labelText.fontStyle = FontStyle.Normal;
+            try
+            {
+                var roleFont = FontUtility.GetRoleFont(scoreKey == "Total" ? UiFontRole.Emphasis : UiFontRole.Regular);
+                if (roleFont != null) labelText.font = roleFont;
+            }
+            catch (System.InvalidOperationException)
+            {
+                // 孤立测试未初始化 FontRefreshDriver 时保留预制体既有字体
+            }
             fillTransform.gameObject.name = "Final Score Detail " + scoreKey + " Bar";
             fillTransform.anchorMax = new Vector2(
                 Mathf.Clamp01(Mathf.Abs(value) / (float)Mathf.Max(1, maxMagnitude)),

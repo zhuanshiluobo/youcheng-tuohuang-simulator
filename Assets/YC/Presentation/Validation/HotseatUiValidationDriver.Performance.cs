@@ -1185,7 +1185,7 @@ namespace YC.Presentation.Validation
                     PerformanceRecord("harvest.button_ready", new { RequestId = Request?.InteractionId });
                     performanceHarvestRequest = Request?.InteractionId;
                     performanceHarvestSubmitted = true; performanceHarvests++;
-                    yield return Press(hud.Frame.EndActionButton, "正常采集原结束按钮");
+                    yield return PressEndAction("正常采集原结束按钮");
                 }
                 else if (!Route.CanConfirm)
                 {
@@ -1205,7 +1205,7 @@ namespace YC.Presentation.Validation
             if (Request != null || State.Phase == GamePhase.CharacterCover || State.Phase == GamePhase.Entrance)
             { yield return PerformanceChoice(); yield break; }
             if (PerformanceReady(hud.Frame.EndActionButton))
-            { yield return Press(hud.Frame.EndActionButton, "当前原结束行动按钮"); yield break; }
+            { yield return PressEndAction("当前原结束行动按钮"); yield break; }
             if (State.Phase != GamePhase.ActionRound1 && State.Phase != GamePhase.ActionRound2) yield break;
             if (!NetworkMode && !performanceQuickTabsDone)
             {
@@ -1838,16 +1838,17 @@ namespace YC.Presentation.Validation
                 Require(!string.IsNullOrEmpty(saveRoot), "完整读取核验需要显式测试存档路径");
                 var read = System.Threading.Tasks.Task.Run(() => {
                     var store = new YC.Infrastructure.Persistence.MatchSaveStore(saveRoot);
-                    var rows = new List<object>(); var ids = new HashSet<string>();
-                    for (int i = 0; i < YC.Infrastructure.Persistence.MatchSaveStore.SlotCount; i++)
+                    var rows = new List<object>(); var autoIds = new HashSet<string>();
+                    foreach (var preview in store.ListPreviews())
                     {
-                        string path = Path.Combine(saveRoot, (i < 3 ? "manual-" : "auto-") + (i % 3 + 1) + ".json");
-                        if (!File.Exists(path)) continue;
-                        var data = store.Read(i);
-                        if (!ids.Add(data.GameId)) throw new InvalidDataException("实际测试存档出现同局重复槽");
-                        rows.Add(new { Slot = i, data.GameId, data.ContentHash, data.SavedUtcTicks, data.Round,
+                        if (!preview.Exists || preview.Error != null) continue;
+                        var data = store.ReadById(preview.SaveId);
+                        if (preview.IsAutomatic && !autoIds.Add(data.GameId)) throw new InvalidDataException("实际测试存档出现同局重复自动槽");
+                        string payloadPath = Path.Combine(saveRoot, preview.SaveId + ".save.gz");
+                        long bytes = File.Exists(payloadPath) ? new FileInfo(payloadPath).Length : 0;
+                        rows.Add(new { Slot = preview.Index, preview.SaveId, preview.IsAutomatic, data.GameId, data.ContentHash, data.SavedUtcTicks, data.Round,
                             ArchiveChars = data.ArchiveJson?.Length, ContinuationChars = data.ContinuationJson?.Length,
-                            FileBytes = new FileInfo(path).Length, FullReadAndValidate = true });
+                            FileBytes = bytes, FullReadAndValidate = true });
                     }
                     return rows.ToArray();
                 });

@@ -53,6 +53,16 @@
       "pureOriginium": 0,
       "goldVoucher": 0
     },
-    "effectScript": "lua/facilities/facility_enterprise_office_yellow.entry.lua"
+    "effectScript": "lua/facilities/facility_enterprise_office_yellow.entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.facility_enterprise_office_yellow.description",
+      "arguments": []
+    }
+  },
+  "presentation": {
+    "description": {
+      "key": "core:facility.facility_enterprise_office_yellow.description",
+      "arguments": []
+    }
   }
 }

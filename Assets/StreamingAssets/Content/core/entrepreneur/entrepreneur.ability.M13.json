@@ -8,7 +8,9 @@
   "expansionId": "infected",
   "replaces": null,
   "itemTypeId": "entrepreneur.ability_card",
-  "requiredMechanisms": ["entrepreneur_selection.v1"],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
   "requiredCapabilities": [],
   "tags": [
     "entrepreneur-official"
@@ -437,7 +439,7 @@
         "abilityId": "entrepreneur.M13.overlay_slots",
         "displayName": "马丁·费舍尔",
         "activation": "Held",
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "effectTextRef": {
           "key": "core:entrepreneur.M.M13.overlay.description",
           "arguments": []
@@ -447,7 +449,7 @@
         "abilityId": "entrepreneur.M13.urbanization_after",
         "displayName": "马丁·费舍尔",
         "activation": "Held",
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "effectTextRef": {
           "key": "core:entrepreneur.M.M13.urbanization.description",
           "arguments": []

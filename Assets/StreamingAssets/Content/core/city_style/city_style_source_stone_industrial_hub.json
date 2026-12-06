@@ -97,7 +97,17 @@
     "luaSubscriptionId": "city-styles.source-stone",
     "luaAbilityId": "city_styles.source_stone",
     "luaCompletionHandlerId": "",
-    "luaVersion": "1.1.0"
+    "luaVersion": "1.1.0",
+    "layoutDescription": "3行阶梯布局：上方蓝色；中间红色+蓝色；下方黄色+黄色+红色。",
+    "effectDescription": "支付 6 金券，本玩家行动轮获得至多 2 次额外主要行动。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_source_stone_industrial_hub.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_source_stone_industrial_hub.effect",
+      "arguments": []
+    }
   },
   "expansionId": "core",
   "replaces": null,
@@ -218,5 +228,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_source_stone_industrial_hub.description",
+      "arguments": []
+    }
+  }
 }

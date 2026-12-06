@@ -459,7 +459,9 @@ namespace YC.Presentation
                 commandSettled?.Invoke(applied.Command.CommandId);
             }
             refreshFromState();
-            if (!applied.RuleResult.Succeeded) setPrompt(applied.RuleResult.Validation?.Reason ?? applied.RuleResult.LogMessage);
+            if (!applied.RuleResult.Succeeded)
+                setPrompt(YC.Domain.Presentation.LocalizedErrorCatalog.ResolveDomainReason(
+                    applied.RuleResult.Validation?.Reason ?? applied.RuleResult.LogMessage));
         }
 
         private void OnSimulationProposalRejected(SimulationProposalResultDto result)
@@ -485,7 +487,8 @@ namespace YC.Presentation
             // 联机终态拒绝只交回玩家重新决策，不允许旧确认意图换CommandId重建。
             if (!ResolveSubmitted(command.CommandId, command.PlayerId, result.GameId, false, result.ErrorCode, true)) return;
             cityStyleCommandResolved?.Invoke(command.CommandId, false); commandSettled?.Invoke(command.CommandId);
-            refreshFromState(); setPrompt(result.Reason);
+            refreshFromState();
+            setPrompt(YC.Domain.Presentation.LocalizedErrorCatalog.ResolveDomainReason(result.Reason));
         }
 
         private void OnSimulationValidationAdvanced(CommandValidationPrefixDto prefix)
@@ -517,7 +520,10 @@ namespace YC.Presentation
                     cityStyleCommandResolved?.Invoke(submission.Key, false);
                     commandSettled?.Invoke(submission.Key);
                 }
-            refreshFromState(); setPrompt(fault.Diagnostic);
+            refreshFromState();
+            if (!string.IsNullOrEmpty(fault.Diagnostic)) Debug.LogWarning("[SimulationFault] " + fault.Diagnostic);
+            setPrompt(YC.Domain.Presentation.LocalizedErrorCatalog.ResolveDomainReason(
+                fault.Diagnostic, "联机同步状态异常，请重试或返回房间。"));
         }
 
         public CommandResult Submit(GameCommand command, out bool appliedLocally)
@@ -538,6 +544,9 @@ namespace YC.Presentation
             if (disposed || UsesDeterministicSimulation && !SimulationBindingIsCurrent)
             {
                 appliedLocally = false;
+                string rejectedGameId = !string.IsNullOrEmpty(simulationGameId) ? simulationGameId : session?.State?.GameId;
+                if (command != null && !string.IsNullOrEmpty(command.CommandId) && !string.IsNullOrEmpty(rejectedGameId))
+                    interactionCommandResolved?.Invoke(rejectedGameId, command.CommandId, false, CommandErrorCode.UnknownCommand);
                 return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.UnknownCommand,
                     "当前模拟会话已停止或切换，请返回房间重试。"));
             }
@@ -569,7 +578,7 @@ namespace YC.Presentation
                 ResolveSubmitted(command?.CommandId, command?.PlayerId ?? -1, null, false, CommandErrorCode.UnknownCommand);
                 return CommandResult.Invalid(ValidationResult.Failure(
                     CommandErrorCode.UnknownCommand,
-                    "\u8054\u7f51\u540c\u6b65\u672a\u521d\u59cb\u5316"));
+                    "联网同步未初始化"));
             }
 
             CommandResult result;

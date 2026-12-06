@@ -65,6 +65,26 @@ namespace YC.Presentation.Editor
                         if (property.propertyType == SerializedPropertyType.ObjectReference &&
                             property.objectReferenceValue == null && property.objectReferenceInstanceIDValue != 0)
                             report.errors.Add(source + "/" + path + "." + property.propertyPath + " Missing Reference");
+                    if (component is Text text)
+                    {
+                        if (text.fontStyle != FontStyle.Normal)
+                            report.errors.Add(source + "/" + path + " 使用了伪粗体/斜体 FontStyle=" + text.fontStyle);
+                        if (text.font != null && (text.font.name == "NotoSansCJKsc-Regular" || text.font.name.StartsWith("MicrosoftYaHei", StringComparison.Ordinal)))
+                            report.errors.Add(source + "/" + path + " 直接绑定了兜底/退役字体 " + text.font.name);
+                        if (text.resizeTextForBestFit)
+                        {
+                            if (text.verticalOverflow == VerticalWrapMode.Overflow)
+                                report.errors.Add(source + "/" + path + " 存在 BestFit + VerticalOverflow=Overflow 矛盾配置");
+                            if (text.resizeTextMinSize < UiTypographyCatalog.CanonicalMinimumReadableFontSize)
+                                report.errors.Add(source + "/" + path + " BestFit MinSize=" + text.resizeTextMinSize + " < 12");
+                            if (text.resizeTextMaxSize < text.fontSize)
+                                report.errors.Add(source + "/" + path + " BestFit MaxSize < FontSize");
+                        }
+                    }
+#pragma warning disable CS0618
+                    if (component is UiSemanticLabel)
+                        report.errors.Add(source + "/" + path + " 存在已退役组件 UiSemanticLabel");
+#pragma warning restore CS0618
                     if (!(component is ILayoutController)) continue;
                     var rect = transform as RectTransform;
                     if (rect == null) continue;

@@ -223,10 +223,10 @@ namespace YC.Presentation.Workflows
             switch (result)
             {
                 case CollectionToggleResult.NotCandidate:
-                    view.ShowPrompt("\u8be5\u8d44\u6e90\u70b9\u672c\u6b21\u4e0d\u80fd\u91c7\u96c6\u3002");
+                    view.ShowPrompt("该资源点本次不能采集。");
                     break;
                 case CollectionToggleResult.Unavailable:
-                    view.ShowPrompt("\u8bf7\u5148\u652f\u4ed8\u901a\u5f80\u8be5\u8d44\u6e90\u70b9\u6240\u9700\u7684\u822a\u9053\u8def\u8d39\u3002");
+                    view.ShowPrompt("请先支付通往该资源点所需的航道路费。");
                     break;
                 case CollectionToggleResult.Removed:
                 case CollectionToggleResult.Added:
@@ -254,13 +254,13 @@ namespace YC.Presentation.Workflows
                 string.IsNullOrEmpty(routeId) ||
                 !paymentOptionsByRouteId.TryGetValue(routeId, out option))
             {
-                view.ShowPrompt("\u8be5\u822a\u9053\u672c\u6b21\u91c7\u96c6\u65e0\u9700\u652f\u4ed8\u8def\u8d39\u3002");
+                view.ShowPrompt("该航道本次采集无需支付路费。");
                 return;
             }
 
             if (!option.CanAfford && !ContainsString(selection.PaidRouteIds, routeId))
             {
-                view.ShowPrompt("\u9636\u6bb5\u5f00\u59cb\u65f6\u7684\u91d1\u5238\u4e0d\u8db3\uff0c\u65e0\u6cd5\u518d\u652f\u4ed8\u8be5\u822a\u9053\u8def\u8d39\u3002");
+                view.ShowPrompt("阶段开始时的金券不足，无法再支付该航道路费。");
                 return;
             }
 
@@ -280,7 +280,7 @@ namespace YC.Presentation.Workflows
                 (receiverPlayerId > 0 ? !ContainsPlayer(option.OpponentOwnerPlayerIds, receiverPlayerId)
                     : option.OpponentOwnerPlayerIds.Count > 0))
             {
-                view.ShowPrompt("\u8def\u8d39\u63a5\u6536\u65b9\u4e0d\u53ef\u7528\u3002");
+                view.ShowPrompt("路费接收方不可用。");
                 return;
             }
 
@@ -338,10 +338,10 @@ namespace YC.Presentation.Workflows
                 command,
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u91c7\u96c6\u547d\u4ee4"))
+                    CommandGateway.BuildWaitingForHostPrompt("采集命令"))
                 {
                     MissingResultPrompt =
-                        CommandGateway.BuildMissingResultPrompt("\u91c7\u96c6\u547d\u4ee4"),
+                        CommandGateway.BuildMissingResultPrompt("采集命令"),
                     OnAppliedLocally = result =>
                     {
                         if (inFlightCommandId == command.CommandId) inFlightCommandId = string.Empty;
@@ -363,12 +363,12 @@ namespace YC.Presentation.Workflows
             var player = state == null ? null : state.FindPlayer(context.LocalPlayerId);
             if (player == null)
             {
-                return "\u91c7\u96c6\u9636\u6bb5\uff1a\u5f53\u524d\u73a9\u5bb6\u4e0d\u5b58\u5728";
+                return "采集阶段：当前玩家不存在";
             }
 
             if (player.HasCollectedResourcesThisRound)
             {
-                return "\u91c7\u96c6\u9636\u6bb5\uff1a\u5df2\u63d0\u4ea4\u91c7\u96c6\uff0c\u7b49\u5f85\u5176\u4ed6\u73a9\u5bb6";
+                return "采集阶段：已提交采集，等待其他玩家";
             }
 
             return selection.BuildStatus(IsRoutePayable);
@@ -437,7 +437,7 @@ namespace YC.Presentation.Workflows
             if (state == null)
             {
                 selectionQuery = null;
-                view.ShowPrompt("\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u6e38\u620f\u72b6\u6001\u3002");
+                view.ShowPrompt("当前没有可用的游戏状态。");
                 return false;
             }
 
@@ -537,23 +537,23 @@ namespace YC.Presentation.Workflows
         {
             if (result == null || result.Events == null || result.Events.Count == 0)
             {
-                return "\u91c7\u96c6\u5df2\u7ed3\u7b97\u3002";
+                return "采集已结算。";
             }
 
             var data = result.Events[0].Data;
             var parts = new List<string>();
-            AddRewardPart(parts, data, "rewardGoldVoucher", "\u91d1\u5238");
-            AddRewardPart(parts, data, "rewardOriginium", "\u6e90\u5ca9");
-            AddRewardPart(parts, data, "rewardOriginiumShard", "\u6e90\u77f3\u788e\u7247");
-            AddRewardPart(parts, data, "rewardIron", "\u5f02\u94c1");
-            AddRewardPart(parts, data, "rewardPureOriginium", "\u81f3\u7eaf\u6e90\u77f3");
+            AddRewardPart(parts, data, "rewardGoldVoucher", "金券");
+            AddRewardPart(parts, data, "rewardOriginium", "源岩");
+            AddRewardPart(parts, data, "rewardOriginiumShard", "源石");
+            AddRewardPart(parts, data, "rewardIron", "异铁");
+            AddRewardPart(parts, data, "rewardPureOriginium", "至纯源石");
 
-            var summary = parts.Count == 0 ? "\u65e0\u8d44\u6e90" : string.Join("\u3001", parts.ToArray());
+            var summary = parts.Count == 0 ? "无资源" : string.Join("、", parts.ToArray());
             string locations;
             data.TryGetValue("locationIds", out locations);
             return string.IsNullOrEmpty(locations)
-                ? "\u672c\u6b21\u91c7\u96c6\u83b7\u5f97\uff1a" + summary + "\u3002"
-                : "\u672c\u6b21\u91c7\u96c6 " + locations + "\uff0c\u83b7\u5f97\uff1a" + summary + "\u3002";
+                ? "本次采集获得：" + summary + "。"
+                : "本次采集 " + locations + "，获得：" + summary + "。";
         }
 
         private static void AddRewardPart(

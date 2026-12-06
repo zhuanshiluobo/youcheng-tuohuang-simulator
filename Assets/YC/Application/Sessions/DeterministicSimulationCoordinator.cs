@@ -373,8 +373,12 @@ namespace YC.Application.Sessions
             try
             {
                 deferNotifications = true;
-                if (options.IsHost) confirmedPoint = session.EnableConfirmedRecoveryCapture();
-                RefreshWindows(true); CaptureBoundary(); CaptureConfirmedFacts(null); FlushNotifications();
+                confirmedPoint = session.EnableConfirmedRecoveryCapture();
+                RefreshWindows(true); CaptureBoundary();
+                CaptureBoundarySaveCheckpoint(options.CheckpointGlobalSequence);
+                if (latestPermittedSaveCheckpoint == null && pendingBoundaryCheckpoints.TryGetValue(options.CheckpointGlobalSequence, out var initialCheckpoint))
+                    latestPermittedSaveCheckpoint = initialCheckpoint;
+                CaptureConfirmedFacts(null); FlushNotifications();
             }
             catch (Exception exception) { Fault("simulation_begin_failed", exception.Message); }
             finally { deferNotifications = false; deferredNotifications.Clear(); }
@@ -733,6 +737,7 @@ namespace YC.Application.Sessions
             }
             boundary.FactDigest = OperationCommandCanonicalizer.CanonicalBoundaryDigest(boundary);
             boundary = OperationCommandCanonicalizer.SnapshotBoundary(boundary); boundaries.Add(fence, boundary);
+            CaptureBoundarySaveCheckpoint(fence);
             if (announcements.TryGetValue(fence, out var announced) && announced.FactDigest != boundary.FactDigest) { Fault("boundary_mismatch", "同前缀窗口或规则摘要不一致。"); return; }
             if (options.IsHost) { var notice = ReadBoundary(fence); Emit(() => Deliver(BoundaryProduced, notice)); }
             var localReady = new SimulationWindowReadyDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
@@ -804,7 +809,7 @@ namespace YC.Application.Sessions
             var permit = new SimulationWindowPermitDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
                 Boundary = ReadBoundary(fence), HostValidatedThroughSequence = fence, HostValidationPrefixDigest = hostPrefix,
                 ReadyReplicaIds = options.RequiredReplicaIds.OrderBy(id => id, StringComparer.Ordinal).ToList() };
-            permits.Add(fence, permit); PublishWindowSavePoints(); ApplyPermit(permit); var notice = ClonePermit(permit); Emit(() => Deliver(WindowPermitProduced, notice));
+            permits.Add(fence, permit); AdvancePermittedSaveCheckpoint(fence); PublishWindowSavePoints(); ApplyPermit(permit); var notice = ClonePermit(permit); Emit(() => Deliver(WindowPermitProduced, notice));
             TryGrantWindowExecution(permit);
         }
 
@@ -837,6 +842,7 @@ namespace YC.Application.Sessions
         {
             long fence = permit.Boundary.GlobalFenceSequence;
             if (!boundaries.TryGetValue(fence, out var boundary) || boundary.FactDigest != permit.Boundary.FactDigest) { Fault("permit_boundary_mismatch", "许可未绑定本地保存的同前缀事实。"); return false; }
+            if (!options.IsHost) { AdvancePermittedSaveCheckpoint(fence); PublishWindowSavePoints(); }
             foreach (var fact in boundary.Windows.Where(fact => fact.RequiresPermit && !fact.IsClosed))
                 if (windows.TryGetValue(fact.Window.OperationWindowId, out var record) && record.Open && record.PermissionFence == fence)
                 { record.Permitted = true; PublishPermission(record); }
@@ -955,6 +961,31 @@ namespace YC.Application.Sessions
             return TryExportCheckpoint(validatedThrough, options.SimulationEpoch + 1, false, out checkpoint, out result);
         }
 
+        /// <summary>联机通用存档点（Host/Client 均可用）：若当前未全确认则回退至最近全员许可确认点。</summary>
+        public bool TryCreateOnlineSaveCheckpoint(out SimulationRecoveryCheckpointDto checkpoint, out SimulationRecoveryResultDto result)
+        {
+            if (OnBackgroundMainThread) { checkpoint = null; result = new SimulationRecoveryResultDto { ErrorCode = "save_requires_published_snapshot", Reason = "联机保存请异步准备固定确认点。" }; return false; }
+            if (options.IsHost && TryCreateSaveCheckpoint(out checkpoint, out result)) return true;
+            if (stopped || requiresRecovery || recoveryFrozen || !begun || latestPermittedSaveCheckpoint == null)
+            {
+                checkpoint = null;
+                result = new SimulationRecoveryResultDto { ErrorCode = "save_confirmation_pending", Reason = "当前尚无全员确认检查点。" };
+                return false;
+            }
+            try
+            {
+                checkpoint = latestPermittedSaveCheckpoint.CreateAsync(options.SimulationEpoch + 1).GetAwaiter().GetResult();
+                result = new SimulationRecoveryResultDto { Succeeded = true, CheckpointId = checkpoint.Baseline.CheckpointId };
+                return true;
+            }
+            catch (Exception ex)
+            {
+                checkpoint = null;
+                result = new SimulationRecoveryResultDto { ErrorCode = "confirmed_checkpoint_export_failed", Reason = ex.Message };
+                return false;
+            }
+        }
+
         private bool TryExportCheckpoint(long expectedConfirmedSequence, long targetEpoch, bool requireFrozen,
             out SimulationRecoveryCheckpointDto checkpoint, out SimulationRecoveryResultDto result)
         {
@@ -995,13 +1026,14 @@ namespace YC.Application.Sessions
         {
             if (OnBackgroundMainThread) { backgroundCompleteRequested = true; PostBackground(() => CompleteConfirmedRecovery(resumeAllowed)); return; }
             if (!recoveryFrozen) return;
-            if (options.IsHost)
-            {
-                confirmedPoint = session.EnableConfirmedRecoveryCapture(); CaptureConfirmedFacts(null);
-            }
+            confirmedPoint = session.EnableConfirmedRecoveryCapture();
+            if (options.IsHost) CaptureConfirmedFacts(null);
             if (!resumeAllowed) { stopped = requiresRecovery = true; return; }
             recoveryFrozen = false;
             CaptureBoundary();
+            CaptureBoundarySaveCheckpoint(options.CheckpointGlobalSequence);
+            if (latestPermittedSaveCheckpoint == null && pendingBoundaryCheckpoints.TryGetValue(options.CheckpointGlobalSequence, out var resumedCheckpoint))
+                latestPermittedSaveCheckpoint = resumedCheckpoint;
         }
         public void Stop() { if (background != null) { RequestStop(); return; } stopped = true; }
         public void PeerDisconnected(int playerId)

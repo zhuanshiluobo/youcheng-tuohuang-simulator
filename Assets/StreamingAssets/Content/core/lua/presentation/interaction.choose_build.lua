@@ -8,6 +8,8 @@ function Present(context)
     local key = nil
     if prompt == 'facility.entry.choose_additional_build' then
         key = 'core:interaction.facility.build.choose'
+    elseif prompt == 'facility.entry.choose_extension_hub' then
+        key = 'core:interaction.facility.extension_hub.choose'
     elseif prompt == 'effect.build.choose_payment' then
         key = 'core:interaction.facility.build.payment'
     else
@@ -16,8 +18,10 @@ function Present(context)
     local options = {}
     for _, id in ipairs(facts.candidateIds) do
         local label = nil
-        if prompt == 'facility.entry.choose_additional_build' then
-            if id ~= 'choice.skip' then
+        if prompt == 'facility.entry.choose_additional_build' or prompt == 'facility.entry.choose_extension_hub' then
+            if id == 'choice.skip' then
+                label = Text.Ref('core:interaction.facility.build.skip')
+            else
                 label = Text.Ref('core:interaction.entity.item', { entity = Text.Item(id) })
             end
         elseif id == 'resources' or id == 'gold' then

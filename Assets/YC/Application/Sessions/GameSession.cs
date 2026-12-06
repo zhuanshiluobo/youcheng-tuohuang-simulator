@@ -881,7 +881,8 @@ namespace YC.Application.Sessions
                         ? updatedPendingActionLog.Command.CommandId
                         : command.CommandId,
                     updatedPendingActionLog.PlayerId,
-                    settledMessage);
+                    settledMessage,
+                    ToLogKind(updatedPendingActionLog.Kind));
                 return null;
             }
 
@@ -922,15 +923,35 @@ namespace YC.Application.Sessions
                 };
             }
 
-            AppendLogEntry(targetState, command.CommandId, command.PlayerId, message);
+            AppendLogEntry(targetState, command.CommandId, command.PlayerId, message, ToLogKind(command.Kind));
             return currentPendingActionLog;
+        }
+
+        private static string ToLogKind(GameCommandKind commandKind)
+        {
+            switch (commandKind)
+            {
+                case GameCommandKind.UseCharacterCard: return GameLogKinds.CharacterSettlement;
+                case GameCommandKind.CoverCharacterCard: return GameLogKinds.CharacterCover;
+                case GameCommandKind.BuildFacility: return GameLogKinds.BuildFacility;
+                case GameCommandKind.DeployInfluence: return GameLogKinds.DeployInfluence;
+                case GameCommandKind.DispatchInfluence: return GameLogKinds.DispatchInfluence;
+                case GameCommandKind.ExploreLocation: return GameLogKinds.Explore;
+                case GameCommandKind.MoveCity: return GameLogKinds.MoveCity;
+                case GameCommandKind.CollectResource: return GameLogKinds.CollectResource;
+                case GameCommandKind.DeclareCityStyle: return GameLogKinds.DeclareCityStyle;
+                case GameCommandKind.UseSpecialAction: return GameLogKinds.UseSpecialAction;
+                case GameCommandKind.EndAction: return GameLogKinds.EndAction;
+                default: return string.Empty;
+            }
         }
 
         private static void AppendLogEntry(
             GameState targetState,
             string commandId,
             int playerId,
-            string message)
+            string message,
+            string kind = "")
         {
             if (targetState.Logs == null)
             {
@@ -942,6 +963,7 @@ namespace YC.Application.Sessions
                 Sequence = targetState.Logs.Count + 1,
                 CommandId = commandId,
                 PlayerId = playerId,
+                Kind = kind ?? string.Empty,
                 Message = message
             });
         }
@@ -1137,7 +1159,7 @@ namespace YC.Application.Sessions
                 slotText = "\uff08\u57ce\u5e02\u9762\u677f\u7b2c " + (slotIndex + 1) + " \u683c\uff09";
             }
 
-            return "\u5efa\u9020\u4e86\u5efa\u7b51\u201c" + ValueOrFallback(facilityName, "\u672a\u77e5\u5efa\u7b51") + "\u201d" + slotText + "\u3002";
+            return "建设了设施卡“" + ValueOrFallback(facilityName, "未知设施卡") + "”" + slotText + "。";
         }
 
         private static string FormatCharacterCard(
@@ -1297,7 +1319,7 @@ namespace YC.Application.Sessions
             var resourceEvent = FindEvent(result, GameEventKind.ResourceChanged);
             var resources = new List<string>();
             AddResource(resources, GetData(resourceEvent, "rewardOriginium"), "\u6e90\u77f3");
-            AddResource(resources, GetData(resourceEvent, "rewardOriginiumShard"), "\u6e90\u77f3\u788e\u7247");
+            AddResource(resources, GetData(resourceEvent, "rewardOriginiumShard"), "源石");
             AddResource(resources, GetData(resourceEvent, "rewardIron"), "\u94c1");
             AddResource(resources, GetData(resourceEvent, "rewardPureOriginium"), "\u81f3\u7eaf\u6e90\u77f3");
             AddResource(resources, GetData(resourceEvent, "rewardGoldVoucher"), "\u91d1\u5238");
@@ -1569,7 +1591,7 @@ namespace YC.Application.Sessions
         {
             var resources = new List<string>();
             AddResource(resources, originium, "\u6e90\u77f3");
-            AddResource(resources, originiumShard, "\u6e90\u77f3\u788e\u7247");
+            AddResource(resources, originiumShard, "源石");
             AddResource(resources, iron, "\u94c1");
             AddResource(resources, pureOriginium, "\u81f3\u7eaf\u6e90\u77f3");
             AddResource(resources, goldVoucher, "\u91d1\u5238");
@@ -1649,7 +1671,7 @@ namespace YC.Application.Sessions
         {
             var resources = new List<string>();
             AddResourceDelta(resources, after.Originium - before.Originium, positive, "\u6e90\u77f3");
-            AddResourceDelta(resources, after.OriginiumShard - before.OriginiumShard, positive, "\u6e90\u77f3\u788e\u7247");
+            AddResourceDelta(resources, after.OriginiumShard - before.OriginiumShard, positive, "源石");
             AddResourceDelta(resources, after.Iron - before.Iron, positive, "\u94c1");
             AddResourceDelta(resources, after.PureOriginium - before.PureOriginium, positive, "\u81f3\u7eaf\u6e90\u77f3");
             AddResourceDelta(resources, after.GoldVoucher - before.GoldVoucher, positive, "\u91d1\u5238");

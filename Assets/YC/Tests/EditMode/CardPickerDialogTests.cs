@@ -589,6 +589,215 @@ namespace YC.Tests.EditMode
             Assert.That(clamped, Is.EqualTo(1.024f).Within(.0001f));
         }
 
+        [TestCase(2, 1920)]
+        [TestCase(3, 1920)]
+        [TestCase(5, 1920)]
+        [TestCase(2, 1024)]
+        [TestCase(5, 1024)]
+        public void LandscapeEventTemplateCards_RotateSlotFrameAndFitViewport(int count, int width)
+        {
+            ((RectTransform)canvasRoot.transform).sizeDelta = new Vector2(width, width * 9f / 16f);
+            var landscape = new Texture2D(850, 600);
+            var sprite = Sprite.Create(landscape, new Rect(0, 0, 850, 600), Vector2.one * .5f);
+            try
+            {
+                var ids = Enumerable.Range(1, count).Select(i => "landscape.event." + i).ToArray();
+                var spec = NewSelection(ids);
+                Set(spec, "IsCardSelection", true);
+                Set(spec, "CardSprite", new Func<string, Sprite>(_ => sprite));
+                var selectCalls = 0;
+                var submissions = 0;
+                Set(spec, "Select", new Action<string>(_ => selectCalls++));
+                Set(spec, "Confirm", new Action(() => submissions++));
+
+                var dialog = NewDialog("CharacterCardEffectChoiceDialog");
+                ShowSelection(dialog, spec, false);
+                var page = Page(dialog);
+                Assert.That(Property<bool>(page, "IsCardPicker"), Is.True);
+                Refresh(page);
+
+                var scroll = Property<ScrollRect>(page, "OptionScroll");
+                var row = scroll.content.GetComponent(RuntimeType("CardPickerRowLayout"));
+                Assert.That(Property<bool>(row, "FitsAvailableHeight"), Is.True);
+                var cards = Cards(page);
+                Assert.That(cards.Length, Is.EqualTo(count));
+                foreach (var card in cards)
+                {
+                    var artwork = Property<RawImage>(card, "CardImage");
+                    var slotFrame = Property<Image>(card, "Background").rectTransform;
+                    Assert.That(artwork.rectTransform.rect.width, Is.GreaterThan(artwork.rectTransform.rect.height));
+                    Assert.That(artwork.rectTransform.rect.width / artwork.rectTransform.rect.height,
+                        Is.EqualTo(850f / 600f).Within(.002f));
+                    Assert.That(Mathf.DeltaAngle(90f, slotFrame.localEulerAngles.z), Is.EqualTo(0f).Within(.1f),
+                        "横版卡牌应旋转Card Slot 90度以保持护角与边框等比");
+                    var artworkBounds = Bounds(artwork.rectTransform);
+                    var corners = new Vector3[4];
+                    slotFrame.GetWorldCorners(corners);
+                    var frameBounds = Rect.MinMaxRect(
+                        corners.Min(c => c.x), corners.Min(c => c.y),
+                        corners.Max(c => c.x), corners.Max(c => c.y));
+                    Assert.That(frameBounds.xMin, Is.LessThan(artworkBounds.xMin - 1f));
+                    Assert.That(frameBounds.xMax, Is.GreaterThan(artworkBounds.xMax + 1f));
+                    Assert.That(frameBounds.yMin, Is.LessThan(artworkBounds.yMin - 1f));
+                    Assert.That(frameBounds.yMax, Is.GreaterThan(artworkBounds.yMax + 1f));
+                }
+
+                if (scroll.horizontalScrollbar.gameObject.activeInHierarchy)
+                {
+                    var barBounds = Bounds((RectTransform)scroll.horizontalScrollbar.transform);
+                    var lastArtwork = Bounds(Property<RawImage>(cards[cards.Length - 1], "CardImage").rectTransform);
+                    Assert.That(lastArtwork.yMin, Is.GreaterThanOrEqualTo(barBounds.yMax - .5f));
+                }
+
+                Call(page, "RestoreScrollPosition", 0f);
+                Refresh(page);
+                AssertWithin(Property<RawImage>(cards[cards.Length - 1], "CardImage").rectTransform, scroll.viewport);
+                Call(page, "RestoreScrollPosition", 1f);
+                Refresh(page);
+                AssertWithin(Property<RawImage>(cards[0], "CardImage").rectTransform, scroll.viewport);
+
+                OpenCardPreview(Property<Button>(cards[0], "Button"));
+                var shell = Field(dialog, "shell");
+                var viewer = Field(shell, "cardViewer");
+                Assert.That(Property<bool>(viewer, "IsShowing"), Is.True);
+                Assert.That(Property<Sprite>(viewer, "DisplayedSprite"), Is.SameAs(sprite));
+                var viewerCard = Property<RawImage>(viewer, "CardImage").rectTransform;
+                Assert.That(viewerCard.rect.width / viewerCard.rect.height, Is.EqualTo(850f / 600f).Within(.005f));
+                Call(viewer, "OnPointerClick", new PointerEventData(EventSystem.current)
+                    { button = PointerEventData.InputButton.Left, clickCount = 1 });
+                Refresh(page);
+                Assert.That(selectCalls, Is.Zero);
+                Assert.That(submissions, Is.Zero);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(sprite);
+                UnityEngine.Object.DestroyImmediate(landscape);
+            }
+        }
+
+        [Test]
+        public void DiyCardSelection_AllowsEntrepreneurCityStyleAndCardComponents_WhileRejectingNonCardComponents()
+        {
+            var runtimeType = RuntimeType("ExternalContentRuntime");
+            var catalog = (ScriptableObject)Property<ScriptableObject>(registry, "CardVisualCatalog");
+            var originalPack = (ExternalContentPack)runtimeType.GetProperty("Pack").GetValue(null);
+            var packField = runtimeType.GetField("pack", BindingFlags.Static | BindingFlags.NonPublic);
+            try
+            {
+                var entrepreneurAbility = originalPack.Definitions.First(d => d.Enabled && d.ContentType == "entrepreneur_ability");
+                var entrepreneurRound = originalPack.Definitions.First(d => d.Enabled && d.ContentType == "entrepreneur_round");
+                var candidateFace = entrepreneurRound.Data["faces"].First();
+                var roundCandidateId = (string)candidateFace["candidateId"];
+                var roundFaceId = (string)candidateFace["faceId"];
+                var cityStyle = originalPack.Definitions.First(d => d.Enabled && d.ContentType == "city_style");
+
+                Assert.That((bool)Call(catalog, "IsCardDefinition", entrepreneurAbility.DefinitionId), Is.True);
+                Assert.That((bool)Call(catalog, "IsCardDefinition", entrepreneurRound.DefinitionId), Is.True);
+                Assert.That((bool)Call(catalog, "IsCardDefinition", roundCandidateId), Is.True);
+                Assert.That((bool)Call(catalog, "IsCardDefinition", cityStyle.DefinitionId), Is.True);
+                Assert.That((bool)Call(catalog, "IsCardDefinition", "entrepreneur.component.die"), Is.False);
+                Assert.That((bool)Call(catalog, "IsCardDefinition", "entrepreneur.component.gang_marker"), Is.False);
+
+                Assert.That(Call(catalog, "GetCardSprite", entrepreneurAbility.DefinitionId, ""), Is.Not.Null);
+                Assert.That(Call(catalog, "GetCardSprite", entrepreneurRound.DefinitionId, roundFaceId), Is.Not.Null);
+                Assert.That(Call(catalog, "GetCardSprite", roundCandidateId, ""), Is.Not.Null);
+                Assert.That(Call(catalog, "GetCardSprite", cityStyle.DefinitionId, ""), Is.Not.Null);
+
+                var customComponentJson = @"{
+  ""enabled"": true,
+  ""definitionId"": ""diy.test.card_component"",
+  ""contentType"": ""component"",
+  ""version"": ""1.0.0"",
+  ""displayName"": ""测试横版卡牌组件"",
+  ""artwork"": """ + entrepreneurAbility.Artwork.Replace("\\", "\\\\") + @""",
+  ""expansionId"": ""core"",
+  ""replaces"": null,
+  ""itemTypeId"": ""core.card"",
+  ""requiredMechanisms"": [],
+  ""requiredCapabilities"": [],
+  ""tags"": [],
+  ""playerMarkerZones"": [],
+  ""abilities"": [],
+  ""abilitySources"": [],
+  ""abilityHandlers"": [],
+  ""cardZones"": [],
+  ""usageTracks"": [],
+  ""data"": {}
+}";
+                var manifest = (Newtonsoft.Json.Linq.JObject)originalPack.Manifest.DeepClone();
+                ((Newtonsoft.Json.Linq.JArray)manifest["definitions"]).Add("component/diy.test.card_component.json");
+                var overridePack = originalPack.CreateWithOverrides(new Dictionary<string, string>
+                {
+                    { "pack.json", manifest.ToString(Newtonsoft.Json.Formatting.None) },
+                    { "component/diy.test.card_component.json", customComponentJson }
+                });
+                packField.SetValue(null, overridePack);
+
+                Assert.That((bool)Call(catalog, "IsCardDefinition", "diy.test.card_component"), Is.True);
+
+                var map = YC.Domain.Maps.StaticMapDefinitions.CreateThreePlayerMap();
+                var items = new List<YC.Domain.Items.ItemRecipeEntry>
+                {
+                    new YC.Domain.Items.ItemRecipeEntry { EntryId = "ability", DefinitionId = entrepreneurAbility.DefinitionId, TypeId = entrepreneurAbility.ItemTypeId, Quantity = 1, PerPlayer = false, InitialZoneRole = "reserve" },
+                    new YC.Domain.Items.ItemRecipeEntry { EntryId = "round", DefinitionId = entrepreneurRound.DefinitionId, TypeId = entrepreneurRound.ItemTypeId, Quantity = 1, PerPlayer = false, InitialZoneRole = "reserve" }
+                };
+                var state = new YC.Domain.Items.ItemZoneStateFactory().CreateForSetup(new YC.Domain.State.GameState
+                {
+                    GameId = "diy-choice-entrepreneur-test",
+                    MapId = map.MapId,
+                    ContentPackHash = overridePack.ContentHash,
+                    LaunchPlayerOrder = new List<int> { 1, 2 },
+                    RuleConfiguration = new YC.Domain.Rules.GameRuleConfiguration { MapId = map.MapId, PlayerCount = 2, ContentPackHash = overridePack.ContentHash },
+                    Players = new List<YC.Domain.State.PlayerState>
+                    {
+                        new YC.Domain.State.PlayerState { PlayerId = 1, Name = "一" },
+                        new YC.Domain.State.PlayerState { PlayerId = 2, Name = "二" }
+                    },
+                    PreparationRuntime = new YC.Domain.Rules.PreparationRuntimeState { Stage = "complete" }
+                }, map, items);
+
+                var abilityItem = state.ItemZones.Items.Single(i => i.DefinitionId == entrepreneurAbility.DefinitionId);
+                var roundItem = state.ItemZones.Items.Single(i => i.DefinitionId == entrepreneurRound.DefinitionId);
+                roundItem.LocalState.Properties.Add(new YC.Domain.State.NormalizedValueEntry
+                {
+                    Name = "activeFaceId",
+                    Value = YC.Domain.State.NormalizedValue.CreateString(roundFaceId)
+                });
+                roundItem.LocalState = YC.Domain.State.NormalizedValue.CreateObject(roundItem.LocalState.Properties);
+
+                var effectRegistry = new YC.Domain.Effects.EffectRegistry { ContentPackHash = overridePack.ContentHash };
+                YC.Domain.Effects.GenericLuaEffectExecutor.Register(effectRegistry);
+                var choiceSpec = YC.Domain.Effects.EffectSpec.Create(
+                    YC.Domain.Effects.LuaDomainEffectTypeIds.Choice,
+                    YC.Domain.Effects.ItemTransferEffectExecutor.Object(
+                        "player", YC.Domain.State.NormalizedValue.CreateString("1"),
+                        "options", YC.Domain.Effects.ItemTransferEffectExecutor.Strings(new[] { abilityItem.ItemId, roundItem.ItemId, "diy.test.card_component" })),
+                    1);
+                var engine = new YC.Domain.Effects.EffectTreeExecutor(state, effectRegistry);
+                engine.CreateRoot(choiceSpec);
+                engine.RunUntilQuiescent();
+
+                var request = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open");
+                var projection = InteractionRequestProjector.ProjectForPlayer(request, 1);
+                var dialog = NewDialog("CharacterCardEffectChoiceDialog");
+                var spec = NewSelection(projection.CandidateIds);
+                Set(spec, "Request", projection);
+                ShowSelection(dialog, spec, false);
+
+                var page = Page(dialog);
+                Assert.That(Property<bool>(page, "IsCardPicker"), Is.True);
+                var cards = Cards(page);
+                Assert.That(cards, Has.Length.EqualTo(3));
+                foreach (var card in cards)
+                    Assert.That(Property<RawImage>(card, "CardImage").texture, Is.Not.Null);
+            }
+            finally
+            {
+                packField.SetValue(null, originalPack);
+            }
+        }
+
         private static void OpenCardPreview(Button card)
         {
             ExecuteEvents.Execute(card.gameObject, new PointerEventData(EventSystem.current)

@@ -299,6 +299,8 @@ namespace YC.Domain.Effects
                     "round", NormalizedValue.CreateInteger(state.Round), "generation", NormalizedValue.CreateInteger(generation), "reason", NormalizedValue.CreateString(reason), "resources", AbilityActionExecutor.CostValue(state.FindPlayer(playerId).Resources)));
                 result.Add(new AbilityActionOption { OptionId = optionId, ActionId = action.ActionId, SourceRef = source, EntryKind = action.EntryKind,
                     AuthorizationRef = source.AuthorizationRef, TrackBindingId = binding, Enabled = reason.Length == 0, DisabledReason = reason,
+                    UsesCharacterModeViewer = action.BodyHandlerRef == "host.character.use",
+                    CardDefinitionId = action.CardDefinitionId ?? "", CardFaceId = action.CardFaceId ?? "", CardArtwork = action.CardArtwork ?? "",
                     PresentationRef = action.PresentationRef, SortOrder = action.SortOrder,
                     DisplayName = ActionText(action.Presentation?.Name, AbilityPresentationNames.TryGetValue(action.PresentationRef, out var name) ? name : action.PresentationRef),
                     Description = ActionText(action.Presentation?.Description, AbilityPresentationDescriptions.TryGetValue(action.PresentationRef, out var description) ? description : ""),

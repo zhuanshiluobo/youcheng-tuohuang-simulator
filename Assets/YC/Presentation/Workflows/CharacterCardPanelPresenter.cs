@@ -66,7 +66,8 @@ namespace YC.Presentation.Workflows
 
         public static bool UsesOriginalModeViewer(InteractionRequestProjection request) => request != null &&
             (request.InteractionTypeId == CharacterLifecycleService.ModeInteractionTypeId ||
-             request.InteractionTypeId == CharacterLifecycleService.OrderInteractionTypeId);
+             request.InteractionTypeId == CharacterLifecycleService.OrderInteractionTypeId ||
+             request.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId);
 
         public static string ModeSelectionCandidate(InteractionRequestProjection request, string mode)
         {

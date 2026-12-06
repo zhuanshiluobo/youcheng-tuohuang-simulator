@@ -30,6 +30,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/resource_reward.lua"
+    "effectScript": "lua/facilities/resource_reward.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.gain_originium_7.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.gain_originium_7.description",
+      "arguments": []
+    }
   }
 }

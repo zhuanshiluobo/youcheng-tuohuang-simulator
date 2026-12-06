@@ -67,7 +67,11 @@ namespace YC.Presentation
             this.onLocalStepCommitted = onLocalStepCommitted;
             this.stepIntervalSeconds = Math.Max(0.01f, stepIntervalSeconds);
             launchMode = launchContext?.Mode ?? LaunchMode.Local;
-            gameId = session?.State?.GameId ?? launchContext?.GameId ?? string.Empty;
+            gameId = !string.IsNullOrEmpty(launchContext?.GameId)
+                ? launchContext.GameId
+                : (commandSubmission?.UsesNetworkProjection == true
+                    ? commandSubmission.PublishedState?.GameId
+                    : session?.State?.GameId) ?? string.Empty;
 
             botController = new BotMatchController(launchMode, mapQuery, publicDefinitions, textCatalog);
             candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog);

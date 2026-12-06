@@ -143,7 +143,7 @@ MonoBehaviour:
     m_FontSize: 20
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 20
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -223,7 +223,7 @@ MonoBehaviour:
     m_FontSize: 30
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -394,7 +394,7 @@ MonoBehaviour:
     m_FontSize: 24
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -1487,7 +1487,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -1566,7 +1566,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -2166,7 +2166,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -2383,7 +2383,7 @@ MonoBehaviour:
     m_FontSize: 23
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -2985,7 +2985,7 @@ MonoBehaviour:
     m_FontSize: 24
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -3064,7 +3064,7 @@ MonoBehaviour:
     m_FontSize: 16
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -3476,7 +3476,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -3949,7 +3949,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -4028,7 +4028,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -5092,7 +5092,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -5753,7 +5753,7 @@ MonoBehaviour:
     m_FontSize: 24
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -5904,7 +5904,7 @@ MonoBehaviour:
     m_FontSize: 16
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -7136,7 +7136,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -7216,7 +7216,7 @@ MonoBehaviour:
     m_FontSize: 15
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -7334,7 +7334,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -8036,7 +8036,7 @@ MonoBehaviour:
     m_FontSize: 17
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -8115,7 +8115,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -8194,7 +8194,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -8345,7 +8345,7 @@ MonoBehaviour:
     m_FontSize: 20
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -8424,7 +8424,7 @@ MonoBehaviour:
     m_FontSize: 13
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -9884,7 +9884,7 @@ MonoBehaviour:
     m_FontSize: 18
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 8
+    m_MinSize: 12
     m_MaxSize: 18
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -10055,7 +10055,7 @@ MonoBehaviour:
     m_FontSize: 22
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 8
+    m_MinSize: 12
     m_MaxSize: 22
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -10253,7 +10253,7 @@ MonoBehaviour:
     m_FontSize: 18
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 8
+    m_MinSize: 12
     m_MaxSize: 18
     m_Alignment: 3
     m_AlignByGeometry: 0
@@ -10505,7 +10505,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -10644,7 +10644,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -10783,7 +10783,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -10922,7 +10922,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11098,7 +11098,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11237,7 +11237,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11376,7 +11376,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11515,7 +11515,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11691,7 +11691,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11830,7 +11830,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -11969,7 +11969,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -12108,7 +12108,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -12284,7 +12284,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -12423,7 +12423,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -12562,7 +12562,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -12701,7 +12701,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -12877,7 +12877,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13016,7 +13016,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13155,7 +13155,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13294,7 +13294,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13470,7 +13470,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13609,7 +13609,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13748,7 +13748,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -13887,7 +13887,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14063,7 +14063,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14202,7 +14202,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14341,7 +14341,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14480,7 +14480,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14656,7 +14656,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14795,7 +14795,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -14934,7 +14934,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -15073,7 +15073,7 @@ MonoBehaviour:
     m_FontSize: 48
     m_FontStyle: 0
     m_BestFit: 1
-    m_MinSize: 1
+    m_MinSize: 12
     m_MaxSize: 48
     m_Alignment: 4
     m_AlignByGeometry: 0

@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UI;
+using YC.Domain.Presentation;
 
 namespace YC.Presentation
 {
@@ -17,6 +18,7 @@ namespace YC.Presentation
         [SerializeField] private Image localPlayerColorSwatch;
         [SerializeField] private Text remainingInfluenceText;
         [SerializeField] private Text statusText;
+        [SerializeField] private GameplayTextView statusDocumentView;
         [SerializeField] private string allCollectionLocationsSelectedText;
         public string AllCollectionLocationsSelectedText => allCollectionLocationsSelectedText;
         [SerializeField] private Button useCharacterButton;
@@ -39,6 +41,19 @@ namespace YC.Presentation
         public Image LocalPlayerColorSwatch => localPlayerColorSwatch;
         public Text RemainingInfluenceText => remainingInfluenceText;
         public Text StatusText => statusText;
+        public GameplayTextView StatusDocumentView => statusDocumentView;
+
+        public void SetStatusContent(string text, GameplayTextDocument document = null)
+        {
+            if (statusText != null) statusText.text = document != null ? document.ToPlainText() : (text ?? string.Empty);
+            if (statusDocumentView != null)
+            {
+                if (document != null && GameplayHudFrame.Active != null)
+                    GameplayHudFrame.Active.RenderGameplayText(statusDocumentView, document, false);
+                else
+                    statusDocumentView.ClearBinding();
+            }
+        }
         public Button UseCharacterButton => useCharacterButton;
         public Button DeclareCityStyleButton => declareCityStyleButton;
         public Button DeployButton => deployButton;

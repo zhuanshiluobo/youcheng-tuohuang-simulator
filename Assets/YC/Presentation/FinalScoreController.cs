@@ -135,7 +135,7 @@ namespace YC.Presentation
             view.FinalScoreMessage.SetActive(false);
             var orderedScores = BuildOrderedFinalScores(state.FinalScoring.PlayerScores);
             SelectedFinalScorePlayerId = ResolveDefaultDetailsPlayerId(state.FinalScoring, orderedScores);
-            view.WinnerText.text = "胜者：" + FormatWinnerIds(state.FinalScoring.WinnerPlayerIds);
+            view.WinnerText.text = "胜者：" + FormatWinnerIds(state, state.FinalScoring.WinnerPlayerIds);
             view.TiebreakText.text = string.IsNullOrEmpty(state.FinalScoring.TiebreakSummary)
                 ? "同分时依次比较剩余金券、至纯源石。"
                 : state.FinalScoring.TiebreakSummary;
@@ -145,9 +145,7 @@ namespace YC.Presentation
             {
                 var score = orderedScores[i];
                 var player = state.FindPlayer(score.PlayerId);
-                var playerName = player == null || string.IsNullOrEmpty(player.Name)
-                    ? "P" + score.PlayerId
-                    : player.Name;
+                var playerName = YC.Domain.Presentation.PlayerDisplayNameResolver.Resolve(player, score.PlayerId);
                 var playerColor = player == null ? Color.white : UiTheme.GetPlayerColor(player.Color, 1f);
                 var isWinner = state.FinalScoring.WinnerPlayerIds.Contains(score.PlayerId);
 
@@ -381,7 +379,7 @@ namespace YC.Presentation
             return ordered;
         }
 
-        private static string FormatWinnerIds(List<int> winnerPlayerIds)
+        private static string FormatWinnerIds(GameState state, List<int> winnerPlayerIds)
         {
             if (winnerPlayerIds == null || winnerPlayerIds.Count == 0)
             {
@@ -396,7 +394,8 @@ namespace YC.Presentation
                     result += "、";
                 }
 
-                result += "P" + winnerPlayerIds[i];
+                var winnerId = winnerPlayerIds[i];
+                result += YC.Domain.Presentation.PlayerDisplayNameResolver.Resolve(state?.FindPlayer(winnerId), winnerId);
             }
 
             return result;

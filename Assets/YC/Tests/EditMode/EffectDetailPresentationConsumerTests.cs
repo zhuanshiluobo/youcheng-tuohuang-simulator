@@ -217,8 +217,8 @@ namespace YC.Tests.EditMode
             // 完整ExpansionUi.Refresh会经库存读取正式pack；其独立失败保存在a003，待作者/005最终交接后再验。
             // 这里仅用正式投影结果和实际HUD登记的行，验证原文字承载及生命周期，不替完整刷新报通过。
             var entries = PlayerDetailEntryProjector.Project(view, metadata).Where(e => e.EffectTextRef != null).ToArray();
-            Assert.That(entries, Has.Length.EqualTo(6), "T09两段、D09一段、M13三段");
-            Assert.That(entries.Single(e => e.AbilityId == "entrepreneur.T09.departure").StorageZoneIds, Has.Count.EqualTo(1), "零库存仍保实际子区和正文");
+            Assert.That(entries, Has.Length.EqualTo(3), "T09一段（合并标记与剩余游戏）、D09一段、M13一段（建设图纸仓储）");
+            Assert.That(entries.Single(e => e.AbilityId == "entrepreneur.T09.cleanup").StorageZoneIds, Has.Count.EqualTo(1), "零库存仍保实际子区和正文");
             var rows = new Dictionary<string, Component>();
             foreach (var entry in entries)
             {

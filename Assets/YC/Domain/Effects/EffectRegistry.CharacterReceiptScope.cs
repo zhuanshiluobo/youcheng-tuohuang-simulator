@@ -16,8 +16,18 @@ namespace YC.Domain.Effects
             var activation=owner;var seen=new HashSet<string>();
             while(activation!=null&&seen.Add(activation.EffectId)&&activation.EffectTypeId!=CharacterAbilityEffectExecutor.ActivationEffectTypeId)activation=state.EffectRuntime.EffectNodes.SingleOrDefault(n=>n.EffectId==activation.ParentEffectId);
             if(activation?.EffectTypeId!=CharacterAbilityEffectExecutor.ActivationEffectTypeId||Text(activation.NormalizedArguments,"abilityId")!=ability||activation.PlayerId!=player)return false;
-            var use=state.CharacterUses.SingleOrDefault(u=>u.UseId==Text(activation.NormalizedArguments,"useId")&&u.OwnerEffectId==activation.ParentEffectId&&u.ExecutingPlayerId==player);
-            if(use==null||use.Finished||Value(activation.NormalizedArguments,"cardInstanceId")?.ReferenceId!=use.CardInstanceId||!use.ModeOrder.Contains(Text(activation.NormalizedArguments,"mode"))||!use.Modes.Any(m=>m.Mode==Text(activation.NormalizedArguments,"mode")&&m.AbilityId==ability)||!state.ItemZones.Items.Any(i=>i.ItemId==use.CardInstanceId))return false;
+            bool standalone = ItemTransferEffectExecutor.Flag(activation.NormalizedArguments, "standalone");
+            CharacterUseRuntimeState use = null;
+            if (standalone)
+            {
+                string cardId = Value(activation.NormalizedArguments, "cardInstanceId")?.ReferenceId ?? string.Empty;
+                if (string.IsNullOrEmpty(cardId) || !state.ItemZones.Items.Any(i => i.ItemId == cardId)) return false;
+            }
+            else
+            {
+                use = state.CharacterUses.SingleOrDefault(u => u.UseId == Text(activation.NormalizedArguments, "useId") && u.OwnerEffectId == activation.ParentEffectId && u.ExecutingPlayerId == player);
+                if (use == null || use.Finished || Value(activation.NormalizedArguments, "cardInstanceId")?.ReferenceId != use.CardInstanceId || !use.ModeOrder.Contains(Text(activation.NormalizedArguments, "mode")) || !use.Modes.Any(m => m.Mode == Text(activation.NormalizedArguments, "mode") && m.AbilityId == ability) || !state.ItemZones.Items.Any(i => i.ItemId == use.CardInstanceId)) return false;
+            }
             if(!CharacterActivationSubscriptions.TryGetValue(ability,out string subscription))return false;
             var primary=FindEventHandler(subscription);
             if(primary==null||primary.Role!=EffectHandlerRole.Primary||primary.EventType!=CharacterAbilityEffectExecutor.CharacterEffectActivatedEventType||primary.AbilityId!=ability||primary.ContentHash!=handlerHash||primary.DefinitionVersion!=handlerVersion)return false;

@@ -130,6 +130,15 @@ namespace YC.Presentation.Validation
                 RemainingLegal = rows.Skip(1).Select(row => new { row.ItemId, row.ActionId, Reason = "本次先执行缺口优先的一项，后续步骤继续排序" }).ToArray(),
                 Reason = "只排序本人正式合法快速行；主预算耗尽前仍先检查快速入口；每窗口同来源动作最多尝试一次" });
             yield return Press(chosen.Button, "正常原快速行动行" + chosen.AutomationId);
+            if (chosen.Option != null && !chosen.Option.UsesCharacterModeViewer)
+            {
+                var gate = FindObjectsOfType<CardViewer>().FirstOrDefault(value =>
+                    value.gameObject.activeInHierarchy && value.Mode == CardViewerMode.UseQuickAction &&
+                    value.ConfirmQuickActionButton != null && value.ConfirmQuickActionButton.IsActive() &&
+                    value.ConfirmQuickActionButton.IsInteractable());
+                Require(gate != null, "非角色快速行动未打开原卡牌查看门禁页面");
+                yield return Press(gate.ConfirmQuickActionButton, "正常原快速行动门禁确认");
+            }
             var submitted = commands.Skip(before).ToArray();
             if (chosen.Option != null)
             {

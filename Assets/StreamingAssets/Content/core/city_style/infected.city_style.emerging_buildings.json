@@ -42,34 +42,50 @@
       "requiredPatternCells": [
         {
           "rowOffset": 0,
+          "columnOffset": 1,
+          "allowedFacilityColors": [
+            "blue",
+            "red"
+          ]
+        },
+        {
+          "rowOffset": 1,
           "columnOffset": 0,
           "allowedFacilityColors": [
             "yellow"
           ]
         },
         {
-          "rowOffset": 0,
+          "rowOffset": 1,
           "columnOffset": 1,
           "allowedFacilityColors": [
             "yellow"
           ]
         },
         {
-          "rowOffset": 0,
+          "rowOffset": 1,
           "columnOffset": 2,
           "allowedFacilityColors": [
             "red"
           ]
-        },
-        {
-          "rowOffset": 1,
-          "columnOffset": 1,
-          "allowedFacilityColors": [
-            "blue",
-            "red"
-          ]
         }
       ]
+    },
+    "layoutDescription": "2x2局部布局：上方蓝色/红色；下方黄色+黄色+红色。",
+    "effectDescription": "立即按正常费用建设一个非彩设施，必须建设在空位。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.infected.city_style.emerging_buildings.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.infected.city_style.emerging_buildings.effect",
+      "arguments": []
+    }
+  },
+  "presentation": {
+    "description": {
+      "key": "core:city_style.infected.city_style.emerging_buildings.description",
+      "arguments": []
     }
   }
 }

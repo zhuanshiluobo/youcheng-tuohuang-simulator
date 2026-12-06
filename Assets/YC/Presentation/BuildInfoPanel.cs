@@ -13,7 +13,7 @@ namespace YC.Presentation
 {
     public sealed class BuildInfoPanel : MonoBehaviour
     {
-        private const int ExternalFacilitySlotCount = 6;/*建设卡部分*/
+        private const int ExternalFacilitySlotCount = 6;/*设施卡部分*/
         private static readonly Color OccupiedCityBoardSlotBackground = new Color(0.18f, 0.105f, 0.055f, 0.82f);
         private static readonly Color InvisibleCityBoardSlotColor = new Color(1f, 1f, 1f, 0f);
         private static readonly Color ExternalCardAreaBackground = new Color32(57, 47, 26, 255);
@@ -711,7 +711,7 @@ namespace YC.Presentation
                 return null;
             }
 
-            var ghost = InstantiateItem(view.DragGhostTemplate, canvas.transform, "建设卡拖动虚影");
+            var ghost = InstantiateItem(view.DragGhostTemplate, canvas.transform, "设施卡拖动虚影");
             ghost.transform.SetAsLastSibling();
             view.CardInteractionLayoutProfile.DragGhostLayout.RootLayout.ApplyTo(ghost.Root);
             ghost.Root.sizeDelta = binding.Button.GetComponent<RectTransform>().rect.size;

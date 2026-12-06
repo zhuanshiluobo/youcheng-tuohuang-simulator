@@ -32,6 +32,14 @@
     },
     "unique": true,
     "uniqueGroupId": "简陋工程营",
-    "effectScript": "lua/facilities/build_additional_facility.lua"
+    "effectScript": "lua/facilities/build_additional_facility.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.build_additional_facility.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.build_additional_facility.description",
+      "arguments": []
+    }
   }
 }

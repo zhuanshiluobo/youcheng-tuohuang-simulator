@@ -24,7 +24,11 @@
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "终身安保合约"
+        "displayName": "终身安保合约",
+        "effectTextRef": {
+          "key": "core:contract.infected.contract.lifetime_security.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -58,5 +62,11 @@
       "version": "1.1.0",
       "completionHandlerId": ""
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:contract.infected.contract.lifetime_security.description",
+      "arguments": []
+    }
+  }
 }

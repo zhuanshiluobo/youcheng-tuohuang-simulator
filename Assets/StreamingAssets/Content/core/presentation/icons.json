@@ -435,7 +435,7 @@
       "light": "core:settlement.marker_redeem.light",
       "muted": "core:settlement.marker_redeem.muted",
       "altText": {
-        "key": "core:entrepreneur.T.cleanup.label",
+        "key": "core:settlement.marker_redeem.alt",
         "arguments": []
       },
       "renderMode": "sprite",
@@ -463,7 +463,7 @@
       "light": "core:settlement.reputation_score.light",
       "muted": "core:settlement.reputation_score.muted",
       "altText": {
-        "key": "core:entrepreneur.D.exchange.label",
+        "key": "core:settlement.reputation_score.alt",
         "arguments": []
       },
       "renderMode": "sprite",
@@ -477,12 +477,12 @@
       "light": "core:settlement.tactical_dispatch.light",
       "muted": "core:settlement.tactical_dispatch.muted",
       "altText": {
-        "key": "core:entrepreneur.A.A05.name",
+        "key": "core:settlement.tactical_dispatch.alt",
         "arguments": []
       },
       "renderMode": "sprite",
       "valueRequired": false
-    },
+    },
     {
       "id": "core:rule.stonehoove_security_place",
       "usage": "inline_rule",

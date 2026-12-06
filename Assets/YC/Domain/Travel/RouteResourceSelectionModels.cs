@@ -29,6 +29,10 @@ namespace YC.Domain.Travel
             RouteSelectionDraft draft, IReadOnlyList<string> selectableLocationIds,
             out RouteSelectionPreview preview);
 
+        bool HasUnselectedAffordableLocation(
+            GameState state, RouteSelectionSession session, RouteSelectionDraft draft,
+            IReadOnlyList<string> selectableLocationIds);
+
         // requestBinding来自Host已保存的请求，draft由该请求的candidate_ids答案解码。
         // 不接收客户端金额、开始预算或可写PaymentPlan；不扣款、不翻牌。
         ValidationResult TryFinalize(

@@ -31,6 +31,14 @@
     },
     "unique": true,
     "uniqueGroupId": "核心指挥塔",
-    "effectScript": "lua/facilities/no_entry.lua"
+    "effectScript": "lua/facilities/no_entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.setup_core_command_tower.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.setup_core_command_tower.description",
+      "arguments": []
+    }
   }
 }

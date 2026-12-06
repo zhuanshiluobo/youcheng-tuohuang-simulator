@@ -2,7 +2,7 @@
 
 本文依据当前读取器、活动目录及 core `2.2.2` 对应实现说明作者合同。独立 DIY 包使用 `nomadcity.diy` schema 1；core 内容清单与定义使用另一套格式，不要混用。
 
-配套文档：[包体作者指南](DIY包体作者指南.md)、[Lua API](DIY内容开发-Lua%20API.md)、[Event 与处理器](DIY内容开发-Event.md)、[安装与发布](DIY内容安装与发布说明.md)。
+配套文档：[包体作者指南](DIY包体作者指南.md)、[Lua API](DIY内容开发-Lua%20API.md)、[Event 与处理器](DIY内容开发-Event.md)、[安装与发布](DIY内容安装与发布说明.md)、[转译文本编写规则](../../docs/设计/转译文本编写规则.md)。
 
 内容作者独立维护 JSON、Lua 和已获准的素材，由正式包加载和活动装配接入。文件可被解析、能力可被注册、内容可正常入局、画面已验收，是四个不同结果。
 
@@ -366,6 +366,9 @@ end
 | `lockPolicy` | 与角色使用等行为的互斥策略；默认 none |
 | `sortOrder` | 行动展示排序整数 |
 | `presentation` | name/description 等文案引用，必须能解析 |
+| `cardDefinitionId` | 可选；快速行动门禁页手动绑定的卡牌定义 ID（缺省时自动展示赋予该快速行动的来源卡牌） |
+| `cardFaceId` | 可选；手动绑定多面卡（如企业家回合卡）时的具体面 ID，可与 `cardDefinitionId` 搭配或单独指向本卡面 |
+| `cardArtwork` | 可选；手动绑定包内相对卡图路径（PNG/JPG/JPEG），与 `cardDefinitionId`/`cardFaceId` 互斥 |
 
 `host.character.use` 是现有角色使用入口，示例可引用；不能伪造任意 `host.*` 处理器。也不要复制旧 `host.style.compat_cost` 兼容报价作为新内容费用 API。
 

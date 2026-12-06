@@ -140,9 +140,13 @@ namespace YC.Presentation
         private GameStateView gameplaySnapshot;
         private readonly HashSet<GameplayTextView> configuredTextViews = new HashSet<GameplayTextView>();
         private bool summaryDefaultsCaptured, defaultLongSummary, defaultShortSummary;
+        private bool settlementButtonsVisible;
+        private TextAnchor defaultSummaryAlignment = TextAnchor.MiddleCenter;
+        private TextAnchor defaultShortSummaryAlignment = TextAnchor.MiddleCenter;
         private int presentationGeneration;
         private string gameplayScope;
         private float interactionMessageExpiresAt;
+        private const float InteractionMessageDurationSeconds = 5f;
         private bool mapViewportDirty;
         private int currentRevision;
         private string suspendedRequestId;
@@ -367,9 +371,9 @@ namespace YC.Presentation
             if (turnTagText != null)
             {
                 if (!turnTagDefaultColor.HasValue) turnTagDefaultColor = turnTagText.color;
-                var currentPlayer = state.FindPlayer(state.CurrentPlayerId);
-                var isLocalTurn = currentPlayer != null && action.HasLocalPlayer &&
-                                  currentPlayer.Color == action.LocalPlayerColor;
+                ResolveTurnTagState(state, action.HasLocalPlayer, action.LocalPlayerColor, out var isLocalTurn, out var currentPlayer);
+                // 右上角行动方改由开放操作窗口解析
+                // localPlayer 与单人/并行窗口判定已在 ResolveTurnTagState 内完成
                 if (currentPlayer != null && !isLocalTurn)
                 {
                     var playerName = string.IsNullOrWhiteSpace(currentPlayer.Name)
@@ -398,7 +402,7 @@ namespace YC.Presentation
                         i == state.Round - 1 ? 4f : 2f);
                 }
             }
-            lastActionSummary = action.CanEndAction ? action.StatusText : endUnavailableReason;
+            lastActionSummary = ResolveSummaryText(state, publicState, action, endUnavailableReason, unnamedPlayerFormat);
             collectionCompletionSummary = action.AllCollectionLocationsSelected ? collectionCompletion : null;
             UpdateSummary();
             if (redZoneText != null)
@@ -496,7 +500,7 @@ namespace YC.Presentation
                 message = string.IsNullOrEmpty(message) ? pendingPrompt : message + "\n" + pendingPrompt;
             interactionMessage = string.IsNullOrWhiteSpace(message) ? null : message;
             interactionMessageOverridesPrompt = interactionMessage != null;
-            interactionMessageExpiresAt = Time.unscaledTime + 3f;
+            interactionMessageExpiresAt = Time.unscaledTime + InteractionMessageDurationSeconds;
             UpdateSummary();
         }
 
@@ -510,9 +514,208 @@ namespace YC.Presentation
                 ClearInteractionDocument();
                 interactionMessage = null;
                 interactionMessageOverridesPrompt = true;
-                interactionMessageExpiresAt = Time.unscaledTime + 3f;
+                interactionMessageExpiresAt = Time.unscaledTime + InteractionMessageDurationSeconds;
             }
             UpdateSummary();
+        }
+
+        internal static void ResolveTurnTagState(
+            GameState state,
+            bool hasLocalPlayer,
+            PlayerColor localPlayerColor,
+            out bool isLocalTurn,
+            out PlayerState singleOtherPlayer)
+        {
+            isLocalTurn = false;
+            singleOtherPlayer = null;
+            if (state == null) return;
+
+            var localPlayer = hasLocalPlayer
+                ? state.Players.Find(player => player != null && player.Color == localPlayerColor)
+                : null;
+            var openWindows = OperationWindowService.ReadOpenWindows(state);
+            if (openWindows.Count > 0)
+            {
+                var actingPlayers = CollectActingPlayersFromWindows(state, openWindows);
+                if (localPlayer != null && actingPlayers.Any(player => player.PlayerId == localPlayer.PlayerId))
+                {
+                    isLocalTurn = true;
+                    return;
+                }
+                if (actingPlayers.Count == 1) singleOtherPlayer = actingPlayers[0];
+                return;
+            }
+
+            if (state.EffectRuntime != null && state.EffectRuntime.OperationWindowSchemaVersion > 0) return;
+
+            var currentPlayer = state.FindPlayer(state.CurrentPlayerId);
+            if (currentPlayer == null) return;
+            if (hasLocalPlayer && currentPlayer.Color == localPlayerColor) isLocalTurn = true;
+            else singleOtherPlayer = currentPlayer;
+        }
+
+        private static List<PlayerState> CollectActingPlayersFromWindows(
+            GameState state,
+            IReadOnlyList<OperationWindowState> openWindows)
+        {
+            var players = CollectPlayersFromWindowIds(state, openWindows, true);
+            return players.Count > 0 ? players : CollectPlayersFromWindowIds(state, openWindows, false);
+        }
+
+        private static List<PlayerState> CollectPlayersFromWindowIds(
+            GameState state,
+            IReadOnlyList<OperationWindowState> openWindows,
+            bool useAvailable)
+        {
+            var result = new List<PlayerState>();
+            var seenPlayerIds = new HashSet<int>();
+            for (var i = 0; i < openWindows.Count; i++)
+            {
+                var window = openWindows[i];
+                var ids = useAvailable ? window?.AvailablePlayerIds : window?.AuthorizedPlayerIds;
+                if (ids == null) continue;
+                for (var j = 0; j < ids.Count; j++)
+                {
+                    var playerId = ids[j];
+                    if (!seenPlayerIds.Add(playerId)) continue;
+                    var player = state.FindPlayer(playerId);
+                    if (player != null) result.Add(player);
+                }
+            }
+            return result;
+        }
+
+        internal static string ResolveSummaryText(
+            GameState state,
+            GameStateView publicState,
+            ActionPanelViewModel action,
+            string endUnavailableReason,
+            string unnamedPlayerFormat)
+        {
+            if (state == null || action == null) return endUnavailableReason;
+
+            int localPlayerId = -1;
+            if (publicState != null && publicState.ViewerRole == GameStateViewerRole.Player && publicState.ViewerPlayerId > 0)
+            {
+                localPlayerId = publicState.ViewerPlayerId;
+            }
+            else if (action.HasLocalPlayer)
+            {
+                var matched = state.Players.Find(p => p != null && p.Color == action.LocalPlayerColor);
+                if (matched != null) localPlayerId = matched.PlayerId;
+            }
+
+            var activity = publicState?.PublicActivity;
+            if (activity == null ||
+                (string.IsNullOrEmpty(activity.ActivityKind) &&
+                 activity.ActivePlayerIds.Count == 0 &&
+                 activity.ActingPlayerId <= 0 &&
+                 activity.RespondingPlayerId <= 0 &&
+                 !activity.IsLocalCleanupWindow))
+            {
+                var viewer = localPlayerId > 0 ? GameStateViewer.Player(localPlayerId) : GameStateViewer.Spectator;
+                activity = PublicActivityProjector.Project(state, viewer, publicState);
+            }
+
+            string FormatName(int playerId)
+            {
+                var player = state.FindPlayer(playerId);
+                if (player != null && !string.IsNullOrWhiteSpace(player.Name)) return player.Name;
+                var viewPlayer = publicState?.Players?.Find(p => p != null && p.PlayerId == playerId);
+                if (viewPlayer != null && !string.IsNullOrWhiteSpace(viewPlayer.Name)) return viewPlayer.Name;
+                var format = string.IsNullOrEmpty(unnamedPlayerFormat) ? "玩家{0}" : unnamedPlayerFormat;
+                return string.Format(format, playerId);
+            }
+
+            if (activity.RespondingPlayerId > 0)
+            {
+                return activity.RespondingPlayerId == localPlayerId
+                    ? "等待你响应效果"
+                    : string.Format("等待{0}响应效果", FormatName(activity.RespondingPlayerId));
+            }
+
+            bool localActive = localPlayerId > 0 && activity.ActivePlayerIds.Contains(localPlayerId);
+            if (!localActive)
+            {
+                if (activity.IsParallelWindow)
+                {
+                    var others = activity.ActivePlayerIds
+                        .Where(id => id > 0 && id != localPlayerId)
+                        .Select(FormatName)
+                        .ToList();
+                    string joined = string.Join("、", others);
+                    switch (activity.ActivityKind)
+                    {
+                        case PublicActivityKind.CharacterCover:
+                            return others.Count > 0 ? "等待" + joined + "盖放角色牌" : "等待其他玩家盖放角色牌";
+                        case PublicActivityKind.ResourceCollection:
+                            return others.Count > 0 ? "等待" + joined + "完成采集" : "等待其他玩家完成采集";
+                        case PublicActivityKind.Entrance:
+                            return others.Count > 0 ? "等待" + joined + "选择入场位置" : "等待其他玩家选择入场位置";
+                        case PublicActivityKind.Preparation:
+                            return others.Count > 0 ? "等待" + joined + "完成准备" : "等待其他玩家完成准备";
+                        default:
+                            return others.Count > 0 ? "等待" + joined + "操作" : "等待其他玩家操作";
+                    }
+                }
+
+                if (activity.ActingPlayerId > 0 && activity.ActingPlayerId != localPlayerId)
+                {
+                    string actor = FormatName(activity.ActingPlayerId);
+                    switch (activity.ActivityKind)
+                    {
+                        case PublicActivityKind.MainActionSelect: return actor + "正在执行主要行动";
+                        case PublicActivityKind.ActionWindowIdle: return actor + "正在行动";
+                        case PublicActivityKind.BuildFacility: return actor + "正在执行建设";
+                        case PublicActivityKind.MoveCity: return actor + "正在移动城市";
+                        case PublicActivityKind.Explore: return actor + "正在执行探索";
+                        case PublicActivityKind.EventChoice: return actor + "正在结算事件";
+                        case PublicActivityKind.InfluenceOperation: return actor + "正在执行影响力操作";
+                        case PublicActivityKind.UseCharacterCard: return actor + "正在使用角色牌";
+                        case PublicActivityKind.EnterpriseUpgrade: return actor + "正在选择企业升级";
+                        case PublicActivityKind.EnterpriseSpecial: return actor + "正在选择企业特效";
+                        case PublicActivityKind.QuickAction: return actor + "正在执行快速行动";
+                        case PublicActivityKind.Cleanup: return actor + "正在结算收尾阶段";
+                        case PublicActivityKind.CleanupEffect: return actor + "正在结算收尾效果";
+                        case PublicActivityKind.Entrance: return actor + "正在选择入场位置";
+                        case PublicActivityKind.CharacterCover: return actor + "正在盖放角色牌";
+                        case PublicActivityKind.ResourceCollection: return actor + "正在进行资源采集";
+                        case PublicActivityKind.Preparation: return actor + "正在准备中";
+                        case PublicActivityKind.ResolvingEffect: return actor + "正在结算效果";
+                        default: return actor + "正在行动";
+                    }
+                }
+            }
+
+            if (activity.IsLocalCleanupWindow)
+            {
+                if (activity.LocalCleanupRequiredCount > 0)
+                {
+                    return string.Format("收尾阶段：请先点击左侧按钮结算必结效果（剩{0}项）", activity.LocalCleanupRequiredCount);
+                }
+                if (publicState?.SettlementEndAction != null &&
+                    !publicState.SettlementEndAction.CanCloseCleanupWindow &&
+                    publicState.SettlementEndAction.CloseCleanupWindowReasonCode == "settlement_required_pending")
+                {
+                    return "收尾阶段：请先点击左侧按钮结算必结效果";
+                }
+                if (activity.LocalCleanupOptionalCount > 0)
+                {
+                    return "收尾阶段：可点左侧结算可选效果，或直接结束行动";
+                }
+                if (publicState?.SettlementEndAction != null && publicState.SettlementEndAction.CanStopCurrentNode)
+                {
+                    return "收尾阶段：请完成当前效果，或点结束行动跳过";
+                }
+                return action.CanEndAction ? action.StatusText : "收尾阶段：请完成当前收尾效果";
+            }
+
+            if (action.CanEndAction) return action.StatusText;
+            if (state.Phase == GamePhase.Cleanup && endUnavailableReason == "当前只有起始玩家可以结束收尾阶段。")
+            {
+                return "收尾阶段：等待其他玩家结算收尾效果";
+            }
+            return endUnavailableReason;
         }
 
         private bool BindScopedInteractionMessageDocument(string gameId, int viewerPlayerId, int revision,
@@ -566,7 +769,7 @@ namespace YC.Presentation
                 ClearInteractionDocument();
                 interactionMessage = null;
                 interactionMessageOverridesPrompt = true;
-                interactionMessageExpiresAt = Time.unscaledTime + 3f;
+                interactionMessageExpiresAt = Time.unscaledTime + InteractionMessageDurationSeconds;
             }
             UpdateSummary();
         }
@@ -717,7 +920,7 @@ namespace YC.Presentation
             GetScopedInteractionMessageDocument();
             GetLegacyInteractionMessageDocument();
             if (interactionMessage == null && legacyInteractionMessageDocument == null && scopedInteractionMessageDocument == null) return;
-            if (keepVisible) interactionMessageExpiresAt = Time.unscaledTime + 3f;
+            if (keepVisible) interactionMessageExpiresAt = Time.unscaledTime + InteractionMessageDurationSeconds;
             else if (Time.unscaledTime >= interactionMessageExpiresAt)
             {
                 ClearScopedInteractionMessageDocument();
@@ -753,16 +956,42 @@ namespace YC.Presentation
             }
             if (!string.IsNullOrEmpty(routeSelectionSummary)) summary = routeSelectionSummary;
             if (request == null && !string.IsNullOrEmpty(interactionMessage)) summary = interactionMessage;
-            if (!string.IsNullOrEmpty(collectionCompletionSummary)) summary += "\n" + collectionCompletionSummary;
-            if (!string.IsNullOrEmpty(voucherReservationSummary))
+            if (document == null)
             {
-                summary = string.Format(voucherReservationSummaryFormat,
-                    summary ?? string.Empty, voucherReservationSummary);
-                summary = summary.TrimStart(' ', '|');
+                if (!string.IsNullOrEmpty(collectionCompletionSummary)) summary += "\n" + collectionCompletionSummary;
+                if (!string.IsNullOrEmpty(voucherReservationSummary))
+                {
+                    summary = string.Format(voucherReservationSummaryFormat,
+                        summary ?? string.Empty, voucherReservationSummary);
+                    summary = summary.TrimStart(' ', '|');
+                }
+                document = legacyText.Resolve(summary ?? string.Empty, LegacyGameplayTextInputKind.Literal, gameplayContext);
             }
-            if (document == null) document = legacyText.Resolve(summary ?? string.Empty, LegacyGameplayTextInputKind.Literal, gameplayContext);
+            else if (!string.IsNullOrEmpty(collectionCompletionSummary) || !string.IsNullOrEmpty(voucherReservationSummary))
+            {
+                var mergedRuns = new List<GameplayTextRun>(document.Runs);
+                var suffixKey = new System.Text.StringBuilder();
+                if (!string.IsNullOrEmpty(collectionCompletionSummary))
+                {
+                    if (mergedRuns.Count > 0) mergedRuns.Add(new LineBreak());
+                    mergedRuns.Add(new TextRun(collectionCompletionSummary));
+                    suffixKey.Append("|col:").Append(collectionCompletionSummary);
+                }
+                if (!string.IsNullOrEmpty(voucherReservationSummary))
+                {
+                    var voucherText = string.Format(voucherReservationSummaryFormat, string.Empty, voucherReservationSummary);
+                    if (mergedRuns.Count == 0) voucherText = voucherText.TrimStart(' ', '|');
+                    mergedRuns.Add(new TextRun(voucherText));
+                    suffixKey.Append("|voucher:").Append(voucherText);
+                }
+                var suffix = suffixKey.ToString();
+                document = new GameplayTextDocument(
+                    mergedRuns,
+                    string.IsNullOrEmpty(document.Identity) ? string.Empty : document.Identity + suffix,
+                    string.IsNullOrEmpty(document.MeasurementIdentity) ? string.Empty : document.MeasurementIdentity + suffix);
+            }
             RenderGameplayText(summaryDocumentView, document, false);
-            RenderGameplayText(shortSummaryDocumentView, document, false);
+            RenderGameplayText(shortSummaryDocumentView, document, true);
         }
 
         public void ConfigureGameplayPresentation(IGameplayTextCatalogSnapshot catalog, IReadOnlyDictionary<string, string> definitionNames)
@@ -919,14 +1148,25 @@ namespace YC.Presentation
             if (summaryDefaultsCaptured) return;
             defaultLongSummary = longSummary != null && longSummary.activeSelf;
             defaultShortSummary = shortSummary != null && shortSummary.activeSelf;
+            defaultSummaryAlignment = summaryText != null ? summaryText.alignment : TextAnchor.MiddleCenter;
+            defaultShortSummaryAlignment = shortSummaryText != null ? shortSummaryText.alignment : TextAnchor.MiddleCenter;
             summaryDefaultsCaptured = true;
         }
         public void SetSettlementButtonsVisible(bool visible)
         {
             CaptureSummaryDefaults();
-            if (longSummary != null) longSummary.SetActive(!visible && defaultLongSummary);
-            if (shortSummary != null) shortSummary.SetActive(!visible && defaultShortSummary);
-            if (!visible) UpdateSummary();
+            settlementButtonsVisible = visible;
+            if (longSummary != null) longSummary.SetActive(defaultLongSummary);
+            if (shortSummary != null) shortSummary.SetActive(defaultShortSummary);
+            ApplySummaryAlignment(summaryText, visible ? TextAnchor.MiddleRight : defaultSummaryAlignment);
+            ApplySummaryAlignment(shortSummaryText, visible ? TextAnchor.MiddleRight : defaultShortSummaryAlignment);
+            UpdateSummary();
+        }
+        private static void ApplySummaryAlignment(Text text, TextAnchor target)
+        {
+            if (text == null || text.alignment == target) return;
+            text.alignment = target;
+            LayoutRebuilder.MarkLayoutForRebuild(text.rectTransform);
         }
 
         private void RefreshVoucherReservationSummary(GameStateView publicState)

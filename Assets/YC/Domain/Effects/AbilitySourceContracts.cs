@@ -32,6 +32,7 @@ namespace YC.Domain.Effects
     {
         public string ActionId = "", EntryKind = "", BodyHandlerRef = "", EntryCostRef = "", EntryAfterEffectsRef = "";
         public string UsageTrackId = "", LifecyclePolicy = "unbounded", LockPolicy = "none", PresentationRef = "";
+        public string CardDefinitionId = "", CardFaceId = "", CardArtwork = "";
         public int SortOrder;
         public AbilityActionPresentationDefinition Presentation;
     }
@@ -44,11 +45,13 @@ namespace YC.Domain.Effects
     [Serializable] public sealed class AbilityActionOption
     {
         public string OptionId = "", ActionId = "", EntryKind = "", AuthorizationRef = "", TrackBindingId = "", PresentationRef = "";
+        public string CardDefinitionId = "", CardFaceId = "", CardArtwork = "";
         public string DisabledReason = "", DisplayName = "", Description = "";
         public string EntryCostDescription = "", EntryAfterEffectsDescription = "";
         public GameplayTextRef DisplayNameRef, DescriptionRef, EntryCostDescriptionRef, EntryAfterEffectsDescriptionRef;
         public int SortOrder;
         public bool Enabled;
+        public bool UsesCharacterModeViewer;
         public AbilitySourceRef SourceRef;
         public AbilityVersionRef VersionRef;
         public AbilityActionRequestRef RequestRef;
@@ -137,7 +140,7 @@ namespace YC.Domain.Effects
                 case "entry_cost_preview_unsupported": return "入口费用预览尚未接通。";
                 case "action_fault_paused": return "当前结算因故障暂停。";
                 case "entry_payment_declined": return "入口费用未支付，本次行动结束。";
-                default: return code;
+                default: return YC.Domain.Presentation.LocalizedErrorCatalog.ResolveDomainReason(code, "当前操作暂不可用。");
             }
         }
     }

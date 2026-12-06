@@ -31,6 +31,14 @@
     },
     "unique": true,
     "uniqueGroupId": "城邦行政区",
-    "effectScript": "lua/facilities/no_entry.lua"
+    "effectScript": "lua/facilities/no_entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.unique_only.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.unique_only.description",
+      "arguments": []
+    }
   }
 }

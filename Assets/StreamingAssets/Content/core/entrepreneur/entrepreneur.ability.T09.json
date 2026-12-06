@@ -8,7 +8,9 @@
   "expansionId": "infected",
   "replaces": null,
   "itemTypeId": "entrepreneur.ability_card",
-  "requiredMechanisms": ["entrepreneur_selection.v1"],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
   "requiredCapabilities": [
     "ability_sources.v1",
     "card_markers.v2",
@@ -128,11 +130,9 @@
           "key": "core:entrepreneur.T.store.description",
           "arguments": []
         },
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "activation": "Held",
-        "storageLocalZoneIds": [
-          "markers"
-        ],
+        "storageLocalZoneIds": [],
         "includeCoverSlots": false
       },
       {
@@ -144,7 +144,9 @@
         },
         "displayCategory": "PlayerEffect",
         "activation": "Held",
-        "storageLocalZoneIds": [],
+        "storageLocalZoneIds": [
+          "markers"
+        ],
         "includeCoverSlots": false
       }
     ],

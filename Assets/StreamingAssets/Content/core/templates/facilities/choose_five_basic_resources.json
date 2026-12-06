@@ -21,7 +21,7 @@
     "effectId": "choose_five_basic_resources",
     "effectType": "entry_choice",
     "description": "当开采平台发展为移动城市，会有人想起它简陋的过往吗？",
-    "effectText": "合计获得 5 个源岩、源石碎片或异铁。",
+    "effectText": "合计获得 5 个源岩、源石或异铁。",
     "onBuiltReward": {
       "originium": 0,
       "originiumShard": 0,
@@ -31,6 +31,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/choose_five_basic_resources.lua"
+    "effectScript": "lua/facilities/choose_five_basic_resources.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.choose_five_basic_resources.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.choose_five_basic_resources.description",
+      "arguments": []
+    }
   }
 }

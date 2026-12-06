@@ -576,7 +576,7 @@ namespace YC.Presentation.Validation
                         "唯一最终MoveCity没有成功Applied回执");
                     yield return SaveResumeRoundTrip("移城完成后");
                     int before = commands.Count;
-                    yield return Press(hud.Frame.EndActionButton, "续局移城后首次结束行动");
+                    yield return PressEndAction("续局移城后首次结束行动");
                     Require(commands.Count == before + 1 && LocalPlayer != actor,
                         "续局结束行动没有一次交接给下一玩家");
                     yield return Capture("存读档后合法继续与交接");
@@ -629,7 +629,7 @@ namespace YC.Presentation.Validation
                 Require(State.Phase == GamePhase.ActionRound1 || State.Phase == GamePhase.ActionRound2,
                     "付款短链路尚未适配新的阶段，不自动跳过");
                 if (mobile.CanEndCurrentAction())
-                { yield return Press(hud.Frame.EndActionButton, "不足额玩家正常主要行动完成后交接"); continue; }
+                { yield return PressEndAction("不足额玩家正常主要行动完成后交接"); continue; }
                 yield return Press(MarkedButton("action.tab.0"), "续局正常主要行动页签");
                 if (hud.ActionPanelView.MoveCityButton.IsInteractable() && triedMoves.Add(actionWindow))
                 {
@@ -733,7 +733,7 @@ namespace YC.Presentation.Validation
             yield return Press(menu.LoadGameButton, "正常主页读取之前同一存档");
             yield return SaveResumeAwait(() => SaveResumeWindow != null && !(bool)Read(SaveResumeWindow, "busy") && SaveResumeSlots != null,
                 "原存档读取列表");
-            saveResumeManualSlot = SaveResumeSlots.FindIndex(slot => slot.Index < MatchSaveStore.ManualCount && slot.Data?.GameId == expectedGameId && slot.Error == null);
+            saveResumeManualSlot = SaveResumeSlots.FindIndex(slot => !slot.IsAutomatic && slot.Data?.GameId == expectedGameId && slot.Error == null);
             Require(saveResumeManualSlot >= 0, "原本人手动档不在正式列表中，不改文件或选其他局");
             yield return Capture("主页原同局存档");
             yield return Press(((Button[])Read(SaveResumeWindow, "rows"))[saveResumeManualSlot], "原列表选择本人同局档");
@@ -766,18 +766,10 @@ namespace YC.Presentation.Validation
             var saveView = SaveResumeWindow;
             var rows = (Button[])Read(saveView, "rows");
             var window = (GenericWindowView)Read(saveView, "window");
-            Require(rows.Length == MatchSaveStore.SlotCount && rows.Count(row => row.gameObject.activeInHierarchy) == MatchSaveStore.ManualCount,
-                "手动存档模式未显示三个手动槽");
-            if (saveResumeManualSlot < 0)
-            {
-                saveResumeManualSlot = SaveResumeSlots.FindIndex(slot => slot.Index < MatchSaveStore.ManualCount && !slot.Exists);
-                Require(saveResumeManualSlot >= 0, "手动槽已满；不覆盖用户已有手动档");
-                Require(!window.ConfirmButton.IsInteractable(), "未选择空槽前保存确认应禁用");
-            }
-            else Require(SaveResumeSlots[saveResumeManualSlot].Data?.GameId == gameId &&
-                rows.Take(MatchSaveStore.ManualCount).Where((row, index) => index != saveResumeManualSlot).All(row => !row.IsInteractable()),
-                "本局已有手动档时没有限定更新原槽");
-            yield return Capture(label + "-手动存档三槽");
+            Require(rows.Length > 0 && rows.Any(row => row.gameObject.activeInHierarchy),
+                "手动存档模式未显示可用行");
+            Require(window.ConfirmButton.IsInteractable(), "默认选中新建手动存档后确认应可用");
+            yield return Capture(label + "-手动存档列表");
             // 只调用设置自身的Esc路由守卫，明确不计作物理键盘Esc测试。
             FindObjectOfType<GameSettingsMenuController>().HandleEscapePressed();
             Require(SaveResumeWindow == saveView && settings.OverlayObject.activeInHierarchy,
@@ -790,7 +782,7 @@ namespace YC.Presentation.Validation
                 "重新加载手动列表");
             rows = (Button[])Read(SaveResumeWindow, "rows");
             window = (GenericWindowView)Read(SaveResumeWindow, "window");
-            yield return Press(rows[saveResumeManualSlot], label + "选择空槽或本局原槽");
+            yield return Press(rows[0], label + "选择新建手动存档");
             yield return Press(window.ConfirmButton, label + "原按钮确认手动保存");
             yield return SaveResumeAwait(() => !MatchSaveWindowView.IsAnyOpen, "保存成功并关闭");
             Require(string.IsNullOrEmpty(MatchSaveController.Instance.LastFailure), "手动保存失败：" + MatchSaveController.Instance.LastFailure);
@@ -806,17 +798,21 @@ namespace YC.Presentation.Validation
                 "读取列表加载");
             rows = (Button[])Read(SaveResumeWindow, "rows");
             window = (GenericWindowView)Read(SaveResumeWindow, "window");
-            Require(rows.Length == MatchSaveStore.SlotCount && rows.All(row => row.gameObject.activeInHierarchy), "读取模式没有显示全部六槽");
+            saveResumeManualSlot = SaveResumeSlots.FindIndex(slot => !slot.IsAutomatic && slot.Data?.GameId == gameId && slot.Error == null);
+            Require(saveResumeManualSlot >= 0, "保存的手动档未出现在读取列表中");
+            var rowWidgets = (System.Collections.IList)Read(SaveResumeWindow, "rowWidgets");
+            var rowButton = (Button)rowWidgets[saveResumeManualSlot].GetType().GetField("RowButton").GetValue(rowWidgets[saveResumeManualSlot]);
             Require(!window.ConfirmButton.IsInteractable(), "读取未选槽时确认未禁用");
             var saved = SaveResumeSlots[saveResumeManualSlot].Data;
             Require(saved != null && saved.GameId == gameId && SaveResumeSlots[saveResumeManualSlot].Error == null,
                 "本局手动槽摘要或校验失败");
             Write(label + "-读取原槽摘要.json", new { saved.GameId, saved.MapId, saved.Round, saved.ContentHash, saved.Mode,
-                saved.LocalPlayerId, saved.SavedUtcTicks, saved.Seats, ManualSlot = saveResumeManualSlot,
-                Slots = SaveResumeSlots.Select(slot => new { slot.Index, slot.Exists, slot.Error, GameId = slot.Data?.GameId }).ToArray() });
-            File.WriteAllText(Path.Combine(output, label + "-保存点权威状态.json"), saved.ReadArchiveState().ToString());
-            yield return Capture(label + "-主页读取六槽");
-            yield return Press(rows[saveResumeManualSlot], label + "选择本次手动档");
+                saved.LocalPlayerId, saved.SavedUtcTicks, saved.Seats, ManualSlot = saveResumeManualSlot, SaveId = SaveResumeSlots[saveResumeManualSlot].SaveId,
+                Slots = SaveResumeSlots.Select(slot => new { slot.Index, slot.SaveId, slot.IsAutomatic, slot.Exists, slot.Error, GameId = slot.Data?.GameId }).ToArray() });
+            var fullSaved = MatchSaveController.Ensure().Read(saveResumeManualSlot);
+            File.WriteAllText(Path.Combine(output, label + "-保存点权威状态.json"), fullSaved.ReadArchiveState().ToString());
+            yield return Capture(label + "-主页读取列表");
+            yield return Press(rowButton, label + "选择本次手动档");
             yield return Press(window.ConfirmButton, label + "原按钮确认读取");
             yield return SaveResumeAwait(() => FindObjectOfType<MobileCityInteractionController>() != null && !SceneTransitionContext.IsTransitionInProgress,
                 "正常读取进入原游戏场景");
@@ -1562,7 +1558,7 @@ namespace YC.Presentation.Validation
                 if (!cleanupActionPerformed)
                 {
                     Require(mobile.CanEndCurrentAction(), "正常收尾仍有必须处理的结算，不能直接结束");
-                    yield return Press(hud.Frame.EndActionButton, "正常收尾结算首次结束");
+                    yield return PressEndAction("正常收尾结算首次结束");
                 }
             }
             else if (request?.InteractionTypeId == "event_card.option")
@@ -2349,7 +2345,7 @@ namespace YC.Presentation.Validation
                 EventCardOptionIdFactory.CreateChoice(card.CardId, choice.ChoiceId))).ToList();
             var preferred = CampaignMode ? eligible.FirstOrDefault(choice => requestedCampaignPriorities.Contains(
                 EventCardOptionIdFactory.CreateChoice(card.CardId, choice.ChoiceId))) : null;
-            if (preferred == null && preferShards) preferred = eligible.FirstOrDefault(choice => (choice.Description ?? "").Contains("源石碎片"));
+            if (preferred == null && preferShards) preferred = eligible.FirstOrDefault(choice => System.Text.RegularExpressions.Regex.IsMatch(choice.Description ?? "", @"(?<!至纯)源石"));
             preferred = preferred ?? eligible.FirstOrDefault();
             return preferred == null ? "" : "event.choice." + preferred.ChoiceId;
         }
@@ -2502,7 +2498,7 @@ namespace YC.Presentation.Validation
             {
                 Append("决策变化.jsonl", new { State.GameId, State.Round, State.ActionRound, PlayerId = actor,
                     Action = "主行动已完成先走原HUD结束", Reason = "正式主预算已耗尽且结束控件可用；样式浏览入口可点击不代表宣告页面已打开" });
-                yield return Press(hud.Frame.EndActionButton, "正常完成主行动后先结束当前行动"); yield break;
+                yield return PressEndAction("正常完成主行动后先结束当前行动"); yield break;
             }
             yield return Press(MarkedButton("action.tab.2"), "整局正常城市样式页签");
             var declarationButton = hud.ActionPanelView.DeclareCityStyleButton;
@@ -2514,7 +2510,7 @@ namespace YC.Presentation.Validation
                 yield return CampaignDeclareStyle(); yield break;
             }
             if (mobile.CanEndCurrentAction())
-            { yield return Press(hud.Frame.EndActionButton, "整局正常主要行动完成后结束"); yield break; }
+            { yield return PressEndAction("整局正常主要行动完成后结束"); yield break; }
             yield return Press(MarkedButton("action.tab.0"), "整局正常主要行动");
             var progress = PlayProgress(actor);
             string planned = EligibleCampaignMainAction(PlannedMainAction(progress), actor);
@@ -2985,7 +2981,7 @@ namespace YC.Presentation.Validation
                 Require(mobile.CanEndCurrentAction() && hud.Frame.EndActionButton.IsActive() && hud.Frame.EndActionButton.IsInteractable(),
                     "效果建设当前允许放弃，但原HUD结束行动控件不可用");
                 yield return Capture("效果建设经原HUD结束行动前");
-                yield return Press(hud.Frame.EndActionButton, "效果建设无法继续时经原HUD结束行动合法放弃");
+                yield return PressEndAction("效果建设无法继续时经原HUD结束行动合法放弃");
                 var accepted = AcceptedFinalCommands(commandStart, GameCommandKind.AnswerInteraction, actor)
                     .Concat(AcceptedFinalCommands(commandStart, GameCommandKind.EndAction, actor))
                     .Where(command => command.Parameters.TryGetValue("interactionId", out string id) && id == scope.Input.InteractionId).ToArray();
@@ -3170,7 +3166,7 @@ namespace YC.Presentation.Validation
             if (driverQuickActionPerformed) yield break;
             if (mobile.CanEndCurrentAction())
             {
-                yield return Press(hud.Frame.EndActionButton, "正常完成主要行动后结束"); yield break;
+                yield return PressEndAction("正常完成主要行动后结束"); yield break;
             }
             yield return Press(MarkedButton("action.tab.0"), "正常主要行动页签");
             var options = CurrentRegisteredBuildOptions().Query(State, actor);
@@ -3625,6 +3621,12 @@ namespace YC.Presentation.Validation
                         preparation.PaymentMode, preparation.CanConfirm, FreshPreparationCreated = false, StateInjected = false, FinalCommandReplayed = false });
                 }
             }
+            var openConfirmation = mobile == null ? null : Read(mobile, "actionConfirmationDialog") as EventChoiceDialog;
+            if (openConfirmation?.IsShowingActionConfirmation == true)
+            {
+                yield return ConfirmActionDialogIfShown("当前操作确认弹窗");
+                yield break;
+            }
             if (paymentSourceContinuation != null)
             {
                 if (Request?.InteractionTypeId != ResourcePaymentSubstitutionEffectExecutor.InteractionTypeId)
@@ -3710,7 +3712,7 @@ namespace YC.Presentation.Validation
                 if (cleanupActionPerformed) yield break;
                 Require(mobile.CanEndCurrentAction(), "当前收尾仍有必做结算或响应，不可用结束替代");
                 int revision = State.EffectRuntime.StateRevision;
-                yield return Press(hud.Frame.EndActionButton, "正常收尾首次结束");
+                yield return PressEndAction("正常收尾首次结束");
                 Require(State.EffectRuntime.StateRevision > revision, "正常收尾首次结束未推进");
                 yield break;
             }
@@ -3783,7 +3785,7 @@ namespace YC.Presentation.Validation
             Require(mobile.CanEndCurrentAction() && hud.Frame.EndActionButton.IsInteractable(), "正常部署后结束按钮仍不可用");
             before = commands.Count;
             var endObservation = BeginObservedAction(GameCommandKind.EndAction, actor, "", "", "action:end");
-            yield return Press(hud.Frame.EndActionButton, "正常部署后首次结束");
+            yield return PressEndAction("正常部署后首次结束");
             ReadObservedActionReceipt(endObservation);
             yield return Capture("正常部署首次结束后");
             Require(commands.Count == before + 1 && (State.CurrentPlayerId != actor || State.Phase == GamePhase.ResourceCollection), "正常部署首次结束没有交接");
@@ -3884,7 +3886,7 @@ namespace YC.Presentation.Validation
             else
             {
                 Require(mobile.CanEndCurrentAction(), "额外采集草稿可确认但真实结束入口不可用");
-                yield return Press(hud.Frame.EndActionButton, "正常额外采集首次确认");
+                yield return PressEndAction("正常额外采集首次确认");
             }
             bool routeSettled = FinishObservedAction(routeObservation);
             Require(State.EffectRuntime.StateRevision > beforeRevision && commands.Count == beforeCommands + 1 &&
@@ -4046,7 +4048,7 @@ namespace YC.Presentation.Validation
             Write(harvestName + "首次输入.json", new { PlayerId = actor, InitialSelection = initial, Edited = edited,
                 Selected = selected, BeforeResources = JsonConvert.DeserializeObject(beforeResources), Preview = presenter.Projection.Preview,
                 ResourceTokens = tokens, ExpectedResources = expectedResources, Request = Request });
-            yield return Press(hud.Frame.EndActionButton, "正常采集首次结束，不补点");
+            yield return PressEndAction("正常采集首次结束，不补点");
             if (!FinishObservedAction(harvestObservation)) yield break;
             yield return Capture(harvestName + "首次结束后");
             Write(harvestName + "正式状态后.json", State);
@@ -4125,6 +4127,20 @@ namespace YC.Presentation.Validation
         {
             Require(button != null && button.IsActive() && button.IsInteractable(), description + "：实际按钮不处于可用状态");
             yield return PointerSequence(button.gameObject, description);
+        }
+        private IEnumerator ConfirmActionDialogIfShown(string description)
+        {
+            var confirmation = mobile == null ? null : Read(mobile, "actionConfirmationDialog") as EventChoiceDialog;
+            if (confirmation?.IsShowingActionConfirmation != true) yield break;
+            var dialogView = Read(confirmation, "view") as EventChoiceDialogView;
+            Require(dialogView != null && dialogView.ConditionPaymentExecuteButton != null,
+                description + "：操作确认弹窗已弹出但缺少确认按钮");
+            yield return Press(dialogView.ConditionPaymentExecuteButton, description + "（操作确认弹窗确认）");
+        }
+        private IEnumerator PressEndAction(string description)
+        {
+            yield return Press(hud.Frame.EndActionButton, description);
+            yield return ConfirmActionDialogIfShown(description);
         }
         private IEnumerator PointerSequence(GameObject target, string description) => PointerSequenceGuarded(target, description, null);
         private IEnumerator PointerSequenceGuarded(GameObject target, string description, Func<bool> stillCurrent)

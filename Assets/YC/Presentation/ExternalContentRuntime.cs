@@ -233,6 +233,8 @@ namespace YC.Presentation
             UnityEditor.EditorApplication.quitting += Reset;
         }
 #endif
+        internal static ExternalContentPack ActivePack => gameplayPack ?? Pack;
+
         public static ExternalContentPack Pack
         {
             get
@@ -433,6 +435,14 @@ namespace YC.Presentation
         public static Sprite GetDeclaredCardArtwork(string definitionId, string faceId = "")
         {
             return (gameplayPack ?? Pack).TryGetDeclaredArtwork(definitionId,faceId,out var artwork,out var slice)?LoadSprite(artwork,slice):null;
+        }
+
+        /// <summary>读取已在当前活动包中登记的相对路径卡图（供行动手动绑定卡图使用）。</summary>
+        public static Sprite GetDeclaredArtworkByPath(string relativePath)
+        {
+            if (string.IsNullOrEmpty(relativePath)) return null;
+            var source = gameplayPack ?? Pack;
+            return source.HasArtworkFile(relativePath) ? LoadSprite(relativePath, null) : null;
         }
 
         private static Sprite LoadSprite(string relative, ExternalArtworkSlice slice)

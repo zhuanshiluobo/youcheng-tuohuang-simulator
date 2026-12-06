@@ -73,7 +73,7 @@ namespace YC.Tests.EditMode
             Assert.That(resolve.Succeeded, Is.True);
             Assert.That(state.Logs, Has.Count.EqualTo(1));
             Assert.That(state.Logs[0].CommandId, Is.EqualTo("resolve-command"));
-            Assert.That(state.Logs[0].Message, Is.EqualTo("\u5efa\u9020\u4e86\u5efa\u7b51\u201c\u6d4b\u8bd5\u5efa\u7b51\u201d\uff08\u57ce\u5e02\u9762\u677f\u7b2c 2 \u683c\uff09\u3002"));
+            Assert.That(state.Logs[0].Message, Is.EqualTo("建设了设施卡“测试建筑”（城市面板第 2 格）。"));
         }
 
         [Test]
@@ -135,7 +135,7 @@ namespace YC.Tests.EditMode
                 state.Logs[0].Message,
                 Is.EqualTo(
                     "\u7ed3\u7b97\u4e86\u5165\u573a\u4e8b\u4ef6\u201c\u77ff\u4e1a\u805a\u843d\u201d\uff1a" +
-                    "\u83b7\u5f97\u4e86\u6e90\u77f3\u788e\u7247\u00d71\u3002"));
+                    "获得了源石×1。"));
         }
 
         [Test]

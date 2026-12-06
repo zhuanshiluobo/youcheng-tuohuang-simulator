@@ -24,17 +24,25 @@
           "bottomPercent": 74.666667
         },
         "script": "lua/events/choices/event_red_05.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_05.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
-        "description": "让矿业机械逐步挖开坚硬岩层：获得 3 源石碎片、2 异铁",
+        "description": "让矿业机械逐步挖开坚硬岩层：获得 3 源石、2 异铁",
         "button": {
           "topPercent": 74.666667,
           "bottomPercent": 82.5
         },
         "script": "lua/events/choices/event_red_05.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_05.choice.choice_02.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_03",
@@ -44,7 +52,11 @@
           "bottomPercent": 95.0
         },
         "script": "lua/events/choices/event_red_05.choice_03.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_05.choice.choice_03.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -54,5 +66,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_red_05.description",
+      "arguments": []
+    }
+  }
 }

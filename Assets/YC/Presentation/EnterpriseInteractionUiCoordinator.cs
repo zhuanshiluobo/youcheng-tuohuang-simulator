@@ -158,6 +158,12 @@ namespace YC.Presentation
             if (CanSubmit?.Invoke() != false && confirmedIntent.TryRebuild(currentGame, request, string.Empty, out var rebuilt))
             { renderedRequest = request; renderedRevision = request.StateRevision; Dispatch(rebuilt); return; }
             if (waiting && !confirmedIntent.IsBusy) CompleteSubmitted(false);
+            if (confirmedIntent.IsBusy && !confirmedIntent.WaitingForRefresh && !confirmedIntent.IsPendingForRequest(currentGame, request))
+            {
+                confirmedIntent.Reset();
+                inFlight = string.Empty;
+                CompleteSubmitted(false);
+            }
             if (confirmedIntent.IsBusy)
             {
                 renderedRequest = request; renderedRevision = request.StateRevision;
@@ -206,7 +212,7 @@ namespace YC.Presentation
         {
             inFlight = command.CommandId;
             try { submit(command); }
-            catch { refreshRequired = true; throw; }
+            catch { inFlight = string.Empty; confirmedIntent.Reset(); CompleteSubmitted(false); refreshRequired = true; throw; }
         }
         public override void NotifyCommandSettled(string commandId)
         {

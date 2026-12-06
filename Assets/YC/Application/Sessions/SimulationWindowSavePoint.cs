@@ -11,6 +11,11 @@ namespace YC.Application.Sessions
     // 本机固定保存句柄，不是网络/磁盘协议；不会引用后续活动状态。
     public sealed class SimulationWindowSavePoint
     {
+        internal static bool IsFormalSaveWindow(OperationWindowState window)
+            => DeterministicSimulationCoordinator.IsFormalSaveWindow(window);
+        internal static bool IsSaveTerminal(GameState state)
+            => DeterministicSimulationCoordinator.IsSaveTerminal(state);
+
         private readonly SimulationPublishedCheckpoint checkpoint;
         private readonly bool stable;
         private bool confirmed;
@@ -62,55 +67,86 @@ namespace YC.Application.Sessions
     {
         private readonly SortedDictionary<long, SimulationWindowSavePoint> pendingWindowSaves = new SortedDictionary<long, SimulationWindowSavePoint>();
         private readonly HashSet<long> publishedWindowSaves = new HashSet<long>();
+        private readonly SortedDictionary<long, SimulationPublishedCheckpoint> pendingBoundaryCheckpoints = new SortedDictionary<long, SimulationPublishedCheckpoint>();
+        private SimulationPublishedCheckpoint latestPermittedSaveCheckpoint;
         private bool saveTerminalObserved;
         public event Action<SimulationWindowSavePoint> AutomaticSavePointConfirmed;
 
-        private static bool FormalSaveWindow(OperationWindowState window) => window != null && string.IsNullOrEmpty(window.ParentOperationWindowId) &&
+        internal static bool IsFormalSaveWindow(OperationWindowState window) => window != null && string.IsNullOrEmpty(window.ParentOperationWindowId) &&
             !string.IsNullOrEmpty(window.SourceEffectId) && (window.WindowKind == RoundMainlineNodeTypeIds.PlayerActionWindow ||
             window.WindowKind == RoundMainlineNodeTypeIds.PlayerCleanupWindow || window.WindowKind == RoundMainlineNodeTypeIds.CharacterCover ||
             window.WindowKind == RoundMainlineNodeTypeIds.Collection || window.WindowKind == "entrance_player" || window.WindowKind == "enterprise_selection");
-        private static bool SaveTerminal(GameState state) => state.FinalScoring?.IsResolved == true && (state.Phase == GamePhase.GameOver || state.Phase == GamePhase.FinalScoring);
-        private void CaptureWindowSaveCandidate(IReadOnlyList<string> closed, bool terminal)
+        internal static bool IsSaveTerminal(GameState state) => state.FinalScoring?.IsResolved == true && (state.Phase == GamePhase.GameOver || state.Phase == GamePhase.FinalScoring);
+        private static bool FormalSaveWindow(OperationWindowState window) => IsFormalSaveWindow(window);
+        private static bool SaveTerminal(GameState state) => IsSaveTerminal(state);
+
+        private SimulationPublishedCheckpoint BuildCheckpointAtCurrentApplied(long sequence)
         {
-            if (!options.IsHost || LastAppliedSequence <= options.CheckpointGlobalSequence || closed.Count == 0 && !terminal) return;
-            long fence = LastAppliedSequence;
-            if (pendingWindowSaves.ContainsKey(fence) || publishedWindowSaves.Contains(fence)) return;
-            var command = replica.GetAppliedCommand(fence);
+            var command = sequence > options.CheckpointGlobalSequence ? replica.GetAppliedCommand(sequence) : null;
             var frozen = session.ReadLatestBackgroundRecoveryPoint();
-            if (command == null || frozen.CommandId != command.Command.CommandId)
+            if (command != null && frozen.CommandId != command.Command.CommandId)
                 throw new InvalidOperationException("window_save_capture_missing");
             string prefixDigest;
             Func<List<SimulationConfirmedCommandReceiptDto>> exportReceipts;
             if (IsBackgroundExecutionEnabled)
             {
-                var history = replica.CapturePublishedHistory(fence, checkpointStateRevision);
+                var history = replica.CapturePublishedHistory(sequence, checkpointStateRevision);
                 prefixDigest = history.PrefixDigest;
                 exportReceipts = history.ExportConfirmedReceipts;
             }
             else
             {
-                if (!replica.TryReadAppliedPrefix(fence, out prefixDigest))
+                if (!replica.TryReadAppliedPrefix(sequence, out prefixDigest))
                     throw new InvalidOperationException("confirmed_prefix_missing");
-                var receipts = replica.ReadConfirmedReceipts(fence);
+                var receipts = replica.ReadConfirmedReceipts(sequence);
                 exportReceipts = () => receipts.Select(OperationCommandCanonicalizer.SnapshotConfirmedReceipt).ToList();
             }
             var windowFacts = new List<SimulationWindowFactDto>(windows.Count);
             foreach (var w in windows.Values)
             {
                 var progress = replica.ReadWindowProgress(w.Descriptor.OperationWindowId);
-                // 窗口登记描述在加入账本后固定，可用席位和进度则由此处按保存边界捕获。
                 windowFacts.Add(new SimulationWindowFactDto
                 {
                     Window = w.Descriptor, AvailablePlayerIds = w.Available.ToList(), IsClosed = !w.Open,
                     FinalCommandSequence = progress.LastWindowCommandSequence, CommandCount = progress.CommandCount, WindowPrefixDigest = progress.PrefixDigest
                 });
             }
-            var checkpoint = new SimulationPublishedCheckpoint(frozen, options, fence, prefixDigest, windowFacts, exportReceipts);
+            return new SimulationPublishedCheckpoint(frozen, options, sequence, prefixDigest, windowFacts, exportReceipts);
+        }
+
+        private void CaptureBoundarySaveCheckpoint(long fence)
+        {
+            if (fence != LastAppliedSequence || pendingBoundaryCheckpoints.ContainsKey(fence)) return;
+            if (pendingBoundaryCheckpoints.Count >= options.MaximumBoundaryFacts)
+                pendingBoundaryCheckpoints.Remove(pendingBoundaryCheckpoints.Keys.First());
+            pendingBoundaryCheckpoints.Add(fence, BuildCheckpointAtCurrentApplied(fence));
+        }
+
+        private void AdvancePermittedSaveCheckpoint(long fence)
+        {
+            if (pendingBoundaryCheckpoints.TryGetValue(fence, out var checkpoint) &&
+                (latestPermittedSaveCheckpoint == null || fence >= latestPermittedSaveCheckpoint.ConfirmedSequence))
+                latestPermittedSaveCheckpoint = checkpoint;
+            foreach (var key in pendingBoundaryCheckpoints.Keys.Where(k => k <= fence).ToList())
+                pendingBoundaryCheckpoints.Remove(key);
+        }
+
+        private void CaptureWindowSaveCandidate(IReadOnlyList<string> closed, bool terminal)
+        {
+            if (LastAppliedSequence <= options.CheckpointGlobalSequence || closed.Count == 0 && !terminal) return;
+            long fence = LastAppliedSequence;
+            if (pendingWindowSaves.ContainsKey(fence) || publishedWindowSaves.Contains(fence)) return;
+            if (!pendingBoundaryCheckpoints.TryGetValue(fence, out var checkpoint))
+            {
+                checkpoint = BuildCheckpointAtCurrentApplied(fence);
+                if (pendingBoundaryCheckpoints.Count >= options.MaximumBoundaryFacts)
+                    pendingBoundaryCheckpoints.Remove(pendingBoundaryCheckpoints.Keys.First());
+                pendingBoundaryCheckpoints.Add(fence, checkpoint);
+            }
             pendingWindowSaves.Add(fence, new SimulationWindowSavePoint(checkpoint, options, closed, terminal));
         }
         private void PublishWindowSavePoints()
         {
-            if (!options.IsHost) return;
             // Ready可乱序抵达；较新边界先确认时先保留，防止旧点稍后覆盖同局的较新自动档。
             while (pendingWindowSaves.Count > 0)
             {

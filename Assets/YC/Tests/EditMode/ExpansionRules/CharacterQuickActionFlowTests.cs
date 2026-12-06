@@ -31,13 +31,13 @@ namespace YC.Tests.EditMode.ExpansionRules
         [OneTimeSetUp] public void LoadDefinitions()
         {
             pack = ExternalContentPack.Load(Path.Combine(Directory.GetCurrentDirectory(), "Assets/StreamingAssets/Content/core"));
-            CharacterCardDatabase.Initialize(pack.CreateCharacters());
+            if (!CharacterCardDatabase.IsInitialized) CharacterCardDatabase.Initialize(pack.CreateCharacters());
         }
 
         // 行为完整测试能力：两模式分别经过真实待选再记分；不能靠最终资源掩盖提前启动。
         private GameState Prepare(int round = 1, int start = 1, bool nonFirst = false, string strategyType = "normal", bool source = false, bool completionWait = false, bool partialSecond = false)
         {
-            registry = new EffectRegistry(); rounds = new RoundExecutionService(registry);
+            registry = new EffectRegistry { ContentPackHash = pack.ContentHash }; rounds = new RoundExecutionService(registry);
             ResourceEffectExecutor.Register(registry); CharacterLifecycleService.Register(registry);
             registry.Register("test.character.choice", context => string.IsNullOrEmpty(context.Node.FlowStage)
                 ? EffectStepResult.Continue("answered").AddInteraction(new EffectInteractionSpec {
@@ -70,11 +70,17 @@ namespace YC.Tests.EditMode.ExpansionRules
             var map = StaticMapDefinitions.CreateFourPlayerMap();
             var state = new ItemZoneStateFactory().CreateForSetup(new GameState {
                 GameId = "game.character_quick", MapId = map.MapId, ContentPackHash = pack.ContentHash,
+                ContentDefinitions = source ? new GameContentDefinitions { Characters = pack.CreateCharacters().ToList() } : null,
                 Round = round, StartPlayerId = start, MaxRounds = 8,
                 RuleConfiguration = new GameRuleConfiguration { MapId = map.MapId, PlayerCount = 3, ContentPackHash = pack.ContentHash },
                 Players = Enumerable.Range(1, 3).Select(id => new PlayerState { PlayerId = id, Name = "玩家" + id }).ToList()
             }, map, new[] { new ItemRecipeEntry { EntryId = "characters", DefinitionId = "texas", TypeId = "core.basic_character_card",
                 Quantity = 2, PerPlayer = true, InitialZoneRole = "hand" } });
+            if (source)
+            {
+                var texasDef = state.ContentDefinitions.Characters.Single(c => c.TemplateId == "texas");
+                texasDef.PersistentModes = registry.CharacterAbilityContracts.Values.Where(m => m.SkillType == "persistent").Select(m => m.ToDefinition()).ToList();
+            }
             Assert.That(rounds.CreateRound(state, round, start).IsValid, Is.True);
             for (int guard = 0; state.Phase == GamePhase.CharacterCover && guard < 12; guard++)
             {
@@ -149,7 +155,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(state.EffectRuntime.EffectNodes.Count(node => node.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId), Is.EqualTo(1));
             Answer(state, "confirm");
             string second = first == "strategy" ? "tactic" : "strategy";
-            Assert.That(Open(state).InteractionTypeId, Is.EqualTo("character.ability.choice"));
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { second, CharacterLifecycleService.FinishChoiceId }));
             Assert.That(Zone(state, use.CardInstanceId), Is.EqualTo("core.zone.character_covered"));
             int score = state.FindPlayer(start).Score;
             var requestId = Open(state).GetStableInteractionId();
@@ -157,7 +164,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(Open(state).GetStableInteractionId(), Is.EqualTo(requestId)); Assert.That(state.FindPlayer(start).Score, Is.EqualTo(score));
             var projected = presenter.BuildView(state, start);
             Assert.That(projected.CurrentUseId, Is.EqualTo(useId));
-            Assert.That(projected.CurrentUseSelection, Is.Null);
+            Assert.That(projected.CurrentUseSelection?.InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Answer(state, second);
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo("character.ability.choice"));
             Answer(state, "confirm"); Answer(state, "confirm");
             Assert.That(Current(state).UseId, Is.EqualTo(useId)); Assert.That(Current(state).CompletedModes, Is.EqualTo(new[] { first, second }));
             Assert.That(state.CharacterUses.Count, Is.EqualTo(1)); Assert.That(state.FindPlayer(start).Score, Is.EqualTo(5));
@@ -172,6 +181,8 @@ namespace YC.Tests.EditMode.ExpansionRules
         public void ExplicitFinishUsesOnlyCompletedModeLifecycle(string type, string destination)
         {
             var state = Prepare(strategyType: type); Begin(state); Answer(state, "strategy"); Answer(state, "confirm");
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Answer(state, "tactic");
             Assert.That(Current(state).Finished, Is.False);
             var request = Open(state);
             Assert.That(new EffectTreeExecutor(state, registry).TryStopCharacterMode(state.CurrentPlayerId, Current(state).UseId, request.GetStableInteractionId(), request.StateRevision, "stop.mode", out _), Is.True); Run(state);
@@ -192,10 +203,13 @@ namespace YC.Tests.EditMode.ExpansionRules
         public void ExplicitBothFreezesOrderAndDoesNotOfferAnotherDecision(string order)
         {
             var state = Prepare(); Begin(state); Answer(state, "both"); Answer(state, order);
-            Answer(state, "confirm"); state = Restore(state); Run(state); Answer(state, "confirm");
+            Answer(state, "confirm"); state = Restore(state); Run(state);
+            string second = order == "strategy-first" ? "tactic" : "strategy";
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Answer(state, second);
+            Answer(state, "confirm");
             Assert.That(Current(state).Finished, Is.True);
             Assert.That(Current(state).CompletedModes, Is.EqualTo(order == "strategy-first" ? new[] { "strategy", "tactic" } : new[] { "tactic", "strategy" }));
-            Assert.That(state.EffectRuntime.InteractionRequests.Any(request => request.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId), Is.False);
         }
 
         [TestCase(false)][TestCase(true)] public void CancelBeforeActivationReleasesOnlyThisUseAndNewBeginCreatesNewUse(bool chooseOrder)
@@ -241,6 +255,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             var card = state.FindPlayer(player).CoveredCharacterCardId;
             Assert.That(Session(state).Submit(presenter.CreateBeginUseCommand(player, card)).Succeeded, Is.False);
             state.FindPlayer(player).CharacterCardLockedThisTurn = false; Begin(state); Answer(state, "strategy"); Answer(state, "confirm");
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Answer(state, "tactic");
             Assert.That(Open(state).InteractionTypeId, Is.EqualTo("character.ability.choice"));
             Answer(state, "confirm"); Assert.That(Current(state).Finished, Is.True);
         }
@@ -279,7 +295,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(engine.TrySubmitInteraction(Open(state).GetStableInteractionId(), player, Open(state).StateRevision, NormalizedValue.CreateString("cancel"), out _), Is.False);
             Assert.That(engine.TrySubmitInteraction(old.GetStableInteractionId(), player, old.StateRevision, NormalizedValue.CreateString("strategy"), out _), Is.False);
             Assert.That(engine.TryInvokeCharacterSettlementOption(player, option.OptionId, use.UseId, option.StateRevision, out bool duplicate, out error), Is.True, error);
-            Assert.That(duplicate, Is.True); Answer(state, "tactic-first"); Answer(state, "confirm"); Answer(state, "confirm");
+            Assert.That(duplicate, Is.True); Answer(state, "tactic-first"); Answer(state, "confirm");
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Answer(state, "strategy"); Answer(state, "confirm");
             Assert.That(Current(state).CompletedModes, Is.EqualTo(new[] { "tactic", "strategy" }));
             Assert.That(state.EffectRuntime.EffectNodes.Count(node => node.EffectTypeId == CharacterLifecycleService.ConsumeSourceTypeId), Is.EqualTo(1));
             Assert.That(Zone(state, option.SourceItemId), Is.EqualTo("core.zone.character_discard"));
@@ -352,11 +370,19 @@ namespace YC.Tests.EditMode.ExpansionRules
                     Assert.That(engine.Advance(), Is.True);
                 Assert.That(Current(state).SelectionProtocolVersion, Is.EqualTo(2));
                 state = Restore(state); // 不手动Run，恢复入口必须消除旧中间页。
+                Assert.That(Current(state).UseId, Is.EqualTo(id)); Assert.That(Current(state).ModeOrder, Is.EqualTo(new[] { "strategy", "tactic" }));
+                Assert.That(state.EffectRuntime.InteractionRequests.Any(request => request.Status == "open" && request.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId), Is.False);
+                Assert.That(Current(state).SelectionProtocolVersion, Is.EqualTo(3));
             }
-            else Answer(state, "confirm");
-            Assert.That(Current(state).UseId, Is.EqualTo(id)); Assert.That(Current(state).ModeOrder, Is.EqualTo(new[] { "strategy", "tactic" }));
-            Assert.That(state.EffectRuntime.InteractionRequests.Any(request => request.Status == "open" && request.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId), Is.False);
-            Assert.That(Current(state).SelectionProtocolVersion, Is.EqualTo(3));
+            else
+            {
+                Answer(state, "confirm");
+                Assert.That(Current(state).UseId, Is.EqualTo(id));
+                Assert.That(Current(state).SelectionProtocolVersion, Is.EqualTo(4));
+                Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+                Answer(state, "tactic");
+                Assert.That(Current(state).ModeOrder, Is.EqualTo(new[] { "strategy", "tactic" }));
+            }
             Answer(state, "confirm"); Assert.That(Current(state).Finished, Is.True);
             Assert.That(state.EffectRuntime.ActiveMainNodeId, Is.EqualTo(window));
             Assert.That(state.EffectRuntime.RuleEvents.Count(value => value.EventType == "CharacterUseFinished" && Text(value.Payload, "useId") == id), Is.EqualTo(1));
@@ -367,6 +393,8 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             var state = Prepare(partialSecond: true); int gold = state.FindPlayer(1).Resources.GoldVoucher;
             string window = state.EffectRuntime.ActiveMainNodeId; Begin(state); Answer(state, "strategy"); Answer(state, "confirm");
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            Answer(state, "tactic");
             var ability = presenter.GetPendingModeStop(state, 1); Assert.That(ability, Is.Not.Null);
             var command = presenter.CreateStopRemainingModeCommand(ability, 1, state.EffectRuntime.StateRevision);
             Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold + 7));
@@ -406,6 +434,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test] public void StopRemainingModePreservesDispatchedOtherPlayerResponse()
         {
             var state = Prepare(); Begin(state); Answer(state, "strategy"); Answer(state, "confirm");
+            Answer(state, "tactic");
             var ownRequest = Open(state); string useId = Current(state).UseId;
             registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.external.response", "test.external", "*", "test.external.response",
                 context => new List<EffectSpec> { EffectSpec.Create("test.character.choice", playerId: 2), ResourceEffectSpecFactory.GainScore(2, 4) }, EffectHandlerRole.Observer));
@@ -429,7 +458,7 @@ namespace YC.Tests.EditMode.ExpansionRules
         [TestCase("SelectionProtocolVersion")][TestCase("OfferSecondEffect")][TestCase("CanOfferSecondEffect")]
         public void RecoveryCannotDowngradeNewSelectionProtocolByDroppingFacts(string field)
         {
-            var state = Prepare(); Begin(state); Answer(state, "strategy"); Answer(state, "confirm");
+            var state = Prepare(); Begin(state); Answer(state, "strategy"); Answer(state, "confirm"); Answer(state, "tactic");
             var archive = Newtonsoft.Json.Linq.JObject.Parse(HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(state)));
             ((Newtonsoft.Json.Linq.JObject)archive["Snapshot"]["State"]["CharacterUses"][0]).Remove(field);
             Assert.That(HostRecoveryService.RecoverJson(archive.ToString(), registry).Succeeded, Is.False);

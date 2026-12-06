@@ -230,14 +230,17 @@ namespace YC.Presentation.Validation
         private static int LocalResumeSlotIndex(string slot)
         {
             var parts = (slot ?? "").Split('-');
-            if (parts.Length != 2 || !int.TryParse(parts[1], out int number) || number < 1 || number > 3) return -1;
-            return parts[0] == "manual" ? number - 1 : parts[0] == "auto" ? MatchSaveStore.ManualCount + number - 1 : -1;
+            if (parts.Length != 2 || !int.TryParse(parts[1], out int number) || number < 1) return -1;
+            if (parts[0] == "manual" && number <= 3) return number - 1;
+            if (parts[0] == "auto" && number <= MatchSaveStore.AutomaticSlotCount) return 3 + number - 1;
+            return -1;
         }
         private static MatchSaveSlot SelectLocalResumeSlot(IEnumerable<MatchSaveSlot> slots, int index,
             string gameId, int players, string mode, string contentHash)
         {
             if (string.IsNullOrEmpty(gameId) || string.IsNullOrEmpty(mode) || string.IsNullOrEmpty(contentHash) || players < 2 || players > 4 || index < 0) return null;
-            var matches = slots?.Where(slot => slot.Index == index && slot.Exists && slot.Error == null && slot.Data?.GameId == gameId &&
+            string expectedSaveId = index < 3 ? "manual-" + (index + 1) : "auto-" + (index - 3 + 1);
+            var matches = slots?.Where(slot => (slot.SaveId == expectedSaveId || slot.Index == index) && slot.Exists && slot.Error == null && slot.Data?.GameId == gameId &&
                 slot.Data.Mode == LaunchMode.Local && slot.Data.ContentHash == contentHash && slot.Data.Seats?.Count == players).ToArray();
             if (matches?.Length != 1) return null;
             var configuration = matches[0].Data.Configuration;

@@ -8,7 +8,7 @@
       "color": "Green", "resourceType": "Originium", "resourceAmount": 1,
       "representativeResourceType": "Originium", "representativeResourceAmount": 1,
       "choices": [
-        { "description": "“我们只是过来兑换一些燃料，并谈谈生意”：获得 3 源石碎片", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "“我们只是过来兑换一些燃料，并谈谈生意”：获得 3 源石", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "“今天起这里不再由你说了算了”：获得 2 异铁、2 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 2, "pureOriginium": 0, "goldVoucher": 2 }, "pendingEffects": [] }
       ]
     },
@@ -19,7 +19,7 @@
       "representativeResourceType": "Iron", "representativeResourceAmount": 1,
       "choices": [
         { "description": "向当地治安官邀功：获得 7 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 7 }, "pendingEffects": [] },
-        { "description": "附近聚落居民向你表达感谢：获得 3 源石碎片", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "附近聚落居民向你表达感谢：获得 3 源石", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -29,7 +29,7 @@
       "representativeResourceType": "OriginiumShard", "representativeResourceAmount": 1,
       "choices": [
         { "description": "清理出一片场地来建设矿区：获得 4 源岩", "reward": { "originium": 4, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "把成堆的粗劣源石带回城：获得 3 源石碎片", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "把成堆的粗劣源石带回城：获得 3 源石", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -39,7 +39,7 @@
       "representativeResourceType": "Originium", "representativeResourceAmount": 1,
       "choices": [
         { "description": "现在就装一车源岩回城：获得 4 源岩", "reward": { "originium": 4, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "找卖你地图的家伙弥补损失：获得 3 源石碎片", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "找卖你地图的家伙弥补损失：获得 3 源石", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -48,7 +48,7 @@
       "color": "Green", "resourceType": "OriginiumShard", "resourceAmount": 1,
       "representativeResourceType": "OriginiumShard", "representativeResourceAmount": 1,
       "choices": [
-        { "description": "用约翰老妈提供的抑制剂换取开采合同：获得 3 源石碎片", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "用约翰老妈提供的抑制剂换取开采合同：获得 3 源石", "reward": { "originium": 0, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "收取费用，并为他们提供一片相对安全的聚居区：获得 7 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 7 }, "pendingEffects": [] }
       ]
     },
@@ -69,7 +69,7 @@
       "representativeResourceType": "Originium", "representativeResourceAmount": 2,
       "choices": [
         { "description": "开采源岩，那些学者自有人去救：获得 7 源岩", "reward": { "originium": 7, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "在更多人遇害前开始清理源石：获得 6 源石碎片", "reward": { "originium": 0, "originiumShard": 6, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "在更多人遇害前开始清理源石：获得 6 源石", "reward": { "originium": 0, "originiumShard": 6, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "你的人搭救了遇险的考察队，他们愿意还这份人情：获得 6 金券；在此资源点或相邻的航道上放置 1 个影响力标识", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 6 }, "pendingEffects": [
           { "kind": "PlaceInfluence", "resourceType": "Originium", "amount": 1, "targetScope": "CurrentLocationOrAdjacentRoute", "costResourceType": "GoldVoucher", "costAmount": 0 }
         ] }
@@ -82,7 +82,7 @@
       "representativeResourceType": "PureOriginium", "representativeResourceAmount": 1,
       "choices": [
         { "description": "高纯度源石矿的发现将为你的城邦拉开新的篇章：获得 1 异铁、1 至纯源石", "reward": { "originium": 0, "originiumShard": 0, "iron": 1, "pureOriginium": 1, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "收集裂隙层的源石碎片：获得 3 源岩、3 源石碎片", "reward": { "originium": 3, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "收集裂隙层的源石：获得 3 源岩、3 源石", "reward": { "originium": 3, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -91,7 +91,7 @@
       "color": "Red", "resourceType": "Iron", "resourceAmount": 1,
       "representativeResourceType": "Iron", "representativeResourceAmount": 1,
       "choices": [
-        { "description": "用设备刨开掩埋残骸的障碍，也许有更多的幸存者：获得 4 源岩、3 源石碎片", "reward": { "originium": 4, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "用设备刨开掩埋残骸的障碍，也许有更多的幸存者：获得 4 源岩、3 源石", "reward": { "originium": 4, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "他们没救了，继续回收作业：获得 4 异铁、5 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 4, "pureOriginium": 0, "goldVoucher": 5 }, "pendingEffects": [] }
       ]
     },
@@ -101,7 +101,7 @@
       "color": "Red", "resourceType": "Originium", "resourceAmount": 2,
       "representativeResourceType": "Originium", "representativeResourceAmount": 2,
       "choices": [
-        { "description": "恳求赞助商协助建设矿区：获得 2 源岩、2 源石碎片、2 异铁", "reward": { "originium": 2, "originiumShard": 2, "iron": 2, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "恳求赞助商协助建设矿区：获得 2 源岩、2 源石、2 异铁", "reward": { "originium": 2, "originiumShard": 2, "iron": 2, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "把报告给治安官看看，希望他也会中招：获得 18 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 18 }, "pendingEffects": [] },
         { "description": "工人冒着风险为你提炼出了高纯度源石矿：获得 1 至纯源石、4 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 1, "goldVoucher": 4 }, "pendingEffects": [] }
       ]
@@ -113,7 +113,7 @@
       "representativeResourceType": "PureOriginium", "representativeResourceAmount": 1,
       "choices": [
         { "description": "先试着采集一些深层矿物样本：获得 1 源岩、1 至纯源石", "reward": { "originium": 1, "originiumShard": 0, "iron": 0, "pureOriginium": 1, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "让矿业机械逐步挖开坚硬岩层：获得 3 源石碎片、2 异铁", "reward": { "originium": 0, "originiumShard": 3, "iron": 2, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "让矿业机械逐步挖开坚硬岩层：获得 3 源石、2 异铁", "reward": { "originium": 0, "originiumShard": 3, "iron": 2, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "向联邦提出拨款请求以协助建设：获得 18 金券；所有对手获得 3 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 18 }, "pendingEffects": [
           { "kind": "GrantResource", "resourceType": "GoldVoucher", "amount": 3, "targetScope": "Opponents", "costResourceType": "Originium", "costAmount": 0 }
         ] }
@@ -125,7 +125,7 @@
       "color": "Red", "resourceType": "PureOriginium", "resourceAmount": 1,
       "representativeResourceType": "PureOriginium", "representativeResourceAmount": 1,
       "choices": [
-        { "description": "何必多想，这里的宝贝足够帮你解决眼前更棘手的问题：获得 1 源石碎片、1 至纯源石", "reward": { "originium": 0, "originiumShard": 1, "iron": 0, "pureOriginium": 1, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "何必多想，这里的宝贝足够帮你解决眼前更棘手的问题：获得 1 源石、1 至纯源石", "reward": { "originium": 0, "originiumShard": 1, "iron": 0, "pureOriginium": 1, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "帮助地质学家清除矿脉上的杂质，弄不好会有其他有价值的发现？：获得 3 源岩、3 异铁", "reward": { "originium": 3, "originiumShard": 0, "iron": 3, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
@@ -158,7 +158,7 @@
       "representativeResourceType": "Originium", "representativeResourceAmount": 1,
       "choices": [
         { "description": "换取荒地人的服务：获得 3 源岩、1 异铁", "reward": { "originium": 3, "originiumShard": 0, "iron": 1, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "你找到的源石矿储量不多，不过多少有点收获：获得 4 源石碎片", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "你找到的源石矿储量不多，不过多少有点收获：获得 4 源石", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -171,7 +171,7 @@
           { "kind": "PlaceInfluence", "resourceType": "Originium", "amount": 1, "targetScope": "None", "costResourceType": "GoldVoucher", "costAmount": 4 }
         ] },
         { "description": "真是中了大奖！向治安官举报此事：获得 10 金券", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 10 }, "pendingEffects": [] },
-        { "description": "别招惹这些硬茬，埋头做我们的事：获得 4 源石碎片", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "别招惹这些硬茬，埋头做我们的事：获得 4 源石", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -183,7 +183,7 @@
         { "description": "杰弗里为你提供了一些当地的人脉：在此资源点相邻的航道上放置 1 个影响力标识", "reward": { "originium": 0, "originiumShard": 0, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [
           { "kind": "PlaceInfluence", "resourceType": "Originium", "amount": 1, "targetScope": "AdjacentRoute", "costResourceType": "GoldVoucher", "costAmount": 0 }
         ] },
-        { "description": "源石矿脉的位置可比美酒和伙计重要：获得 1 源岩、3 源石碎片", "reward": { "originium": 1, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
+        { "description": "源石矿脉的位置可比美酒和伙计重要：获得 1 源岩、3 源石", "reward": { "originium": 1, "originiumShard": 3, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
         { "description": "“杰弗里，这儿归我了，把酒馆开到城里去吧！”：获得 3 异铁", "reward": { "originium": 0, "originiumShard": 0, "iron": 3, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
@@ -194,7 +194,7 @@
       "representativeResourceType": "OriginiumShard", "representativeResourceAmount": 1,
       "choices": [
         { "description": "在外围挖掘地址样本，谨慎点，我不需要死掉的手下！：获得 3 异铁", "reward": { "originium": 0, "originiumShard": 0, "iron": 3, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "叫你的手下开始搭建矿井，他们之后会有很长的假期：获得 4 源石碎片", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "叫你的手下开始搭建矿井，他们之后会有很长的假期：获得 4 源石", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     },
     {
@@ -228,7 +228,7 @@
       "representativeResourceType": "Iron", "representativeResourceAmount": 1,
       "choices": [
         { "description": "你正好有一批军方订单，先去找找矿脉的位置：获得 3 异铁", "reward": { "originium": 0, "originiumShard": 0, "iron": 3, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "向荒地人村落索要赔偿金：获得 2 源石碎片、5 金券", "reward": { "originium": 0, "originiumShard": 2, "iron": 0, "pureOriginium": 0, "goldVoucher": 5 }, "pendingEffects": [] }
+        { "description": "向荒地人村落索要赔偿金：获得 2 源石、5 金券", "reward": { "originium": 0, "originiumShard": 2, "iron": 0, "pureOriginium": 0, "goldVoucher": 5 }, "pendingEffects": [] }
       ]
     },
     {
@@ -238,7 +238,7 @@
       "representativeResourceType": "OriginiumShard", "representativeResourceAmount": 1,
       "choices": [
         { "description": "拆除这里的设备，带走有用的材料：获得 3 异铁", "reward": { "originium": 0, "originiumShard": 0, "iron": 3, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] },
-        { "description": "恢复矿场的运行：获得 4 源石碎片", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
+        { "description": "恢复矿场的运行：获得 4 源石", "reward": { "originium": 0, "originiumShard": 4, "iron": 0, "pureOriginium": 0, "goldVoucher": 0 }, "pendingEffects": [] }
       ]
     }
   ],

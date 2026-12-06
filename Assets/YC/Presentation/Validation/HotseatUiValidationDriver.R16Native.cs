@@ -48,12 +48,10 @@ namespace YC.Presentation.Validation
             var restored = new MatchSaveStore(target).Read(3);
             var stats = store.ReadQueueStatistics();
             Require(restored.GameId == input.GameId && restored.ContentHash == input.ContentHash && restored.ArchiveJson == input.ArchiveJson &&
-                restored.ContinuationJson == input.ContinuationJson && Directory.GetFiles(target, "*.json").Length == 1,
+                restored.ContinuationJson == input.ContinuationJson && Directory.GetFiles(target, "*.meta.json").Length == 1,
                 "同局重复保存或完整Read校验失败");
             Require(stats.Completed == 2 && stats.Enqueued == 2 && stats.Failed == 0 && stats.Cancelled == 0 && stats.Outstanding == 0,
                 "隔离保存队列未完整结束");
-            var cache = Read(store, "ownershipCache") as Array;
-            Require(cache != null && cache.Length == 6 && cache.GetValue(3) != null, "实际Store短缓存没有发布");
             checks.Add("实际Unity中完整Read、两次真实SaveAsync与完整回读；同局唯一且两次队列结清");
             checks.Add("Stream/SHA256/严格UTF8当前保存链原生执行；缓存非空不冒逐笔命中证明");
             var result = new { Passed = true, Checks = checks, MainMvid = typeof(HotseatUiValidationDriver).Assembly.ManifestModule.ModuleVersionId,

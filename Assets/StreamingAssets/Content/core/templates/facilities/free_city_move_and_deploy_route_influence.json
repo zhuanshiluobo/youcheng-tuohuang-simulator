@@ -33,6 +33,14 @@
     "unique": false,
     "uniqueGroupId": "",
     "effectScript": "lua/facilities/free_city_move_and_deploy_route_influence.lua",
-    "completionHandlerId": "lua:facility:free_city_move_and_deploy_route_influence.after_move"
+    "completionHandlerId": "lua:facility:free_city_move_and_deploy_route_influence.after_move",
+    "effectTextRef": {
+      "key": "core:facility.template.free_city_move_and_deploy_route_influence.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.free_city_move_and_deploy_route_influence.description",
+      "arguments": []
+    }
   }
 }

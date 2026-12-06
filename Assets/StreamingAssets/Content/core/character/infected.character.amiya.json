@@ -73,12 +73,15 @@
     "playerDetails": [
       {
         "abilityId": "infected.character.amiya.tactic",
-        "effectText": "计谋·合作协议（持续性）：使用角色牌时，将本牌移至角色弃牌区作为条件，然后按希望顺序连续使用该角色的策略和计谋。",
+        "effectText": "使用角色牌时：将此牌移至弃牌区→按希望顺序连续使用该角色的策略和计谋。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "阿米娅"
+        "displayName": "阿米娅",
+        "effectTextRef": {
+          "key": "core:character.infected.amiya.tactic.detail"
+        }
       }
     ]
   },

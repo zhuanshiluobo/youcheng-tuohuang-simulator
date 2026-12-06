@@ -424,7 +424,7 @@ namespace YC.Domain.Cards
         private static string MoveTargetKey(int step) => step == 1 ? CharacterEffectParameterKeys.MoveTargetSlotId1 : CharacterEffectParameterKeys.MoveTargetSlotId2;
         private static void AddResource(CharacterCardOptionQueryResult result, string key, ResourceType type) => result.Add(key, ResourceId(type), ResourceDisplayName(type));
         private static string ResourceId(ResourceType type) => type == ResourceType.OriginiumShard ? "originium-shard" : type == ResourceType.Iron ? "iron" : "originium";
-        private static string ResourceDisplayName(ResourceType type) => type == ResourceType.OriginiumShard ? "源石碎片" : type == ResourceType.Iron ? "异铁" : type == ResourceType.PureOriginium ? "至纯源石" : "源岩";
+        private static string ResourceDisplayName(ResourceType type) => type == ResourceType.OriginiumShard ? "源石" : type == ResourceType.Iron ? "异铁" : type == ResourceType.PureOriginium ? "至纯源石" : "源岩";
         public static string DescribeSlot(string slotId) => string.IsNullOrEmpty(slotId) ? "未知槽位" : slotId.Replace("location:", "资源点 ").Replace("route:", "路线 ");
 
     }

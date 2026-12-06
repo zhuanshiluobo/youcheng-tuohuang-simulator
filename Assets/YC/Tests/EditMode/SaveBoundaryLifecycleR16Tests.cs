@@ -320,6 +320,105 @@ namespace YC.Tests.EditMode
             }
             task.GetAwaiter().GetResult();
         }
+
+        [Test]
+        public void OnlineClientReceivesAutomaticSavePointsAndFallsBackToLatestConfirmedManualSave()
+        {
+            using var group = new NetworkGroup("r16-client-save", Payment, hostOwnsWindow: false);
+            var actorPoints = new List<SimulationWindowSavePoint>();
+            var peerPoints = new List<SimulationWindowSavePoint>();
+            group.Actor.AutomaticSavePointConfirmed += actorPoints.Add;
+            group.Peer.AutomaticSavePointConfirmed += peerPoints.Add;
+
+            // 窗口内执行付款与选择，尚未结束/未确认，Client 回退保存到最近确认点（GlobalSequence == 0）
+            group.Invoke("r16.client.invoke");
+            group.AnswerAll("r16.client.answer.");
+            group.Exchange(() => group.Actor.LastAppliedSequence == 3);
+            var midWindow = group.Actor.CreateOnlineSaveCheckpointAsync().GetAwaiter().GetResult();
+            Require(midWindow.Baseline.ConfirmedGlobalSequence == 0 && actorPoints.Count == 0 && peerPoints.Count == 0,
+                "窗口进行中 Client 应回退到最近全员确认检查点而非未确认尾巴");
+
+            // 窗口关闭并全员 Permit 确认后，持窗 Client 与旁观 Client 均收到正式自动保存点且可导出并建房续局
+            group.End("r16.client.end");
+            group.Exchange(() => actorPoints.Count == 1 && peerPoints.Count == 1 && group.AllConfirmed(group.Actor.LastAppliedSequence));
+            var confirmed = group.Actor.CreateOnlineSaveCheckpointAsync().GetAwaiter().GetResult();
+            var peerConfirmed = peerPoints[0].CreateCheckpointAsync().GetAwaiter().GetResult();
+            Require(confirmed.Baseline.ConfirmedGlobalSequence == group.Actor.LastAppliedSequence &&
+                confirmed.Archive.Snapshot.State.FindPlayer(1).Resources.PureOriginium == 1 &&
+                peerConfirmed.Baseline.ConfirmedGlobalSequence == group.Actor.LastAppliedSequence,
+                "Client 窗口确认后未保存完整状态");
+
+            var clientSave = MatchSaveResumeTests.FromCheckpoint(confirmed, 1);
+            clientSave.Validate();
+            var resume = YC.Infrastructure.Multiplayer.ResumeRoomOptions.FromSave(clientSave);
+            Require(resume.HostPlayerId == 1, "Client 保存的联机存档应由 Client 席位作为默认续局房主");
+        }
+
+        [Test]
+        public void HotseatLocalAutoSaveTriggersOnFormalWindowClosureRatherThanMidWindowSteps()
+        {
+            var f = R16LocalFixture("r16-local-window-boundary");
+            var session = new GameSession(f.State);
+            var controllerType = Type.GetType("YC.Presentation.MatchSaveController, Assembly-CSharp", true);
+            var launchType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp", true);
+            Require(controllerType.GetProperty("Instance").GetValue(null) == null && launchType.GetProperty("Instance").GetValue(null) == null,
+                "本隔离用例要求无活动保存及启动上下文");
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var saveObject = new UnityEngine.GameObject("R16热座边界测试控制器");
+            var launchObject = new UnityEngine.GameObject("R16热座边界测试上下文");
+            try
+            {
+                var launch = launchObject.AddComponent(launchType);
+                launchType.GetField("Mode").SetValue(launch, LaunchMode.Local);
+                launchType.GetField("LocalPlayerId").SetValue(launch, 1);
+                launchType.GetField("GameId").SetValue(launch, session.State.GameId);
+                launchType.GetField("Players").SetValue(launch, session.State.Players.Select(p => new PlayerSeat { PlayerId = p.PlayerId, Color = p.Color, PlayerName = p.Name }).ToList());
+                launchType.GetField("RestoreData").SetValue(launch, new MatchSaveData { GameId = session.State.GameId });
+
+                var controller = saveObject.AddComponent(controllerType);
+                var storeType = Type.GetType("YC.Infrastructure.Persistence.MatchSaveStore, Assembly-CSharp", true);
+                var store = Activator.CreateInstance(storeType, System.IO.Path.Combine(f.Artifacts.ResultsDirectory, "热座边界存档"));
+                controllerType.GetField("store", flags).SetValue(controller, store);
+
+                session.State.EffectRuntime.MainNodes.Add(new MainlineNodeRuntimeState
+                {
+                    NodeId = "main.p1.action",
+                    NodeTypeId = RoundMainlineNodeTypeIds.PlayerActionWindow,
+                    PlayerId = 1,
+                    Status = EffectNodeStatus.Running,
+                    ExecutionEffectId = f.CardId
+                });
+                var formalWindow = new OperationWindowState
+                {
+                    OperationWindowId = "win.p1.action",
+                    WindowKind = RoundMainlineNodeTypeIds.PlayerActionWindow,
+                    SourceMainNodeId = "main.p1.action",
+                    SourceEffectId = f.CardId,
+                    Lifecycle = OperationWindowLifecycle.Open,
+                    OpenedOrdinal = 1,
+                    AuthorizedPlayerIds = new List<int> { 1 },
+                    AvailablePlayerIds = new List<int> { 1 }
+                };
+                session.State.EffectRuntime.OperationWindows.Add(formalWindow);
+                controllerType.GetMethod("Bind").Invoke(controller, new object[] { session, launch });
+
+                // 正式窗口仍保持开启时的状态提交：不应触发 localPendingAutoSave
+                controllerType.GetMethod("OnLocalStateCommitted", flags).Invoke(controller, null);
+                Require(!(bool)controllerType.GetField("localPendingAutoSave", flags).GetValue(controller),
+                    "热座在正式窗口未关闭时不应触发自动保存");
+
+                // 正式窗口关闭后的状态提交：必须触发 localPendingAutoSave
+                formalWindow.Lifecycle = OperationWindowLifecycle.Closed;
+                controllerType.GetMethod("OnLocalStateCommitted", flags).Invoke(controller, null);
+                Require((bool)controllerType.GetField("localPendingAutoSave", flags).GetValue(controller),
+                    "热座在正式窗口关闭后必须触发自动保存");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(saveObject);
+                UnityEngine.Object.DestroyImmediate(launchObject);
+            }
+        }
 #endif
 
         private static int R16Reject(Action action)

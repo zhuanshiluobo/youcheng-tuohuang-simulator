@@ -974,7 +974,7 @@ namespace YC.Tests.EditMode
             IReadOnlyList<int> saleValues = null;
             fixture.Dialog.GetType().GetMethod("ShowResourceSale").Invoke(fixture.Dialog, new object[]
             {
-                new[] { "源岩", "源石碎片", "异铁", "至纯源石" }, new[] { 2, 0, 1, 0 },
+                new[] { "源岩", "源石", "异铁", "至纯源石" }, new[] { 2, 0, 1, 0 },
                 new[] { 3, 3, 4, 15 }, new Action<IReadOnlyList<int>>(values => saleValues = values), null
             });
             var overlay = GetOverlay(fixture.Dialog);

@@ -49,6 +49,7 @@ namespace YC.Presentation
         public Func<string, string> DescriptionLabel;
         public Func<string, Sprite> CardSprite;
         public Func<string, string> ResolveCardDefinition;
+        public Func<string, string> ResolveCardFace;
         public Action<string> Inspect;
         public bool InspectGameBoxCharacter;
         public Func<string, Texture2D> CharacterBack;
@@ -110,6 +111,7 @@ namespace YC.Presentation
                 var declared = GameplayExpansionUi.CandidateDefinition(Request, id);
                 return string.IsNullOrEmpty(declared) ? id : declared;
             };
+            if (ResolveCardFace == null) ResolveCardFace = id => GameplayExpansionUi.CandidateFace(Request, id);
             if (IsCardSelection || ExecuteImmediately || Request?.VisibleToViewer != true ||
                 Request.CandidateIds == null || Request.CandidateIds.Count == 0) return;
             if (Request.InteractionTypeId == "effect.choice.execute" ||

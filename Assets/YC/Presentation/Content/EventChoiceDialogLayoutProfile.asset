@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8f4e78c3a1d24c2f9b7e5160d8a3c642, type: 3}
   m_Name: EventChoiceDialogLayoutProfile
   m_EditorClassIdentifier: 
-  sourceManifestSha256: 71345F8231F0ADFAB117E66EF749CD48B52719AC005E04A7EBC29214425AE476
+  sourceManifestSha256: F5D04CC1C282D89A70C9C1C69AC81DE3F52BF03129ECD28AB60C3DEFD837027C
   values:
     PanelLayout:
       AnchorMin: {x: 0.5, y: 0.5}
@@ -51,7 +51,7 @@ MonoBehaviour:
       FontSize: 31
       ResizeMinSize: 24
       ResizeMaxSize: 31
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -67,7 +67,7 @@ MonoBehaviour:
       FontSize: 18
       ResizeMinSize: 14
       ResizeMaxSize: 18
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -104,7 +104,7 @@ MonoBehaviour:
       FontSize: 22
       ResizeMinSize: 22
       ResizeMaxSize: 22
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -126,7 +126,7 @@ MonoBehaviour:
       FontSize: 22
       ResizeMinSize: 22
       ResizeMaxSize: 22
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -147,7 +147,7 @@ MonoBehaviour:
       FontSize: 22
       ResizeMinSize: 18
       ResizeMaxSize: 22
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -163,7 +163,7 @@ MonoBehaviour:
       FontSize: 15
       ResizeMinSize: 12
       ResizeMaxSize: 15
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -180,7 +180,7 @@ MonoBehaviour:
         FontSize: 16
         ResizeMinSize: 13
         ResizeMaxSize: 16
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 4
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -202,7 +202,7 @@ MonoBehaviour:
         FontSize: 16
         ResizeMinSize: 12
         ResizeMaxSize: 16
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 4
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -225,7 +225,7 @@ MonoBehaviour:
       FontSize: 30
       ResizeMinSize: 20
       ResizeMaxSize: 30
-      FontStyle: 1
+      FontStyle: 0
       Alignment: 4
       HorizontalOverflow: 0
       VerticalOverflow: 0
@@ -258,7 +258,7 @@ MonoBehaviour:
         FontSize: 20
         ResizeMinSize: 14
         ResizeMaxSize: 20
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 4
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -280,7 +280,7 @@ MonoBehaviour:
         FontSize: 20
         ResizeMinSize: 14
         ResizeMaxSize: 20
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 4
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -302,7 +302,7 @@ MonoBehaviour:
         FontSize: 15
         ResizeMinSize: 12
         ResizeMaxSize: 15
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 3
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -322,9 +322,9 @@ MonoBehaviour:
     PathRowButtonStyle:
       LabelStyle:
         FontSize: 14
-        ResizeMinSize: 11
+        ResizeMinSize: 12
         ResizeMaxSize: 14
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 3
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -346,7 +346,7 @@ MonoBehaviour:
         FontSize: 15
         ResizeMinSize: 15
         ResizeMaxSize: 15
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 4
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -368,7 +368,7 @@ MonoBehaviour:
         FontSize: 15
         ResizeMinSize: 12
         ResizeMaxSize: 15
-        FontStyle: 1
+        FontStyle: 0
         Alignment: 4
         HorizontalOverflow: 0
         VerticalOverflow: 0
@@ -393,7 +393,7 @@ MonoBehaviour:
       AnchoredPosition: {x: 0, y: 0}
     PaymentRouteLabelTextStyle:
       FontSize: 14
-      ResizeMinSize: 11
+      ResizeMinSize: 12
       ResizeMaxSize: 14
       FontStyle: 0
       Alignment: 3
@@ -410,7 +410,7 @@ MonoBehaviour:
     PaymentRecipientButtonStyle:
       LabelStyle:
         FontSize: 13
-        ResizeMinSize: 10
+        ResizeMinSize: 12
         ResizeMaxSize: 13
         FontStyle: 0
         Alignment: 4

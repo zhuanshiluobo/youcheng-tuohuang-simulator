@@ -176,6 +176,12 @@ namespace YC.Presentation
                     Stretch(label.rectTransform, 10f, 4f);
                     label.alignment = TextAnchor.MiddleCenter;
                     label.color = InkPrimary;
+                    label.fontStyle = FontStyle.Normal;
+                    if (FontUtility.IsConfigured)
+                    {
+                        try { label.font = FontUtility.GetRoleFont(UiFontRole.Regular); }
+                        catch (InvalidOperationException) { }
+                    }
                     templateText = label;
                 }
             }
@@ -716,12 +722,21 @@ namespace YC.Presentation
         private Text CreateStyledText(GameObject target, string content, int fontSize, Color color, TextAnchor alignment)
         {
             var text = target.GetComponent<Text>() ?? target.AddComponent<Text>();
-            if (templateText != null)
+            Font roleFont = null;
+            try { roleFont = FontUtility.GetRoleFont(UiFontRole.Regular); } catch (InvalidOperationException) { }
+            if (roleFont != null)
+            {
+                text.font = roleFont;
+            }
+            else if (templateText != null)
             {
                 text.font = templateText.font;
-                text.fontStyle = templateText.fontStyle;
+            }
+            if (templateText != null)
+            {
                 text.material = templateText.material;
             }
+            text.fontStyle = FontStyle.Normal;
             text.text = content;
             text.fontSize = fontSize;
             text.color = color;

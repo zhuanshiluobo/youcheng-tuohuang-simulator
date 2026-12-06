@@ -1,10 +1,14 @@
 return function(ctx)
     local branches = {
         { id = 'vehicle.remove_move', effects = {
-            Effect.RemoveInfluence({ apiVersion=3, targetMode='select', executingPlayer= ctx.playerId, subjectFilter= 'any',
-                interactionType = 'character.ability.target', promptKey = 'effect.influence.remove.choose_target' }),
-            Effect.MoveInfluence({ apiVersion=3, targetMode='select', executingPlayer= ctx.playerId, subjectFilter= 'self',
-                interactionType = 'character.ability.choice.move', promptKey = 'effect.influence.move.choose_target' })
+            Effect.WithPresentation(
+                Effect.RemoveInfluence({ apiVersion=3, targetMode='select', executingPlayer= ctx.playerId, subjectFilter= 'any',
+                    interactionType = 'character.ability.target', promptKey = 'effect.influence.remove.choose_target' }),
+                { interaction = { prompt = Text.Ref('core:interaction.map.influence.remove') } }),
+            Effect.WithPresentation(
+                Effect.MoveInfluence({ apiVersion=3, targetMode='select', executingPlayer= ctx.playerId, subjectFilter= 'self',
+                    interactionType = 'character.ability.choice.move', promptKey = 'effect.influence.move.choose_target' }),
+                { interaction = { prompt = Text.Ref('core:interaction.map.influence.move') } })
         } }
     }
     local options = {

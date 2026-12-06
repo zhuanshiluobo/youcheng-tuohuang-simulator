@@ -51,11 +51,12 @@ namespace YC.EditorTools
             textRect.offsetMax = new Vector2(-8f, 0f);
             var text = textObject.GetComponent<Text>();
             text.text = content;
+            text.font = UiEditorAssetReferences.EmphasisFont;
             text.alignment = TextAnchor.MiddleCenter;
             text.color = UiTheme.GoldText;
             text.fontSize = fontSize;
-            text.fontStyle = FontStyle.Bold;
-            text.resizeTextForBestFit = true;
+            text.fontStyle = FontStyle.Normal;
+            text.resizeTextForBestFit = false;
             text.resizeTextMinSize = 12;
             text.resizeTextMaxSize = fontSize;
             textObject.GetComponent<Outline>().effectColor = UiTheme.DarkShadowLight;

@@ -36,7 +36,11 @@
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "梅兰德基金会—授勋卡"
+        "displayName": "梅兰德基金会—授勋卡",
+        "effectTextRef": {
+          "key": "core:award.infected.award.enterprise_special.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -72,5 +76,11 @@
         }
       ]
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:award.infected.award.enterprise_special.description",
+      "arguments": []
+    }
+  }
 }

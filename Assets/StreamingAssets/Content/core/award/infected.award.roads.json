@@ -36,9 +36,19 @@
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "梅兰德基金会—授勋卡"
+        "displayName": "梅兰德基金会—授勋卡",
+        "effectTextRef": {
+          "key": "core:award.infected.award.roads.description",
+          "arguments": []
+        }
       }
     ]
   },
-  "itemTypeId": "core.award_card"
+  "itemTypeId": "core.award_card",
+  "presentation": {
+    "description": {
+      "key": "core:award.infected.award.roads.description",
+      "arguments": []
+    }
+  }
 }

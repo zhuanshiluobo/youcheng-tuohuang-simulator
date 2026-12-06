@@ -40,28 +40,57 @@ namespace YC.Presentation
         [NonSerialized] private Func<string, string> runtimeDefinitionResolver;
         [NonSerialized] private ExternalContentPack cardDefinitionPack;
         [NonSerialized] private HashSet<string> cardDefinitionIds;
+        [NonSerialized] private Dictionary<string, (string DefinitionId, string FaceId)> roundFaceCandidates;
 
         public void BindRuntimeDefinitions(Func<string, string> resolver) => runtimeDefinitionResolver = resolver;
         private string ResolveDefinition(string id) => runtimeDefinitionResolver?.Invoke(id) ?? id;
+
+        private void EnsureCardDefinitionIndex()
+        {
+            var pack = ExternalContentRuntime.ActivePack;
+            if (ReferenceEquals(cardDefinitionPack, pack) && cardDefinitionIds != null && roundFaceCandidates != null) return;
+            var definitions = new HashSet<string>(StringComparer.Ordinal);
+            var roundFaces = new Dictionary<string, (string DefinitionId, string FaceId)>(StringComparer.Ordinal);
+            var itemTypes = YC.Domain.Items.ItemTypeRegistry.CreateBuiltIn();
+            foreach (var definition in pack.Definitions.Concat(pack.ActiveDefinitions))
+            {
+                if (!definition.Enabled) continue;
+                bool isCardContent =
+                    definition.ContentType == "character" ||
+                    definition.ContentType == "facility" ||
+                    definition.ContentType == "event" ||
+                    definition.ContentType == "award" ||
+                    definition.ContentType == "city_style" ||
+                    definition.ContentType == "entrepreneur_ability" ||
+                    definition.ContentType == "entrepreneur_round" ||
+                    (definition.ContentType == "component" &&
+                     itemTypes.Find(definition.ItemTypeId)?.PhysicalKind == YC.Domain.Items.ItemPhysicalKind.Card);
+                if (!isCardContent) continue;
+                if (!string.IsNullOrEmpty(definition.DefinitionId)) definitions.Add(definition.DefinitionId);
+                if (!string.IsNullOrEmpty(definition.RuntimeId)) definitions.Add(definition.RuntimeId);
+                if (definition.ContentType == "entrepreneur_round" && definition.Data?["faces"] != null)
+                {
+                    foreach (var face in definition.Data["faces"])
+                    {
+                        var candidateId = (string)face?["candidateId"];
+                        var faceId = (string)face?["faceId"];
+                        if (string.IsNullOrEmpty(candidateId)) continue;
+                        definitions.Add(candidateId);
+                        if (!roundFaces.ContainsKey(candidateId))
+                            roundFaces.Add(candidateId, (definition.DefinitionId, faceId ?? string.Empty));
+                    }
+                }
+            }
+            cardDefinitionIds = definitions;
+            roundFaceCandidates = roundFaces;
+            cardDefinitionPack = pack;
+        }
 
         // 只读正式内容类型，不读取图片、图集或纹理；无图的有效定义仍是卡牌。
         public bool IsCardDefinition(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
-            var pack = ExternalContentRuntime.Pack;
-            if (!ReferenceEquals(cardDefinitionPack, pack))
-            {
-                var definitions = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var definition in pack.Definitions.Concat(pack.ActiveDefinitions))
-                {
-                    if (!definition.Enabled || definition.ContentType != "character" && definition.ContentType != "facility" &&
-                        definition.ContentType != "event" && definition.ContentType != "award") continue;
-                    if (!string.IsNullOrEmpty(definition.DefinitionId)) definitions.Add(definition.DefinitionId);
-                    if (!string.IsNullOrEmpty(definition.RuntimeId)) definitions.Add(definition.RuntimeId);
-                }
-                cardDefinitionIds = definitions;
-                cardDefinitionPack = pack;
-            }
+            EnsureCardDefinitionIndex();
             // 实例由调用方的正式候选声明／可见投影解析；类型判断不调用Host实例解析器。
             return cardDefinitionIds.Contains(id);
         }
@@ -150,6 +179,26 @@ namespace YC.Presentation
             var definitionId = ResolveDefinition(cardId);
             return ExternalContentRuntime.GetArtworkSprite("award", definitionId) ??
                 ExternalContentRuntime.GetDeclaredArtworkSprite("award", definitionId);
+        }
+
+        public Sprite GetCardSprite(string id, string faceId = "")
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            EnsureCardDefinitionIndex();
+            if (roundFaceCandidates.TryGetValue(id, out var roundFace))
+                return ExternalContentRuntime.GetDeclaredCardArtwork(roundFace.DefinitionId, roundFace.FaceId);
+            var definitionId = ResolveDefinition(id);
+            if (!string.IsNullOrEmpty(faceId))
+            {
+                var faced = ExternalContentRuntime.GetDeclaredCardArtwork(definitionId, faceId);
+                if (faced != null) return faced;
+            }
+            return GetCharacterFront(definitionId) ??
+                GetFacility(definitionId) ??
+                GetEvent(definitionId) ??
+                GetAward(definitionId) ??
+                GetCityStyle(definitionId) ??
+                ExternalContentRuntime.GetDeclaredCardArtwork(definitionId, faceId);
         }
 
         public Texture2D GetCityBoard() => ExternalContentRuntime.GetSharedArtwork("city_board");

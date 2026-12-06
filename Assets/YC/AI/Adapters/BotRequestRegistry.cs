@@ -69,7 +69,7 @@ namespace YC.AI.Adapters
             Add("character.cover.card", "candidate_id", "owner", "character.cover");
             Add("character.use.mode", "candidate_id", "owner", "character.use");
             Add("character.use.order", "candidate_id", "owner", "character.use");
-            Add("character.use.second_mode", "boolean", "owner", "character.use", decline: true);
+            Add("character.use.second_mode", "candidate_id", "owner", "character.use", decline: true);
             Add("character.ability.resource", "candidate_id", "owner", "character.ability");
             Add("character.ability.choice", "candidate_id", "owner", "character.ability");
             Add("character.ability.target", "candidate_id", "owner", "character.ability");
@@ -90,6 +90,7 @@ namespace YC.AI.Adapters
             Add("effect.effects.allocate", "allocation_sequence_v1", "owner", "effect.allocate");
             Add("effect.quantity.choose", "bounded_amount", "owner", "effect.quantity");
             Add("effect.choice.execute", "candidate_id", "owner", "effect.choice");
+            Add("character.card.mode", "candidate_id", "owner", "effect.choice", decline: true);
             Add("lua.choice", "candidate_id", "owner", "effect.choice");
             Add("effect.condition.confirm", "boolean_accept", "owner", "effect.condition", decline: true);
 

@@ -22,7 +22,7 @@
     "effectId": "claim_start_marker_at_cleanup",
     "effectType": "cleanup",
     "description": "尽管拓荒队之间各自为政，但依旧在一些方面受制于哥伦比亚当局。",
-    "effectText": "唯一；本回合的收尾阶段传递起始标记时，由你获得起始标记。只有本回合最后建造的联邦理事处会生效。",
+    "effectText": "唯一；本回合的收尾阶段传递起始标记时，由你获得起始标记。只有本回合最后建设的联邦理事处会生效。",
     "onBuiltReward": {
       "originium": 0,
       "originiumShard": 0,
@@ -32,6 +32,14 @@
     },
     "unique": true,
     "uniqueGroupId": "联邦理事处",
-    "effectScript": "lua/facilities/claim_start_marker_at_cleanup.lua"
+    "effectScript": "lua/facilities/claim_start_marker_at_cleanup.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.claim_start_marker_at_cleanup.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.claim_start_marker_at_cleanup.description",
+      "arguments": []
+    }
   }
 }

@@ -100,14 +100,17 @@
     "playerDetails": [
       {
         "abilityId": "operator.dorothy.tactic",
-        "effectText": "计谋·为了大家（持续性）：激活时从你的供应在本牌上放置至多4个玩家标记。你的影响力被移除或替换时，可将该离场立方体放在本牌上，保留其类型与所有者；此后的容纳数量没有上限。每个收尾阶段一次，移除此牌上2个标记，放置1个你的影响力。",
+        "effectText": "你的影响力被移除或替换时，可置于此牌上。每收尾阶段一次：移除2个卡牌标记→部署1个影响力。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [
           "markers"
         ],
         "includeCoverSlots": false,
-        "displayName": "多萝西"
+        "displayName": "多萝西",
+        "effectTextRef": {
+          "key": "core:character.operator.dorothy.tactic.detail"
+        }
       }
     ]
   },

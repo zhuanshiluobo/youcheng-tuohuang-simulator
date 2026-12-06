@@ -87,6 +87,26 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void ReleaseFromNewerOwner_FallsBackToPreviousLiveOwner()
+        {
+            var additiveOwner = new GameObject("Additive Font Driver Owner");
+            try
+            {
+                var cjk = AssetDatabase.LoadAssetAtPath<Font>(CjkAssetPath);
+                var latin = AssetDatabase.LoadAssetAtPath<Font>(LatinAssetPath);
+                ConfigureFontUtility(cjk, latin, additiveOwner);
+                InvokePrivateStaticMethod("Release", additiveOwner);
+
+                Assert.That(InvokeGetFont("GetCjkFont", 18), Is.SameAs(cjk));
+                Assert.That(InvokeGetFont("GetLatinFont", 18), Is.SameAs(latin));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(additiveOwner);
+            }
+        }
+
+        [Test]
         public void GetCjkFont_ReusesOneFontAcrossTextSizes()
         {
             var smallFont = InvokeGetFont("GetCjkFont", 12);

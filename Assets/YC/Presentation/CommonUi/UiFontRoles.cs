@@ -20,6 +20,7 @@ namespace YC.Presentation
         [SerializeField] private Font effectNumber;
         [SerializeField] private Font uiNumber;
         [SerializeField] private Font missingGlyphFallback;
+        [SerializeField] private Font missingGlyphBoldFallback;
 
         public Font Regular => regular;
         public Font Emphasis => emphasis;
@@ -27,6 +28,7 @@ namespace YC.Presentation
         public Font EffectNumber => effectNumber;
         public Font UiNumber => uiNumber;
         public Font MissingGlyphFallback => missingGlyphFallback;
+        public Font MissingGlyphBoldFallback => missingGlyphBoldFallback;
 
         public Font Get(UiFontRole role)
         {

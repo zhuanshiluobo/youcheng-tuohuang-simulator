@@ -53,6 +53,16 @@
       "iron": 0,
       "pureOriginium": 0,
       "goldVoucher": 0
+    },
+    "effectTextRef": {
+      "key": "core:facility.infected.facility.temporary_settlement.description",
+      "arguments": []
+    }
+  },
+  "presentation": {
+    "description": {
+      "key": "core:facility.infected.facility.temporary_settlement.description",
+      "arguments": []
     }
   }
 }

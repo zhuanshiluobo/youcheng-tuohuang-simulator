@@ -31,6 +31,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/replace_one_influence.lua"
+    "effectScript": "lua/facilities/replace_one_influence.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.replace_one_influence.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.replace_one_influence.description",
+      "arguments": []
+    }
   }
 }

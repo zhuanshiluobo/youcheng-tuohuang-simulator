@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "core:facility.facility_enterprise_office_blue.description": {
+      "parameters": {},
+      "template": "[icon:core:rule.enterprise_special]。"
+    },
+    "core:facility.facility_enterprise_office_red.description": {
+      "parameters": {},
+      "template": "[icon:core:rule.enterprise_special]。"
+    },
+    "core:facility.facility_enterprise_office_yellow.description": {
+      "parameters": {},
+      "template": "[icon:core:rule.enterprise_special]。"
+    },
+    "core:facility.infected.facility.rhodes_office_blue.description": {
+      "parameters": {},
+      "template": "[icon:core:rule.operator_dispatch]，或选择2家不同企业各执行[icon:core:rule.enterprise_upgrade]。"
+    },
+    "core:facility.infected.facility.rhodes_office_red.description": {
+      "parameters": {},
+      "template": "[icon:core:rule.operator_dispatch]，或选择2家不同企业各执行[icon:core:rule.enterprise_upgrade]。"
+    },
+    "core:facility.infected.facility.rhodes_office_yellow.description": {
+      "parameters": {},
+      "template": "[icon:core:rule.operator_dispatch]，或选择2家不同企业各执行[icon:core:rule.enterprise_upgrade]。"
+    },
+    "core:facility.infected.facility.temporary_settlement.description": {
+      "parameters": {},
+      "template": "参与样式宣告后，可将本设施回盒[icon:core:syntax.condition]获得12[icon:core:resource.gold_voucher]。"
+    },
+    "core:facility.template.build_additional_facility.effect": {
+      "parameters": {},
+      "template": "唯一；入场时执行[icon:core:rule.build]（仍需支付建设费用）。"
+    },
+    "core:facility.template.build_additional_facility.description": {
+      "parameters": {},
+      "template": "“我们提供高规格的防护，有效的抑制剂，并维护工人的个人利益。”"
+    },
+    "core:facility.template.build_extension_hub.effect": {
+      "parameters": {},
+      "template": "唯一；可从余下的延伸枢纽中选择1张并建设。"
+    },
+    "core:facility.template.build_extension_hub.description": {
+      "parameters": {},
+      "template": "“本城的第一座物流港，愿其能我们开辟一条……”"
+    },
+    "core:facility.template.choose_five_basic_resources.effect": {
+      "parameters": {},
+      "template": "合计获得5个[icon:core:resource.orirock]/[icon:core:resource.originium_shard]/[icon:core:resource.iron]。"
+    },
+    "core:facility.template.choose_five_basic_resources.description": {
+      "parameters": {},
+      "template": "当开采平台发展为移动城市，会有人想起它简陋的过往吗？"
+    },
+    "core:facility.template.claim_start_marker_at_cleanup.effect": {
+      "parameters": {},
+      "template": "唯一；本回合收尾阶段传递起始标记时由你获得（仅本回合最后建设的联邦理事处生效）。"
+    },
+    "core:facility.template.claim_start_marker_at_cleanup.description": {
+      "parameters": {},
+      "template": "尽管拓荒队之间各自为政，但依旧在一些方面受制于哥伦比亚当局。"
+    },
+    "core:facility.template.copy_adjacent_entry_effect.effect": {
+      "parameters": {},
+      "template": "唯一；选择1个十字相邻的非彩色设施，结算其入场效果。"
+    },
+    "core:facility.template.copy_adjacent_entry_effect.description": {
+      "parameters": {},
+      "template": "通过源源不断的能源供应，移动城市上的设施日以继夜地运作着，一刻不停。"
+    },
+    "core:facility.template.deploy_two_influences.effect": {
+      "parameters": {},
+      "template": "入场时执行[icon:core:rule.deploy][icon:core:rule.deploy]。"
+    },
+    "core:facility.template.deploy_two_influences.description": {
+      "parameters": {},
+      "template": "“虽不及高多汀开拓军的前人来得谨慎，但这些新人拓荒者们勇气尚可。”"
+    },
+    "core:facility.template.discount_originium_by_facility_color.effect": {
+      "parameters": {},
+      "template": "你的城市面板上每有1种非彩色设施，此设施的建设费用减少1[icon:core:resource.orirock]。"
+    },
+    "core:facility.template.discount_originium_by_facility_color.description": {
+      "parameters": {},
+      "template": "移动城市的优势既非武力，也非经济，而是可以躲避天灾的生产力。"
+    },
+    "core:facility.template.enterprise_office.effect": {
+      "parameters": {},
+      "template": "[icon:core:rule.enterprise_special]。"
+    },
+    "core:facility.template.free_city_move_and_deploy_route_influence.effect": {
+      "parameters": {},
+      "template": "免费执行1次[icon:core:rule.city_move]，在经过的航道放置1个己方影响力。"
+    },
+    "core:facility.template.free_city_move_and_deploy_route_influence.description": {
+      "parameters": {},
+      "template": "下层动力区关乎所有人的存亡，有必要对其进行翻修和改良。"
+    },
+    "core:facility.template.gain_gold_per_core_adjacent_facility.effect": {
+      "parameters": {},
+      "template": "每有1个与核心指挥塔十字相邻的设施，获得4[icon:core:resource.gold_voucher]。"
+    },
+    "core:facility.template.gain_gold_per_core_adjacent_facility.description": {
+      "parameters": {},
+      "template": "“哥伦比亚重视开拓与研究，当然也重视在其背后支持的贸易系统。”"
+    },
+    "core:facility.template.gain_iron_4.effect": {
+      "parameters": {},
+      "template": "获得4[icon:core:resource.iron]。"
+    },
+    "core:facility.template.gain_iron_4.description": {
+      "parameters": {},
+      "template": "少有人造物可以像异铁块一样，承受着这片大地的苦难而不变质。"
+    },
+    "core:facility.template.gain_originium_7.effect": {
+      "parameters": {},
+      "template": "获得7[icon:core:resource.orirock]。"
+    },
+    "core:facility.template.gain_originium_7.description": {
+      "parameters": {},
+      "template": "假如精炼源石是移动城市不断流动的血液，那提纯源岩便是坚实的肌肉。"
+    },
+    "core:facility.template.gain_originium_shard_6.effect": {
+      "parameters": {},
+      "template": "获得6[icon:core:resource.originium_shard]。"
+    },
+    "core:facility.template.gain_originium_shard_6.description": {
+      "parameters": {},
+      "template": "现在，移动城市有了跳动的心脏。"
+    },
+    "core:facility.template.remove_then_dispatch_or_explore.effect": {
+      "parameters": {},
+      "template": "入场时执行[icon:core:rule.remove][icon:core:rule.dispatch]；或执行1次探索。"
+    },
+    "core:facility.template.remove_then_dispatch_or_explore.description": {
+      "parameters": {},
+      "template": "从矿区回收的探索车辆正在进行细致的清洗，等待它的下一任主人。"
+    },
+    "core:facility.template.replace_one_influence.effect": {
+      "parameters": {},
+      "template": "入场时执行[icon:core:rule.replace]或[icon:core:rule.deploy]。"
+    },
+    "core:facility.template.replace_one_influence.description": {
+      "parameters": {},
+      "template": "“放心，把活儿交给专业的人。”"
+    },
+    "core:facility.template.reserve_extension_hub.effect": {
+      "parameters": {},
+      "template": "只能通过物流枢纽的入场效果进行建设。"
+    },
+    "core:facility.template.reserve_extension_hub.description": {
+      "parameters": {},
+      "template": "……权力与扩张之路。"
+    },
+    "core:facility.template.sell_resources.effect": {
+      "parameters": {},
+      "template": "你可以按以下单价出售任意资源：1[icon:core:resource.orirock]换3[icon:core:resource.gold_voucher]、1[icon:core:resource.originium_shard]换3[icon:core:resource.gold_voucher]、1[icon:core:resource.iron]换4[icon:core:resource.gold_voucher]、1[icon:core:resource.pure_originium]换15[icon:core:resource.gold_voucher]。"
+    },
+    "core:facility.template.sell_resources.description": {
+      "parameters": {},
+      "template": "“在这不一定能寻到最好的价格，但一定可以解你燃眉之急。”"
+    },
+    "core:facility.template.setup_core_command_tower.effect": {
+      "parameters": {},
+      "template": "唯一。"
+    },
+    "core:facility.template.setup_core_command_tower.description": {
+      "parameters": {},
+      "template": "“起航的第一个信号在塔顶点亮。”"
+    },
+    "core:facility.template.unique_only.effect": {
+      "parameters": {},
+      "template": "唯一。"
+    },
+    "core:facility.template.unique_only.description": {
+      "parameters": {},
+      "template": "行政体系的建立能够解决各种问题，特别是在这片正待开垦的荒原之上。"
+    }
+  }
+}

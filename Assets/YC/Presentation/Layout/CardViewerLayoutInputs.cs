@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -18,7 +19,18 @@ namespace YC.Presentation
         [SerializeField] private float buttonSpacing = 24;
         [SerializeField] private Item[] items;
         [SerializeField] private Label[] labels;
+        private readonly Dictionary<LayoutElement, float> referenceWidthOverrides = new Dictionary<LayoutElement, float>();
         private Vector2 previous = new Vector2(-1, -1);
+
+        public void SetReferenceWidthOverride(LayoutElement element, float referenceWidth)
+        {
+            if (element == null) return;
+            if (referenceWidth > 0f) referenceWidthOverrides[element] = referenceWidth;
+            else referenceWidthOverrides.Remove(element);
+            previous = new Vector2(-1, -1);
+            Refresh();
+        }
+
         private void OnEnable() { previous = new Vector2(-1, -1); Refresh(); }
         private void LateUpdate() { Refresh(); }
         private void OnRectTransformDimensionsChange() { Refresh(); }
@@ -36,7 +48,8 @@ namespace YC.Presentation
             foreach (var item in items)
             {
                 if (item.element == null) continue;
-                item.element.preferredWidth = item.referenceSize.x < 0 ? -1 : item.referenceSize.x * scale;
+                float widthRef = referenceWidthOverrides.TryGetValue(item.element, out var widthOverride) ? widthOverride : item.referenceSize.x;
+                item.element.preferredWidth = widthRef < 0 ? -1 : widthRef * scale;
                 item.element.preferredHeight = item.referenceSize.y < 0 ? -1 : item.referenceSize.y * scale;
             }
             foreach (var label in labels)

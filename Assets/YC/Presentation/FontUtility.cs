@@ -7,8 +7,25 @@ namespace YC.Presentation
 {
     public static class FontUtility
     {
+        private sealed class OwnerRegistration
+        {
+            public readonly Object Owner;
+            public readonly Font CjkFont;
+            public readonly Font LatinFont;
+            public readonly UiFontRoles RoleFonts;
+
+            public OwnerRegistration(Object owner, Font cjkFont, Font latinFont, UiFontRoles roleFonts)
+            {
+                Owner = owner;
+                CjkFont = cjkFont;
+                LatinFont = latinFont;
+                RoleFonts = roleFonts;
+            }
+        }
+
         private static readonly Dictionary<Font, FontFamily> ManagedFontFamilies = new Dictionary<Font, FontFamily>();
         private static readonly Dictionary<Font, string> ManagedFontOrigins = new Dictionary<Font, string>();
+        private static readonly List<OwnerRegistration> OwnerRegistrations = new List<OwnerRegistration>();
         private static Font cjkFont;
         private static Font latinFont;
         private static UiFontRoles roleFonts;
@@ -51,10 +68,26 @@ namespace YC.Presentation
                     "FontUtility requires serialized CJK and Latin fonts plus a live configuration owner.");
             }
 
-            cjkFont = configuredCjkFont;
-            latinFont = configuredLatinFont;
-            roleFonts = configuredRoles;
-            configurationOwner = owner;
+            PruneDeadOwners();
+            for (var i = OwnerRegistrations.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(OwnerRegistrations[i].Owner, owner))
+                {
+                    OwnerRegistrations.RemoveAt(i);
+                }
+            }
+
+            var registration = new OwnerRegistration(owner, configuredCjkFont, configuredLatinFont, configuredRoles);
+            OwnerRegistrations.Add(registration);
+            ApplyRegistration(registration);
+        }
+
+        private static void ApplyRegistration(OwnerRegistration registration)
+        {
+            cjkFont = registration.CjkFont;
+            latinFont = registration.LatinFont;
+            roleFonts = registration.RoleFonts;
+            configurationOwner = registration.Owner;
             ManagedFontFamilies.Clear();
             ManagedFontOrigins.Clear();
             ManagedFontFamilies[cjkFont] = FontFamily.Cjk;
@@ -69,6 +102,18 @@ namespace YC.Presentation
                 RegisterRole(roleFonts.EffectNumber, FontFamily.EffectNumber, "Serialized:EffectNumber");
                 RegisterRole(roleFonts.UiNumber, FontFamily.UiNumber, "Serialized:UiNumber");
                 RegisterRole(roleFonts.MissingGlyphFallback, FontFamily.Fallback, "Serialized:Fallback");
+                RegisterRole(roleFonts.MissingGlyphBoldFallback, FontFamily.Fallback, "Serialized:BoldFallback");
+            }
+        }
+
+        private static void PruneDeadOwners()
+        {
+            for (var i = OwnerRegistrations.Count - 1; i >= 0; i--)
+            {
+                if (OwnerRegistrations[i].Owner == null)
+                {
+                    OwnerRegistrations.RemoveAt(i);
+                }
             }
         }
 
@@ -81,8 +126,29 @@ namespace YC.Presentation
 
         internal static void Release(Object owner)
         {
-            if (owner == null || configurationOwner != owner)
+            if (owner == null)
             {
+                return;
+            }
+
+            var removed = false;
+            for (var i = OwnerRegistrations.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(OwnerRegistrations[i].Owner, owner) || OwnerRegistrations[i].Owner == null)
+                {
+                    OwnerRegistrations.RemoveAt(i);
+                    removed = true;
+                }
+            }
+
+            if (!removed && configurationOwner != owner)
+            {
+                return;
+            }
+
+            if (OwnerRegistrations.Count > 0)
+            {
+                ApplyRegistration(OwnerRegistrations[OwnerRegistrations.Count - 1]);
                 return;
             }
 
@@ -99,6 +165,7 @@ namespace YC.Presentation
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetRuntimeState()
         {
+            OwnerRegistrations.Clear();
             cjkFont = null;
             latinFont = null;
             roleFonts = null;

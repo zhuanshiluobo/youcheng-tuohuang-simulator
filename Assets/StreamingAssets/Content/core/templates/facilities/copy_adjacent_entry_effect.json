@@ -32,6 +32,14 @@
     },
     "unique": true,
     "uniqueGroupId": "附属能源设施",
-    "effectScript": "lua/facilities/copy_adjacent_entry.lua"
+    "effectScript": "lua/facilities/copy_adjacent_entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.copy_adjacent_entry_effect.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.copy_adjacent_entry_effect.description",
+      "arguments": []
+    }
   }
 }

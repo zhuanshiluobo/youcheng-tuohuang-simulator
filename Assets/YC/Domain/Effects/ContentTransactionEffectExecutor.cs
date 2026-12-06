@@ -92,10 +92,19 @@ namespace YC.Domain.Effects
                 {
                     if (activation.EffectTypeId != CharacterAbilityEffectExecutor.ActivationEffectTypeId || activation.PlayerId != context.Node.PlayerId) continue;
                     string ability = Text(activation.NormalizedArguments, "abilityId"), mode = Text(activation.NormalizedArguments, "mode");
-                    var use = context.State.CharacterUses.SingleOrDefault(u => u.UseId == Text(activation.NormalizedArguments, "useId") &&
-                        u.OwnerEffectId == activation.ParentEffectId && u.ExecutingPlayerId == context.Node.PlayerId);
-                    if (use == null || use.Finished || Value(activation.NormalizedArguments, "cardInstanceId")?.ReferenceId != use.CardInstanceId ||
-                        !use.ModeOrder.Contains(mode) || !use.Modes.Any(m => m.Mode == mode && m.AbilityId == ability)) continue;
+                    bool standalone = Flag(activation.NormalizedArguments, "standalone");
+                    string cardId = Value(activation.NormalizedArguments, "cardInstanceId")?.ReferenceId ?? string.Empty;
+                    if (standalone)
+                    {
+                        if (string.IsNullOrEmpty(cardId) || !context.State.ItemZones.Items.Any(i => i.ItemId == cardId)) continue;
+                    }
+                    else
+                    {
+                        var use = context.State.CharacterUses.SingleOrDefault(u => u.UseId == Text(activation.NormalizedArguments, "useId") &&
+                            u.OwnerEffectId == activation.ParentEffectId && u.ExecutingPlayerId == context.Node.PlayerId);
+                        if (use == null || use.Finished || cardId != use.CardInstanceId ||
+                            !use.ModeOrder.Contains(mode) || !use.Modes.Any(m => m.Mode == mode && m.AbilityId == ability)) continue;
+                    }
                     string eventId = StableIdFactory.Create("event", activation.EffectId, CharacterAbilityEffectExecutor.CharacterEffectActivatedEventType);
                     if (!context.State.EffectRuntime.RuleEvents.Any(e => e.EventId == eventId && e.SourceEffectId == activation.EffectId &&
                         e.OwnerNodeId == activation.EffectId && e.RouteKey == ability && e.PlayerId == context.Node.PlayerId) ||
@@ -108,8 +117,8 @@ namespace YC.Domain.Effects
                         if (primary == null || !context.Registry.TryGetCharacterReceiptScope(context.State, context.Node, ability,
                             primary.ContentHash, primary.DefinitionVersion, context.Node.PlayerId, out _)) continue;
                     }
-                    else if (!CharacterLifecycleService.GetModeOwnedEffects(context.State, use, activation).Contains(context.Node.EffectId)) continue;
-                    return use.CardInstanceId;
+                    else if (!CharacterLifecycleService.GetModeOwnedEffects(context.State, standalone ? null : context.State.CharacterUses.Single(u => u.UseId == Text(activation.NormalizedArguments, "useId")), activation).Contains(context.Node.EffectId)) continue;
+                    return cardId;
                 }
             }
             if (root?.ContinuationContext == null || string.IsNullOrEmpty(root.ContinuationContentHash) || root.PlayerId != context.Node.PlayerId)
@@ -120,7 +129,9 @@ namespace YC.Domain.Effects
             {
                 var card = Value(n.NormalizedArguments,"cardInstanceId");
                 string id = card?.Kind == NormalizedValueKind.StableReference ? card.ReferenceId : card?.StringValue;
-                if ((id == source || n.SourceId == "character-card:" + source || n.Settlement?.SourceItemId == source) && context.State.CharacterUses.Any(u => u.CardInstanceId == source && u.Modes.Any(m => m.AbilityId == root.ContinuationAbilityId && (m.Activated || n.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId && Text(n.NormalizedArguments,"abilityId") == root.ContinuationAbilityId)))) proven = true;
+                if ((id == source || n.SourceId == "character-card:" + source || n.Settlement?.SourceItemId == source) &&
+                    (n.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId && Flag(n.NormalizedArguments, "standalone") && Text(n.NormalizedArguments, "abilityId") == root.ContinuationAbilityId ||
+                     context.State.CharacterUses.Any(u => u.CardInstanceId == source && u.Modes.Any(m => m.AbilityId == root.ContinuationAbilityId && (m.Activated || n.EffectTypeId == CharacterAbilityEffectExecutor.ActivationEffectTypeId && Text(n.NormalizedArguments,"abilityId") == root.ContinuationAbilityId))))) proven = true;
                 if (n.PersistentSourceFacts?.SourceRef?.ItemId == source && n.PersistentSourceFacts.SourceRef.AbilityId == root.ContinuationAbilityId) proven = true;
                 if (n.Settlement?.SourceItemId == source && n.Settlement.AbilityId == root.ContinuationAbilityId &&
                     CharacterLifecycleService.IsSubscriptionActive(context.State, source, root.ContinuationAbilityId)) proven = true;

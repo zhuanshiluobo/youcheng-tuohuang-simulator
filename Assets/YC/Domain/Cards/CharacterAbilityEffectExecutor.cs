@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using YC.Domain.Commands;
 using YC.Domain.Effects;
+using YC.Domain.Items;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
@@ -137,6 +139,19 @@ namespace YC.Domain.Cards
                     EffectExecutorKind.IntrinsicFlow,
                     CharacterAbilityCatalog.CurrentDefinitionVersion));
             }
+
+            if (!registry.TryGet(LuaDomainEffectTypeIds.ActivateCharacterEffect, out _))
+            {
+                registry.Register(new EffectRegistration(
+                    LuaDomainEffectTypeIds.ActivateCharacterEffect,
+                    ExecuteStandaloneActivation,
+                    EffectExecutorKind.IntrinsicFlow,
+                    CharacterAbilityCatalog.CurrentDefinitionVersion)
+                {
+                    Validator = spec => ValidateStandaloneArguments(spec.NormalizedArguments),
+                    ExecutionDoesNotRetainState = true
+                });
+            }
         }
 
         public static EffectSpec CreateActivationSpec(
@@ -269,7 +284,10 @@ namespace YC.Domain.Cards
                     var contract = use.Modes.Find(value => value.Mode == mode);
                     contract.Activated = !HasFailedChild(context);
                 }
-                else CompleteCharacterUse(context, player, cardId);
+                else if (!ItemTransferEffectExecutor.Flag(context.Node.NormalizedArguments, "standalone"))
+                {
+                    CompleteCharacterUse(context, player, cardId);
+                }
                 var completed = EffectStepResult.Completed(NormalizedValue.CreateObject(new List<NormalizedValueEntry>
                 {
                     new NormalizedValueEntry { Name = "abilityId", Value = NormalizedValue.CreateString(abilityId) },
@@ -281,8 +299,9 @@ namespace YC.Domain.Cards
                 return completed;
             }
 
+            bool standalone = ItemTransferEffectExecutor.Flag(context.Node.NormalizedArguments, "standalone");
             if (use != null ? use.Finished || use.ExecutingPlayerId != context.Node.PlayerId || use.CardInstanceId != cardId || !use.ModeOrder.Contains(mode) || use.CompletedModes.Contains(mode) :
-                player.CoveredCharacterCardId != cardId || player.UsedCharacterThisRound)
+                !standalone && (player.CoveredCharacterCardId != cardId || player.UsedCharacterThisRound))
             {
                 return EffectStepResult.Failed("character_ability_activation_invalid");
             }
@@ -305,6 +324,111 @@ namespace YC.Domain.Cards
                 HostOnlyPayload = CreateActivationPayload(abilityId, cardId, mode, effectOrder, false, useId)
             });
             return result;
+        }
+
+        public static string ValidateStandaloneArguments(NormalizedValue arguments)
+        {
+            if (arguments == null || arguments.Kind != NormalizedValueKind.Object || !arguments.IsValid() || arguments.Properties == null)
+                return "activate_character_effect_arguments_invalid";
+            for (int i = 0; i < arguments.Properties.Count; i++)
+            {
+                string key = arguments.Properties[i]?.Name;
+                if (key != "kind" && key != "effectTypeId" && key != "presentation" &&
+                    key != "apiVersion" && key != "player" && key != "cardInstanceId" && key != "mode" && key != "effectOrder")
+                    return "activate_character_effect_unknown_field";
+            }
+
+            NormalizedValue apiVersion = Find(arguments, "apiVersion");
+            if (apiVersion == null || apiVersion.Kind != NormalizedValueKind.Integer || apiVersion.IntegerValue != 1)
+                return "activate_character_effect_api_version_invalid";
+
+            string playerText = ReadReference(arguments, "player");
+            if (!int.TryParse(playerText, out int playerId) || playerId < 1)
+                return "activate_character_effect_player_invalid";
+
+            if (string.IsNullOrEmpty(ReadReference(arguments, "cardInstanceId")))
+                return "activate_character_effect_card_invalid";
+
+            string mode = ReadString(arguments, "mode");
+            if (!string.Equals(mode, CharacterEffectModes.Strategy, StringComparison.Ordinal) &&
+                !string.Equals(mode, CharacterEffectModes.Tactic, StringComparison.Ordinal))
+                return "activate_character_effect_mode_invalid";
+
+            NormalizedValue orderValue = Find(arguments, "effectOrder");
+            if (orderValue != null && orderValue.Kind != NormalizedValueKind.String)
+                return "activate_character_effect_order_invalid";
+
+            return string.Empty;
+        }
+
+        private static EffectStepResult ExecuteStandaloneActivation(EffectExecutionContext context)
+        {
+            if (context == null || context.Node == null)
+                return EffectStepResult.Failed("activate_character_effect_context_invalid");
+
+            string validationError = ValidateStandaloneArguments(context.Node.NormalizedArguments);
+            if (validationError.Length > 0)
+                return EffectStepResult.Failed(validationError);
+
+            string cardId = ReadReference(context.Node.NormalizedArguments, "cardInstanceId");
+            string mode = ReadString(context.Node.NormalizedArguments, "mode");
+            string effectOrder = ReadString(context.Node.NormalizedArguments, "effectOrder");
+            if (!int.TryParse(ReadReference(context.Node.NormalizedArguments, "player"), out int playerId) ||
+                playerId != context.Node.PlayerId ||
+                context.State.FindPlayer(playerId) == null)
+            {
+                return EffectStepResult.Failed("activate_character_effect_player_invalid");
+            }
+
+            if (context.Node.FlowStage == "awaiting_activation")
+            {
+                if (HasNonTerminalChild(context))
+                    return EffectStepResult.NoProgress("角色牌效果子 Effect 尚未结束。");
+                if (HasFailedChild(context))
+                    return EffectStepResult.Failed("activate_character_effect_failed");
+
+                EffectNodeRuntimeState child = context.ChildNodes != null && context.ChildNodes.Count > 0 ? context.ChildNodes[0] : null;
+                if (child?.NormalizedResult != null)
+                    return EffectStepResult.Completed(child.NormalizedResult);
+
+                return EffectStepResult.Completed(ResultObject(
+                    new NormalizedValueEntry { Name = "cardInstanceId", Value = NormalizedValue.CreateStableReference("character_card", cardId) },
+                    new NormalizedValueEntry { Name = "mode", Value = NormalizedValue.CreateString(mode) },
+                    new NormalizedValueEntry { Name = "effectOrder", Value = NormalizedValue.CreateString(effectOrder) }));
+            }
+
+            ItemInstanceState item = context.State.ItemZones?.Items.Find(value => value.ItemId == cardId);
+            if (item == null || !ItemTypeRegistry.CreateBuiltIn().IsAssignableTo(item.TypeId, "core.character_card"))
+                return EffectStepResult.Failed("activate_character_effect_card_invalid");
+
+            var visible = new ItemZoneQuery().Project(context.State, GameStateViewer.Player(playerId));
+            if (visible == null || !visible.Items.Any(value => value.ItemId == cardId))
+                return EffectStepResult.Failed("activate_character_effect_card_not_visible");
+
+            CharacterCardDefinition definition = CharacterLifecycleService.GetDefinition(context.State, cardId);
+            string abilityId = mode == CharacterEffectModes.Strategy ? definition?.StrategyAbilityId : definition?.TacticAbilityId;
+            if (definition == null || string.IsNullOrEmpty(abilityId))
+                return EffectStepResult.Failed("activate_character_effect_ability_missing");
+
+            if (!context.Registry.CharacterActivationSubscriptions.TryGetValue(abilityId, out var subscriptionId) ||
+                !context.Registry.HasEventHandler(subscriptionId))
+            {
+                throw new KernelException(EffectFaultCodes.UnknownEventHandler, "角色能力缺少外部 Lua handler：" + abilityId);
+            }
+
+            EffectSpec activation = CreateActivationSpec(
+                cardId,
+                abilityId,
+                mode,
+                effectOrder,
+                context.Node.PlayerId,
+                "standalone:" + cardId + ":" + mode);
+            activation.NormalizedArguments.Properties.Add(new NormalizedValueEntry
+            {
+                Name = "standalone",
+                Value = NormalizedValue.CreateBoolean(true)
+            });
+            return EffectStepResult.Continue("awaiting_activation").AddChild(activation);
         }
 
         private static EffectStepResult ExecuteSequence(EffectExecutionContext context)

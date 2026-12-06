@@ -88,7 +88,7 @@ namespace YC.Presentation
         [SerializeField] private Text discardCountText;
         [SerializeField] private Button discardPreviewButton;
         [SerializeField] private string discardCountFormat = "弃牌 {0}";
-        [SerializeField] private string unnamedPlayerFormat = "玩家 {0}";
+        [SerializeField] private string unnamedPlayerFormat = "玩家{0}";
         private readonly int[] opponentIds = { -1, -1, -1 };
         private readonly int[] detailCounts = new int[3];
         private int expandedPlayerId = -1;

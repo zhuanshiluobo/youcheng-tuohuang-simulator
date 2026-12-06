@@ -358,7 +358,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 435405851914615982, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MinSize
-      value: 4
+      value: 12
       objectReference: {fileID: 0}
     - target: {fileID: 435405851914615982, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_FontSize
@@ -406,7 +406,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 740635117710854392, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MinSize
-      value: 0
+      value: 12
       objectReference: {fileID: 0}
     - target: {fileID: 740635117710854392, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_FontSize
@@ -470,11 +470,11 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 2461301856531413900, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MaxSize
-      value: 300
+      value: 40
       objectReference: {fileID: 0}
     - target: {fileID: 2461301856531413900, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MinSize
-      value: 3
+      value: 12
       objectReference: {fileID: 0}
     - target: {fileID: 2461301856531413900, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_FontSize
@@ -490,7 +490,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 3007995056258796204, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MinSize
-      value: 3
+      value: 12
       objectReference: {fileID: 0}
     - target: {fileID: 3007995056258796204, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_FontSize
@@ -586,7 +586,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5824245093669329205, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MinSize
-      value: 2
+      value: 12
       objectReference: {fileID: 0}
     - target: {fileID: 5824245093669329205, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_FontSize
@@ -646,7 +646,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7802986639994671980, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_MinSize
-      value: 3
+      value: 12
       objectReference: {fileID: 0}
     - target: {fileID: 7802986639994671980, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_FontSize
@@ -658,7 +658,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7802986639994671980, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_LineSpacing
-      value: 0
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 7802986639994671980, guid: a6c5387646ec56f43babb66b8d1b68bd, type: 3}
       propertyPath: m_FontData.m_AlignByGeometry

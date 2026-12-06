@@ -85,15 +85,31 @@ namespace YC.Tests.PlayMode.ExpansionRules
                 var entry = ((IEnumerable)Read(Expansion, "DetailEntries")).Cast<PlayerDetailEntry>().Single(e => e.SourceItemId == source);
                 var row = Rows().Single(r => (string)Read(r, "ItemId") == entry.EntryId);
                 Assert.That(((Text)Read(row, "DescriptionText")).text, Is.EqualTo(entry.EffectText));
-                yield return Click(ButtonObject(row, "bodyButton"), "明细正文直接查看来源 " + Item(source).DefinitionId);
-                var viewer = Active("CardViewer").Single();
-                Assert.That(Read(viewer, "Mode").ToString(), Is.EqualTo("Inspect"));
-                Assert.That(Read(viewer, "DisplayedSprite"), Is.SameAs(Call(Read(f.Registry, "CardVisualCatalog"),
-                    "GetCharacterFront", Item(source).DefinitionId)));
-                Assert.That(((IEnumerable)Read(Expansion, "InspectedItemIds")).Cast<string>(), Is.EqualTo(new[] { source }));
-                Assert.That(Active("EffectDialogShellView"), Is.Empty, "正文直接进入来源卡，不能打开内部区域列表");
-                yield return f.Capture("来源卡面_" + Item(source).DefinitionId, viewer);
-                yield return Click(viewer.gameObject, "关闭来源卡面返回本人明细");
+                yield return Click(ButtonObject(row, "bodyButton"), "明细正文查看来源 " + Item(source).DefinitionId);
+                if (source == closure)
+                {
+                    var stored = f.State.ItemZones.Items.Where(i => i.ZoneId == CardZone(closure, "orders")).Select(i => i.ItemId).ToArray();
+                    Assert.That(stored, Is.Not.Empty);
+                    Assert.That(Active("CardViewer"), Is.Empty);
+                    var browser = Active("EffectDialogShellView").Single();
+                    Assert.That(((IEnumerable)Read(Expansion, "InspectedItemIds")).Cast<string>(),
+                        Is.EqualTo(new[] { closure }.Concat(stored).ToArray()));
+                    yield return f.Capture("来源卡面_" + Item(source).DefinitionId, browser);
+                    var closeButton = browser.GetComponentsInChildren<Button>(true)
+                        .Single(b => b.name == "Cancel Selection" || b.transform.parent.name == "Cancel Selection");
+                    yield return Click(closeButton.gameObject, "关闭可露希尔及牌下设施列表返回本人明细");
+                }
+                else
+                {
+                    var viewer = Active("CardViewer").Single();
+                    Assert.That(Read(viewer, "Mode").ToString(), Is.EqualTo("Inspect"));
+                    Assert.That(Read(viewer, "DisplayedSprite"), Is.SameAs(Call(Read(f.Registry, "CardVisualCatalog"),
+                        "GetCharacterFront", Item(source).DefinitionId)));
+                    Assert.That(((IEnumerable)Read(Expansion, "InspectedItemIds")).Cast<string>(), Is.EqualTo(new[] { source }));
+                    Assert.That(Active("EffectDialogShellView"), Is.Empty, "无牌载卡牌时正文直接进入来源卡，不能打开内部区域列表");
+                    yield return f.Capture("来源卡面_" + Item(source).DefinitionId, viewer);
+                    yield return Click(viewer.gameObject, "关闭来源卡面返回本人明细");
+                }
                 Assert.That(Rows().Any(r => (string)Read(r, "ItemId") == entry.EntryId && r.gameObject.activeInHierarchy), Is.True);
                 Assert.That(JsonConvert.SerializeObject(f.State), Is.EqualTo(state));
             }

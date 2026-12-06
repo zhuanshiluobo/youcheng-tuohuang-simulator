@@ -55,7 +55,7 @@ namespace YC.Presentation.Editor
                         choice=Field(controller,"characterCardEffectChoiceDialog");
                         if(step%3==1)
                         {
-                            Call(choice,"ShowResourceSale",new[]{"源岩","源石碎片","异铁","至纯源石"},new[]{10,8,6,2},new[]{3,3,4,15},new Action<IReadOnlyList<int>>(_=>{}),new Action(()=>{}));
+                            Call(choice,"ShowResourceSale",new[]{"源岩","源石","异铁","至纯源石"},new[]{10,8,6,2},new[]{3,3,4,15},new Action<IReadOnlyList<int>>(_=>{}),new Action(()=>{}));
                             var page=(Component)Field(Field(choice,"shell"),"view");
                             page.GetComponentsInChildren<InputField>()[0].text="2";
                         }

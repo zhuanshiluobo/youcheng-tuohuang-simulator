@@ -268,8 +268,8 @@ namespace YC.Presentation
             var resources = player == null ? new ResourceSet() : player.Resources;
             var isSale = request.CandidateIds != null && request.CandidateIds.Contains("choice.confirm");
             var labels = isSale
-                ? new List<string> { "源岩", "源石碎片", "异铁", "至纯源石" }
-                : new List<string> { "源岩", "源石碎片", "异铁" };
+                ? new List<string> { "源岩", "源石", "异铁", "至纯源石" }
+                : new List<string> { "源岩", "源石", "异铁" };
             int total = 5;
             if (request.CandidateIds != null) foreach (var candidate in request.CandidateIds)
                 if (candidate.StartsWith("total:", StringComparison.Ordinal) && int.TryParse(candidate.Substring(6), out int requestedTotal)) total = requestedTotal;

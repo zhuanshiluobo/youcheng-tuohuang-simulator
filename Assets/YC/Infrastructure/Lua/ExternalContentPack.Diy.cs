@@ -280,7 +280,7 @@ namespace YC.Infrastructure.Lua
                 foreach (var property in obj.Properties().ToArray())
                 {
                     if (property.Value.Type == JTokenType.String &&
-                        new[] { "artwork", "script", "cleanupScript", "effectScript", "presentationScript", "detailScript", "dataTemplate" }.Contains(property.Name) &&
+                        new[] { "artwork", "cardArtwork", "script", "cleanupScript", "effectScript", "presentationScript", "detailScript", "dataTemplate" }.Contains(property.Name) &&
                         !string.IsNullOrEmpty((string)property.Value)) property.Value = mount((string)property.Value);
                     else RewritePaths(property.Value, mount);
                 }

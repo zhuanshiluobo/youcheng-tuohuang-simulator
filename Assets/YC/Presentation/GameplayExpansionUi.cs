@@ -72,11 +72,11 @@ namespace YC.Presentation
             public string ItemFormat = "{0} · 实例 {1}";
             public string StorageFormat = "{0} · 数量 {1}";
             public string EmptySlot = "空槽";
-            public string CubeStorage = "牌载Cube", FacilityStorage = "牌载设施";
+            public string CubeStorage = "牌载标记", FacilityStorage = "牌载设施";
             public string SourceFormat = "来源：{0} / {1}";
             public string OperationAvailable = "当前请求可操作", OperationUnavailable = "当前请求未授权操作";
             public string ViewerOnly = "仅可查看";
-            public string PlayerFormat = "玩家 {0}", NoOwner = "公共";
+            public string PlayerFormat = "玩家{0}", NoOwner = "公共";
             public string MissingCooperationMarker = "未参与";
             public string PersistentArea = "持续区", CoveredArea = "盖牌区", HandArea = "手牌区", DiscardArea = "弃牌区", StagingArea = "待结算区";
             public string SettlementTitle = "结算插入", VoucherCostFormat = "{0} 金券";
@@ -101,7 +101,7 @@ namespace YC.Presentation
             public string CurrentCharacterFormat = "当前角色：{0}", ModeOrderPending = "等待选择模式或顺序";
             public string MapLockLabel = "影响力锁定", CompactCurrentUseFormat = "{0} → {1}";
             public string MapCandidateFormat = "{0} · 所属区块 {1}";
-            public string RetiredArea = "公开回盒区", ReserveArea = "预备区", RewardPoolArea = "公共奖励区", PlayerRewardArea = "持有奖励区";
+            public string RetiredArea = "公开回盒区", ReserveArea = "预备区", RewardPoolArea = "公共奖励区", PlayerRewardArea = "玩家奖励区";
         }
 
         [SerializeField] private EnterpriseBoardCatalog enterpriseArtwork;
@@ -516,6 +516,12 @@ namespace YC.Presentation
             var values = request.PromptParameters?.Properties.Find(value => value.Name == "candidateDefinitionIds")?.Value;
             return index >= 0 && values?.Kind == NormalizedValueKind.Array && index < values.Items.Count ? values.Items[index].StringValue : string.Empty;
         }
+        public static string CandidateFace(InteractionRequestProjection request, string id)
+        {
+            int index = request.CandidateIds.IndexOf(id);
+            var values = request.PromptParameters?.Properties.Find(value => value.Name == "candidateFaceIds")?.Value;
+            return index >= 0 && values?.Kind == NormalizedValueKind.Array && index < values.Items.Count ? values.Items[index].StringValue : string.Empty;
+        }
         public static IReadOnlyList<EnterpriseSpecialCandidate> SpecialCandidates(InteractionRequestProjection request)
         {
             NormalizedValue Field(string name) => request.PromptParameters?.Properties.Find(value => value.Name == name)?.Value;
@@ -540,7 +546,7 @@ namespace YC.Presentation
                 hud.CharacterHandPanel.CloseCharacterCardViewer(); hud.CharacterHandPanel.CloseDiscardPreview();
             }
             var key = view.GameId + ":" + player + ":" + view.StateRevision + ":" + view.ItemZones.Items.Count + ":" +
-                view.Interactions.Count + ":" + view.CharacterSettlementOptions.Count;
+                view.Interactions.Count + ":" + view.CharacterSettlementOptions.Count + ":" + (view.PlayerRules?.Count ?? 0);
             // Refresh 在实际内容变化或宿主被热座清空后才更新条目，避免每帧销毁布局。
             if (ReferenceEquals(renderedSnapshot, view) && contentKey == key && rows.Values.All(value => value != null) && DetailDocumentsAreBound()) return;
             renderedSnapshot = view;
@@ -580,8 +586,29 @@ namespace YC.Presentation
                     if (entry.EffectTextRef != null)
                     {
                         var document = ResolveGameplayText(entry.EffectTextRef);
+                        if (document != null && entry.AppendedTextRefs != null && entry.AppendedTextRefs.Count > 0)
+                        {
+                            var mergedRuns = new List<GameplayTextRun>(document.Runs);
+                            var idBuilder = new System.Text.StringBuilder(document.Identity ?? string.Empty);
+                            var measBuilder = new System.Text.StringBuilder(document.MeasurementIdentity ?? string.Empty);
+                            foreach (var clauseRef in entry.AppendedTextRefs)
+                            {
+                                var clauseDoc = ResolveGameplayText(clauseRef);
+                                if (clauseDoc == null || clauseDoc.Runs.Count == 0) continue;
+                                mergedRuns.AddRange(clauseDoc.Runs);
+                                idBuilder.Append("|+").Append(clauseDoc.Identity ?? clauseRef.Key);
+                                measBuilder.Append("|+").Append(clauseDoc.MeasurementIdentity ?? clauseRef.Key);
+                            }
+                            document = new GameplayTextDocument(mergedRuns, idBuilder.ToString(), measBuilder.ToString());
+                        }
                         if (document != null && !string.IsNullOrEmpty(overflow))
-                            document = new GameplayTextDocument(document.Runs.Concat(new GameplayTextRun[] { new LineBreak(), new TextRun(overflow) }));
+                        {
+                            var overflowSuffix = "|overflow:" + overflow;
+                            document = new GameplayTextDocument(
+                                document.Runs.Concat(new GameplayTextRun[] { new LineBreak(), new TextRun(overflow) }),
+                                string.IsNullOrEmpty(document.Identity) ? string.Empty : document.Identity + overflowSuffix,
+                                string.IsNullOrEmpty(document.MeasurementIdentity) ? string.Empty : document.MeasurementIdentity + overflowSuffix);
+                        }
                         RenderEnterpriseDetails(row.DescriptionText.GetComponent<GameplayTextView>(), document, false);
                     }
                 }
@@ -633,7 +660,7 @@ namespace YC.Presentation
                     counters[key]++;
                 }
             }
-            var declared = source == null ? null : EntrepreneurCardPresentation.Definition(source.DefinitionId);
+            var declared = !entry.IncludeSupplyMarkers || source == null ? null : EntrepreneurCardPresentation.Definition(source.DefinitionId);
             foreach (var component in declared?.Components.Where(c => c.DestinationRole == "supply") ?? Enumerable.Empty<EntrepreneurComponentRecipe>())
             {
                 if (!view.CubeColors.Any(c => c.TypeId == component.TypeId)) continue;
@@ -674,10 +701,40 @@ namespace YC.Presentation
             if (entry == null || view == null) return;
             var current = ProjectDetails(view).FirstOrDefault(value => value.EntryId == entry.EntryId);
             if (!PlayerDetailEntryProjector.SameInspectionSource(entry, current)) return;
-            if (current.EntryKind == PlayerDetailEntryKind.StorageArea)
+            var storedCards = current.StorageZoneIds == null || current.StorageZoneIds.Count == 0
+                ? Array.Empty<ItemInstanceState>()
+                : view.ItemZones.Items.Where(i => current.StorageZoneIds.Contains(i.ZoneId) && i.PhysicalKind == ItemPhysicalKind.Card).ToArray();
+            if (current.EntryKind == PlayerDetailEntryKind.StorageArea || storedCards.Length > 0)
             {
-                var cards = view.ItemZones.Items.Where(i => current.StorageZoneIds.Contains(i.ZoneId) && i.PhysicalKind == ItemPhysicalKind.Card)
-                    .Select(i => new EntrepreneurCardPresentation { Id = i.ItemId, DefinitionId = i.DefinitionId, FaceId = "", Label = CardName(i.DefinitionId) }).ToArray();
+                cardViewer?.Dismiss();
+                ClearSourceInspection();
+                var cards = new List<EntrepreneurCardPresentation>();
+                if (current.EntryKind != PlayerDetailEntryKind.StorageArea && !string.IsNullOrEmpty(current.InspectionSourceItemId))
+                {
+                    var sourceItem = view.ItemZones.Items.Find(value => value.ItemId == current.InspectionSourceItemId);
+                    if (sourceItem != null && !storedCards.Any(i => i.ItemId == sourceItem.ItemId))
+                    {
+                        cards.Add(new EntrepreneurCardPresentation
+                        {
+                            Id = sourceItem.ItemId,
+                            DefinitionId = sourceItem.DefinitionId,
+                            FaceId = PlayerDetailEntryProjector.SourceFaceId(sourceItem),
+                            Label = ItemName(sourceItem.DefinitionId),
+                            ArtworkOverride = ResolveItemCardSprite(sourceItem)
+                        });
+                    }
+                }
+                foreach (var item in storedCards)
+                {
+                    cards.Add(new EntrepreneurCardPresentation
+                    {
+                        Id = item.ItemId,
+                        DefinitionId = item.DefinitionId,
+                        FaceId = PlayerDetailEntryProjector.SourceFaceId(item),
+                        Label = ItemName(item.DefinitionId),
+                        ArtworkOverride = ResolveItemCardSprite(item)
+                    });
+                }
                 if (storageBrowser == null) storageBrowser = new CardCollectionBrowser(hud.DialogRegistry, hud.Frame.ContentRect);
                 storageBrowserCurrent = GuardSnapshot(view); InspectedItemIds = cards.Select(c => c.Id).ToArray();
                 storageBrowser.Show(current.DisplayName, entrepreneurUiCopy.BrowseHint, cards, storageBrowserCurrent,
@@ -991,16 +1048,24 @@ namespace YC.Presentation
             hud.Frame.RenderGameplayText(host, document, singleLine);
         private void Inspect(string id) => OpenSourceCard(id, VisibleView());
 
+        private Sprite ResolveItemCardSprite(ItemInstanceState item)
+        {
+            if (item == null) return null;
+            var faceId = PlayerDetailEntryProjector.SourceFaceId(item);
+            var sprite = hud.DialogRegistry.CardVisualCatalog.GetCardSprite(item.DefinitionId, faceId);
+            if (sprite == null)
+                sprite = ExternalContentRuntime.GetArtworkSprite("contract", item.DefinitionId);
+            return sprite;
+        }
+
         private void OpenSourceCard(string id, GameStateView view)
         {
+            if (storageBrowser?.IsShowing == true) { storageBrowser.Hide(); storageBrowserCurrent = null; }
             var item = view?.ItemZones.Items.Find(value => value.ItemId == id);
             inspectedDetailEntry = null;
             if (item == null) { cardViewer?.Dismiss(); ClearSourceInspection(); return; }
             inspectedSettlementOptionId = inspectedSettlementWindowId = null;
-            var sprite = hud.DialogRegistry.CardVisualCatalog.GetCharacterFront(item.DefinitionId) ?? hud.DialogRegistry.CardVisualCatalog.GetFacility(item.DefinitionId);
-            if (sprite == null) sprite = ExternalContentRuntime.GetArtworkSprite("award", item.DefinitionId) ?? ExternalContentRuntime.GetArtworkSprite("contract", item.DefinitionId);
-            if (sprite == null) sprite = ExternalContentRuntime.GetDeclaredCardArtwork(item.DefinitionId,
-                PlayerDetailEntryProjector.SourceFaceId(item));
+            var sprite = ResolveItemCardSprite(item);
             if (sprite == null) { cardViewer?.Dismiss(); ClearSourceInspection(); return; }
             inspectedPlayer = getPlayer();
             inspectedSourceId = id;

@@ -7,7 +7,7 @@ using UnityEngine.UI;
 
 namespace YC.Presentation
 {
-    public enum CardViewerMode { Inspect, UseCharacter, GameBoxCharacterInspect }
+    public enum CardViewerMode { Inspect, UseCharacter, GameBoxCharacterInspect, UseQuickAction }
     public enum CardViewerEffect { Plot, Strategy }
 
     /// <summary>仅消费调用方有权展示的图像；使用资格与提交仍由正式工作流复核。</summary>
@@ -31,14 +31,24 @@ namespace YC.Presentation
         [SerializeField] private Button plotButton;
         [SerializeField] private Button strategyButton;
         [SerializeField] private Button cancelButton;
+        [SerializeField] private Text cancelLabel;
         [SerializeField] private string inspectTitle = "卡牌详情";
         [SerializeField] private string useTitle = "使用角色牌";
+        [SerializeField] private string quickActionTitle = "使用快速行动";
         [SerializeField] private string useHint = "";
         [SerializeField] private string plotUnavailableFormat = "计谋：{0}";
         [SerializeField] private string strategyUnavailableFormat = "策略：{0}";
+        [SerializeField] private string cancelButtonText = "取消";
+        [SerializeField] private string declineSecondModeButtonText = "放弃使用";
+        [SerializeField] private string quickActionConfirmButtonText = "确认使用";
+        [SerializeField] private string quickActionDeclineButtonText = "放弃";
+        private Text strategyLabel;
+        private string strategyButtonDefaultText;
+        private GameObject effectGap;
         private Func<bool> isCurrent;
         private Action closed;
         private Action<CardViewerEffect> requestEffect;
+        private Action confirmQuickAction;
         private GameObject returnFocus;
         private bool pending;
         private bool boundCanPlot, boundCanStrategy, submissionAvailable;
@@ -54,7 +64,13 @@ namespace YC.Presentation
         public RawImage GameBoxBackImage => gameBoxBackImage;
         public Button PlotButton => plotButton;
         public Button StrategyButton => strategyButton;
+        public Button ConfirmQuickActionButton => strategyButton;
         public Button CancelButton => cancelButton;
+        public string CancelButtonText => cancelButtonText;
+        public string DeclineSecondModeButtonText => declineSecondModeButtonText;
+        public string QuickActionTitle => quickActionTitle;
+        public string QuickActionConfirmButtonText => quickActionConfirmButtonText;
+        public string QuickActionDeclineButtonText => quickActionDeclineButtonText;
         public static bool WasEscapeConsumedThisFrame() => escapeFrame == Time.frameCount;
         public static bool HasOpenViewer() => FindObjectOfType<CardViewer>() != null;
 
@@ -62,16 +78,35 @@ namespace YC.Presentation
         {
             reason = window == null || cardImage == null || cardAspect == null || title == null ||
                 hint == null || actions == null || inspectHint == null || plotButton == null ||
-                strategyButton == null || cancelButton == null ? "卡牌查看器引用不完整。" : string.Empty;
+                strategyButton == null || cancelButton == null || cancelLabel == null ? "卡牌查看器引用不完整。" : string.Empty;
             return reason.Length == 0;
+        }
+
+        private void EnsureButtonPartReferences()
+        {
+            if (strategyLabel == null && strategyButton != null)
+            {
+                strategyLabel = strategyButton.GetComponentInChildren<Text>(true);
+                if (strategyLabel != null) strategyButtonDefaultText = strategyLabel.text;
+            }
+            if (effectGap == null && actions != null)
+            {
+                var gap = actions.transform.Find("Effect Gap");
+                if (gap != null) effectGap = gap.gameObject;
+            }
         }
 
         private void Awake()
         {
+            EnsureButtonPartReferences();
             YC.PlayerJourney.PlayerAutomationId.Attach(plotButton.gameObject, "action.character.tactic");
             YC.PlayerJourney.PlayerAutomationId.Attach(strategyButton.gameObject, "action.character.strategy");
             plotButton.onClick.AddListener(() => Request(CardViewerEffect.Plot));
-            strategyButton.onClick.AddListener(() => Request(CardViewerEffect.Strategy));
+            strategyButton.onClick.AddListener(() =>
+            {
+                if (Mode == CardViewerMode.UseQuickAction) ConfirmQuickAction();
+                else Request(CardViewerEffect.Strategy);
+            });
             cancelButton.onClick.AddListener(Close);
         }
 
@@ -106,11 +141,18 @@ namespace YC.Presentation
             hintDocumentView?.ClearBinding();
             hint.text = string.Empty;
             CardArtworkView.SetTexture(gameBoxBackImage, back);
-            gameBoxBackAspect.aspectRatio = (float)back.width / back.height;
+            float backAspect = (float)back.width / back.height;
+            gameBoxBackAspect.aspectRatio = backAspect;
+            if (backAspect > 1.001f)
+            {
+                var layoutInputs = window == null ? null : window.GetComponent<CardViewerLayoutInputs>();
+                var backContain = gameBoxBackImage.transform.parent == null ? null : gameBoxBackImage.transform.parent.GetComponent<LayoutElement>();
+                layoutInputs?.SetReferenceWidthOverride(backContain, Mathf.Clamp(Mathf.Ceil(558f * backAspect), 520f, 771f));
+            }
             gameBoxOpenedAt = Time.unscaledTime;
         }
 
-        public void OpenCharacter(string cardId, Sprite sprite, bool canPlot, bool canStrategy,            GameplayTextDocument plotReason, GameplayTextDocument strategyReason, Func<bool> valid,
+        public void OpenCharacter(string cardId, Sprite sprite, bool canPlot, bool canStrategy, GameplayTextDocument plotReason, GameplayTextDocument strategyReason, Func<bool> valid,
             Action<CardViewerEffect> onRequest, Action onClose)
         {
             if (hintDocumentView == null || renderGameplayText == null)
@@ -156,6 +198,8 @@ namespace YC.Presentation
             CardId = cardId;
             requestEffect = onRequest;
             boundCanPlot = canPlot; boundCanStrategy = canStrategy;
+            if (cancelLabel != null)
+                cancelLabel.text = cancelButtonText;
             RefreshSubmissionAvailability(true);
             hintDocumentView?.ClearBinding();
             hint.text = canPlot && canStrategy ? useHint :
@@ -164,12 +208,40 @@ namespace YC.Presentation
                 (!canStrategy ? string.Format(strategyUnavailableFormat, strategyReason) : string.Empty);
         }
 
+        public void OpenQuickAction(string cardId, Sprite sprite, Func<bool> valid, Action onConfirm, Action onClose = null)
+        {
+            if (valid == null || onConfirm == null)
+                throw new ArgumentException("快速行动门禁必须提供资格校验和唯一确认入口。");
+            Present(CardViewerMode.UseQuickAction, sprite, valid, onClose);
+            CardId = cardId ?? string.Empty;
+            requestEffect = null;
+            confirmQuickAction = onConfirm;
+            boundCanPlot = false;
+            boundCanStrategy = true;
+            if (strategyLabel != null) strategyLabel.text = quickActionConfirmButtonText;
+            if (cancelLabel != null) cancelLabel.text = quickActionDeclineButtonText;
+            cancelButton.interactable = true;
+            RefreshSubmissionAvailability(true);
+            hintDocumentView?.ClearBinding();
+            hint.text = string.Empty;
+        }
+
+        public void SetCancelButtonText(string labelOverride)
+        {
+            if (cancelLabel != null)
+            {
+                cancelLabel.text = string.IsNullOrEmpty(labelOverride) ? cancelButtonText : labelOverride;
+            }
+        }
+
         private void Present(CardViewerMode mode, Sprite sprite, Func<bool> valid, Action onClose)
         {
             if (sprite == null) throw new ArgumentNullException(nameof(sprite));
             if (!TryValidateConfiguration(out var reason)) throw new InvalidOperationException(reason);
+            EnsureButtonPartReferences();
             Mode = mode;
             pending = false;
+            confirmQuickAction = null;
             CanSubmit = null;
             isCurrent = valid;
             closed = onClose;
@@ -179,14 +251,56 @@ namespace YC.Presentation
             if (gameBoxBackImage != null) CardArtworkView.SetTexture(gameBoxBackImage, null);
             if (gameBoxFaceGap != null) gameBoxFaceGap.SetActive(gameBoxFaces);
             if (gameBoxBackContain != null) gameBoxBackContain.SetActive(gameBoxFaces);
+            var layoutInputs = window == null ? null : window.GetComponent<CardViewerLayoutInputs>();
+            var frontContain = cardImage == null || cardImage.transform.parent == null ? null : cardImage.transform.parent.GetComponent<LayoutElement>();
+            var backContain = gameBoxBackImage == null || gameBoxBackImage.transform.parent == null ? null : gameBoxBackImage.transform.parent.GetComponent<LayoutElement>();
+            layoutInputs?.SetReferenceWidthOverride(backContain, -1f);
+            float aspect = CardArtworkView.AspectRatio(sprite);
+            if (mode != CardViewerMode.UseCharacter && aspect > 1.001f)
+            {
+                float maxReferenceWidth = gameBoxFaces ? 771f : 1582f;
+                layoutInputs?.SetReferenceWidthOverride(frontContain, Mathf.Clamp(Mathf.Ceil(558f * aspect), 520f, maxReferenceWidth));
+            }
+            else
+            {
+                layoutInputs?.SetReferenceWidthOverride(frontContain, -1f);
+            }
             CardArtworkView.Set(cardImage, sprite);
-            cardAspect.aspectRatio = CardArtworkView.AspectRatio(sprite);
-            title.text = mode == CardViewerMode.UseCharacter ? useTitle : inspectTitle;
-            actions.SetActive(mode == CardViewerMode.UseCharacter);
-            inspectHint.SetActive(mode != CardViewerMode.UseCharacter);
+            cardAspect.aspectRatio = aspect;
+            bool isQuickAction = mode == CardViewerMode.UseQuickAction;
+            bool hasActions = mode == CardViewerMode.UseCharacter || isQuickAction;
+            title.text = mode == CardViewerMode.UseCharacter ? useTitle : isQuickAction ? quickActionTitle : inspectTitle;
+            actions.SetActive(hasActions);
+            inspectHint.SetActive(!hasActions);
+            if (plotButton != null) plotButton.gameObject.SetActive(!isQuickAction);
+            if (effectGap != null) effectGap.SetActive(!isQuickAction);
+            if (!isQuickAction && strategyLabel != null && strategyButtonDefaultText != null)
+                strategyLabel.text = strategyButtonDefaultText;
+            if (isQuickAction)
+            {
+                YC.PlayerJourney.PlayerAutomationId.Attach(strategyButton.gameObject, "action.quick.confirm");
+                YC.PlayerJourney.PlayerAutomationId.Attach(cancelButton.gameObject, "action.quick.cancel");
+            }
+            else
+            {
+                YC.PlayerJourney.PlayerAutomationId.Attach(strategyButton.gameObject, "action.character.strategy");
+                YC.PlayerJourney.PlayerAutomationId.Attach(plotButton.gameObject, "action.character.tactic");
+                YC.PlayerJourney.PlayerAutomationId.Attach(cancelButton.gameObject, "action.character.cancel");
+            }
             GameplayHudFrame.Active?.ShowPage(gameObject, false);
             if (GameplayHudFrame.Active == null) gameObject.SetActive(true);
             EventSystem.current?.SetSelectedGameObject(null);
+        }
+
+        private void ConfirmQuickAction()
+        {
+            if (!IsShowing || pending || Mode != CardViewerMode.UseQuickAction || confirmQuickAction == null ||
+                !submissionAvailable || CanSubmit?.Invoke() == false || !strategyButton.interactable) return;
+            if (isCurrent == null || !isCurrent()) { Dismiss(); return; }
+            pending = true;
+            var submit = confirmQuickAction;
+            Dismiss();
+            submit();
         }
 
         private void Request(CardViewerEffect effect)
@@ -204,10 +318,22 @@ namespace YC.Presentation
 
         public void RefreshSubmissionAvailability(bool canSubmit)
         {
+            if (Mode == CardViewerMode.UseQuickAction)
+            {
+                if (confirmQuickAction == null) return;
+                submissionAvailable = canSubmit;
+                strategyButton.interactable = canSubmit && !pending;
+                strategyButton.GetComponent<UiTextureButtonState>()?.Refresh();
+                cancelButton.GetComponent<UiTextureButtonState>()?.Refresh();
+                return;
+            }
             if (Mode != CardViewerMode.UseCharacter || requestEffect == null) return;
             submissionAvailable = canSubmit;
             plotButton.interactable = boundCanPlot && canSubmit && !pending;
             strategyButton.interactable = boundCanStrategy && canSubmit && !pending;
+            plotButton.GetComponent<UiTextureButtonState>()?.Refresh();
+            strategyButton.GetComponent<UiTextureButtonState>()?.Refresh();
+            cancelButton.GetComponent<UiTextureButtonState>()?.Refresh();
         }
 
         public void SetReturn(Action onClose, Func<bool> valid)
@@ -233,6 +359,7 @@ namespace YC.Presentation
         {
             closed = null;
             requestEffect = null;
+            confirmQuickAction = null;
             isCurrent = null;
             CanSubmit = null; submissionAvailable = false;
             returnFocus = null;
@@ -251,7 +378,7 @@ namespace YC.Presentation
         private void Update()
         {
             if (isCurrent != null && !isCurrent()) { Dismiss(); return; }
-            if (Mode == CardViewerMode.UseCharacter && CanSubmit != null)
+            if ((Mode == CardViewerMode.UseCharacter || Mode == CardViewerMode.UseQuickAction) && CanSubmit != null)
                 RefreshSubmissionAvailability(CanSubmit());
             if (Input.GetKeyDown(KeyCode.Escape))
             {
@@ -271,8 +398,9 @@ namespace YC.Presentation
         {
             if (Mode == CardViewerMode.GameBoxCharacterInspect &&
                 Time.unscaledTime - gameBoxOpenedAt < gameBoxOpeningClickGuardSeconds) return;
+            bool isActionGate = Mode == CardViewerMode.UseCharacter || Mode == CardViewerMode.UseQuickAction;
             if (eventData != null && eventData.button == PointerEventData.InputButton.Left &&
-                (Mode != CardViewerMode.UseCharacter ||
+                (!isActionGate ||
                  !RectTransformUtility.RectangleContainsScreenPoint(window, eventData.position, eventData.pressEventCamera)))
                 Close();
         }

@@ -196,7 +196,7 @@ namespace YC.Presentation.Workflows
                 },
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u7ed3\u675f\u56de\u5408\u547d\u4ee4"))
+                    CommandGateway.BuildWaitingForHostPrompt("结束回合命令"))
                 {
                     OnAppliedLocally = result =>
                     {

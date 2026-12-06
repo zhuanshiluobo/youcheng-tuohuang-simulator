@@ -179,9 +179,12 @@ namespace YC.Presentation
             if (maximumTextWidth < minimumTextWidth)
                 throw new InvalidOperationException("结算按钮的文字宽度配置无效：最大宽度小于最小宽度。");
             // 首次绑定可能早于父级布局；窄视口只负责裁切和横向滚动，不能把条目最小宽度当作视口门槛。
-            var cap = Mathf.Max(minimumTextWidth, Mathf.Floor(Mathf.Min(maximumTextWidth, Mathf.Max(0, availableWidth)) / 2) * 2);
-            layout.preferredWidth = Mathf.Min(cap, Mathf.Ceil(Mathf.Max(minimumTextWidth,
-                measuredLabelWidth + (option.Presentation.ContentMode == "icon_text" ? iconTextPadding : textPadding)) / 2) * 2);
+            bool hasIcon = option.Presentation.ContentMode == "icon_text";
+            float effectivePadding = hasIcon ? iconTextPadding : textPadding;
+            float minChipWidth = hasIcon ? Mathf.Max(minimumTextWidth, iconTextPadding + 64f) : minimumTextWidth;
+            var cap = Mathf.Max(minChipWidth, Mathf.Floor(Mathf.Min(maximumTextWidth, Mathf.Max(0, availableWidth)) / 2) * 2);
+            layout.preferredWidth = Mathf.Min(cap, Mathf.Ceil(Mathf.Max(minChipWidth,
+                measuredLabelWidth + effectivePadding) / 2) * 2);
         }
         public void SetPending(bool value) { pending = value; RefreshState(); }
         public void SetDisplayOnly()

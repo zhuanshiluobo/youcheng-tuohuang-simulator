@@ -174,11 +174,14 @@ MonoBehaviour:
   plotButton: {fileID: 100065}
   strategyButton: {fileID: 100078}
   cancelButton: {fileID: 100091}
+  cancelLabel: {fileID: 100097}
   inspectTitle: 卡牌详情
   useTitle: 使用角色牌
   useHint: ""
   plotUnavailableFormat: "计谋：{0}"
   strategyUnavailableFormat: "策略：{0}"
+  cancelButtonText: 取消
+  declineSecondModeButtonText: 放弃使用
 --- !u!1 &100008
 GameObject:
   m_ObjectHideFlags: 0
@@ -507,7 +510,6 @@ GameObject:
   - component: {fileID: 100022}
   - component: {fileID: 100023}
   - component: {fileID: 100024}
-  - component: {fileID: 100025}
   - component: {fileID: 100026}
   m_Layer: 5
   m_Name: Title
@@ -568,7 +570,7 @@ MonoBehaviour:
     m_FontSize: 40
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -577,22 +579,6 @@ MonoBehaviour:
     m_VerticalOverflow: 0
     m_LineSpacing: 1
   m_Text: "\u5361\u724c\u8be6\u60c5"
---- !u!114 &100025
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 100021}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4d1747f7b708ad54696515993174a2c2, type: 3}
-  m_Name:
-  m_EditorClassIdentifier:
-  fonts: {fileID: 11400000, guid: 28fb9ecaab0c9024699a38366cdeb6aa, type: 2}
-  role: 1
-  style: 0
-  baselineOffset: 0
 --- !u!114 &100026
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -967,7 +953,6 @@ GameObject:
   - component: {fileID: 100047}
   - component: {fileID: 100048}
   - component: {fileID: 9501040}
-  - component: {fileID: 100049}
   - component: {fileID: 100050}
   m_Layer: 5
   m_Name: Use Hint
@@ -1028,7 +1013,7 @@ MonoBehaviour:
     m_FontSize: 18
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -1037,22 +1022,6 @@ MonoBehaviour:
     m_VerticalOverflow: 0
     m_LineSpacing: 1
   m_Text: ""
---- !u!114 &100049
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 100045}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4d1747f7b708ad54696515993174a2c2, type: 3}
-  m_Name:
-  m_EditorClassIdentifier:
-  fonts: {fileID: 11400000, guid: 28fb9ecaab0c9024699a38366cdeb6aa, type: 2}
-  role: 0
-  style: 0
-  baselineOffset: 0
 --- !u!114 &100050
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1435,7 +1404,6 @@ GameObject:
   - component: {fileID: 100069}
   - component: {fileID: 100070}
   - component: {fileID: 100071}
-  - component: {fileID: 100072}
   m_Layer: 5
   m_Name: Label
   m_TagString: Untagged
@@ -1491,11 +1459,11 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   m_FontData:
-    m_Font: {fileID: 12800000, guid: 583ab100aa403d043b49362948eef356, type: 3}
+    m_Font: {fileID: 12800000, guid: 5c5a187d1eb86944c93f847ec521c324, type: 3}
     m_FontSize: 26
-    m_FontStyle: 1
+    m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -1504,22 +1472,6 @@ MonoBehaviour:
     m_VerticalOverflow: 0
     m_LineSpacing: 1
   m_Text: "\u8ba1\u8c0b"
---- !u!114 &100072
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 100068}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4d1747f7b708ad54696515993174a2c2, type: 3}
-  m_Name:
-  m_EditorClassIdentifier:
-  fonts: {fileID: 11400000, guid: 28fb9ecaab0c9024699a38366cdeb6aa, type: 2}
-  role: 2
-  style: 1
-  baselineOffset: 0
 --- !u!1 &100073
 GameObject:
   m_ObjectHideFlags: 0
@@ -1701,7 +1653,6 @@ GameObject:
   - component: {fileID: 100082}
   - component: {fileID: 100083}
   - component: {fileID: 100084}
-  - component: {fileID: 100085}
   m_Layer: 5
   m_Name: Label
   m_TagString: Untagged
@@ -1757,11 +1708,11 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   m_FontData:
-    m_Font: {fileID: 12800000, guid: 583ab100aa403d043b49362948eef356, type: 3}
+    m_Font: {fileID: 12800000, guid: 5c5a187d1eb86944c93f847ec521c324, type: 3}
     m_FontSize: 26
-    m_FontStyle: 1
+    m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -1770,22 +1721,6 @@ MonoBehaviour:
     m_VerticalOverflow: 0
     m_LineSpacing: 1
   m_Text: "\u7b56\u7565"
---- !u!114 &100085
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 100081}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4d1747f7b708ad54696515993174a2c2, type: 3}
-  m_Name:
-  m_EditorClassIdentifier:
-  fonts: {fileID: 11400000, guid: 28fb9ecaab0c9024699a38366cdeb6aa, type: 2}
-  role: 2
-  style: 1
-  baselineOffset: 0
 --- !u!1 &100086
 GameObject:
   m_ObjectHideFlags: 0
@@ -1967,7 +1902,6 @@ GameObject:
   - component: {fileID: 100095}
   - component: {fileID: 100096}
   - component: {fileID: 100097}
-  - component: {fileID: 100098}
   m_Layer: 5
   m_Name: Label
   m_TagString: Untagged
@@ -2023,11 +1957,11 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   m_FontData:
-    m_Font: {fileID: 12800000, guid: 583ab100aa403d043b49362948eef356, type: 3}
+    m_Font: {fileID: 12800000, guid: 5c5a187d1eb86944c93f847ec521c324, type: 3}
     m_FontSize: 26
-    m_FontStyle: 1
+    m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -2036,22 +1970,6 @@ MonoBehaviour:
     m_VerticalOverflow: 0
     m_LineSpacing: 1
   m_Text: "\u53d6\u6d88"
---- !u!114 &100098
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 100094}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4d1747f7b708ad54696515993174a2c2, type: 3}
-  m_Name:
-  m_EditorClassIdentifier:
-  fonts: {fileID: 11400000, guid: 28fb9ecaab0c9024699a38366cdeb6aa, type: 2}
-  role: 2
-  style: 1
-  baselineOffset: 0
 --- !u!1 &100099
 GameObject:
   m_ObjectHideFlags: 0
@@ -2063,7 +1981,6 @@ GameObject:
   - component: {fileID: 100100}
   - component: {fileID: 100101}
   - component: {fileID: 100102}
-  - component: {fileID: 100103}
   m_Layer: 5
   m_Name: Inspect Hint
   m_TagString: Untagged
@@ -2123,7 +2040,7 @@ MonoBehaviour:
     m_FontSize: 18
     m_FontStyle: 0
     m_BestFit: 0
-    m_MinSize: 10
+    m_MinSize: 12
     m_MaxSize: 40
     m_Alignment: 4
     m_AlignByGeometry: 0
@@ -2132,22 +2049,6 @@ MonoBehaviour:
     m_VerticalOverflow: 0
     m_LineSpacing: 1
   m_Text: 点击卡牌或空白处返回，也可按 Esc
---- !u!114 &100103
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 100099}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 4d1747f7b708ad54696515993174a2c2, type: 3}
-  m_Name:
-  m_EditorClassIdentifier:
-  fonts: {fileID: 11400000, guid: 28fb9ecaab0c9024699a38366cdeb6aa, type: 2}
-  role: 0
-  style: 0
-  baselineOffset: 0
 --- !u!114 &100106
 MonoBehaviour:
   m_ObjectHideFlags: 0

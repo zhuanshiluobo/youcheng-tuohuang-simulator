@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "core:award.infected.award.enterprise_special.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.quick_action]在主要行动前或后，选择并执行1项你已解锁的[icon:core:rule.enterprise_special]，随后将本授勋卡回盒（不占角色使用次数）。"
+    },
+    "core:award.infected.award.permanent_support.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][b]每个收尾阶段一次：[/b]获得3[icon:core:resource.gold_voucher]和1个任选基础资源（[icon:core:resource.orirock]／[icon:core:resource.originium_shard]／[icon:core:resource.iron]），[icon:core:rule.dispatch]。"
+    },
+    "core:award.infected.award.roads.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate]获得20[icon:core:resource.gold_voucher]，选择2条尚非公路的不同航道，按玩家顺序移除其上所有影响力并各放置1枚公路，随后将本授勋卡回盒（可选择空航道）。"
+    },
+    "core:award.infected.award.score.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate]获得[icon:core:resource.score|value=1]，随后将本授勋卡回盒。"
+    },
+    "core:contract.infected.contract.lifetime_security.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game]正常采集和终局计分时，将每个区块中岩蹄安保公司的影响力按每2个计为你的1个影响力（余数不计）；公司仍是独立主体，向公司支付的路费交给银行。"
+    }
+  }
+}

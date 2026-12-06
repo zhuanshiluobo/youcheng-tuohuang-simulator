@@ -104,6 +104,7 @@ namespace YC.Domain.State
         public string ActiveSettlementWindowId = string.Empty;
         public YC.Domain.Presentation.SettlementEndActionView SettlementEndAction;
         public YC.Domain.Presentation.ResolutionMessageView ResolutionMessage;
+        public PublicActivityView PublicActivity = new PublicActivityView();
         public const int CurrentSchemaVersion = 3;
 
         public int SchemaVersion = CurrentSchemaVersion;
@@ -457,6 +458,7 @@ namespace YC.Domain.State
         public int Sequence;
         public int PlayerId = -1;
         public string Visibility = string.Empty;
+        public string Kind = string.Empty;
         public string Message = string.Empty;
     }
 
@@ -604,6 +606,7 @@ namespace YC.Domain.State
             if (view.HasAbilityActionCatalog) view.CharacterSettlementOptions.RemoveAll(o => string.IsNullOrEmpty(o.EntryKind) && string.IsNullOrEmpty(o.TargetUseId));
             view.Entrepreneurs = YC.Domain.Rules.EntrepreneurContent.Project(state, viewer);
             ProjectGameplayPresentation(state, viewer, view);
+            view.PublicActivity = PublicActivityProjector.Project(state, viewer, view);
             if (!viewer.IsHost) RedactSecretHistory(state, view, paymentRegistry);
             view.Preparation = PreparationStateProjector.Project(state, viewer, view.Interactions);
             // 包含秘密回盒的二次过滤完成后再编号，不能暴露隐藏事件的位置或数量。
@@ -1009,6 +1012,7 @@ namespace YC.Domain.State
                     Sequence = log.Sequence,
                     PlayerId = log.PlayerId,
                     Visibility = GameStateVisibilityPolicy.Public,
+                    Kind = log.Kind ?? string.Empty,
                     Message = log.Message ?? string.Empty
                 });
             }
@@ -1516,6 +1520,7 @@ namespace YC.Domain.State
                     Sequence = item.Sequence,
                     PlayerId = item.PlayerId,
                     Visibility = item.Visibility ?? GameStateVisibilityPolicy.Public,
+                    Kind = item.Kind ?? string.Empty,
                     Message = item.Message ?? string.Empty
                 });
             }

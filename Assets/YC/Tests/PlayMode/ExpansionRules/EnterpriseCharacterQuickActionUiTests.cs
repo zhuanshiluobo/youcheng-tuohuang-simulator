@@ -77,13 +77,18 @@ namespace YC.Tests.PlayMode.ExpansionRules
             yield return f.Click(HotseatUiInputDriver.Marker("action.character"), "双发窄验_使用真实德克萨斯");
             var use = f.State.CharacterUses.Single(u => !oldUses.Contains(u.UseId));
             string useId = use.UseId;
-            Assert.That(use.SelectionProtocolVersion, Is.EqualTo(3));
+            Assert.That(use.SelectionProtocolVersion, Is.EqualTo(4));
             CheckParentTree(use);
             yield return ChooseCharacterOption("tactic");
+            for (int step = 0; step < 24 && f.Request != null && f.Request.InteractionTypeId != CharacterLifecycleService.SecondModeInteractionTypeId; step++)
+            {
+                yield return SubmitSmallRevisionAnswer();
+            }
+            Assert.That(f.Request?.InteractionTypeId, Is.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+            yield return ChooseCharacterOption("strategy");
             for (int step = 0; step < 24 && f.Request?.PromptKey != "character.texas.strategy.choose_facility"; step++)
             {
-                Assert.That(f.Request, Is.Not.Null, "自动第二技能必须到达真实设施待选");
-                Assert.That(f.Request.InteractionTypeId, Is.Not.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId));
+                Assert.That(f.Request, Is.Not.Null, "第二技能必须到达真实设施待选");
                 yield return SubmitSmallRevisionAnswer();
             }
             var pending = f.Request;
@@ -92,7 +97,6 @@ namespace YC.Tests.PlayMode.ExpansionRules
             Assert.That(use.ModeOrder, Is.EqualTo(new[] { "tactic", "strategy" }));
             Assert.That(use.CompletedModes, Is.EqualTo(new[] { "tactic" }));
             Assert.That(f.State.CharacterUses.Count(u => !oldUses.Contains(u.UseId)), Is.EqualTo(1));
-            Assert.That(f.State.EffectRuntime.InteractionRequests.Any(r => r.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId), Is.False);
             Assert.That(f.State.FindPlayer(playerId).Resources.GoldVoucher, Is.EqualTo(originalGold - 3 + 12));
             Assert.That(pending.CandidateIds, Is.Not.Empty);
             var supplies = f.State.ItemZones.Items.Where(i => f.State.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId &&
@@ -296,8 +300,14 @@ namespace YC.Tests.PlayMode.ExpansionRules
                 var request = f.Request;
                 Assert.That(request, Is.Not.Null, "角色未结束但没有可回答请求，必须保留故障现场");
                 Assert.That(request.CandidateIds, Is.Not.Empty, request.InteractionTypeId + "没有真实合法候选");
-                Assert.That(request.InteractionTypeId, Is.Not.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId),
-                    "协议3不得重新生成旧继续／结束列表");
+                if (request.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId)
+                {
+                    Assert.That(expectSecondMode, Is.True);
+                    string remaining = request.CandidateIds.Single(id => id != CharacterLifecycleService.FinishChoiceId);
+                    yield return ChooseCharacterOption(remaining);
+                    use = f.State.CharacterUses.Single(u => u.UseId == use.UseId);
+                    continue;
+                }
                 if (bothModes && !withAmiya && !secondModeRestored && use.CompletedModes.Contains(mode) && use.ModeOrder.Count == 2)
                 {
                     yield return EffectTargetUiAcceptance.Restore(f, effects, "第一模式完成后的真实第二模式待答");
@@ -358,7 +368,7 @@ namespace YC.Tests.PlayMode.ExpansionRules
             Assert.That(use.CompletedModes, Is.EqualTo(expectedModes));
             Assert.That(use.ModeOrder, Is.EqualTo(expectedModes));
             Assert.That(f.State.EffectRuntime.InteractionRequests.Any(r =>
-                r.OwnerEffectId == use.OwnerEffectId && r.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId), Is.False);
+                r.OwnerEffectId == use.OwnerEffectId && r.Status == "open" && r.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId), Is.False);
             if (bothModes && !withAmiya)
             {
                 if (!secondModeRestored)
@@ -590,7 +600,7 @@ namespace YC.Tests.PlayMode.ExpansionRules
 
         private void CheckUnusedContext(CharacterUseRuntimeState use)
         {
-            Assert.That(use.SelectionProtocolVersion, Is.EqualTo(3));
+            Assert.That(use.SelectionProtocolVersion, Is.EqualTo(4));
             Assert.That(use.Finished || use.SelectionCancelled || use.SourceConsumed, Is.False);
             Assert.That(use.ModeOrder, Is.Empty); Assert.That(use.CompletedModes, Is.Empty);
             Assert.That(use.Modes.Any(m => m.Activated), Is.False);
@@ -615,20 +625,19 @@ namespace YC.Tests.PlayMode.ExpansionRules
             Assert.That(request, Is.Not.Null);
             Assert.That(request.CandidateIds, Does.Contain(id));
             Assert.That(request.AnsweringPlayerId, Is.EqualTo((int)Read(f.Gameplay, "localPlayerId")));
-            Assert.That(request.InteractionTypeId, Is.Not.EqualTo(CharacterLifecycleService.SecondModeInteractionTypeId),
-                "当前模式助手不支持旧继续／结束值菜单");
             if (request.InteractionTypeId == CharacterLifecycleService.ModeInteractionTypeId ||
-                request.InteractionTypeId == CharacterLifecycleService.OrderInteractionTypeId)
+                request.InteractionTypeId == CharacterLifecycleService.OrderInteractionTypeId ||
+                request.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId)
             {
                 Component viewer = null;
                 yield return Wait(() => (viewer = Active("CardViewer").SingleOrDefault(v => Read(v, "Mode").ToString() == "UseCharacter")) != null,
-                    "首模式必须保留实际 CardViewer 卡面和策略／计谋按钮");
+                    "必须保留实际 CardViewer 卡面和策略／计谋按钮");
                 var use = f.State.CharacterUses.Single(u => !u.Finished && u.ExecutingPlayerId == request.AnsweringPlayerId);
                 var definition = f.State.ItemZones.Items.Single(i => i.ItemId == use.CardInstanceId).DefinitionId;
                 CheckViewer(viewer, use.CardInstanceId, definition);
                 var selectedMode = id == "strategy-first" ? "strategy" : id == "tactic-first" ? "tactic" : id;
-                Assert.That(selectedMode, Is.EqualTo(CharacterLifecycleService.CancelChoiceId).Or.EqualTo("strategy").Or.EqualTo("tactic"));
-                var button = (Button)Read(viewer, selectedMode == CharacterLifecycleService.CancelChoiceId ? "CancelButton" : selectedMode == "tactic" ? "PlotButton" : "StrategyButton");
+                Assert.That(selectedMode, Is.EqualTo(CharacterLifecycleService.CancelChoiceId).Or.EqualTo(CharacterLifecycleService.FinishChoiceId).Or.EqualTo("strategy").Or.EqualTo("tactic"));
+                var button = (Button)Read(viewer, (selectedMode == CharacterLifecycleService.CancelChoiceId || selectedMode == CharacterLifecycleService.FinishChoiceId) ? "CancelButton" : selectedMode == "tactic" ? "PlotButton" : "StrategyButton");
                 remember?.Invoke(button.onClick);
                 var beforeCount = observed.Count;
                 yield return f.Capture("原角色卡面_权威候选_" + id, viewer);

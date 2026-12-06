@@ -27,6 +27,7 @@ namespace YC.Application.Sessions
         private readonly SimulationProtocolFaultDto fault;
         private readonly List<OrderedOperationCommandDto> tail;
         private readonly SimulationPublishedCheckpoint checkpoint;
+        private readonly SimulationPublishedCheckpoint latestPermittedCheckpoint;
         private readonly Dictionary<string, RequestAuthorityStamp> requestAuthorities;
 
         public long Version { get; }
@@ -55,6 +56,8 @@ namespace YC.Application.Sessions
         public bool IsCurrentBoundaryConfirmed => !IsStopped && permittedFences.Contains(ValidatedThroughSequence) && LastAppliedSequence == ValidatedThroughSequence;
         public bool CanCreateSaveCheckpoint => checkpoint != null && IsHost && !IsStopped && !IsRecoveringConfirmedPrefix &&
             !HasPendingLocalApplication && LastAppliedSequence == ValidatedThroughSequence && LastSequencedSequence == ValidatedThroughSequence;
+        public bool CanCreateOnlineSave => !IsStopped && !IsRecoveringConfirmedPrefix && (CanCreateSaveCheckpoint || latestPermittedCheckpoint != null);
+        public long OnlineSaveConfirmedSequence => CanCreateSaveCheckpoint ? ValidatedThroughSequence : (latestPermittedCheckpoint?.ConfirmedSequence ?? -1);
         internal long CommitVersion { get; }
         internal GameSessionRecoveryPoint Point => point;
 
@@ -66,7 +69,7 @@ namespace YC.Application.Sessions
             DeterministicCommandReplica.PublishedHistory history, SimulationProtocolFaultDto fault,
             IEnumerable<OrderedOperationCommandDto> tail, SimulationPublishedCheckpoint checkpoint, long commitVersion,
             IDictionary<string, RequestAuthorityStamp> requestAuthorities, WindowExecutionFrame windowExecution = null,
-            SimulationPublishedSnapshot unchangedState = null)
+            SimulationPublishedSnapshot unchangedState = null, SimulationPublishedCheckpoint latestPermittedCheckpoint = null)
         {
             this.point = point ?? throw new ArgumentNullException(nameof(point));
             WindowExecution = windowExecution;
@@ -84,7 +87,7 @@ namespace YC.Application.Sessions
             this.history = history;
             this.fault = CopyFault(fault);
             this.tail = tail.Select(OperationCommandCanonicalizer.SnapshotOrdered).ToList();
-            this.checkpoint = checkpoint; CommitVersion = commitVersion;
+            this.checkpoint = checkpoint; this.latestPermittedCheckpoint = latestPermittedCheckpoint; CommitVersion = commitVersion;
             this.requestAuthorities = new Dictionary<string, RequestAuthorityStamp>(requestAuthorities, StringComparer.Ordinal);
             Version = version; Generation = generation; GameId = options.GameId; ContentHash = options.ContentPackHash;
             SimulationEpoch = options.SimulationEpoch; MembershipVersion = options.MembershipVersion;
@@ -100,6 +103,7 @@ namespace YC.Application.Sessions
         {
             point = source.point; view = source.view; permissions = source.permissions; boundaries = source.boundaries; permittedFences = source.permittedFences;
             history = source.history; fault = CopyFault(mainFault) ?? source.fault; tail = source.tail; checkpoint = source.checkpoint;
+            latestPermittedCheckpoint = source.latestPermittedCheckpoint;
             requestAuthorities = source.requestAuthorities;
             WindowExecution = source.WindowExecution;
             Version = source.Version; Generation = source.Generation; GameId = source.GameId; ContentHash = source.ContentHash;
@@ -160,6 +164,13 @@ namespace YC.Application.Sessions
         {
             if (!CanCreateSaveCheckpoint) return FailedCheckpoint("save_confirmation_pending");
             return checkpoint.CreateAsync(SimulationEpoch + 1);
+        }
+        /// <summary>联机通用存档点：当前已全确认则取当前边界，否则回退最近一次全员许可确认检查点（Host/Client 均可用）。</summary>
+        public Task<SimulationRecoveryCheckpointDto> CreateOnlineSaveCheckpointAsync()
+        {
+            if (!CanCreateOnlineSave) return FailedCheckpoint("save_confirmation_pending");
+            var target = CanCreateSaveCheckpoint ? checkpoint : latestPermittedCheckpoint;
+            return target.CreateAsync(SimulationEpoch + 1);
         }
         public Task<SimulationRecoveryCheckpointDto> CreateConfirmedRecoveryCheckpointAsync(long expectedConfirmedSequence, long targetEpoch)
         {

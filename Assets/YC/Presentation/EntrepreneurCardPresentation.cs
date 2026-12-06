@@ -11,7 +11,8 @@ namespace YC.Presentation
     internal sealed class EntrepreneurCardPresentation
     {
         internal string Id, DefinitionId, FaceId, Label;
-        internal Sprite Artwork => ExternalContentRuntime.GetDeclaredCardArtwork(DefinitionId, FaceId);
+        internal Sprite ArtworkOverride;
+        internal Sprite Artwork => ArtworkOverride ?? ExternalContentRuntime.GetDeclaredCardArtwork(DefinitionId, FaceId);
         private static ExternalContentPack cachedPack;
         private static Dictionary<string, EntrepreneurDefinition> definitions;
         internal static EntrepreneurDefinition Definition(string id)

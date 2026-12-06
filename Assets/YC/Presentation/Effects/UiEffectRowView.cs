@@ -86,6 +86,8 @@ namespace YC.Presentation
         private bool focus;
         [SerializeField] private HorizontalLayoutGroup rowLayout;
         [SerializeField] private UiChoiceExecuteTextLayout choiceTextLayout;
+        [SerializeField, Min(1)] private int minimumReadableFontSize = 11;
+        public int MinimumReadableFontSize => minimumReadableFontSize;
         private bool hasBinding;
         private Func<string, int, bool> contextIsCurrent;
         public Func<IDisposable> BeginInputRead { private get; set; }
@@ -137,8 +139,8 @@ namespace YC.Presentation
             fittedKey = key;
             if (horizontalChoice)
             {
-                fittedTitleSize = choiceTextLayout.HasTitle ? FitIndependent(title, titleDocument, titleBaseSize) : titleBaseSize;
-                fittedDescriptionSize = FitIndependent(description, bodyDocument, descriptionBaseSize);
+                fittedTitleSize = choiceTextLayout.HasTitle ? FitIndependent(title, titleDocument, titleBaseSize, minimumReadableFontSize) : titleBaseSize;
+                fittedDescriptionSize = FitIndependent(description, bodyDocument, descriptionBaseSize, minimumReadableFontSize);
                 title.fontSize = fittedTitleSize; description.fontSize = fittedDescriptionSize;
                 if (choiceTextLayout.HasTitle && !Fits(title, titleDocument, fittedTitleSize, true) ||
                     !Fits(description, bodyDocument, fittedDescriptionSize, true))
@@ -150,18 +152,24 @@ namespace YC.Presentation
                 candidate => Fits(title, titleDocument, candidate), candidate => Fits(description, bodyDocument, candidate));
             fittedTitleSize = GameplayTextLayout.ScaledFontSize(titleBaseSize, step, steps);
             fittedDescriptionSize = GameplayTextLayout.ScaledFontSize(descriptionBaseSize, step, steps);
+            if (step == 1 && (!Fits(title, titleDocument, fittedTitleSize) || !Fits(description, bodyDocument, fittedDescriptionSize)))
+            {
+                // 连 1px 都无法完整容纳时，保底至可读下限，避免文字微缩成 1px 不可辨认的像素点。
+                int floor = Mathf.Max(1, minimumReadableFontSize);
+                fittedTitleSize = Mathf.Min(titleBaseSize, Math.Max(fittedTitleSize, floor));
+                fittedDescriptionSize = Mathf.Min(descriptionBaseSize, Math.Max(fittedDescriptionSize, floor));
+                Debug.LogWarning("条目在最小字号仍无法完整容纳当前正文或分数叠数，已回退可读下限，请核对该条目的实际框体与内容。", this);
+            }
             title.fontSize = fittedTitleSize; description.fontSize = fittedDescriptionSize;
-            if (step == 1 && (!Fits(title, titleDocument, title.fontSize) || !Fits(description, bodyDocument, description.fontSize)))
-                Debug.LogWarning("条目在最小字号仍无法完整容纳当前正文或分数叠数，请核对该条目的实际框体与内容。", this);
         }
 
-        private static int FitIndependent(Text text, GameplayTextView document, int baseSize)
+        private static int FitIndependent(Text text, GameplayTextView document, int baseSize, int minimumReadable)
         {
             // 图标随正文字号缩小后，叠数可能反而放不下；可容纳性不保证单调。
             // 只在内容/框体缓存失效时从资产字号向下找，保留完整文档及叠数检查。
-            for (int candidate = Mathf.Max(1, baseSize); candidate > 1; candidate--)
+            for (int candidate = Mathf.Max(1, baseSize); candidate >= 1; candidate--)
                 if (Fits(text, document, candidate, true)) return candidate;
-            return 1;
+            return Mathf.Min(Mathf.Max(1, baseSize), Mathf.Max(1, minimumReadable));
         }
 
         private static bool Fits(Text text, GameplayTextView document, int fontSize, bool checkWidth = false)

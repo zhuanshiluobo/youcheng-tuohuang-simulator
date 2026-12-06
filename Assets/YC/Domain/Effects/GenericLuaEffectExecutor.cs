@@ -7,6 +7,8 @@ using YC.Domain.Rules;
 using YC.Domain.State;
 using YC.Domain.Presentation;
 using YC.Domain.Facilities;
+using YC.Domain.Cards;
+using YC.Domain.Items;
 
 namespace YC.Domain.Effects
 {
@@ -32,6 +34,8 @@ namespace YC.Domain.Effects
         public const string RevealCharacterCard = "effect.character.reveal";
         public const string SetCharacterDoubleUseRule = "effect.character.double_use_rule";
         public const string MoveCharacterCard = "effect.character.move";
+        public const string ActivateCharacterEffect = "effect.character.activate_effect";
+        public const string CharacterCardModeInteraction = "character.card.mode";
         public const string DispatchOperator = "effect.operator.dispatch";
         public const string UpgradeEnterprise = "effect.enterprise.upgrade";
         public const string ActivateEnterpriseSpecial = "effect.enterprise.activate_special";
@@ -194,6 +198,24 @@ namespace YC.Domain.Effects
             {
                 return EffectStepResult.Failed("lua_choice_selection_range_invalid");
             }
+            if (string.Equals(ReadString(context.Node.NormalizedArguments, "interactionType", ""), LuaDomainEffectTypeIds.CharacterCardModeInteraction, StringComparison.Ordinal))
+            {
+                int answeringPlayer = ReadPlayerId(context.Node.NormalizedArguments, context.Node.PlayerId);
+                string cardId = ReadReference(context.Node.NormalizedArguments, "cardInstanceId");
+                ItemInstanceState cardItem = context.State.ItemZones?.Items.Find(item => item.ItemId == cardId);
+                if (context.State.FindPlayer(answeringPlayer) == null ||
+                    cardItem == null ||
+                    !ItemTypeRegistry.CreateBuiltIn().IsAssignableTo(cardItem.TypeId, "core.character_card") ||
+                    CharacterLifecycleService.GetDefinition(context.State, cardId) == null)
+                {
+                    return EffectStepResult.Failed("lua_choice_character_card_invalid");
+                }
+                var visible = new ItemZoneQuery().Project(context.State, GameStateViewer.Player(answeringPlayer));
+                if (visible == null || !visible.Items.Any(item => item.ItemId == cardId))
+                {
+                    return EffectStepResult.Failed("lua_choice_character_card_not_visible");
+                }
+            }
 
             if (context.Node.FlowStage == "awaiting_choice")
             {
@@ -268,9 +290,83 @@ namespace YC.Domain.Effects
             interaction.CandidateIds.AddRange(candidates);
             if (interaction.InteractionTypeId == LuaDomainEffectTypeIds.ChoiceExecutionInteraction || interaction.InteractionTypeId == "character.ability.choice.reward")
                 interaction.PromptParameters = ItemTransferEffectExecutor.Object("choiceIntent", NormalizedValue.CreateString("choice_execute"));
+            else if (interaction.InteractionTypeId == LuaDomainEffectTypeIds.CharacterCardModeInteraction)
+            {
+                var entries = new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry
+                    {
+                        Name = "cardInstanceId",
+                        Value = NormalizedValue.CreateStableReference("character_card", ReadReference(context.Node.NormalizedArguments, "cardInstanceId"))
+                    }
+                };
+                if (context.Node.NestedGroupSizes.Count > 0)
+                {
+                    entries.Add(new NormalizedValueEntry
+                    {
+                        Name = "choiceIntent",
+                        Value = NormalizedValue.CreateString("choice_execute")
+                    });
+                }
+                interaction.PromptParameters = NormalizedValue.CreateObject(entries);
+            }
+            else
+            {
+                AttachAuthorizedCandidateMetadata(context.State, interaction, candidates);
+            }
             if (filterPresentation && context.Node.Presentation?.Interaction != null)
                 interaction.Presentation = GameplayPresentationNormalizer.ProjectInteraction(context.Node.Presentation.Interaction, true, candidates);
             return interaction;
+        }
+
+        private static void AttachAuthorizedCandidateMetadata(GameState state, EffectInteractionSpec interaction, IReadOnlyList<string> candidates)
+        {
+            if (state?.ItemZones == null || candidates == null || candidates.Count == 0) return;
+            var visible = new ItemZoneQuery().Project(state, GameStateViewer.Player(interaction.AnsweringPlayerId));
+            var authorizedItems = new Dictionary<string, ItemInstanceState>(StringComparer.Ordinal);
+            if (visible?.Items != null)
+                foreach (var item in visible.Items)
+                    if (item != null && !string.IsNullOrEmpty(item.ItemId) && !authorizedItems.ContainsKey(item.ItemId))
+                        authorizedItems.Add(item.ItemId, item);
+            if (PreparationFrameworkFlow.BoardsReleased(state) && state.ItemZones.Zones != null && state.ItemZones.Items != null)
+            {
+                var reserveZoneIds = new HashSet<string>(state.ItemZones.Zones
+                    .Where(zone => zone != null && zone.TemplateId == "core.zone.box_reserve")
+                    .Select(zone => zone.ZoneId), StringComparer.Ordinal);
+                foreach (var item in state.ItemZones.Items)
+                    if (item != null && reserveZoneIds.Contains(item.ZoneId) && !string.IsNullOrEmpty(item.ItemId) && !authorizedItems.ContainsKey(item.ItemId))
+                        authorizedItems.Add(item.ItemId, item);
+            }
+            if (authorizedItems.Count == 0 || !candidates.Any(id => !string.IsNullOrEmpty(id) && authorizedItems.ContainsKey(id))) return;
+
+            var definitions = new List<string>(candidates.Count);
+            var faces = new List<string>(candidates.Count);
+            bool hasFace = false;
+            foreach (var candidateId in candidates)
+            {
+                if (!string.IsNullOrEmpty(candidateId) && authorizedItems.TryGetValue(candidateId, out var item))
+                {
+                    definitions.Add(item.DefinitionId ?? string.Empty);
+                    string faceId = ItemTransferEffectExecutor.Text(item.LocalState, "activeFaceId");
+                    if (!string.IsNullOrEmpty(faceId)) hasFace = true;
+                    faces.Add(faceId);
+                }
+                else
+                {
+                    definitions.Add(string.Empty);
+                    faces.Add(string.Empty);
+                }
+            }
+
+            var parameters = interaction.PromptParameters?.Kind == NormalizedValueKind.Object
+                ? interaction.PromptParameters.Clone()
+                : NormalizedValue.CreateObject(new List<NormalizedValueEntry>());
+            parameters.Properties.RemoveAll(entry => entry.Name == "candidateDefinitionIds" || entry.Name == "candidateFaceIds");
+            parameters.Properties.Add(new NormalizedValueEntry { Name = "candidateDefinitionIds", Value = ItemTransferEffectExecutor.Strings(definitions) });
+            if (hasFace)
+                parameters.Properties.Add(new NormalizedValueEntry { Name = "candidateFaceIds", Value = ItemTransferEffectExecutor.Strings(faces) });
+            parameters.Properties.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+            interaction.PromptParameters = parameters;
         }
 
         public static string ValidateChoiceArguments(NormalizedValue arguments)
@@ -280,6 +376,29 @@ namespace YC.Domain.Effects
             if (resultContext != null && (resultContext.Kind != NormalizedValueKind.Object || !IsPlainChoiceContext(resultContext)))
                 return "lua_choice_result_context_invalid";
             var range = ItemTransferEffectExecutor.Value(arguments, "amountRange");
+            string interactionType = ReadString(arguments, "interactionType", string.Empty);
+            NormalizedValue cardInstance = ItemTransferEffectExecutor.Value(arguments, "cardInstanceId");
+            if (string.Equals(interactionType, LuaDomainEffectTypeIds.CharacterCardModeInteraction, StringComparison.Ordinal))
+            {
+                if (range != null) return "lua_choice_character_mode_range_invalid";
+                if (cardInstance == null || string.IsNullOrEmpty(ReadReference(arguments, "cardInstanceId")))
+                    return "lua_choice_character_card_invalid";
+                int minMode = ReadInteger(arguments, "minSelections", 1);
+                int maxMode = ReadInteger(arguments, "maxSelections", minMode);
+                if (minMode < 0 || minMode > 1 || maxMode != 1)
+                    return "lua_choice_selection_range_invalid";
+                List<string> modeOptions = ReadStringArray(arguments, "options");
+                if (modeOptions.Count < 1 || modeOptions.Count > 2 ||
+                    modeOptions.Any(option => option != CharacterEffectModes.Strategy && option != CharacterEffectModes.Tactic) ||
+                    modeOptions.Distinct(StringComparer.Ordinal).Count() != modeOptions.Count)
+                {
+                    return "lua_choice_character_mode_options_invalid";
+                }
+            }
+            else if (cardInstance != null)
+            {
+                return "lua_choice_card_instance_unexpected";
+            }
             if (range == null) return string.Empty;
             if (range.Kind != NormalizedValueKind.Object ||
                 arguments.Properties.Any(entry => !new[] { "player", "amountRange", "resultContext", "kind", "effectTypeId" }.Contains(entry.Name)) ||

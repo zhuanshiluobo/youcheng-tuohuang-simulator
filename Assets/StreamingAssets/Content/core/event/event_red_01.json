@@ -18,13 +18,17 @@
     "choices": [
       {
         "choiceId": "choice_02",
-        "description": "在更多人遇害前开始清理源石：获得 6 源石碎片",
+        "description": "在更多人遇害前开始清理源石：获得 6 源石",
         "button": {
           "topPercent": 65.0,
           "bottomPercent": 73.0
         },
         "script": "lua/events/choices/event_red_01.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_01.choice.choice_02.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_01",
@@ -34,7 +38,11 @@
           "bottomPercent": 80.5
         },
         "script": "lua/events/choices/event_red_01.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_01.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_03",
@@ -45,7 +53,11 @@
         },
         "script": "lua/events/choices/event_red_01.choice_03.lua",
         "version": "1.0.0",
-        "completionHandlerId": "event_red_01.choice_03.completed"
+        "completionHandlerId": "event_red_01.choice_03.completed",
+        "descriptionRef": {
+          "key": "core:event.event_red_01.choice.choice_03.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -62,5 +74,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_red_01.description",
+      "arguments": []
+    }
+  }
 }

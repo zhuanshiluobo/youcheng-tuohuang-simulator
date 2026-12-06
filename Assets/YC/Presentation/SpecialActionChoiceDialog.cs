@@ -113,7 +113,7 @@ namespace YC.Presentation
             shell.AddResourceAllocation(panel, new ResourceAllocationSpec
             {
                 Title = "复合动力系统 · 支付",
-                Description = "固定支付 1 份源石碎片，并在源岩与异铁之间恰好支付合计 3 份材料。",
+                Description = "固定支付 1 份源石，并在源岩与异铁之间恰好支付合计 3 份材料。",
                 Labels = new[] { "源岩", "异铁" },
                 Maximums = new[] { Math.Max(0, maximumOriginium), Math.Max(0, maximumIron) },
                 ExactTotal = 3,
@@ -127,7 +127,7 @@ namespace YC.Presentation
                 FormatSummary = values =>
                 {
                     var total = values == null || values.Count < 2 ? 0 : values[0] + values[1];
-                    return "固定 1 份源石碎片；材料已选择 " + total + "/3";
+                    return "固定 1 份源石；材料已选择 " + total + "/3";
                 },
                 ConfirmName = "Confirm Special Action Payment",
                 ConfirmLabel = "确认支付",

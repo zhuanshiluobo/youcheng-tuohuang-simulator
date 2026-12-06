@@ -47,13 +47,14 @@ namespace YC.Infrastructure.Lua
         {
             if (data == null) throw Invalid(sourcePath, "data", "必须是对象");
             if (readScript == null) throw new ArgumentNullException(nameof(readScript));
-            CheckFields(data, sourcePath, "data", "cardId", "name", "description", "color", "resourceType",
+            CheckFields(data, sourcePath, "data", "cardId", "name", "description", "descriptionRef", "color", "resourceType",
                 "resourceAmount", "representativeResourceType", "representativeResourceAmount",
                 "eventChoiceSchemaVersion", "choices", "immediateResolve");
             if (data["cardId"] != null) Identifier(data, "cardId", sourcePath, "data");
             if (data["name"] != null && data["name"].Type != JTokenType.String)
                 throw Invalid(sourcePath, "data.name", "必须是字符串");
             RequiredString(data, "description", sourcePath, "data");
+            OptionalTextRef(data, "descriptionRef", sourcePath, "data");
             if (!Enum.IsDefined(typeof(EventColor), Integer(data, "color", sourcePath)) ||
                 !Enum.IsDefined(typeof(ResourceType), Integer(data, "resourceType", sourcePath)) ||
                 !Enum.IsDefined(typeof(ResourceType), Integer(data, "representativeResourceType", sourcePath)))
@@ -73,10 +74,11 @@ namespace YC.Infrastructure.Lua
             {
                 string field = "data.choices[" + i + "]";
                 if (!(rawChoices[i] is JObject choice)) throw Invalid(sourcePath, field, "必须是对象");
-                CheckFields(choice, sourcePath, field, "choiceId", "description", "button", "script", "version", "completionHandlerId");
+                CheckFields(choice, sourcePath, field, "choiceId", "description", "descriptionRef", "button", "script", "version", "completionHandlerId");
                 string id = Identifier(choice, "choiceId", sourcePath, field);
                 if (!ids.Add(id)) throw Invalid(sourcePath, field + ".choiceId", "重复的选择 ID：" + id);
                 string description = RequiredString(choice, "description", sourcePath, field);
+                OptionalTextRef(choice, "descriptionRef", sourcePath, field);
                 if (!(choice["button"] is JObject button)) throw Invalid(sourcePath, field + ".button", "必须是对象");
                 CheckFields(button, sourcePath, field + ".button", "topPercent", "bottomPercent");
                 double top = Number(button, "topPercent", sourcePath, field + ".button");
@@ -178,6 +180,18 @@ namespace YC.Infrastructure.Lua
             if (obj[key]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)obj[key]))
                 throw Invalid(source, field + "." + key, "必须是非空字符串");
             return (string)obj[key];
+        }
+
+        private static void OptionalTextRef(JObject obj, string key, string source, string field)
+        {
+            var token = obj[key];
+            if (token == null || token.Type == JTokenType.Null) return;
+            if (!(token is JObject refObj))
+                throw Invalid(source, field + "." + key, "必须是对象");
+            CheckFields(refObj, source, field + "." + key, "key", "arguments");
+            RequiredString(refObj, "key", source, field + "." + key);
+            if (refObj["arguments"] != null && refObj["arguments"].Type != JTokenType.Array && refObj["arguments"].Type != JTokenType.Null)
+                throw Invalid(source, field + "." + key + ".arguments", "必须是数组");
         }
 
         private static void CheckFields(JObject obj, string source, string field, params string[] allowed)

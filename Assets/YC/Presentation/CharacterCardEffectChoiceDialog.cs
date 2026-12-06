@@ -191,7 +191,7 @@ namespace YC.Presentation
                 var definitionId = spec.ResolveCardDefinition(id);
                 if (spec.IsRewardCardSelection)
                     return cards.GetAward(definitionId);
-                return cards.GetFacility(definitionId) ?? cards.GetCharacterFront(definitionId) ?? cards.GetEvent(definitionId) ?? cards.GetAward(definitionId);
+                return cards.GetCardSprite(definitionId, spec.ResolveCardFace?.Invoke(id) ?? string.Empty);
             };
             var panel = PreparePage(layoutProfile.SelectionPanelSize, spec.IsEffectPage, spec.ShouldUseCardPicker());
             EffectDialogShell.AddHeading(panel, title, description);
@@ -569,7 +569,7 @@ namespace YC.Presentation
             string receiptSummary = null, InteractionRequestProjection request = null)
         {
             var resourceIds = new[] { "originium", "originium-shard", "iron", "pure-originium" };
-            var labels = new[] { "源岩", "源石碎片", "异铁", "至纯源石" };
+            var labels = new[] { "源岩", "源石", "异铁", "至纯源石" };
             var maximums = new int[resourceIds.Length];
             for (var i = 0; candidateIds != null && i < candidateIds.Count; i++)
             {

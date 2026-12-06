@@ -383,7 +383,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(invokeResult.Succeeded, Is.True); Assert.That(old.Status, Is.EqualTo("invalidated")); Assert.That(current.SourceConsumed, Is.True); Assert.That(current.DoubleUseGranted, Is.True); Assert.That(Open(state).InteractionTypeId, Is.EqualTo(CharacterLifecycleService.OrderInteractionTypeId));
             int count = state.EffectRuntime.EffectNodes.Count; Assert.That(session.Submit(invocation).Succeeded, Is.True); invocation.CommandId = "another_click"; Assert.That(session.Submit(invocation).Succeeded, Is.True); Assert.That(state.EffectRuntime.EffectNodes.Count, Is.EqualTo(count));
             Assert.That(state.CharacterUses.Last().UseId, Is.EqualTo(current.UseId)); Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(actions)); Assert.That(Ids(state, "discard", 1), Does.Contain(cards[0]));
-            state = Restore(state, registry); AnswerRequest(state, registry, "tactic-first"); Assert.That(state.CharacterUses.Last().CompletedModes, Is.EqualTo(new[] { "tactic", "strategy" })); Assert.That(state.FindPlayer(1).Score, Is.EqualTo(8));
+            state = Restore(state, registry); AnswerRequest(state, registry, "tactic-first"); AnswerRequest(state, registry, "strategy"); Assert.That(state.CharacterUses.Last().CompletedModes, Is.EqualTo(new[] { "tactic", "strategy" })); Assert.That(state.FindPlayer(1).Score, Is.EqualTo(8));
         }
         [Test] public void SettlementProjectionIsReadOnlyAndCannotBypassWrongPlayerOrRevision()
         {

@@ -8,6 +8,7 @@ using YC.Domain.Commands;
 using YC.Domain.Effects;
 using YC.Domain.Influence;
 using YC.Domain.Interactions;
+using YC.Domain.Items;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
 using YC.Domain.State;
@@ -352,7 +353,8 @@ namespace YC.Presentation.Validation
         {
             if (action.Kind == GameCommandKind.DeployInfluence)
                 return State.Map.Influences.Any(n => n.PlayerId == action.Actor && n.SlotId == action.Target &&
-                    !string.IsNullOrEmpty(n.InfluenceId) && !action.BeforeInfluences.Contains(n.InfluenceId));
+                    !string.IsNullOrEmpty(n.InfluenceId) && !action.BeforeInfluences.Contains(n.InfluenceId)) ||
+                    IsDeployCompletedZeroByExhaustedSupply(State, action);
             if (action.Kind == GameCommandKind.DispatchInfluence)
                 return State.Map.Influences.Any(n => n.PlayerId == action.Actor && n.SlotId == action.Target &&
                     InfluenceIdentity.GetStableId(State, n) == action.Source);
@@ -367,6 +369,37 @@ namespace YC.Presentation.Validation
             if (action.Key == "action:explore" && action.Locations != null)
                 return answered && action.Locations.Length > 0 && action.Locations.All(id => State.Map.ResourceTokens.Any(t => t.LocationId == id));
             return answered;
+        }
+
+        private static bool IsDeployCompletedZeroByExhaustedSupply(GameState state, ObservedAction action)
+        {
+            if (state == null || action?.Roots == null || action.Roots.Length == 0) return false;
+            var placeNodes = state.EffectRuntime.EffectNodes.Where(n =>
+                n.EffectTypeId == InfluenceEffectTypeIds.PlaceInfluence &&
+                n.PlayerId == action.Actor &&
+                action.Roots.Any(rootId => InfluenceDepartureProtocol.IsWithin(state, n.EffectId, rootId))).ToArray();
+            if (placeNodes.Length == 0) return false;
+            foreach (var node in placeNodes)
+            {
+                if (node.Status != EffectNodeStatus.Completed) return false;
+                var changed = ItemTransferEffectExecutor.Value(node.NormalizedResult, "changed");
+                var reasonCode = ItemTransferEffectExecutor.Text(node.NormalizedResult, "reasonCode");
+                if (changed?.Kind != NormalizedValueKind.Boolean || changed.BooleanValue ||
+                    reasonCode != "insufficient_supply") return false;
+                if (ItemZoneLegacyProjection.IsActive(state))
+                {
+                    var itemType = ItemTransferEffectExecutor.Text(node.NormalizedArguments, "itemTypeId");
+                    if (string.IsNullOrEmpty(itemType)) itemType = "core.player_marker";
+                    var supply = state.ItemZones.Zones.Find(z =>
+                        z.TemplateId == "core.zone.player_supply" && z.OwnerPlayerId == action.Actor);
+                    if (supply != null && state.ItemZones.Items.Any(i =>
+                        i.ZoneId == supply.ZoneId && i.TypeId == itemType &&
+                        i.OwnerSubject.Kind == ItemSubjectKind.Player && i.OwnerSubject.PlayerId == action.Actor))
+                        return false;
+                }
+                else if ((state.FindPlayer(action.Actor)?.InfluenceSupply ?? 0) > 0) return false;
+            }
+            return true;
         }
 
         private static bool CompletedHarvestBeforeRoundAdvance(GameState state, string ownerId, string commandId, int actor, int beforeRound)

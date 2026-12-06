@@ -1,16 +1,20 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text;
-using System.Security.Cryptography;
-using System.Threading.Tasks;
-using System.Threading;
-using System.Reflection;
 using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 using YC.Application.Sessions;
+using YC.Domain.Rules;
 using YC.Domain.State;
 
 namespace YC.Infrastructure.Persistence
@@ -39,19 +43,28 @@ namespace YC.Infrastructure.Persistence
     public sealed class MatchSaveSlot
     {
         public int Index;
+        public string SaveId;
+        public bool IsAutomatic;
+        public bool IsLatest;
         public bool Exists;
         public MatchSaveData Data;
         public string Error;
     }
 
-    /// <summary>调用方序列化隔离快照；槽位校验、存档包装和原子写盘在串行后台队列完成。</summary>
+    /// <summary>双文件压缩存档仓库（.meta.json 轻量头 + .save.gz 压缩本体），支持 5 个滚动自动槽与动态多手动槽。</summary>
     public sealed class MatchSaveStore
     {
+        public const int AutomaticSlotCount = 5;
+        public const int MaxManualSaves = 100;
+        private const int LegacyManualAliasCount = 3;
+        private static readonly Regex ValidSaveIdPattern = new Regex(@"^(auto-[1-5]|manual-[a-z0-9-]+)$", RegexOptions.Compiled);
+        private static readonly Regex LegacySaveFilePattern = new Regex(@"^(manual|auto)-[1-3]\.json(\.tmp|\.bak)?$", RegexOptions.Compiled);
+        private static readonly Regex ManagedFilePattern = new Regex(@"^(auto-[1-5]|manual-[a-z0-9-]+)\.(meta\.json|save\.gz)(\.tmp)?$", RegexOptions.Compiled);
+
         private sealed class SaveFieldsResolver : DefaultContractResolver
         {
             protected override List<MemberInfo> GetSerializableMembers(Type objectType)
             {
-                // DTO 的 public 字段是唯一存档契约，不序列化领域类型的派生属性或重复别名。
                 var fields = new List<MemberInfo>(objectType.GetFields(BindingFlags.Instance | BindingFlags.Public));
                 if (objectType == typeof(EffectRuntimeState))
                     fields.Insert(fields.FindIndex(field => field.Name == nameof(EffectRuntimeState.LastFaultCode)),
@@ -59,6 +72,7 @@ namespace YC.Infrastructure.Persistence
                 return fields;
             }
         }
+
         private static readonly JsonSerializerSettings JsonSettings = new JsonSerializerSettings
         {
             ContractResolver = new SaveFieldsResolver(),
@@ -67,18 +81,71 @@ namespace YC.Infrastructure.Persistence
             MaxDepth = 1024,
             MissingMemberHandling = MissingMemberHandling.Error
         };
-        [Serializable] private sealed class FileEnvelope
+
+        [Serializable]
+        private sealed class SaveHeaderEnvelope
         {
-            public string Format = "YC.MatchSave";
-            public int Version = MatchSaveData.CurrentVersion;
-            public string Payload;
-            public string Checksum;
+            public string Format;
+            public int Version;
+            public int SnapshotSchemaVersion;
+            public int JournalSchemaVersion;
+            public string SaveId = string.Empty;
+            public bool IsAutomatic;
+            public long SavedUtcTicks;
+            public LaunchMode Mode;
+            public bool LocalTestNetwork;
+            public int LocalPlayerId;
+            public ulong HostSteamId;
+            public string MapId = string.Empty;
+            public string GameId = string.Empty;
+            public int Round;
+            public string ContentHash = string.Empty;
+            public string PayloadSha256 = string.Empty;
+            public long PayloadCompressedBytes;
+            public List<MatchSaveSeat> Seats = new List<MatchSaveSeat>();
+            public MatchSavePreviewDto Preview;
         }
-        private static string Hash(string value)
+
+        internal readonly struct FileIdentity
         {
-            return HashUtf8Bounded(value);
+            internal readonly string Digest;
+            internal readonly long Bytes;
+            internal FileIdentity(string digest, long bytes) { Digest = digest; Bytes = bytes; }
         }
-        // 保存与读取使用相同的 UTF-8 和 SHA-256；分块处理避免额外分配整份存档大小的字节数组。
+
+        public sealed class ResumeReadObservation
+        {
+            internal readonly MatchSaveStore owner;
+            internal readonly string saveId;
+            internal readonly string gameId;
+            internal readonly FileIdentity identity;
+            internal ResumeReadObservation(MatchSaveStore owner, string saveId, string gameId, FileIdentity identity)
+            { this.owner = owner; this.saveId = saveId; this.gameId = gameId; this.identity = identity; }
+        }
+
+        private sealed class ValidatedPreview
+        {
+            internal readonly MatchSaveData Data;
+            internal readonly FileIdentity File;
+            internal readonly string SaveId;
+            internal readonly bool IsAutomatic;
+            internal ValidatedPreview(string saveId, bool isAutomatic, MatchSaveData data, FileIdentity file)
+            { SaveId = saveId; IsAutomatic = isAutomatic; Data = data; File = file; }
+        }
+
+        private const long MaxResumeCacheCharacters = 64L * 1024 * 1024;
+        private sealed class ValidatedResume
+        {
+            internal readonly string SaveId;
+            internal readonly FileIdentity File;
+            internal readonly MatchSaveData Data;
+            internal ValidatedResume(string saveId, FileIdentity file, MatchSaveData data)
+            { SaveId = saveId; File = file; Data = data; }
+        }
+
+        // 保留 BoundedUtf8Writer 与 HashUtf8Bounded/Hash 合同（供流式压缩写盘与校验复测使用）。
+        private static string Hash(string value) => HashUtf8Bounded(value);
+
         private static string HashUtf8Bounded(string value)
         {
             if (value == null) throw new ArgumentNullException(nameof(value));
@@ -88,32 +155,7 @@ namespace YC.Infrastructure.Persistence
                 return writer.Complete().Digest;
             }
         }
-        // 有行为回调或非内置解析器时完全沿原SerializeObject/WriteAtomic分支。
-        // 本快路径要求原有稳定默认设置合同；不新增全局设置并发修改支持。
-        private static bool CanStreamEnvelope()
-            => JsonConvert.DefaultSettings == null && JsonSettings.ContractResolver is SaveFieldsResolver resolver &&
-                resolver.NamingStrategy == null && (JsonSettings.Converters == null || JsonSettings.Converters.Count == 0) &&
-                JsonSettings.TraceWriter == null && JsonSettings.Error == null && JsonSettings.ReferenceResolverProvider == null &&
-                JsonSettings.EqualityComparer == null && JsonSettings.SerializationBinder == null &&
-                JsonSettings.TypeNameHandling == TypeNameHandling.None && JsonSettings.PreserveReferencesHandling == PreserveReferencesHandling.None;
-        private sealed class DiscardEnvelopeTextWriter : TextWriter
-        {
-            public override Encoding Encoding => Encoding.UTF8;
-            public override IFormatProvider FormatProvider => CultureInfo.InvariantCulture;
-            public override void Write(char value) { }
-            public override void Write(string value) { }
-            public override void Write(char[] buffer, int index, int count) { }
-        }
-        private static void PreflightEnvelope(JsonSerializer serializer, FileEnvelope envelope)
-        {
-            // 保留“完整外层序列化后、任何.tmp创建前”的原取消点。
-            // 内置无回调合同可重复遍历；不保留完整外层正文。额外CPU与内存收益须在实际运行中权衡。
-            using (var sink = new DiscardEnvelopeTextWriter())
-            using (var writer = new JsonTextWriter(sink) { Formatting = serializer.Formatting })
-                serializer.Serialize(writer, envelope);
-        }
-        // 只编码Json.NET已发出的字符，不重写JSON转义。Dispose不补写/重试失败输出；
-        // 调用方仅在成功序列化后Complete排空编码器，再由原子写入口Flush(true)。
+
         private sealed class BoundedUtf8Writer : TextWriter
         {
             private const int CharacterBlock = 4096;
@@ -128,6 +170,7 @@ namespace YC.Infrastructure.Persistence
             private int characterCount;
             private bool completed, disposed;
             private FileIdentity identity;
+
             internal BoundedUtf8Writer(Stream output, bool identify, bool hashRequired = false)
             {
                 this.output = output; this.hashRequired = hashRequired;
@@ -156,8 +199,6 @@ namespace YC.Infrastructure.Persistence
                 if (hashRequired) hash.TransformBlock(encoded, 0, count, encoded, 0);
                 else { try { hash.TransformBlock(encoded, 0, count, encoded, 0); } catch { DropOptionalHash(); } }
             }
-            // 跨Json.NET的小Write聚合，避免逐引号编码/hash/写流。
-            // 使用有界工作区，保留预检/取消点、转义器、编码fallback及原子提交行为。
             private void EncodePending(bool flush)
             {
                 WriteEncoded(encoder.GetBytes(characters, 0, characterCount, encoded, 0, flush));
@@ -196,7 +237,6 @@ namespace YC.Infrastructure.Persistence
             {
                 if (disposed) throw new ObjectDisposedException(nameof(BoundedUtf8Writer));
                 if (!completed) EncodePending(true);
-                // 不提前做底层耐久flush；只有外层原子入口执行一次Flush(true)。
             }
             internal FileIdentity Complete()
             {
@@ -230,648 +270,10 @@ namespace YC.Infrastructure.Persistence
                     else DropOptionalHash();
                     hash = null;
                 }
-                base.Dispose(disposing); // 不flush编码器，不关闭调用方的FileStream。
-            }
-        }
-        // 只由串行保存/删除队列访问；Read/List不读写此缓存。
-        // 验证器或JSON契约改变时须递增；Store不跨程序集/域重载存活。
-        private const int OwnershipValidationContract = 3;
-        private readonly ValidatedOwnership[] ownershipCache = new ValidatedOwnership[SlotCount];
-        private sealed class SlotOwnershipData
-        {
-            internal readonly string GameId, ContentHash;
-            internal readonly long SavedUtcTicks;
-            internal SlotOwnershipData(string gameId, string contentHash, long ticks)
-            { GameId = gameId; ContentHash = contentHash; SavedUtcTicks = ticks; }
-        }
-        private sealed class SlotOwnership
-        {
-            internal bool Exists;
-            internal SlotOwnershipData Data;
-            internal string Error;
-        }
-        internal readonly struct FileIdentity
-        {
-            internal readonly string Digest;
-            internal readonly long Bytes;
-            internal FileIdentity(string digest, long bytes) { Digest = digest; Bytes = bytes; }
-        }
-        // 只记录本次完整校验实际读取的文件摘要，不持有存档正文或可变规则状态。
-        public sealed class ResumeReadObservation
-        {
-            internal readonly MatchSaveStore owner;
-            internal readonly int slot;
-            internal readonly string gameId;
-            internal readonly FileIdentity identity;
-            internal ResumeReadObservation(MatchSaveStore owner, int slot, string gameId, FileIdentity identity)
-            { this.owner = owner; this.slot = slot; this.gameId = gameId; this.identity = identity; }
-        }
-        private sealed class ValidatedOwnership
-        {
-            internal readonly SlotOwnershipData Data;
-            internal readonly FileIdentity File;
-            internal readonly int FormatVersion = MatchSaveData.CurrentVersion, Contract = OwnershipValidationContract;
-            internal ValidatedOwnership(SlotOwnershipData data, FileIdentity file) { Data = data; File = file; }
-        }
-        private sealed class ValidatedPreview
-        {
-            internal readonly MatchSaveData Data;
-            internal readonly FileIdentity File;
-            internal ValidatedPreview(MatchSaveData data, FileIdentity file) { Data = data; File = file; }
-        }
-        private readonly object previewLock = new object();
-        private readonly ValidatedPreview[] previewCache = new ValidatedPreview[SlotCount];
-        // 最多保留一份有界的不可变存档正文，避免反复解析同一大档导致 Mono 堆持续扩大。
-        // 超出此尺寸只关闭优化，读档能力和合法性不受影响。
-        private const long MaxResumeCacheCharacters = 64L * 1024 * 1024;
-        private sealed class ValidatedResume
-        {
-            internal readonly int Slot;
-            internal readonly FileIdentity File;
-            internal readonly MatchSaveData Data;
-            internal ValidatedResume(int slot, FileIdentity file, MatchSaveData data) { Slot = slot; File = file; Data = data; }
-        }
-        private readonly object resumeLock = new object();
-        private ValidatedResume resumeCache;
-        private readonly struct PreparedPayload
-        {
-            internal readonly string Json;
-            internal readonly SlotOwnershipData Ownership;
-            internal readonly int? ArchiveChars, ContinuationChars;
-            internal PreparedPayload(string json, SlotOwnershipData ownership, int? archiveChars, int? continuationChars)
-            { Json = json; Ownership = ownership; ArchiveChars = archiveChars; ContinuationChars = continuationChars; }
-        }
-        private static bool CacheContextAvailable => JsonConvert.DefaultSettings == null;
-        private static SlotOwnershipData Project(MatchSaveData data)
-            => new SlotOwnershipData(data.GameId, data.ContentHash, data.SavedUtcTicks);
-        private static bool IsShort(SlotOwnershipData data) => data != null &&
-            data.GameId != null && data.GameId.Length <= 128 && data.ContentHash != null && data.ContentHash.Length <= 128;
-
-        // 只取本次实际序列化输出的有界前缀，确认元数据与完整Validate过的独占DTO一致。
-        // 取不到/默认JSON设置非空就不预热，不为预热重新解析整个新档。
-        private static SlotOwnershipData ConfirmSerializedOwnership(string payload, SlotOwnershipData validated)
-        {
-            if (!CacheContextAvailable || !IsShort(validated)) return null;
-            try
-            {
-                // 原写盘UTF8允许替换非法代理字符。发生替换时，校验过的UTF16文本
-                // 不能充当落盘内容的证明；保持原写盘行为，只禁用该笔预热。
-                new UTF8Encoding(false, true).GetByteCount(payload);
-                using (var text = new StringReader(payload.Substring(0, Math.Min(payload.Length, 4096))))
-                using (var reader = new JsonTextReader(text))
-                {
-                    string game = null, content = null; long ticks = 0;
-                    while (reader.Read())
-                    {
-                        if (reader.TokenType != JsonToken.PropertyName || reader.Depth != 1) continue;
-                        string name = (string)reader.Value;
-                        if (!reader.Read()) return null;
-                        if (name == nameof(MatchSaveData.GameId) && reader.TokenType == JsonToken.String) game = (string)reader.Value;
-                        else if (name == nameof(MatchSaveData.ContentHash) && reader.TokenType == JsonToken.String) content = (string)reader.Value;
-                        else if (name == nameof(MatchSaveData.SavedUtcTicks) && reader.TokenType == JsonToken.Integer) ticks = Convert.ToInt64(reader.Value);
-                        else reader.Skip();
-                        if (game != null && content != null && ticks != 0)
-                            return game == validated.GameId && content == validated.ContentHash && ticks == validated.SavedUtcTicks && CacheContextAvailable ? validated : null;
-                    }
-                }
-            }
-            catch { } // 预热失败不改变保存结果。
-            return null;
-        }
-        public const int ManualCount = 3;
-        public const int SlotCount = 6;
-        private readonly string directory;
-        private readonly object queueLock = new object();
-        private Task tail = Task.CompletedTask;
-        private readonly bool trackStatistics;
-        private long enqueued, started, completed, failed, cancelled, pending, active, outstanding, peakOutstanding;
-        private long sizeStartedSequence, sizePreparedSequence, sizeCommittedSequence, sizeFinishedSequence;
-        private MatchSaveSizePhase sizePhase, sizeFinishedPhase;
-        private int? sizePreparedArchiveChars, sizePreparedContinuationChars;
-        private long? sizeCommittedFileBytes;
-        private readonly HashSet<int> incompatibleSlots = new HashSet<int>();
-        private string restoredGameId;
-        private int restoredAutomaticSlot = -1;
-        private string newGameId;
-        public void BeginMatch(string gameId, bool isNewMatch)
-        {
-            lock (queueLock) newGameId = isNewMatch ? gameId : null;
-            if (isNewMatch) lock (resumeLock) resumeCache = null;
-        }
-        public void SetRestoreSource(int slot, string gameId)
-        {
-            PathFor(slot);
-            lock (queueLock)
-            {
-                restoredGameId = gameId;
-                restoredAutomaticSlot = slot >= ManualCount ? slot : -1;
-            }
-        }
-        public void ProtectAutomaticSlot(int slot)
-        {
-            if (slot < ManualCount || slot >= SlotCount) return;
-            lock (queueLock) incompatibleSlots.Add(slot);
-        }
-        public MatchSaveStore(string directory) : this(directory, false) { }
-        public MatchSaveStore(string directory, bool trackStatistics) { this.directory = directory; this.trackStatistics = trackStatistics; }
-        public MatchSaveQueueStatistics ReadQueueStatistics()
-        {
-            lock (queueLock) return new MatchSaveQueueStatistics(trackStatistics, enqueued, started, completed, failed,
-                cancelled, pending, active, outstanding, peakOutstanding);
-        }
-        // 与队列统计共用构造期开关；只复制纯值，不读取DTO、文件或重新计算身份。
-        public MatchSaveSizeStatistics ReadSizeStatistics()
-        {
-            lock (queueLock) return new MatchSaveSizeStatistics(trackStatistics, enqueued, sizeStartedSequence, sizePhase,
-                sizePreparedSequence, sizePreparedArchiveChars, sizePreparedContinuationChars, sizeCommittedSequence,
-                sizeCommittedFileBytes, sizeFinishedSequence, sizeFinishedPhase);
-        }
-        public bool HasSaves()
-        {
-            for (int i = 0; i < SlotCount; i++)
-                if (File.Exists(PathFor(i))) return true;
-            return false;
-        }
-        private string PathFor(int slot)
-        {
-            if (slot < 0 || slot >= SlotCount) throw new ArgumentOutOfRangeException(nameof(slot));
-            return Path.Combine(directory, (slot < ManualCount ? "manual-" : "auto-") + (slot % 3 + 1) + ".json");
-        }
-        public MatchSaveData Read(int slot) => ReadValidated(slot, out _);
-        public MatchSaveData ReadWithValidation(int slot, MatchSaveData.ValidationScope validation)
-        {
-            if (validation == null) throw new ArgumentNullException(nameof(validation));
-            return ReadValidated(slot, out _, validation);
-        }
-        public MatchSaveData ReadForResume(int slot, MatchSaveData.ValidationScope validation, out ResumeReadObservation observation)
-        {
-            var cached = ReadUnchangedResume(slot);
-            if (cached != null)
-            {
-                var copy = cached.Data.CreateDetachedCopy();
-                // 每次恢复仍执行原存档校验；缓存只复用经过摘要验证的不可变字符串。
-                if (validation == null) copy.Validate(); else validation.Validate(copy);
-                observation = new ResumeReadObservation(this, slot, copy.GameId, cached.File);
-                return copy;
-            }
-            lock (resumeLock) resumeCache = null;
-            var data = ReadValidated(slot, out _, out var identity, validation);
-            long retained = (long)(data.ArchiveJson?.Length ?? 0) + (data.ContinuationJson?.Length ?? 0) +
-                (data.SimulationBaselineJson?.Length ?? 0) + (data.SimulationCheckpointJson?.Length ?? 0) +
-                (data.ReplayCommandsJson?.Length ?? 0) + (data.BotStateJson?.Length ?? 0);
-            var snapshot = identity.Digest != null && retained <= MaxResumeCacheCharacters && CanStreamEnvelope()
-                ? new ValidatedResume(slot, identity, data.CreateDetachedCopy()) : null;
-            lock (resumeLock) resumeCache = snapshot;
-            observation = identity.Digest == null ? null : new ResumeReadObservation(this, slot, data.GameId, identity);
-            return data;
-        }
-        private ValidatedResume ReadUnchangedResume(int slot)
-        {
-            ValidatedResume cached;
-            lock (resumeLock) cached = resumeCache;
-            if (cached == null || cached.Slot != slot || !CanStreamEnvelope()) return null;
-            try
-            {
-                using (var stream = OpenOwnershipStream(slot))
-                {
-                    if (stream == null) return null;
-                    var current = ReadFileIdentity(stream);
-                    return current.Bytes == cached.File.Bytes && current.Digest == cached.File.Digest && CanStreamEnvelope()
-                        ? cached : null;
-                }
-            }
-            catch (Exception error) when (!(error is OutOfMemoryException)) { return null; }
-        }
-        private void InvalidateResumeCache(int slot)
-        {
-            lock (resumeLock) if (resumeCache?.Slot == slot) resumeCache = null;
-        }
-        private MatchSaveData ReadValidated(int slot, out string validatedPayloadChecksum, MatchSaveData.ValidationScope validation = null)
-            => ReadValidated(slot, out validatedPayloadChecksum, out _, validation);
-        private MatchSaveData ReadValidated(int slot, out string validatedPayloadChecksum, out FileIdentity validatedFile,
-            MatchSaveData.ValidationScope validation = null)
-        {
-            validatedPayloadChecksum = null; validatedFile = default;
-            string text = null;
-            FileEnvelope envelope = null;
-            MatchSaveData canonical = null;
-            string canonicalChecksum = null;
-            bool streaming = CanStreamEnvelope();
-            // 槽位列表读取不阻挡后台原子替换；已打开句柄仍读取同一份完整文件。
-            using (var stream = new FileStream(PathFor(slot), FileMode.Open,
-                FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                // 正常写出的标准包装先逐块校验，再从同一文件句柄反序列化。
-                // 避免先物化整份嵌套 Payload 字符串；非标准格式仍走原解析器。
-                if (!streaming || !TryReadCanonicalEnvelope(stream, out canonical, out canonicalChecksum, out validatedFile))
-                {
-                    stream.Position = 0;
-                    using (var reader = new StreamReader(stream, Encoding.UTF8))
-                    {
-                        if (streaming) envelope = ReadEnvelope(reader);
-                        else text = reader.ReadToEnd();
-                    }
-                }
-            }
-            // 完整读完并关闭同一文件句柄后，仍执行原校验、DTO反序列化和存档校验。
-            if (canonical != null)
-            {
-                if (validation == null) canonical.Validate(); else validation.Validate(canonical);
-                validatedPayloadChecksum = canonicalChecksum;
-                return canonical;
-            }
-            return streaming ? ValidateEnvelope(envelope, out validatedPayloadChecksum, validation) :
-                ParseValidated(text, out validatedPayloadChecksum, validation);
-        }
-
-        // 仅识别本程序无自定义 JSON 设置时写出的标准字段顺序。任何其它合法写法、
-        // 损坏或不完整的输入都交回原路径，由原校验决定结果和错误。
-        private static bool TryReadCanonicalEnvelope(FileStream stream, out MatchSaveData data, out string checksum, out FileIdentity identity)
-        {
-            data = null; checksum = null; identity = default;
-            try
-            {
-                if (!ReadCanonicalPass(stream, out data, out checksum, out identity) || data == null)
-                { data = null; checksum = null; identity = default; return false; }
-                return true;
-            }
-            catch (Exception error) when (!(error is IOException) && !(error is OutOfMemoryException))
-            { data = null; checksum = null; identity = default; return false; }
-        }
-
-        private static bool ReadCanonicalPass(FileStream stream, out MatchSaveData data, out string checksum,
-            out FileIdentity identity)
-        {
-            data = null; checksum = null; identity = default; stream.Position = 0;
-            using (var raw = new IdentityReadStream(stream))
-            using (var source = new StreamReader(raw, Encoding.UTF8, true, 8192, true))
-            {
-                string prefix = "{\"Format\":\"YC.MatchSave\",\"Version\":" +
-                    MatchSaveData.CurrentVersion.ToString(CultureInfo.InvariantCulture) + ",\"Payload\":\"";
-                if (!ReadExact(source, prefix)) return false;
-                using (var payload = new EscapedPayloadReader(source))
-                {
-                    using (var filtered = new CanonicalPayloadFieldReader(payload))
-                    using (var reader = new JsonTextReader(filtered) { CloseInput = false, MaxDepth = JsonSettings.MaxDepth })
-                    {
-                        data = JsonSerializer.CreateDefault(JsonSettings).Deserialize<MatchSaveData>(reader);
-                        while (reader.Read()) if (reader.TokenType != JsonToken.Comment) { data = null; return false; }
-                        if (data != null) filtered.Apply(data);
-                    }
-                    if (!payload.Closed || payload.CharacterCount == 0) { data = null; return false; }
-                    string computed = payload.CompleteHash();
-                    if (!ReadExact(source, ",\"Checksum\":\"")) { data = null; return false; }
-                    var chars = new char[44];
-                    for (int i = 0; i < chars.Length; i++)
-                    {
-                        int ch = source.Read();
-                        if (ch < 0) { data = null; return false; }
-                        chars[i] = (char)ch;
-                    }
-                    if (!ReadExact(source, "\"}")) { data = null; return false; }
-                    int tail;
-                    while ((tail = source.Read()) >= 0)
-                        if (tail != ' ' && tail != '\t' && tail != '\r' && tail != '\n') { data = null; return false; }
-                    checksum = new string(chars);
-                    if (computed != checksum) { data = null; return false; }
-                    identity = raw.Complete();
-                    return true;
-                }
-            }
-        }
-
-        // 标准字段以有界块还原大正文，元数据仍由 Json.NET 解析；非标准内容退回原解析器。
-        private sealed class CanonicalPayloadFieldReader : TextReader
-        {
-            private static readonly HashSet<string> LargeFields = new HashSet<string>(StringComparer.Ordinal)
-                { "ArchiveJson", "ContinuationJson", "SimulationBaselineJson", "SimulationCheckpointJson", "ReplayCommandsJson", "BotStateJson" };
-            private static readonly HashSet<string> KnownFields = new HashSet<string>(StringComparer.Ordinal)
-                { "Format", "Version", "SavedUtcTicks", "Mode", "LocalTestNetwork", "LocalPlayerId", "HostSteamId",
-                  "MapId", "GameId", "Round", "ContentHash", "Seats", "Preview", "ArchiveJson", "ContinuationJson",
-                  "SimulationBaselineJson", "SimulationCheckpointJson", "ReplayCommandsJson", "BotStateJson" };
-            private readonly BufferedPayloadCursor source;
-            private readonly Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
-            private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
-            private string pending;
-            private readonly char[] single = new char[1];
-            private int pendingOffset, depth;
-            private bool inString, escaping, expectProperty;
-            internal CanonicalPayloadFieldReader(TextReader source) { this.source = new BufferedPayloadCursor(source); }
-            internal void Apply(MatchSaveData data)
-            {
-                if (values.TryGetValue("ArchiveJson", out var archive)) data.ArchiveJson = archive;
-                if (values.TryGetValue("ContinuationJson", out var continuation)) data.ContinuationJson = continuation;
-                if (values.TryGetValue("SimulationBaselineJson", out var baseline)) data.SimulationBaselineJson = baseline;
-                if (values.TryGetValue("SimulationCheckpointJson", out var simulation)) data.SimulationCheckpointJson = simulation;
-                if (values.TryGetValue("ReplayCommandsJson", out var replayCommands)) data.ReplayCommandsJson = replayCommands;
-                if (values.TryGetValue("BotStateJson", out var botState)) data.BotStateJson = botState;
-            }
-            public override int Read(char[] buffer, int index, int count)
-            {
-                if (buffer == null) throw new ArgumentNullException(nameof(buffer));
-                if (index < 0 || count < 0 || index > buffer.Length - count) throw new ArgumentOutOfRangeException();
-                int written = 0;
-                while (written < count)
-                {
-                    if (pending != null)
-                    {
-                        int n = Math.Min(count - written, pending.Length - pendingOffset);
-                        pending.CopyTo(pendingOffset, buffer, index + written, n);
-                        written += n; pendingOffset += n;
-                        if (pendingOffset == pending.Length) { pending = null; pendingOffset = 0; }
-                        continue;
-                    }
-                    int ch = source.Read();
-                    if (ch < 0) break;
-                    if (!inString && depth == 1 && expectProperty && ch == '"')
-                    { ReadProperty(); continue; }
-                    Advance(ch);
-                    buffer[index + written++] = (char)ch;
-                }
-                return written;
-            }
-            public override int Read()
-            {
-                return Read(single, 0, 1) == 0 ? -1 : single[0];
-            }
-            private void Advance(int ch)
-            {
-                if (inString)
-                {
-                    if (escaping) escaping = false;
-                    else if (ch == '\\') escaping = true;
-                    else if (ch == '"') inString = false;
-                    return;
-                }
-                if (ch == '/' || ch == '\'' || ch == '(' || ch == ')') throw new FormatException("非标准结构需常规解析。");
-                if (depth == 1 && expectProperty && ch != '}' && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n')
-                    throw new FormatException("未引用的属性需常规解析。");
-                if (ch == '"') inString = true;
-                else if (ch == '{' || ch == '[') { depth++; if (depth == 1 && ch == '{') expectProperty = true; }
-                else if (ch == '}' || ch == ']') depth--;
-                else if (ch == ',' && depth == 1) expectProperty = true;
-            }
-            private void ReadProperty()
-            {
-                var prefix = new StringBuilder("\"");
-                var name = new StringBuilder();
-                int ch;
-                while ((ch = source.Read()) >= 0 && ch != '"')
-                {
-                    // 标准 DTO 字段名不含转义；其它情况退回完整解析。
-                    if (ch == '\\' || ch < 0x20 || name.Length >= 256) throw new FormatException("属性名需常规解析。");
-                    prefix.Append((char)ch); name.Append((char)ch);
-                }
-                if (ch != '"') throw new FormatException("属性名未结束。");
-                prefix.Append('"');
-                while ((ch = source.Read()) == ' ' || ch == '\r' || ch == '\n' || ch == '\t') prefix.Append((char)ch);
-                if (ch != ':') throw new FormatException("属性分隔符无效。");
-                prefix.Append(':');
-                while ((ch = source.Read()) == ' ' || ch == '\r' || ch == '\n' || ch == '\t') prefix.Append((char)ch);
-                if (ch < 0) throw new FormatException("属性值缺失。");
-                string key = name.ToString();
-                // 原反序列化器接受大小写别名及重复字段；快路径只处理精确且唯一的正式字段。
-                if (!KnownFields.Contains(key) || !seen.Add(key)) throw new FormatException("非标准字段需常规解析。");
-                expectProperty = false;
-                if (LargeFields.Contains(key))
-                {
-                    if (ch == '"')
-                    {
-                        var text = new StringBuilder();
-                        using (var decoded = new EscapedPayloadReader(source))
-                        {
-                            var block = new char[8192];
-                            int read;
-                            while ((read = decoded.Read(block, 0, block.Length)) != 0) text.Append(block, 0, read);
-                            if (!decoded.Closed) throw new FormatException("正文未结束。");
-                        }
-                        values.Add(key, text.ToString());
-                        pending = prefix.Append("null").ToString();
-                        return;
-                    }
-                    if (ch != 'n') throw new FormatException("正文类型需常规解析。");
-                }
-                prefix.Append((char)ch);
-                Advance(ch);
-                pending = prefix.ToString();
-            }
-        }
-        private sealed class BufferedPayloadCursor : TextReader
-        {
-            private readonly TextReader source;
-            private readonly char[] buffer = new char[8192];
-            private int position, length;
-            internal BufferedPayloadCursor(TextReader source) { this.source = source; }
-            public override int Read()
-            {
-                if (position == length)
-                {
-                    length = source.Read(buffer, 0, buffer.Length); position = 0;
-                    if (length == 0) return -1;
-                }
-                return buffer[position++];
-            }
-        }
-
-        private static bool ReadExact(TextReader source, string expected)
-        {
-            foreach (char ch in expected) if (source.Read() != ch) return false;
-            return true;
-        }
-
-        // 只解码外层 JSON 字符串，向内层 Json.NET 提供有界字符流，并按原 UTF-8 合同计算摘要。
-        private sealed class EscapedPayloadReader : TextReader
-        {
-            private readonly TextReader source;
-            private readonly BoundedUtf8Writer hash = new BoundedUtf8Writer(null, true, true);
-            private readonly char[] single = new char[1];
-            internal bool Closed { get; private set; }
-            internal long CharacterCount { get; private set; }
-            internal EscapedPayloadReader(TextReader source) { this.source = source; }
-            internal string CompleteHash() => hash.Complete().Digest;
-            public override int Read() => Read(single, 0, 1) == 0 ? -1 : single[0];
-            public override int Read(char[] buffer, int index, int count)
-            {
-                if (buffer == null) throw new ArgumentNullException(nameof(buffer));
-                if (index < 0 || count < 0 || index > buffer.Length - count) throw new ArgumentOutOfRangeException();
-                int written = 0;
-                while (written < count && !Closed)
-                {
-                    int ch = source.Read();
-                    if (ch < 0) throw new FormatException("存档字符串未结束。");
-                    if (ch == '"') { Closed = true; break; }
-                    if (ch == '\\')
-                    {
-                        ch = source.Read();
-                        switch (ch)
-                        {
-                            case '"': case '\\': case '/': break;
-                            case 'b': ch = '\b'; break;
-                            case 'f': ch = '\f'; break;
-                            case 'n': ch = '\n'; break;
-                            case 'r': ch = '\r'; break;
-                            case 't': ch = '\t'; break;
-                            case 'u':
-                                ch = 0;
-                                for (int i = 0; i < 4; i++)
-                                {
-                                    int digit = source.Read();
-                                    if (digit >= '0' && digit <= '9') digit -= '0';
-                                    else if (digit >= 'a' && digit <= 'f') digit -= 'a' - 10;
-                                    else if (digit >= 'A' && digit <= 'F') digit -= 'A' - 10;
-                                    else throw new FormatException("存档 Unicode 转义无效。");
-                                    ch = (ch << 4) | digit;
-                                }
-                                // Json.NET 对孤立代理项有专门的替换规则；交给原解析器处理。
-                                if (ch >= 0xd800 && ch <= 0xdfff) throw new FormatException("存档代理项转义需常规解析。");
-                                break;
-                            default: throw new FormatException("存档字符串转义无效。");
-                        }
-                    }
-                    else if (ch < 0x20) throw new FormatException("存档字符串包含控制字符。");
-                    buffer[index + written++] = (char)ch;
-                }
-                if (written != 0) { hash.Write(buffer, index, written); CharacterCount += written; }
-                return written;
-            }
-            protected override void Dispose(bool disposing)
-            {
-                if (disposing) hash.Dispose();
                 base.Dispose(disposing);
             }
         }
-        private static FileEnvelope ReadEnvelope(TextReader source)
-        {
-            using (var reader = new JsonTextReader(source) { CloseInput = false, MaxDepth = JsonSettings.MaxDepth })
-            {
-                var root = JObject.Load(reader);
-                if (root.Property("Format", StringComparison.Ordinal) == null || root.Property("Version", StringComparison.Ordinal) == null)
-                    throw new InvalidDataException("不是完整的对局存档文件。");
-                // JsonConvert.DeserializeObject 原有的完整输入检查：尾部注释可以跳过，额外 JSON 值必须拒绝。
-                while (reader.Read())
-                    if (reader.TokenType != JsonToken.Comment) throw new JsonSerializationException("存档外层包含额外内容。");
-                return root.ToObject<FileEnvelope>(JsonSerializer.CreateDefault(JsonSettings));
-            }
-        }
-        private static MatchSaveData ParseValidated(string text, out string validatedPayloadChecksum, MatchSaveData.ValidationScope validation = null)
-        {
-            validatedPayloadChecksum = null;
-            // 在反序列化前检查包装版本；禁用类型名称加载。
-            if (!text.Contains("\"Format\"") || !text.Contains("\"Version\""))
-                throw new InvalidDataException("不是完整的对局存档文件。");
-            var envelope = JsonConvert.DeserializeObject<FileEnvelope>(text, JsonSettings);
-            return ValidateEnvelope(envelope, out validatedPayloadChecksum, validation);
-        }
-        private static MatchSaveData ValidateEnvelope(FileEnvelope envelope, out string validatedPayloadChecksum, MatchSaveData.ValidationScope validation = null)
-        {
-            validatedPayloadChecksum = null;
-            if (envelope == null || envelope.Format != "YC.MatchSave" || envelope.Version != MatchSaveData.CurrentVersion)
-                throw new InvalidDataException("不支持此对局存档文件版本。");
-            if (string.IsNullOrEmpty(envelope.Payload) || envelope.Checksum != Hash(envelope.Payload))
-                throw new InvalidDataException("存档完整性检查失败，无法读取。");
-            var data = JsonConvert.DeserializeObject<MatchSaveData>(envelope.Payload, JsonSettings);
-            if (data == null) throw new InvalidDataException("对局存档内容为空。");
-            if (validation == null) data.Validate(); else validation.Validate(data);
-            validatedPayloadChecksum = envelope.Checksum;
-            return data;
-        }
-        private MatchSaveSlot ReadSlot(int index) => ReadSlotObserved(index, null, 0);
-        private MatchSaveSlot ReadSlotObserved(int index, MatchSaveWeakObservation weak, long weakId)
-        {
-            var row = new MatchSaveSlot { Index = index, Exists = File.Exists(PathFor(index)) };
-            if (row.Exists)
-            {
-                try
-                {
-                    row.Data = ReadValidated(index, out var checksum);
-                    weak?.OldSlotReturned(weakId, index, row.Data, checksum, ReadQueueStatistics());
-                }
-                catch (Exception ex) { row.Error = ex.Message; }
-            }
-            return row;
-        }
-        // Read/List仍用原ReadSlot；仅保存选槽使用短投影，命中不构造旧DTO。
-        private SlotOwnership ReadSlotOwnership(int index, MatchSaveWeakObservation weak = null, long weakId = 0)
-        {
-            var row = new SlotOwnership { Exists = true };
-            try
-            {
-                // 不用File.Exists把权限/分享冲突/其它读错冒成空槽。
-                using (var stream = OpenOwnershipStream(index))
-                {
-                    if (stream == null) { ownershipCache[index] = null; row.Exists = false; return row; }
-                    bool cacheable = CacheContextAvailable;
-                    var cached = ownershipCache[index];
-                    if (cacheable && cached != null && cached.FormatVersion == MatchSaveData.CurrentVersion && cached.Contract == OwnershipValidationContract)
-                    {
-                        var identity = ReadFileIdentity(stream);
-                        if (identity.Bytes == cached.File.Bytes && identity.Digest == cached.File.Digest && CacheContextAvailable)
-                        { row.Data = cached.Data; return row; }
-                        // 同一打开句柄重置后完整读取；第二遍边读边hash，身份属于实际解析的那批字节。
-                        stream.Position = 0;
-                    }
-                    ownershipCache[index] = null;
-                    FileIdentity validatedFile = default;
-                    string checksum = null;
-                    MatchSaveData data = null;
-                    if (cacheable)
-                    {
-                        bool streaming = CanStreamEnvelope();
-                        if (streaming && TryReadCanonicalEnvelope(stream, out var canonical, out var canonicalChecksum, out validatedFile))
-                        {
-                            stream.Close();
-                            canonical.Validate();
-                            data = canonical;
-                            checksum = canonicalChecksum;
-                        }
-                        else
-                        {
-                            stream.Position = 0;
-                            using (var hashing = new IdentityReadStream(stream))
-                            using (var reader = new StreamReader(hashing, Encoding.UTF8, true, 1024, true))
-                            {
-                                FileEnvelope envelope = streaming ? ReadEnvelope(reader) : null;
-                                string text = streaming ? null : reader.ReadToEnd();
-                                validatedFile = hashing.Complete();
-                                // 与原Read一致：全文件字节取得后先关句柄，再做重校验。
-                                stream.Close();
-                                data = streaming ? ValidateEnvelope(envelope, out checksum) : ParseValidated(text, out checksum);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        string text;
-                        using (var reader = new StreamReader(stream, Encoding.UTF8, true, 1024, true)) text = reader.ReadToEnd();
-                        stream.Close();
-                        data = ParseValidated(text, out checksum);
-                    }
-                    row.Data = Project(data);
-                    if (cacheable && CacheContextAvailable && IsShort(row.Data))
-                        ownershipCache[index] = new ValidatedOwnership(row.Data, validatedFile);
-                    weak?.OldSlotReturned(weakId, index, data, checksum, ReadQueueStatistics());
-                }
-            }
-            catch (Exception error) { ownershipCache[index] = null; row.Error = error.Message; }
-            return row;
-        }
-        private FileStream OpenOwnershipStream(int index)
-        {
-            // 只有打开路径时的NotFound才代表空槽；解析器/设置提供器抛同名异常仍是读错。
-            try { return new FileStream(PathFor(index), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-            catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
-        }
-        private static FileIdentity ReadFileIdentity(Stream stream)
-        {
-            using (var hashing = new IdentityReadStream(stream))
-            {
-                byte[] buffer = new byte[8192];
-                while (hashing.Read(buffer, 0, buffer.Length) != 0) { }
-                return hashing.Complete();
-            }
-        }
-        // 仅方法内临时使用，绝不放进槽缓存；完整原始字节（含BOM/换行）逐块计入摘要。
+
         private sealed class IdentityReadStream : Stream
         {
             private readonly Stream inner;
@@ -897,158 +299,625 @@ namespace YC.Infrastructure.Persistence
             public override void SetLength(long value) => throw new NotSupportedException();
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
+
+        private readonly string directory;
+        private readonly object queueLock = new object();
+        private readonly object previewLock = new object();
+        private readonly object resumeLock = new object();
+        private readonly object purgeLock = new object();
+        private readonly Dictionary<string, ValidatedPreview> previewCache = new Dictionary<string, ValidatedPreview>(StringComparer.Ordinal);
+        private ValidatedResume resumeCache;
+        private Task tail = Task.CompletedTask;
+        private readonly bool trackStatistics;
+        private bool legacyMigrationPurged;
+        private long enqueued, started, completed, failed, cancelled, pending, active, outstanding, peakOutstanding;
+        private long sizeStartedSequence, sizePreparedSequence, sizeCommittedSequence, sizeFinishedSequence;
+        private MatchSaveSizePhase sizePhase, sizeFinishedPhase;
+        private int? sizePreparedArchiveChars, sizePreparedContinuationChars;
+        private long? sizeCommittedFileBytes;
+
+        public MatchSaveStore(string directory) : this(directory, false) { }
+        public MatchSaveStore(string directory, bool trackStatistics) { this.directory = directory; this.trackStatistics = trackStatistics; }
+
+        public MatchSaveQueueStatistics ReadQueueStatistics()
+        {
+            lock (queueLock) return new MatchSaveQueueStatistics(trackStatistics, enqueued, started, completed, failed,
+                cancelled, pending, active, outstanding, peakOutstanding);
+        }
+
+        public MatchSaveSizeStatistics ReadSizeStatistics()
+        {
+            lock (queueLock) return new MatchSaveSizeStatistics(trackStatistics, enqueued, sizeStartedSequence, sizePhase,
+                sizePreparedSequence, sizePreparedArchiveChars, sizePreparedContinuationChars, sizeCommittedSequence,
+                sizeCommittedFileBytes, sizeFinishedSequence, sizeFinishedPhase);
+        }
+
+        public static bool IsValidSaveId(string saveId)
+            => !string.IsNullOrEmpty(saveId) && saveId.Length <= 80 && ValidSaveIdPattern.IsMatch(saveId);
+
+        public static bool IsAutomaticSaveId(string saveId)
+            => !string.IsNullOrEmpty(saveId) && saveId.StartsWith("auto-", StringComparison.Ordinal);
+
+        private static string AutomaticSlotId(int slotNumber)
+        {
+            if (slotNumber < 1 || slotNumber > AutomaticSlotCount) throw new ArgumentOutOfRangeException(nameof(slotNumber));
+            return "auto-" + slotNumber.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private string MetaPathForId(string saveId)
+        {
+            if (!IsValidSaveId(saveId)) throw new ArgumentException("存档标识无效。", nameof(saveId));
+            return Path.Combine(directory, saveId + ".meta.json");
+        }
+
+        private string PayloadPathForId(string saveId)
+        {
+            if (!IsValidSaveId(saveId)) throw new ArgumentException("存档标识无效。", nameof(saveId));
+            return Path.Combine(directory, saveId + ".save.gz");
+        }
+
+        // 兼容辅助：供性能路径校验和旧整数槽位映射。
+        private string PathFor(int slot)
+        {
+            if (slot < 0) throw new ArgumentOutOfRangeException(nameof(slot));
+            if (slot < LegacyManualAliasCount) return MetaPathForId("manual-" + (slot + 1));
+            if (slot < LegacyManualAliasCount + AutomaticSlotCount)
+                return MetaPathForId(AutomaticSlotId(slot - LegacyManualAliasCount + 1));
+            throw new ArgumentOutOfRangeException(nameof(slot));
+        }
+
+        public void BeginMatch(string gameId, bool isNewMatch)
+        {
+            if (isNewMatch) lock (resumeLock) resumeCache = null;
+        }
+        public void SetRestoreSource(int slot, string gameId) { }
+        public void SetRestoreSourceById(string saveId, string gameId) { }
+        public void ProtectAutomaticSlot(int slot) { }
+        public void EnsureResumeCapacity(string gameId) { }
+        public void EnsureResumeCapacityForRead(string gameId, ResumeReadObservation observation) { }
+
+        public bool HasSaves()
+        {
+            EnsureVersionMigrationPurgedOnce();
+            if (!Directory.Exists(directory)) return false;
+            foreach (var file in Directory.EnumerateFiles(directory, "*.meta.json", SearchOption.TopDirectoryOnly))
+            {
+                var saveId = ExtractSaveIdFromMetaPath(file);
+                if (saveId != null) return true;
+            }
+            return false;
+        }
+
+        public Task PurgeOutdatedSavesAsync(Func<GameRuleConfiguration, string> expectedContentHashResolver = null)
+        {
+            lock (queueLock)
+            {
+                var previous = tail;
+                tail = Task.Run(async () =>
+                {
+                    try { await previous.ConfigureAwait(false); } catch { }
+                    PurgeOutdatedSavesCore(expectedContentHashResolver);
+                });
+                return tail;
+            }
+        }
+
+        public void PurgeOutdatedSaves(Func<GameRuleConfiguration, string> expectedContentHashResolver = null)
+            => PurgeOutdatedSavesCore(expectedContentHashResolver);
+
+        private void EnsureVersionMigrationPurgedOnce()
+        {
+            lock (purgeLock)
+            {
+                if (legacyMigrationPurged) return;
+                PurgeOutdatedSavesCore(null, deleteBrokenUnreadableMeta: false);
+                legacyMigrationPurged = true;
+            }
+        }
+
+        private void PurgeOutdatedSavesCore(Func<GameRuleConfiguration, string> expectedContentHashResolver, bool deleteBrokenUnreadableMeta = true)
+        {
+            if (!Directory.Exists(directory)) return;
+            var metaFiles = new HashSet<string>(StringComparer.Ordinal);
+            var payloadFiles = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var fullPath in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+            {
+                string fileName = Path.GetFileName(fullPath);
+                if (LegacySaveFilePattern.IsMatch(fileName))
+                {
+                    TryDeleteSingleFile(fullPath);
+                    continue;
+                }
+                var match = ManagedFilePattern.Match(fileName);
+                if (!match.Success) continue;
+                string saveId = match.Groups[1].Value;
+                string kind = match.Groups[2].Value;
+                bool isTemp = match.Groups[3].Success;
+                if (isTemp) continue; // 不打扰在途原子写盘的临时文件。
+                if (kind == "meta.json") metaFiles.Add(saveId);
+                else if (kind == "save.gz") payloadFiles.Add(saveId);
+            }
+
+            // 仅凭孤立 .save.gz（无 .meta.json）无法读取元数据：清理残余体文件。
+            foreach (var orphanPayloadId in payloadFiles.Where(id => !metaFiles.Contains(id)).ToList())
+            {
+                TryDeleteSingleFile(PayloadPathForId(orphanPayloadId));
+                InvalidateCaches(orphanPayloadId);
+            }
+
+            foreach (var saveId in metaFiles)
+            {
+                string metaPath = MetaPathForId(saveId);
+                string payloadPath = PayloadPathForId(saveId);
+                bool hasPayload = payloadFiles.Contains(saveId);
+                bool shouldDelete = false;
+                try
+                {
+                    var header = ReadHeaderEnvelope(metaPath, out _);
+                    if (header.Format != "YC.MatchSave" ||
+                        header.Version != MatchSaveData.CurrentVersion ||
+                        header.SnapshotSchemaVersion != HostSnapshotDto.CurrentSchemaVersion ||
+                        header.JournalSchemaVersion != HostJournalDto.CurrentSchemaVersion ||
+                        !string.Equals(header.SaveId, saveId, StringComparison.Ordinal))
+                    {
+                        shouldDelete = true;
+                    }
+                    else if (!hasPayload)
+                    {
+                        // 未传哈希解析器时保留缺 payload 的同版本 meta 供诊断显错；显式清理时清除孤立 meta。
+                        shouldDelete = deleteBrokenUnreadableMeta;
+                    }
+                    else if (expectedContentHashResolver != null && header.Preview?.RuleConfiguration != null)
+                    {
+                        string expectedHash = expectedContentHashResolver(header.Preview.RuleConfiguration);
+                        if (!string.IsNullOrEmpty(expectedHash) &&
+                            !string.Equals(expectedHash, header.ContentHash, StringComparison.Ordinal))
+                        {
+                            shouldDelete = true;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is JsonException || ex is InvalidDataException || ex is FormatException)
+                {
+                    // 显式升级清理时删除损坏/旧结构 meta；懒加载只删除明确旧版本号，保留损坏 v4 给显错测试。
+                    if (IsOutdatedVersionHeader(metaPath) || deleteBrokenUnreadableMeta)
+                        shouldDelete = true;
+                }
+                catch { }
+
+                if (shouldDelete)
+                {
+                    TryDeleteSavePair(saveId);
+                    InvalidateCaches(saveId);
+                }
+            }
+        }
+
+        private static bool IsOutdatedVersionHeader(string metaPath)
+        {
+            try
+            {
+                string text = File.ReadAllText(metaPath, Encoding.UTF8);
+                var obj = JObject.Parse(text);
+                string format = (string)obj["Format"];
+                int? version = (int?)obj["Version"];
+                int? snap = (int?)obj["SnapshotSchemaVersion"];
+                int? journal = (int?)obj["JournalSchemaVersion"];
+                if (format != "YC.MatchSave") return true;
+                if (version != MatchSaveData.CurrentVersion) return true;
+                if (snap != null && snap != HostSnapshotDto.CurrentSchemaVersion) return true;
+                if (journal != null && journal != HostJournalDto.CurrentSchemaVersion) return true;
+                return false;
+            }
+            catch { return false; }
+        }
+
+        private static string ExtractSaveIdFromMetaPath(string path)
+        {
+            string name = Path.GetFileName(path);
+            if (!name.EndsWith(".meta.json", StringComparison.Ordinal)) return null;
+            string id = name.Substring(0, name.Length - ".meta.json".Length);
+            return IsValidSaveId(id) ? id : null;
+        }
+
+        private List<string> EnumerateSaveIds()
+        {
+            if (!Directory.Exists(directory)) return new List<string>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var file in Directory.EnumerateFiles(directory, "*.meta.json", SearchOption.TopDirectoryOnly))
+            {
+                var id = ExtractSaveIdFromMetaPath(file);
+                if (id != null) ids.Add(id);
+            }
+            foreach (var file in Directory.EnumerateFiles(directory, "*.save.gz", SearchOption.TopDirectoryOnly))
+            {
+                string name = Path.GetFileName(file);
+                string id = name.Substring(0, name.Length - ".save.gz".Length);
+                if (IsValidSaveId(id)) ids.Add(id);
+            }
+            return ids.ToList();
+        }
+
+        // ============ 读取入口 ============
+
+        public MatchSaveData Read(int slot) => ReadById(ResolveSaveIdForIndexOrLegacySlot(slot), null, out _);
+
+        public MatchSaveData ReadWithValidation(int slot, MatchSaveData.ValidationScope validation)
+        {
+            if (validation == null) throw new ArgumentNullException(nameof(validation));
+            return ReadById(ResolveSaveIdForIndexOrLegacySlot(slot), validation, out _);
+        }
+
+        public MatchSaveData ReadForResume(int slot, MatchSaveData.ValidationScope validation, out ResumeReadObservation observation)
+            => ReadForResumeById(ResolveSaveIdForIndexOrLegacySlot(slot), validation, out observation);
+
+        public MatchSaveData ReadById(string saveId) => ReadById(saveId, null, out _);
+
+        public MatchSaveData ReadWithValidationById(string saveId, MatchSaveData.ValidationScope validation)
+        {
+            if (validation == null) throw new ArgumentNullException(nameof(validation));
+            return ReadById(saveId, validation, out _);
+        }
+
+        public MatchSaveData ReadForResumeById(string saveId, MatchSaveData.ValidationScope validation, out ResumeReadObservation observation)
+        {
+            EnsureVersionMigrationPurgedOnce();
+            var cached = ReadUnchangedResume(saveId);
+            if (cached != null)
+            {
+                var copy = cached.Data.CreateDetachedCopy();
+                if (validation == null) copy.Validate(); else validation.Validate(copy);
+                observation = new ResumeReadObservation(this, saveId, copy.GameId, cached.File);
+                return copy;
+            }
+            lock (resumeLock) resumeCache = null;
+            var data = ReadById(saveId, validation, out var identity);
+            long retained = (long)(data.ArchiveJson?.Length ?? 0) + (data.ContinuationJson?.Length ?? 0) +
+                (data.SimulationBaselineJson?.Length ?? 0) + (data.SimulationCheckpointJson?.Length ?? 0) +
+                (data.ReplayCommandsJson?.Length ?? 0) + (data.BotStateJson?.Length ?? 0);
+            var snapshot = identity.Digest != null && retained <= MaxResumeCacheCharacters
+                ? new ValidatedResume(saveId, identity, data.CreateDetachedCopy()) : null;
+            lock (resumeLock) resumeCache = snapshot;
+            observation = identity.Digest == null ? null : new ResumeReadObservation(this, saveId, data.GameId, identity);
+            return data;
+        }
+
+        private string ResolveSaveIdForIndexOrLegacySlot(int slot)
+        {
+            if (slot < 0) throw new ArgumentOutOfRangeException(nameof(slot));
+            if (slot < LegacyManualAliasCount)
+            {
+                string legacyManual = "manual-" + (slot + 1);
+                if (File.Exists(MetaPathForId(legacyManual)) || File.Exists(PayloadPathForId(legacyManual)))
+                    return legacyManual;
+            }
+            else if (slot < LegacyManualAliasCount + AutomaticSlotCount)
+            {
+                string legacyAuto = AutomaticSlotId(slot - LegacyManualAliasCount + 1);
+                if (File.Exists(MetaPathForId(legacyAuto)) || File.Exists(PayloadPathForId(legacyAuto)))
+                    return legacyAuto;
+            }
+            var previews = ListPreviews();
+            if (slot < previews.Count && !string.IsNullOrEmpty(previews[slot].SaveId))
+                return previews[slot].SaveId;
+            return slot < LegacyManualAliasCount ? "manual-" + (slot + 1) :
+                slot < LegacyManualAliasCount + AutomaticSlotCount ? AutomaticSlotId(slot - LegacyManualAliasCount + 1) :
+                throw new FileNotFoundException("找不到指定存档槽位。", slot.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private ValidatedResume ReadUnchangedResume(string saveId)
+        {
+            ValidatedResume cached;
+            lock (resumeLock) cached = resumeCache;
+            if (cached == null || !string.Equals(cached.SaveId, saveId, StringComparison.Ordinal)) return null;
+            try
+            {
+                var current = ReadPairIdentity(saveId);
+                return current.HasValue && current.Value.Bytes == cached.File.Bytes && current.Value.Digest == cached.File.Digest
+                    ? cached : null;
+            }
+            catch (Exception error) when (!(error is OutOfMemoryException)) { return null; }
+        }
+
+        private MatchSaveData ReadById(string saveId, MatchSaveData.ValidationScope validation, out FileIdentity pairIdentity)
+        {
+            EnsureVersionMigrationPurgedOnce();
+            if (!IsValidSaveId(saveId)) throw new ArgumentException("存档标识无效。", nameof(saveId));
+            string metaPath = MetaPathForId(saveId);
+            string payloadPath = PayloadPathForId(saveId);
+            var header = ReadHeaderEnvelope(metaPath, out var metaIdentity);
+            ValidateHeaderEnvelope(header, saveId);
+
+            MatchSaveData data;
+            FileIdentity payloadFileIdentity;
+            string decompressedSha256;
+            using (var fileStream = new FileStream(payloadPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var rawHashStream = new IdentityReadStream(fileStream))
+            using (var gzip = new GZipStream(rawHashStream, CompressionMode.Decompress, leaveOpen: true))
+            using (var payloadHashStream = new IdentityReadStream(gzip))
+            using (var textReader = new StreamReader(payloadHashStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 8192, leaveOpen: true))
+            using (var jsonReader = new JsonTextReader(textReader) { CloseInput = false, MaxDepth = JsonSettings.MaxDepth })
+            {
+                data = JsonSerializer.CreateDefault(JsonSettings).Deserialize<MatchSaveData>(jsonReader);
+                while (jsonReader.Read())
+                    if (jsonReader.TokenType != JsonToken.Comment)
+                        throw new InvalidDataException("存档正文包含额外非法的 JSON 内容。");
+                decompressedSha256 = payloadHashStream.Complete().Digest;
+                // 读取可能残留在 gzip 尾部的字节，确保文件哈希完整。
+                byte[] drain = new byte[256];
+                while (rawHashStream.Read(drain, 0, drain.Length) > 0) { }
+                payloadFileIdentity = rawHashStream.Complete();
+            }
+
+            if (data == null) throw new InvalidDataException("对局存档内容为空。");
+            if (!string.Equals(decompressedSha256, header.PayloadSha256, StringComparison.Ordinal))
+                throw new InvalidDataException("存档完整性检查失败（SHA-256 不匹配），无法读取。");
+            if (data.GameId != header.GameId || data.ContentHash != header.ContentHash ||
+                data.Round != header.Round || data.LocalPlayerId != header.LocalPlayerId ||
+                data.SavedUtcTicks != header.SavedUtcTicks)
+                throw new InvalidDataException("存档元数据与压缩正文不一致。");
+
+            if (validation == null) data.Validate(); else validation.Validate(data);
+            pairIdentity = CombineIdentity(metaIdentity, payloadFileIdentity);
+            return data;
+        }
+
+        private FileIdentity? ReadPairIdentity(string saveId)
+        {
+            string metaPath = MetaPathForId(saveId);
+            string payloadPath = PayloadPathForId(saveId);
+            if (!File.Exists(metaPath) || !File.Exists(payloadPath)) return null;
+            FileIdentity meta, payload;
+            using (var s = new FileStream(metaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                meta = ReadFileIdentity(s);
+            using (var s = new FileStream(payloadPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                payload = ReadFileIdentity(s);
+            return CombineIdentity(meta, payload);
+        }
+
+        private static FileIdentity CombineIdentity(FileIdentity meta, FileIdentity payload)
+            => new FileIdentity(meta.Digest + ":" + payload.Digest, meta.Bytes + payload.Bytes);
+
+        private static SaveHeaderEnvelope ReadHeaderEnvelope(string metaPath, out FileIdentity fileIdentity)
+        {
+            using (var stream = new FileStream(metaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var hashing = new IdentityReadStream(stream))
+            using (var textReader = new StreamReader(hashing, Encoding.UTF8, true, 4096, true))
+            using (var reader = new JsonTextReader(textReader) { CloseInput = false, MaxDepth = JsonSettings.MaxDepth })
+            {
+                var root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                while (reader.Read())
+                    if (reader.TokenType != JsonToken.Comment)
+                        throw new InvalidDataException("存档元数据包含额外内容。");
+                var envelope = root.ToObject<SaveHeaderEnvelope>(JsonSerializer.CreateDefault(JsonSettings));
+                fileIdentity = hashing.Complete();
+                return envelope;
+            }
+        }
+
+        private static void ValidateHeaderEnvelope(SaveHeaderEnvelope header, string expectedSaveId)
+        {
+            if (header == null || header.Format != "YC.MatchSave" ||
+                header.Version != MatchSaveData.CurrentVersion ||
+                header.SnapshotSchemaVersion != HostSnapshotDto.CurrentSchemaVersion ||
+                header.JournalSchemaVersion != HostJournalDto.CurrentSchemaVersion ||
+                !string.Equals(header.SaveId, expectedSaveId, StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(header.GameId) || string.IsNullOrEmpty(header.ContentHash) ||
+                string.IsNullOrEmpty(header.PayloadSha256) || header.SavedUtcTicks <= 0 ||
+                header.Preview == null)
+            {
+                throw new InvalidDataException("不支持此存档版本或存档元数据损坏。");
+            }
+        }
+
+        private static MatchSaveData HeaderToPreviewData(SaveHeaderEnvelope header)
+        {
+            var skeleton = new MatchSaveData
+            {
+                Format = header.Format,
+                Version = header.Version,
+                SavedUtcTicks = header.SavedUtcTicks,
+                Mode = header.Mode,
+                LocalTestNetwork = header.LocalTestNetwork,
+                LocalPlayerId = header.LocalPlayerId,
+                HostSteamId = header.HostSteamId,
+                MapId = header.MapId,
+                GameId = header.GameId,
+                Round = header.Round,
+                ContentHash = header.ContentHash,
+                Seats = header.Seats?.Select(s => s?.Clone()).ToList() ?? new List<MatchSaveSeat>(),
+                Preview = header.Preview
+            };
+            return MatchSaveData.CreateMetadataPreviewFromHeader(skeleton);
+        }
+
+        // ============ 列表枚举（仅读轻量 .meta.json） ============
+
         public List<MatchSaveSlot> List()
         {
-            var result = new List<MatchSaveSlot>();
-            for (int i = 0; i < SlotCount; i++)
-                result.Add(ReadSlot(i));
+            EnsureVersionMigrationPurgedOnce();
+            var previews = ListPreviews();
+            var result = new List<MatchSaveSlot>(previews.Count);
+            foreach (var item in previews)
+            {
+                var full = new MatchSaveSlot
+                {
+                    Index = item.Index,
+                    SaveId = item.SaveId,
+                    IsAutomatic = item.IsAutomatic,
+                    IsLatest = item.IsLatest,
+                    Exists = item.Exists
+                };
+                if (item.Exists)
+                {
+                    try { full.Data = ReadById(item.SaveId, null, out _); }
+                    catch (Exception ex) { full.Error = YC.Domain.Presentation.LocalizedErrorCatalog.FormatExceptionForPlayer("读取存档失败", ex); }
+                }
+                result.Add(full);
+            }
             return result;
         }
-        // 列表中的文件读取、校验和 DTO 反序列化不访问 Unity，可在后台完成。
+
         public Task<List<MatchSaveSlot>> ListAsync() => Task.Run(List);
-        // UI 只保留验证后的显示信息；槽位确认读取时仍重新读取文件并执行完整恢复校验。
+
         public List<MatchSaveSlot> ListPreviews()
         {
-            var slots = new MatchSaveSlot[SlotCount];
-            using (var gate = new SemaphoreSlim(3, 3))
+            EnsureVersionMigrationPurgedOnce();
+            var ids = EnumerateSaveIds();
+            if (ids.Count == 0) return new List<MatchSaveSlot>();
+
+            var items = new MatchSaveSlot[ids.Count];
+            using (var gate = new SemaphoreSlim(4, 4))
             {
-                var tasks = new Task[SlotCount];
-                for (int i = 0; i < SlotCount; i++)
+                var tasks = new Task[ids.Count];
+                for (int i = 0; i < ids.Count; i++)
                 {
-                    int index = i;
+                    int idx = i;
+                    string id = ids[i];
                     tasks[i] = Task.Run(() =>
                     {
                         gate.Wait();
-                        try { slots[index] = ReadPreviewSlot(index); }
+                        try { items[idx] = ReadPreviewById(id); }
                         finally { gate.Release(); }
                     });
                 }
                 Task.WhenAll(tasks).GetAwaiter().GetResult();
             }
-            return new List<MatchSaveSlot>(slots);
+
+            var autoList = items.Where(s => s.IsAutomatic).OrderByDescending(s => s.Data?.SavedUtcTicks ?? long.MinValue)
+                .ThenBy(s => s.SaveId, StringComparer.Ordinal).ToList();
+            var manualList = items.Where(s => !s.IsAutomatic).OrderByDescending(s => s.Data?.SavedUtcTicks ?? long.MinValue)
+                .ThenBy(s => s.SaveId, StringComparer.Ordinal).ToList();
+
+            bool markedLatest = false;
+            foreach (var slot in autoList)
+            {
+                if (!markedLatest && slot.Data != null && slot.Error == null)
+                {
+                    slot.IsLatest = true;
+                    markedLatest = true;
+                }
+            }
+
+            var ordered = new List<MatchSaveSlot>(autoList.Count + manualList.Count);
+            ordered.AddRange(autoList);
+            ordered.AddRange(manualList);
+            for (int i = 0; i < ordered.Count; i++) ordered[i].Index = i;
+            return ordered;
         }
-        private MatchSaveSlot ReadPreviewSlot(int index)
+
+        public Task<List<MatchSaveSlot>> ListPreviewsAsync() => Task.Run(ListPreviews);
+
+        private MatchSaveSlot ReadPreviewById(string saveId)
         {
-            var slot = new MatchSaveSlot { Index = index, Exists = File.Exists(PathFor(index)) };
+            bool isAuto = IsAutomaticSaveId(saveId);
+            string metaPath = MetaPathForId(saveId);
+            string payloadPath = PayloadPathForId(saveId);
+            var slot = new MatchSaveSlot
+            {
+                SaveId = saveId,
+                IsAutomatic = isAuto,
+                Exists = File.Exists(metaPath) || File.Exists(payloadPath)
+            };
             if (!slot.Exists)
             {
-                lock (previewLock) previewCache[index] = null;
+                lock (previewLock) previewCache.Remove(saveId);
                 return slot;
             }
             try
             {
-                slot.Data = ReadUnchangedPreview(index);
-                if (slot.Data == null)
+                if (!File.Exists(metaPath) || !File.Exists(payloadPath))
+                    throw new FileNotFoundException("存档文件不完整，缺少元数据或压缩正文。");
+
+                ValidatedPreview cached;
+                lock (previewLock) previewCache.TryGetValue(saveId, out cached);
+                FileIdentity metaId;
+                using (var s = new FileStream(metaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    metaId = ReadFileIdentity(s);
+
+                if (cached != null && cached.File.Bytes == metaId.Bytes && cached.File.Digest == metaId.Digest)
                 {
-                    using var validation = new MatchSaveData.ValidationScope(reuseUnchangedValidation: true);
-                    var complete = ReadValidated(index, out _, out var identity, validation);
-                    slot.Data = complete.CreateMetadataPreview();
-                    var privateCopy = identity.Digest != null && CanStreamEnvelope()
-                        ? new ValidatedPreview(slot.Data.CreateMetadataPreview(), identity) : null;
-                    lock (previewLock) previewCache[index] = privateCopy;
+                    slot.Data = cached.Data.CreateMetadataPreview();
+                    return slot;
                 }
+
+                var header = ReadHeaderEnvelope(metaPath, out _);
+                ValidateHeaderEnvelope(header, saveId);
+                var preview = HeaderToPreviewData(header);
+                slot.Data = preview.CreateMetadataPreview();
+                lock (previewLock) previewCache[saveId] = new ValidatedPreview(saveId, isAuto, preview, metaId);
             }
             catch (Exception ex)
             {
-                lock (previewLock) previewCache[index] = null;
-                slot.Data = null; slot.Error = ex.Message;
+                lock (previewLock) previewCache.Remove(saveId);
+                slot.Data = null;
+                slot.Error = ex.Message;
             }
             return slot;
         }
-        private MatchSaveData ReadUnchangedPreview(int index)
-        {
-            ValidatedPreview cached;
-            lock (previewLock) cached = previewCache[index];
-            if (cached == null || !CanStreamEnvelope()) return null;
-            try
-            {
-                using (var stream = OpenOwnershipStream(index))
-                {
-                    if (stream == null) return null;
-                    var current = ReadFileIdentity(stream);
-                    if (current.Bytes != cached.File.Bytes || current.Digest != cached.File.Digest || !CanStreamEnvelope()) return null;
-                    return cached.Data.CreateMetadataPreview();
-                }
-            }
-            catch (Exception error) when (!(error is OutOfMemoryException)) { return null; }
-        }
-        public Task<List<MatchSaveSlot>> ListPreviewsAsync() => Task.Run(ListPreviews);
-        public void EnsureResumeCapacity(string gameId)
-            => EnsureResumeCapacityForRead(gameId, null);
-        public void EnsureResumeCapacityForRead(string gameId, ResumeReadObservation observation)
-        {
-            // 只需要自动槽，并在首个可用或属于本局的槽位处结束；手动档及后续大档不应为此重复反序列化。
-            for (int index = ManualCount; index < SlotCount; index++)
-            {
-                // 列表预览只有在完整文件摘要仍一致时才复用，损坏或替换后回到原槽位读取。
-                var preview = ReadUnchangedPreview(index);
-                if (preview != null)
-                {
-                    if (preview.GameId == gameId) return;
-                    continue;
-                }
-                if (observation != null && ReferenceEquals(observation.owner, this) && observation.slot == index &&
-                    observation.gameId == gameId && CanStreamEnvelope())
-                {
-                    try
-                    {
-                        using (var stream = OpenOwnershipStream(index))
-                        {
-                            if (stream != null)
-                            {
-                                var current = ReadFileIdentity(stream);
-                                if (current.Bytes == observation.identity.Bytes && current.Digest == observation.identity.Digest && CanStreamEnvelope())
-                                    return;
-                            }
-                        }
-                    }
-                    catch (Exception error) when (!(error is OutOfMemoryException)) { /* 交给原槽位读取处理错误。 */ }
-                }
-                var ownership = ReadSlotOwnership(index);
-                if (!ownership.Exists || ownership.Data?.GameId == gameId) return;
-                if (ownership.Error != null)
-                {
-                    // 损坏槽位保持原错读拦截行为，不视作可用或覆盖。
-                    continue;
-                }
-            }
-            throw new IOException("本对局没有可更新的自动存档，自动槽位已满。请先删除一个不再需要的自动存档，再读取此对局。");
-        }
+
+        // ============ 写入与自动/手动槽位调度 ============
+
         public Task SaveAsync(MatchSaveData data, int manualSlot = -1)
         {
-            if (manualSlot < -1 || manualSlot >= ManualCount) throw new ArgumentOutOfRangeException(nameof(manualSlot));
-            bool cacheable = CacheContextAvailable;
-            data.Validate();
-            cacheable = cacheable && CacheContextAvailable;
-            // 只在调用线程冻结可变 DTO，校验和及外层 JSON 包装交给后台。
-            var validatedOwnership = Project(data);
-            string payload = JsonConvert.SerializeObject(data, JsonSettings);
-            cacheable = cacheable && CacheContextAvailable;
-            // 入队后调用方还会继续修改 DTO；后台只使用本次捕获的标识与文本。
-            string gameId = data.GameId, contentHash = data.ContentHash;
-            int? archiveChars = trackStatistics ? data.ArchiveJson?.Length : null;
-            int? continuationChars = trackStatistics ? data.ContinuationJson?.Length : null;
-            return EnqueueSave(() => Task.FromResult(new PreparedPayload(payload, cacheable ? ConfirmSerializedOwnership(payload, validatedOwnership) : null,
-                archiveChars, continuationChars)), gameId, contentHash, manualSlot);
+            if (manualSlot < -1) throw new ArgumentOutOfRangeException(nameof(manualSlot));
+            string targetId = manualSlot < 0 ? null : "manual-" + (manualSlot + 1);
+            return SaveInternalAsync(data, isAutomatic: manualSlot < 0, targetSaveId: targetId);
         }
 
-        // 仅接受调用方已经取得的固定恢复点；工厂不得访问活动 Session、Unity 或 Mirror。
-        // 与原 SaveAsync 共用唯一写盘队列，Local 原有同步冻结与返回语义保持。
+        public Task SaveManualAsync(MatchSaveData data, string targetSaveId = null)
+        {
+            if (targetSaveId != null && (!IsValidSaveId(targetSaveId) || IsAutomaticSaveId(targetSaveId)))
+                throw new ArgumentException("手动存档目标标识无效。", nameof(targetSaveId));
+            return SaveInternalAsync(data, isAutomatic: false, targetSaveId: targetSaveId);
+        }
+
+        private Task SaveInternalAsync(MatchSaveData data, bool isAutomatic, string targetSaveId)
+        {
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            data.Validate();
+            var cloned = CloneDataForBackground(data);
+            string gameId = cloned.GameId, contentHash = cloned.ContentHash;
+            int? archiveChars = trackStatistics ? cloned.ArchiveJson?.Length : null;
+            int? continuationChars = trackStatistics ? cloned.ContinuationJson?.Length : null;
+            return EnqueueSave(() => Task.FromResult(new PreparedSaveInput(cloned, archiveChars, continuationChars)),
+                gameId, contentHash, isAutomatic, targetSaveId, CancellationToken.None, null, null, 0);
+        }
+
         public Task SavePreparedAsync(Func<Task<MatchSaveData>> prepare, string gameId, string contentHash, int manualSlot = -1,
             CancellationToken cancellation = default)
         {
             if (prepare == null) throw new ArgumentNullException(nameof(prepare));
             return SavePreparedWithValidationAsync(_ => prepare(), gameId, contentHash, manualSlot, cancellation);
         }
+
         public Task SavePreparedWithValidationAsync(Func<MatchSaveData.ValidationScope, Task<MatchSaveData>> prepare,
             string gameId, string contentHash, int manualSlot = -1, CancellationToken cancellation = default, IMatchSaveTrace trace = null,
             MatchSaveWeakObservation weak = null)
         {
+            if (manualSlot < -1) throw new ArgumentOutOfRangeException(nameof(manualSlot));
+            string targetId = manualSlot < 0 ? null : "manual-" + (manualSlot + 1);
+            return SavePreparedCoreAsync(prepare, gameId, contentHash, isAutomatic: manualSlot < 0, targetSaveId: targetId, cancellation, trace, weak);
+        }
+
+        public Task SavePreparedManualAsync(Func<MatchSaveData.ValidationScope, Task<MatchSaveData>> prepare,
+            string gameId, string contentHash, string targetSaveId = null, CancellationToken cancellation = default,
+            IMatchSaveTrace trace = null, MatchSaveWeakObservation weak = null)
+        {
+            if (targetSaveId != null && (!IsValidSaveId(targetSaveId) || IsAutomaticSaveId(targetSaveId)))
+                throw new ArgumentException("手动存档目标标识无效。", nameof(targetSaveId));
+            return SavePreparedCoreAsync(prepare, gameId, contentHash, isAutomatic: false, targetSaveId: targetSaveId, cancellation, trace, weak);
+        }
+
+        private Task SavePreparedCoreAsync(Func<MatchSaveData.ValidationScope, Task<MatchSaveData>> prepare,
+            string gameId, string contentHash, bool isAutomatic, string targetSaveId, CancellationToken cancellation,
+            IMatchSaveTrace trace, MatchSaveWeakObservation weak)
+        {
             if (prepare == null) throw new ArgumentNullException(nameof(prepare));
-            if (manualSlot < -1 || manualSlot >= ManualCount) throw new ArgumentOutOfRangeException(nameof(manualSlot));
             long weakId = weak?.CandidateId ?? 0;
-            return EnqueueSave(async () => {
-                bool cacheable = CacheContextAvailable;
+            return EnqueueSave(async () =>
+            {
                 using var validation = new MatchSaveData.ValidationScope(trace);
                 MatchSaveTraceScope.Point(trace, "save.prepare.begin");
                 MatchSaveData data;
@@ -1058,152 +927,118 @@ namespace YC.Infrastructure.Persistence
                     throw new InvalidDataException("确认存档与入队对局身份不一致。");
                 weak?.Prepared(weakId, data, ReadQueueStatistics());
                 validation.Validate(data);
-                // 完整校验结束即释放解析树，外层JSON序列化与旧槽读取不再保留它。
                 validation.Dispose();
-                var validatedOwnership = Project(data);
-                using (MatchSaveTraceScope.Begin(trace, "save.serialize.payload"))
-                {
-                    string payload = JsonConvert.SerializeObject(data, JsonSettings);
-                    return new PreparedPayload(payload, cacheable && CacheContextAvailable ? ConfirmSerializedOwnership(payload, validatedOwnership) : null,
-                        trackStatistics ? data.ArchiveJson?.Length : null, trackStatistics ? data.ContinuationJson?.Length : null);
-                }
-            }, gameId, contentHash, manualSlot, cancellation, trace, weak, weakId);
+                return new PreparedSaveInput(data, trackStatistics ? data.ArchiveJson?.Length : null,
+                    trackStatistics ? data.ContinuationJson?.Length : null);
+            }, gameId, contentHash, isAutomatic, targetSaveId, cancellation, trace, weak, weakId);
         }
 
-        private Task EnqueueSave(Func<Task<PreparedPayload>> preparePayload, string gameId, string contentHash, int manualSlot,
-            CancellationToken cancellation = default, IMatchSaveTrace trace = null, MatchSaveWeakObservation weak = null, long weakId = 0)
+        private readonly struct PreparedSaveInput
+        {
+            internal readonly MatchSaveData Data;
+            internal readonly int? ArchiveChars, ContinuationChars;
+            internal PreparedSaveInput(MatchSaveData data, int? archiveChars, int? continuationChars)
+            { Data = data; ArchiveChars = archiveChars; ContinuationChars = continuationChars; }
+        }
+
+        private static MatchSaveData CloneDataForBackground(MatchSaveData source)
+        {
+            var copy = source.CreateDetachedCopy();
+            if (copy.Preview == null && !string.IsNullOrEmpty(copy.ArchiveJson))
+                copy.Preview = MatchSaveData.CreatePreviewFromState(copy.ReadArchiveState().ToObject<GameState>());
+            return copy;
+        }
+
+        private Task EnqueueSave(Func<Task<PreparedSaveInput>> prepareInput, string gameId, string contentHash,
+            bool isAutomatic, string targetSaveId, CancellationToken cancellation, IMatchSaveTrace trace,
+            MatchSaveWeakObservation weak, long weakId)
         {
             MatchSaveTraceScope.Point(trace, "save.enqueue");
             weak?.Enqueued(weakId, ReadQueueStatistics());
             lock (queueLock)
             {
                 if (trackStatistics) { enqueued++; pending++; outstanding++; peakOutstanding = Math.Max(peakOutstanding, outstanding); }
-                long sequence = trackStatistics ? enqueued : 0; // 锁内捕获本笔值，worker不再读取后来增长的enqueued。
-                int preferredSlot = restoredGameId == gameId ? restoredAutomaticSlot : -1;
+                long sequence = trackStatistics ? enqueued : 0;
                 var previous = tail;
                 tail = Task.Run(async () =>
                 {
                     bool entered = false;
-                    FileEnvelope streamingEnvelope = null;
-                    JsonSerializer streamingSerializer = null;
                     try
                     {
-                    try { await previous.ConfigureAwait(false); } catch { /* 后续保存仍然可以重试。 */ }
-                    finally { previous = null; }
-                    if (trackStatistics) lock (queueLock)
-                    {
-                        pending--; active++; started++;
-                        sizeStartedSequence = sequence; sizePhase = MatchSaveSizePhase.Started;
-                    }
-                    entered = true;
-                    MatchSaveTraceScope.Point(trace, "save.start");
-                    string payload;
-                    SlotOwnershipData writtenOwnership;
-                    try
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        var prepared = await preparePayload().ConfigureAwait(false);
-                        payload = prepared.Json; writtenOwnership = prepared.Ownership;
+                        try { await previous.ConfigureAwait(false); } catch { }
+                        finally { previous = null; }
+
                         if (trackStatistics) lock (queueLock)
                         {
-                            sizePreparedSequence = sequence; sizePreparedArchiveChars = prepared.ArchiveChars;
-                            sizePreparedContinuationChars = prepared.ContinuationChars; sizePhase = MatchSaveSizePhase.Prepared;
+                            pending--; active++; started++;
+                            sizeStartedSequence = sequence; sizePhase = MatchSaveSizePhase.Started;
                         }
-                        prepared = default;
-                    }
-                    finally { preparePayload = null; }
-                    // 前一笔写入完成后再查归属，连续提交也只能创建一份同类存档。
-                    bool automatic = manualSlot < 0;
-                    int first = automatic ? ManualCount : 0;
-                    int end = automatic ? SlotCount : ManualCount;
-                    var slots = new SlotOwnership[SlotCount];
-                    using (MatchSaveTraceScope.Begin(trace, "save.readslot"))
-                        for (int i = first; i < end; i++) slots[i] = ReadSlotOwnership(i, weak, weakId);
-                    int ownedSlot = -1;
-                    for (int i = first; i < end; i++)
-                    {
-                        if (slots[i].Data?.GameId != gameId) continue;
-                        if (ownedSlot < 0 || slots[i].Data.SavedUtcTicks > slots[ownedSlot].Data.SavedUtcTicks)
-                            ownedSlot = i;
-                    }
-                    if (automatic && preferredSlot >= first && preferredSlot < end && slots[preferredSlot].Data?.GameId == gameId)
-                        ownedSlot = preferredSlot;
-                    if (!automatic && ownedSlot >= 0 && slots[manualSlot].Data?.GameId != gameId)
-                        throw new IOException($"本对局已有手动存档，请更新手动 {ownedSlot + 1}。");
-                    int slot = automatic ? ownedSlot : manualSlot;
-                    if (automatic && slot < 0)
-                        for (int i = first; i < end; i++)
-                            if (!slots[i].Exists) { slot = i; break; }
-                    if (automatic && slot < 0)
-                    {
-                        // 仅新局首次分配可以淘汰最旧兼容档；从手动档续局也不能覆盖别局。
-                        lock (queueLock)
-                            if (newGameId == gameId)
-                                for (int i = first; i < end; i++)
-                                {
-                                    if (incompatibleSlots.Contains(i) || slots[i].Data == null || slots[i].Data.ContentHash != contentHash) continue;
-                                    if (slot < 0 || slots[i].Data.SavedUtcTicks < slots[slot].Data.SavedUtcTicks) slot = i;
-                                }
-                    }
-                    if (slot < 0) throw new IOException("自动存档槽已满，请删除不再需要的自动存档后重试；其他对局不会被自动覆盖。");
-                    if (automatic)
-                    {
-                        bool protectedSlot;
-                        lock (queueLock) protectedSlot = incompatibleSlots.Contains(slot);
-                        if (protectedSlot || (slots[slot].Exists && (slots[slot].Data == null || slots[slot].Data.ContentHash != contentHash)))
-                            throw new IOException("本对局的自动存档损坏或不兼容，无法覆盖，请手动处理对应槽位。");
-                    }
-                    string json = null;
-                    using (MatchSaveTraceScope.Begin(trace, "save.serialize.envelope"))
-                    {
-                        string checksum = HashUtf8Bounded(payload);
-                        weak?.WriteIdentity(weakId, slot, checksum, ReadQueueStatistics());
-                        if (CanStreamEnvelope())
+                        entered = true;
+                        MatchSaveTraceScope.Point(trace, "save.start");
+                        EnsureVersionMigrationPurgedOnce();
+
+                        MatchSaveData data;
+                        try
                         {
-                            streamingEnvelope = new FileEnvelope { Payload = payload, Checksum = checksum };
-                            streamingSerializer = JsonSerializer.CreateDefault(JsonSettings);
-                            PreflightEnvelope(streamingSerializer, streamingEnvelope);
+                            cancellation.ThrowIfCancellationRequested();
+                            var prepared = await prepareInput().ConfigureAwait(false);
+                            data = prepared.Data;
+                            if (trackStatistics) lock (queueLock)
+                            {
+                                sizePreparedSequence = sequence;
+                                sizePreparedArchiveChars = prepared.ArchiveChars;
+                                sizePreparedContinuationChars = prepared.ContinuationChars;
+                                sizePhase = MatchSaveSizePhase.Prepared;
+                            }
                         }
-                        else json = JsonConvert.SerializeObject(new FileEnvelope { Payload = payload, Checksum = checksum }, JsonSettings);
-                    }
-                    cancellation.ThrowIfCancellationRequested();
-                    ownershipCache[slot] = null;
-                    InvalidateResumeCache(slot);
-                    FileIdentity writtenFile;
-                    using (MatchSaveTraceScope.Begin(trace, "save.write"))
-                        writtenFile = streamingEnvelope == null
-                            ? WriteAtomic(PathFor(slot), json, writtenOwnership != null && CacheContextAvailable)
-                            : WriteAtomicEnvelope(PathFor(slot), streamingEnvelope, streamingSerializer, writtenOwnership != null && CacheContextAvailable);
-                    if (trackStatistics) lock (queueLock)
-                    {
-                        sizeCommittedSequence = sequence;
-                        // 原身份未携带实际Bytes时记未知，不为诊断加hash、序列化或文件读取。
-                        sizeCommittedFileBytes = writtenFile.Bytes > 0 ? (long?)writtenFile.Bytes : null;
-                        sizePhase = MatchSaveSizePhase.Committed;
-                    }
-                    // 成功原子发布后才预热；下次仍必须完整读取并匹配真实文件摘要。
-                    if (writtenOwnership != null && writtenFile.Digest != null && CacheContextAvailable)
-                        ownershipCache[slot] = new ValidatedOwnership(writtenOwnership, writtenFile);
-                    if (automatic) { lock (queueLock) if (newGameId == gameId) newGameId = null; }
-                    // 只在新档落盘后清理该对局的旧轮转副本；读取列表和失败写入均保留原档。
-                    for (int i = first; i < end; i++)
-                    {
-                        if (i == slot || slots[i].Data?.GameId != gameId || slots[i].Data.ContentHash != contentHash) continue;
-                        if (automatic) { lock (queueLock) if (incompatibleSlots.Contains(i)) continue; }
-                        try { File.Delete(PathFor(i)); ownershipCache[i] = null; }
-                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                        finally { prepareInput = null; }
+
+                        if (data.Preview == null)
+                            data.Preview = MatchSaveData.CreatePreviewFromState(data.ReadArchiveState().ToObject<GameState>());
+
+                        string saveId;
+                        List<string> extraAutoDuplicates = null;
+                        using (MatchSaveTraceScope.Begin(trace, "save.readslot"))
                         {
-                            // 新档已成功落盘；旧副本清理失败不撤销保存，也不阻止退出。
-                            // 保留副本供下一次保存重试，并继续清理其他副本。
+                            if (isAutomatic)
+                                saveId = SelectAutomaticSaveId(gameId, out extraAutoDuplicates);
+                            else
+                                saveId = SelectManualSaveId(targetSaveId);
                         }
-                    }
-                    if (trackStatistics) lock (queueLock)
-                    {
-                        completed++; sizeFinishedSequence = sequence;
-                        sizePhase = sizeFinishedPhase = MatchSaveSizePhase.Completed;
-                    }
-                    weak?.QueueFinished(weakId, true, false, ReadQueueStatistics());
-                    MatchSaveTraceScope.Point(trace, "save.queue.complete");
+
+                        cancellation.ThrowIfCancellationRequested();
+                        InvalidateCaches(saveId);
+
+                        long totalBytesWritten;
+                        string payloadSha256;
+                        using (MatchSaveTraceScope.Begin(trace, "save.write"))
+                        {
+                            (payloadSha256, totalBytesWritten) = WriteSavePairAtomic(saveId, isAutomatic, data);
+                        }
+                        weak?.WriteIdentity(weakId, isAutomatic ? 3 : 0, payloadSha256, ReadQueueStatistics());
+
+                        if (extraAutoDuplicates != null)
+                        {
+                            foreach (var dupId in extraAutoDuplicates)
+                            {
+                                TryDeleteSavePair(dupId);
+                                InvalidateCaches(dupId);
+                            }
+                        }
+
+                        if (trackStatistics) lock (queueLock)
+                        {
+                            sizeCommittedSequence = sequence;
+                            sizeCommittedFileBytes = totalBytesWritten > 0 ? totalBytesWritten : (long?)null;
+                            sizePhase = MatchSaveSizePhase.Committed;
+                        }
+                        if (trackStatistics) lock (queueLock)
+                        {
+                            completed++; sizeFinishedSequence = sequence;
+                            sizePhase = sizeFinishedPhase = MatchSaveSizePhase.Completed;
+                        }
+                        weak?.QueueFinished(weakId, true, false, ReadQueueStatistics());
+                        MatchSaveTraceScope.Point(trace, "save.queue.complete");
                     }
                     catch (OperationCanceledException)
                     {
@@ -1227,78 +1062,202 @@ namespace YC.Infrastructure.Persistence
                     }
                     finally
                     {
-                        preparePayload = null; previous = null; trace = null; weak = null;
-                        streamingEnvelope = null; streamingSerializer = null;
+                        prepareInput = null; previous = null; trace = null; weak = null;
                         if (trackStatistics) lock (queueLock) { if (entered) active--; else pending--; outstanding--; }
                     }
                 });
                 return tail;
             }
         }
-        public Task FlushAsync() { lock (queueLock) return tail; }
-        public Task DeleteAsync(int slot)
+
+        private string SelectAutomaticSaveId(string gameId, out List<string> duplicateIds)
         {
-            string path = PathFor(slot);
+            duplicateIds = null;
+            var sameGame = new List<(string Id, long Ticks)>();
+            var emptyIds = new List<string>();
+            var brokenIds = new List<string>();
+            var validOthers = new List<(string Id, long Ticks)>();
+
+            for (int n = 1; n <= AutomaticSlotCount; n++)
+            {
+                string id = AutomaticSlotId(n);
+                string metaPath = MetaPathForId(id);
+                string payloadPath = PayloadPathForId(id);
+                if (!File.Exists(metaPath) && !File.Exists(payloadPath))
+                {
+                    emptyIds.Add(id);
+                    continue;
+                }
+                if (!File.Exists(metaPath) || !File.Exists(payloadPath))
+                {
+                    brokenIds.Add(id);
+                    continue;
+                }
+                try
+                {
+                    var header = ReadHeaderEnvelope(metaPath, out _);
+                    ValidateHeaderEnvelope(header, id);
+                    if (string.Equals(header.GameId, gameId, StringComparison.Ordinal))
+                        sameGame.Add((id, header.SavedUtcTicks));
+                    else
+                        validOthers.Add((id, header.SavedUtcTicks));
+                }
+                catch
+                {
+                    brokenIds.Add(id);
+                }
+            }
+
+            if (sameGame.Count > 0)
+            {
+                sameGame.Sort((a, b) => b.Ticks.CompareTo(a.Ticks));
+                if (sameGame.Count > 1)
+                    duplicateIds = sameGame.Skip(1).Select(x => x.Id).ToList();
+                return sameGame[0].Id;
+            }
+            if (emptyIds.Count > 0) return emptyIds[0];
+            if (brokenIds.Count > 0) return brokenIds[0];
+            validOthers.Sort((a, b) => a.Ticks.CompareTo(b.Ticks));
+            return validOthers[0].Id;
+        }
+
+        private string SelectManualSaveId(string targetSaveId)
+        {
+            if (!string.IsNullOrEmpty(targetSaveId))
+            {
+                if (!IsValidSaveId(targetSaveId) || IsAutomaticSaveId(targetSaveId))
+                    throw new ArgumentException("手动存档标识无效。", nameof(targetSaveId));
+                return targetSaveId;
+            }
+
+            int manualCount = EnumerateSaveIds().Count(id => !IsAutomaticSaveId(id));
+            if (manualCount >= MaxManualSaves)
+                throw new IOException($"手动存档数量已达上限（{MaxManualSaves} 个），请覆盖或删除旧的手动存档后再新建。");
+
+            string timestamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+            for (int attempt = 0; attempt < 16; attempt++)
+            {
+                string suffix = Guid.NewGuid().ToString("N").Substring(0, 6).ToLowerInvariant();
+                string candidate = "manual-" + timestamp + "-" + suffix;
+                if (!File.Exists(MetaPathForId(candidate)) && !File.Exists(PayloadPathForId(candidate)))
+                    return candidate;
+            }
+            return "manual-" + timestamp + "-" + Guid.NewGuid().ToString("N").ToLowerInvariant();
+        }
+
+        private (string PayloadSha256, long TotalBytes) WriteSavePairAtomic(string saveId, bool isAutomatic, MatchSaveData data)
+        {
+            Directory.CreateDirectory(directory);
+            string payloadPath = PayloadPathForId(saveId);
+            string payloadTemp = payloadPath + ".tmp";
+            string metaPath = MetaPathForId(saveId);
+            string metaTemp = metaPath + ".tmp";
+
+            var serializer = JsonSerializer.CreateDefault(JsonSettings);
+            FileIdentity uncompressedIdentity;
+            using (var stream = new FileStream(payloadTemp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                using (var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: true))
+                using (var bounded = new BoundedUtf8Writer(gzip, identify: true, hashRequired: true))
+                using (var writer = new JsonTextWriter(bounded) { Formatting = Formatting.None, CloseOutput = false, AutoCompleteOnClose = false })
+                {
+                    serializer.Serialize(writer, data);
+                    writer.Flush();
+                    uncompressedIdentity = bounded.Complete();
+                }
+                stream.Flush(true);
+            }
+            long compressedBytes = new FileInfo(payloadTemp).Length;
+
+            var header = new SaveHeaderEnvelope
+            {
+                Format = "YC.MatchSave",
+                Version = MatchSaveData.CurrentVersion,
+                SnapshotSchemaVersion = HostSnapshotDto.CurrentSchemaVersion,
+                JournalSchemaVersion = HostJournalDto.CurrentSchemaVersion,
+                SaveId = saveId,
+                IsAutomatic = isAutomatic,
+                SavedUtcTicks = data.SavedUtcTicks,
+                Mode = data.Mode,
+                LocalTestNetwork = data.LocalTestNetwork,
+                LocalPlayerId = data.LocalPlayerId,
+                HostSteamId = data.HostSteamId,
+                MapId = data.MapId ?? string.Empty,
+                GameId = data.GameId ?? string.Empty,
+                Round = data.Round,
+                ContentHash = data.ContentHash ?? string.Empty,
+                PayloadSha256 = uncompressedIdentity.Digest,
+                PayloadCompressedBytes = compressedBytes,
+                Seats = data.Seats?.Select(s => s?.Clone()).ToList() ?? new List<MatchSaveSeat>(),
+                Preview = data.Preview
+            };
+
+            byte[] metaBytes = new UTF8Encoding(false).GetBytes(JsonConvert.SerializeObject(header, Formatting.None, JsonSettings));
+            using (var metaStream = new FileStream(metaTemp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                metaStream.Write(metaBytes, 0, metaBytes.Length);
+                metaStream.Flush(true);
+            }
+
+            if (File.Exists(payloadPath)) File.Replace(payloadTemp, payloadPath, null, true);
+            else File.Move(payloadTemp, payloadPath);
+
+            if (File.Exists(metaPath)) File.Replace(metaTemp, metaPath, null, true);
+            else File.Move(metaTemp, metaPath);
+
+            return (uncompressedIdentity.Digest, compressedBytes + metaBytes.Length);
+        }
+
+        public Task FlushAsync() { lock (queueLock) return tail; }
+
+        public Task DeleteAsync(int slot) => DeleteByIdAsync(ResolveSaveIdForIndexOrLegacySlot(slot));
+
+        public Task DeleteByIdAsync(string saveId)
+        {
+            if (!IsValidSaveId(saveId)) throw new ArgumentException("存档标识无效。", nameof(saveId));
             lock (queueLock)
             {
                 var previous = tail;
                 tail = Task.Run(async () =>
                 {
                     try { await previous.ConfigureAwait(false); } catch { }
-                    // 仅处理玩家确认的这个槽位，不枚举或递归删除目录。
-                    ownershipCache[slot] = null;
-                    InvalidateResumeCache(slot);
-                    File.Delete(path);
-                    File.Delete(path + ".bak"); // 删除槽位时一并清理旧版本留下的文件。
-                    File.Delete(path + ".tmp");
-                    lock (queueLock) incompatibleSlots.Remove(slot);
+                    InvalidateCaches(saveId);
+                    TryDeleteSavePair(saveId);
                 });
                 return tail;
             }
         }
-        private static FileIdentity WriteAtomicEnvelope(string path, FileEnvelope envelope, JsonSerializer serializer, bool identify)
+
+        private void InvalidateCaches(string saveId)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string temp = path + ".tmp";
-            FileIdentity identity;
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                using (var text = new BoundedUtf8Writer(stream, identify))
-                using (var writer = new JsonTextWriter(text) { Formatting = serializer.Formatting,
-                    CloseOutput = false, AutoCompleteOnClose = false })
-                {
-                    // 内置、无回调的同一有效serializer/同一封装对象第二遍发出真实字节。
-                    // 若写失败，Dispose不补写结束标记或重试编码器；原档仍不变。
-                    serializer.Serialize(writer, envelope);
-                    writer.Flush();
-                    identity = text.Complete();
-                }
-                stream.Flush(true);
-            }
-            if (File.Exists(path)) File.Replace(temp, path, null, true);
-            else File.Move(temp, path);
-            return identity;
+            lock (previewLock) previewCache.Remove(saveId);
+            lock (resumeLock) if (resumeCache != null && string.Equals(resumeCache.SaveId, saveId, StringComparison.Ordinal)) resumeCache = null;
         }
-        private static FileIdentity WriteAtomic(string path, string json, bool identify)
+
+        private void TryDeleteSavePair(string saveId)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string temp = path + ".tmp";
-            byte[] bytes = new UTF8Encoding(false).GetBytes(json);
-            FileIdentity identity = default;
-            if (identify)
+            string metaPath = MetaPathForId(saveId);
+            string payloadPath = PayloadPathForId(saveId);
+            TryDeleteSingleFile(metaPath);
+            TryDeleteSingleFile(metaPath + ".tmp");
+            TryDeleteSingleFile(payloadPath);
+            TryDeleteSingleFile(payloadPath + ".tmp");
+        }
+
+        private static void TryDeleteSingleFile(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+        }
+
+        private static FileIdentity ReadFileIdentity(Stream stream)
+        {
+            using (var hashing = new IdentityReadStream(stream))
             {
-                try { using (var sha = SHA256.Create()) identity = new FileIdentity(Convert.ToBase64String(sha.ComputeHash(bytes)), bytes.Length); }
-                catch { } // 可选身份无法建立时只取消预热，仍执行原写盘。
+                byte[] buffer = new byte[8192];
+                while (hashing.Read(buffer, 0, buffer.Length) != 0) { }
+                return hashing.Complete();
             }
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush(true);
-            }
-            // 临时文件和目标位于同一卷；替换失败保留原档，不使用删除再移动的退化路径。
-            if (File.Exists(path)) File.Replace(temp, path, null, true);
-            else File.Move(temp, path);
-            return identity;
         }
     }
 }

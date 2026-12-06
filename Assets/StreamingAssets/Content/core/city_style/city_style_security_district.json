@@ -27,7 +27,7 @@
     "name": "警备队辖区",
     "level": 2,
     "score": 6,
-    "description": "依次选择2次：支付2源岩1异铁替换1个影响力；或放置1个影响力并获得1源石碎片；或移除1个影响力并获得2异铁。本行动轮不能使用角色牌。",
+    "description": "依次选择2次：支付2源岩1异铁替换1个影响力；或放置1个影响力并获得1源石；或移除1个影响力并获得2异铁。本行动轮不能使用角色牌。",
     "maxDeclarationsPerPlayer": 2147483647,
     "specialActionId": "special_action.city_style.security_district",
     "declarationReward": {
@@ -88,7 +88,7 @@
       "specialActionId": "special_action.city_style.security_district",
       "cityStyleId": "city_style_security_district",
       "name": "警备队辖区",
-      "description": "依次选择2次：支付2源岩1异铁替换1个影响力；或放置1个影响力并获得1源石碎片；或移除1个影响力并获得2异铁。本行动轮不能使用角色牌。",
+      "description": "依次选择2次：支付2源岩1异铁替换1个影响力；或放置1个影响力并获得1源石；或移除1个影响力并获得2异铁。本行动轮不能使用角色牌。",
       "level": 2,
       "effectKind": 3,
       "fixedCost": {
@@ -108,7 +108,17 @@
     "luaAbilityId": "city_style_security_district.special",
     "luaCompletionHandlerId": "city_style_security_district.special.complete",
     "luaVersion": "1.0.0",
-    "effectScript": "lua/city_styles/city_style_security_district.special.lua"
+    "effectScript": "lua/city_styles/city_style_security_district.special.lua",
+    "layoutDescription": "3行阶梯布局：上方蓝色；中间红色+蓝色；下方黄色+黄色+红色。",
+    "effectDescription": "依次选择2次：支付2源岩1异铁替换1个影响力；或放置1个影响力并获得1源石；或移除1个影响力并获得2异铁。本行动轮不能使用角色牌。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_security_district.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_security_district.effect",
+      "arguments": []
+    }
   },
   "abilitySources": [
     {
@@ -220,5 +230,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_security_district.description",
+      "arguments": []
+    }
+  }
 }
