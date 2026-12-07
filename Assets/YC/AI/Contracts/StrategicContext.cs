@@ -74,6 +74,11 @@ namespace YC.AI.Contracts
         public bool HasGoldToScoreOutlet;
         public bool HasBasicToScoreOutlet;
         public int GoldReserveTarget;
+        /// <summary>结合记牌器得出的前瞻建设/特效资源预留线（保护 R3-R4 攒土/碎等抢建或连锁特效不被贱卖）。</summary>
+        public int ReservedOriginium;
+        public int ReservedShard;
+        public int ReservedIron;
+        public int ReservedGold;
         public double ExcessBasicLiquidationPressure;
         public double ScoreConversionBoost;
         public string Summary = string.Empty;
@@ -101,9 +106,71 @@ namespace YC.AI.Contracts
     }
 
     [Serializable]
+    public sealed class CharacterTimingPlan
+    {
+        /// <summary>第一行动轮（AR1）通用留牌基准阈值：角色当前即时净值低于此值时倾向留到第二行动轮（AR2）；AR2 自动归 0 必打。</summary>
+        public double BaseAr1HoldThreshold = 8.0;
+        /// <summary>当角色含企业特效且本局有“他人带升企业 / 差 1 级解锁更高特效”预期时的额外留牌门槛。</summary>
+        public double EnterpriseSpecialWaitBonus;
+        /// <summary>当角色偏重高倍率付费/换分但当前资金未齐时的额外留牌门槛。</summary>
+        public double ConsumptionWaitBonus;
+        /// <summary>本回合行动顺位中位于自己之后的玩家数量（越靠前，AR1 留牌等别人带升或先看对手落子的价值越高）。</summary>
+        public int PlayersAfterSelfInRound;
+        public bool HasAnyUnlockedEnterpriseSpecial;
+        public bool OneStepFromNextEnterpriseSpecial;
+        public string Reason = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class ComboSynergyPlan
+    {
+        /// <summary>己方已进场持续/被动触发器（如“你的影响力被移除/替换时叠标记换放子”或帮派循环）对每次移除己方影响力的补偿值。</summary>
+        public double RemoveOwnTriggerBonusPerUse;
+        /// <summary>是否已在持续区/奖励区激活“被移除触发补偿”发动机。</summary>
+        public bool HasActiveRemoveOwnEngine;
+        /// <summary>手牌/弃牌/待立区中是否存在尚未激活的“被移除触发补偿”持续卡（供盖牌阶段优先立发动机）。</summary>
+        public bool HasInactiveRemoveOwnEngineInDeck;
+        /// <summary>牌组中含主动移除己方影响力的卡牌数量。</summary>
+        public int SelfRemoveSourceCount;
+        /// <summary>第三层动态评估“1 次干员特派”的期望价值（严格不低于放弃特派直接拿 1 分的保底地板）。</summary>
+        public double OperatorDispatchExpectedValue = 15.0;
+        /// <summary>干员特派内层选干员的剩余回合有效使用次数折现因子（用于与放弃直接拿 1 分比较）。</summary>
+        public double OperatorDispatchUsesFactor = 1.0;
+        public string Summary = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class PublicCardTracker
+    {
+        // 1. 公开设施供应区与全图已建记牌
+        public int SupplyEnterpriseSpecialFacilityCount;
+        public int SupplyFreeMoveFacilityCount;
+        public int SupplyExtraBuildFacilityCount;
+        public int BuiltEnterpriseSpecialFacilityCount;
+        public int BuiltFreeMoveFacilityCount;
+        public int SupplyHighlightOriginiumCost;
+        public int SupplyHighlightShardCost;
+        public int SupplyHighlightIronCost;
+        // 2. 公开事件记牌
+        public int UnrevealedRedLocations;
+        public int UnrevealedYellowLocations;
+        public int UnrevealedGreenLocations;
+        public int RevealedEventCount;
+        // 3. 本人角色牌库循环记牌（含流形等衍生卡）
+        public int OwnHandCount;
+        public int OwnDiscardCount;
+        public int OwnCoveredCount;
+        public int OwnPersistentCount;
+        public int OwnTotalCharacterCount;
+        // 4. 公开企业多人推进与共享标记记牌
+        public Dictionary<string, int> OpponentEnterpriseActiveCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        public int TotalSharedSecurityMarkersOnBoard;
+    }
+
+    [Serializable]
     public sealed class StrategicContext
     {
-        public string StrategyVersion = "yc.strategy.v3";
+        public string StrategyVersion = "yc.strategy.v5";
         public int SeatPlayerId = -1;
         public StrategicTriggerNode LastTriggerNode = StrategicTriggerNode.None;
         public int LastUpdatedRound;
@@ -118,6 +185,9 @@ namespace YC.AI.Contracts
         public EnterpriseFocusPlan EnterpriseFocus;
         public ConsumptionExpectation Consumption;
         public EntrepreneurStrategicPlan EntrepreneurPlan;
+        public CharacterTimingPlan CharacterTiming;
+        public ComboSynergyPlan ComboSynergy;
+        public PublicCardTracker CardTracker;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;
         public StyleDirectionPlan BackupStyleDirection;

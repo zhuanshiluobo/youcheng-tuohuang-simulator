@@ -1253,6 +1253,14 @@ namespace YC.AI.Adapters
             if (request.AllowDecline && !ids.Contains("decline"))
             {
                 AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                // 干员特派（operator.dispatch.choose）允许放弃选干员并直接获得 +1 分（实打实得分保底，不是 0 分空放弃）
+                if (request.Kind == "operator.dispatch.choose" && output.Count > 0)
+                {
+                    var declineCand = output[output.Count - 1];
+                    declineCand.EffectSummary.IsDeclineOrEnd = false;
+                    declineCand.EffectSummary.SelfDelta.Score = 1;
+                    declineCand.EffectSummary.CoverageLevel = ValuationCoverageLevel.Full;
+                }
             }
         }
 
@@ -1759,22 +1767,24 @@ namespace YC.AI.Adapters
                 else if (isEnterpriseSpecial)
                 {
                     summary.SourceCategory = "enterprise.special";
-                    summary.SelfDelta.EnterpriseSpecialCount = 1;
-                    // 根据玩家当前已解锁的最高企业等级适度反映高阶特效的实际收益上限（官方与 DIY 企业通用）
-                    int maxUnlockedLevel = GetMaxPlayerEnterpriseLevel(observation.View, playerId);
-                    if (maxUnlockedLevel >= 2)
+                    // 第二层真实前瞻：直接按玩家当前已解锁且此刻付得起的最强具体企业特效净值比较，而非粗糙拿第一层静态参考值比
+                    double bestSpecVal = EvaluateBestAffordableEnterpriseSpecialValue(observation.View, playerId, out bool hasAffordableSpec, topCount: 1);
+                    if (hasAffordableSpec)
                     {
-                        summary.MechanismScoreBonus += (maxUnlockedLevel - 1) * 3.0;
+                        summary.MechanismScoreBonus += bestSpecVal;
+                    }
+                    else
+                    {
+                        summary.MechanismScoreBonus -= 20.0;
                     }
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                 }
                 else if (actionId.EndsWith(".use", StringComparison.OrdinalIgnoreCase) &&
                          string.Equals(ability.Description?.Trim(), "使用角色牌的效果", StringComparison.Ordinal))
                 {
-                    // 免费使用已盖放/可用角色牌：按该角色卡的通用估值评分，优先使用高收益角色
+                    // 使用已盖放角色牌：按当前真实可行净值评分，并在 AR1 对照第三层留牌阈值决定是否留到 AR2（AR2 阈值归 0 必打）
                     summary.SourceCategory = "ability_action:quick";
-                    double charVal = EstimateCharacterDefinitionValue(observation.View, playerId, defId);
-                    summary.MechanismScoreBonus = Math.Max(14.0, charVal);
+                    summary.MechanismScoreBonus = EvaluateCharacterUseTimingScore(observation.View, playerId, defId);
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                 }
                 else
@@ -2569,16 +2579,34 @@ namespace YC.AI.Adapters
 
                 var cmd = CreateBaseAnswerCommand(request, playerId);
                 cmd.OptionIds.AddRange(chosen);
-                // 第三层消费预期：R5-R8 持有高倍率换分通道（如林/老妈L4）或普通资源临近终局折损时，积极变现非矿基础资源换金券
+                // 第三层消费预期：
+                // 1) R5-R8 持有高倍率换分通道（如林/老妈L4）或普通资源临近终局折损时，积极变现非矿基础资源换金券；
+                // 2) 若记牌器判定当前有前瞻建设/特效资源预留（如 R3 末攒土给莱茵/海德、攒碎给雷神），保护预留线不被跌破
                 double saleLiqBonus = 0.0;
                 var cons = activeStrategicContext?.Consumption;
+                var selfResNow = view?.Players?.FirstOrDefault(pl => pl.PlayerId == playerId)?.Resources;
                 if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && revenue > 0)
                 {
-                    int curGold = view?.Players?.FirstOrDefault(pl => pl.PlayerId == playerId)?.Resources?.GoldVoucher ?? 0;
+                    int curGold = selfResNow?.GoldVoucher ?? 0;
                     if (cons.HasGoldToScoreOutlet && curGold < cons.GoldReserveTarget)
                         saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(10.0, revenue * 0.28);
                     else
                         saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(6.0, revenue * 0.16);
+                }
+                int curRoundSell = Math.Max(1, view?.Round ?? 1);
+                if (cons != null && selfResNow != null && curRoundSell <= 7 && (o + s + i) > 0)
+                {
+                    int breach = 0;
+                    if (o > 0 && cons.ReservedOriginium > 0 && selfResNow.Originium - o < cons.ReservedOriginium)
+                        breach += Math.Min(o, cons.ReservedOriginium - (selfResNow.Originium - o));
+                    if (s > 0 && cons.ReservedShard > 0 && selfResNow.OriginiumShard - s < cons.ReservedShard)
+                        breach += Math.Min(s, cons.ReservedShard - (selfResNow.OriginiumShard - s));
+                    if (i > 0 && cons.ReservedIron > 0 && selfResNow.Iron - i < cons.ReservedIron)
+                        breach += Math.Min(i, cons.ReservedIron - (selfResNow.Iron - i));
+                    if (breach > 0)
+                    {
+                        saleLiqBonus -= breach * 4.5;
+                    }
                 }
                 output.Add(new BotCandidate
                 {
@@ -3128,10 +3156,28 @@ namespace YC.AI.Adapters
                 summary.CoverageGaps.Clear();
                 return;
             }
-            if (request.Kind == "operator.dispatch.choose" ||
-                request.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
+            if (request.Kind == "operator.dispatch.choose")
             {
-                // 长期留牌/特派选牌：评估角色整局持有价值，不得因开局第 0 回合临时 0 钱而误杀带付费条件式的高价值角色（如山、极境等）
+                // 干员特派选牌（与放弃直接拿 +1 分对比）：
+                // 换牌真实收益 = max(0, 候选干员价值 - 本人当前可退还最弱角色牌价值) × 剩余回合有效使用次数折现因子
+                // R7/R8（尤其 R8 行动阶段盖牌已过）或翻出平庸干员时，净增价值低于 1 分（12.0 金），AI 将果断放弃直接拿 +1 分！
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
+                double candVal = EstimateCharacterDefinitionValue(view, playerId, charDef, checkCurrentAffordability: false);
+                double minReturnVal = EstimateWeakestReturnableCharacterValue(view, playerId);
+                double liveTimeFactor = YC.AI.Strategic.StrategicContextService.GetOperatorDispatchTimeFactor(Math.Max(1, view?.Round ?? 1), view?.Phase ?? GamePhase.ActionRound1);
+                double usesFactor = activeStrategicContext?.ComboSynergy != null
+                    ? Math.Min(activeStrategicContext.ComboSynergy.OperatorDispatchUsesFactor, liveTimeFactor)
+                    : liveTimeFactor;
+                // R1-R4 换进来的强卡可循环多次，单次净差按 usesFactor 放大；R8 行动阶段 usesFactor=0.05，稳定输给直接拿 1 分
+                double netUpgrade = Math.Max(0.0, candVal - minReturnVal);
+                summary.MechanismScoreBonus = netUpgrade * usesFactor;
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
+            {
+                // 开局基础角色选择：评估角色整局持有价值，不得因开局第 0 回合临时 0 钱而误杀带付费条件式的高价值角色
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
                 summary.MechanismScoreBonus = EstimateCharacterDefinitionValue(view, playerId, charDef, checkCurrentAffordability: false);
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
@@ -3493,6 +3539,134 @@ namespace YC.AI.Adapters
                 }
             }
             return best;
+        }
+
+        /// <summary>
+        /// 第二层企业特效前瞻：扫描玩家当前全部已解锁企业特效，按与内层选特效完全一致的条件式左式可支付校验（含扣分门槛），
+        /// 计算当前真正可支付且可执行的 Top-N 具体特效真实净值之和（官方与 DIY 通用；无可用特效时返回 0）。
+        /// </summary>
+        private double EvaluateBestAffordableEnterpriseSpecialValue(
+            GameStateView view,
+            int playerId,
+            out bool hasAffordableSpecial,
+            int topCount = 1)
+        {
+            hasAffordableSpecial = false;
+            if (view == null || playerId <= 0 || topCount <= 0) return 0.0;
+
+            var allStates = GetAllPlayerEnterpriseStates(view, playerId);
+            if (allStates == null || allStates.Count == 0) return 0.0;
+
+            var selfPlayer = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
+            int round = Math.Max(1, view.Round);
+            var vp = activeValueProfile ?? defaultValueProfile;
+            var cons = activeStrategicContext?.Consumption;
+            var affordableValues = new List<double>();
+
+            foreach (var st in allStates)
+            {
+                if (st.Level <= 0) continue;
+                var entDef = effectRegistry?.EnterpriseDefinitions?.FindEnterprise(st.DefId);
+                for (int lv = 1; lv <= st.Level && lv <= 5; lv++)
+                {
+                    var lvDef = entDef?.Levels?.FirstOrDefault(x => x != null && x.Level == lv);
+                    bool isSpec = lvDef != null && string.Equals(lvDef.Kind, "special", StringComparison.OrdinalIgnoreCase);
+                    string desc = ResolveTextKey("core:" + st.DefId + ".level_" + lv.ToString(CultureInfo.InvariantCulture) + ".description");
+                    string condDesc = ResolveTextKey("core:condition." + st.DefId + ".level_" + lv.ToString(CultureInfo.InvariantCulture) + ".special");
+                    if (lvDef == null)
+                    {
+                        isSpec = !string.IsNullOrWhiteSpace(condDesc);
+                    }
+                    if (!isSpec) continue;
+                    if (string.IsNullOrWhiteSpace(desc)) desc = condDesc;
+
+                    double specVal = 0.0;
+                    bool affordable = true;
+                    bool parsed = false;
+
+                    if (!string.IsNullOrWhiteSpace(desc))
+                    {
+                        string normalizedSpec = NormalizeIconMarkupToChinese(desc);
+                        int condSplit = normalizedSpec.IndexOf("条件式", StringComparison.Ordinal);
+                        if (condSplit >= 0)
+                        {
+                            var leftSum = new CandidateEffectSummary();
+                            var rightSum = new CandidateEffectSummary();
+                            ApplyGenericRuleTextToSummary(normalizedSpec.Substring(0, condSplit), leftSum, defaultAsCost: true, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId, allowSpecialLookahead: false);
+                            affordable = CanAffordDelta(selfPlayer?.Resources, leftSum.SelfDelta) &&
+                                         (leftSum.SelfDelta.Score >= 0 || (selfPlayer?.Score ?? 0) >= -leftSum.SelfDelta.Score);
+                            if (!affordable) continue;
+
+                            bool rightOk = ApplyGenericRuleTextToSummary(normalizedSpec.Substring(condSplit + 3), rightSum, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId, allowSpecialLookahead: false);
+                            if (rightOk)
+                            {
+                                var combined = new CandidateEffectSummary { IsExchange = rightSum.IsExchange, IncludesWholeActionBudget = rightSum.IncludesWholeActionBudget };
+                                AddAssetDelta(combined.SelfDelta, leftSum.SelfDelta);
+                                AddAssetDelta(combined.SelfDelta, rightSum.SelfDelta);
+                                combined.MechanismScoreBonus = leftSum.MechanismScoreBonus + rightSum.MechanismScoreBonus;
+                                specVal = vp.EvaluateDelta(combined.SelfDelta, round, combined.IsExchange, combined.IncludesWholeActionBudget).TotalValue + combined.MechanismScoreBonus;
+                                if (cons != null && cons.ScoreConversionBoost > 0.0 &&
+                                    (rightSum.SelfDelta.Score > 0 || rightSum.SelfDelta.PureOriginium > 0) &&
+                                    (leftSum.SelfDelta.GoldVoucher < 0 || leftSum.SelfDelta.Originium < 0 || leftSum.SelfDelta.Iron < 0 || leftSum.SelfDelta.OriginiumShard < 0))
+                                {
+                                    specVal += cons.ScoreConversionBoost;
+                                }
+                                // 记牌器协同：建房类企业特效（如海德 L4 / 雷神 L3）且供应区正摆着“入场触发企业特效”的办事处时，叠加循环补动连锁价值
+                                var trackerSpec = activeStrategicContext?.CardTracker;
+                                if (trackerSpec != null && trackerSpec.SupplyEnterpriseSpecialFacilityCount > 0 &&
+                                    (normalizedSpec.Contains("建设") || normalizedSpec.Contains("建造")))
+                                {
+                                    specVal += 10.0;
+                                }
+                                parsed = true;
+                            }
+                        }
+                        else
+                        {
+                            var fullSum = new CandidateEffectSummary();
+                            if (ApplyGenericRuleTextToSummary(normalizedSpec, fullSum, defaultAsCost: false, influenceSupply: selfPlayer?.InfluenceSupply ?? 20, view: view, selfPlayerId: playerId, allowSpecialLookahead: false))
+                            {
+                                affordable = CanAffordDelta(selfPlayer?.Resources, fullSum.SelfDelta) &&
+                                             (fullSum.SelfDelta.Score >= 0 || (selfPlayer?.Score ?? 0) >= -fullSum.SelfDelta.Score);
+                                if (!affordable) continue;
+
+                                specVal = vp.EvaluateDelta(fullSum.SelfDelta, round, fullSum.IsExchange, fullSum.IncludesWholeActionBudget).TotalValue + fullSum.MechanismScoreBonus;
+                                if (fullSum.DirectPlayerImpacts.Count > 0)
+                                {
+                                    foreach (var imp in fullSum.DirectPlayerImpacts)
+                                    {
+                                        if (imp.TargetPlayerId == playerId || imp.IsUnknownAmount) continue;
+                                        double oppV = vp.EvaluateDelta(imp.TargetDelta, round, isExchange: false).TotalValue;
+                                        if (oppV < 0) specVal += (-oppV) * vp.Profile.OpponentHarmWeight;
+                                        else if (oppV > 0) specVal -= oppV * vp.Profile.OpponentHarmWeight * 0.6;
+                                    }
+                                }
+                                parsed = true;
+                            }
+                        }
+                    }
+
+                    if (!parsed)
+                    {
+                        // 复杂无显式数值文本的特效（如莱茵切科室、罗德岛回牌等）：按等级给予克制保底估值
+                        specVal = 6.0 + lv * 3.0;
+                    }
+                    affordableValues.Add(specVal);
+                }
+            }
+
+            if (affordableValues.Count == 0) return 0.0;
+
+            affordableValues.Sort((a, b) => b.CompareTo(a));
+            hasAffordableSpecial = true;
+            double sum = 0.0;
+            int take = Math.Min(topCount, affordableValues.Count);
+            for (int i = 0; i < take; i++)
+            {
+                if (affordableValues[i] > 0.0 || i == 0)
+                    sum += affordableValues[i];
+            }
+            return sum;
         }
 
         /// <summary>
@@ -4032,6 +4206,23 @@ namespace YC.AI.Adapters
                         return 2.0;
                     var vp = activeValueProfile ?? defaultValueProfile;
                     double lv = vp.EvaluateDelta(luaSum.SelfDelta, round, luaSum.IsExchange, luaSum.IncludesWholeActionBudget).TotalValue + luaSum.MechanismScoreBonus;
+                    int luaRemOwn = Math.Max(0, luaSum.SelfDelta.RemoveOwnInfluenceCount) + Math.Max(0, luaSum.SelfDelta.DelayedRemoveOwnInfluenceCount);
+                    if (checkCurrentAffordability && luaRemOwn > 0 && activeStrategicContext?.ComboSynergy != null && activeStrategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse > 0.0)
+                    {
+                        lv += luaRemOwn * activeStrategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse;
+                    }
+                    if (checkCurrentAffordability && luaSum.SelfDelta.EnterpriseSpecialCount > 0)
+                    {
+                        // 用当前真实已解锁且付得起的具体企业特效净值替换粗糙静态参考值
+                        double staticSpec = luaSum.SelfDelta.EnterpriseSpecialCount * vp.GetEffectReferenceValue("enterprise.special");
+                        double realSpec = EvaluateBestAffordableEnterpriseSpecialValue(view, playerId, out bool hasSpec, topCount: luaSum.SelfDelta.EnterpriseSpecialCount);
+                        if (!hasSpec && luaSum.SelfDelta.EnterpriseUpgradeCount > 0)
+                        {
+                            // 若同张角色先升 1 级再触发特效（如山计谋/玛恩纳策略），升完即可解锁 L1 特效（约 10 金）
+                            realSpec = 10.0;
+                        }
+                        lv = lv - staticSpec + realSpec;
+                    }
                     if (checkCurrentAffordability && luaSum.SelfDelta.EnterpriseUpgradeCount > 0)
                     {
                         lv += EvaluateBestEnterpriseUpgradeProgressionDelta(view, playerId, luaSum.SelfDelta.EnterpriseUpgradeCount);
@@ -4092,6 +4283,11 @@ namespace YC.AI.Adapters
                         return 2.0;
                     var vp = activeValueProfile ?? defaultValueProfile;
                     double v = vp.EvaluateDelta(parsedSum.SelfDelta, round, parsedSum.IsExchange, parsedSum.IncludesWholeActionBudget).TotalValue + parsedSum.MechanismScoreBonus;
+                    int parsedRemOwn = Math.Max(0, parsedSum.SelfDelta.RemoveOwnInfluenceCount) + Math.Max(0, parsedSum.SelfDelta.DelayedRemoveOwnInfluenceCount);
+                    if (checkCurrentAffordability && parsedRemOwn > 0 && activeStrategicContext?.ComboSynergy != null && activeStrategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse > 0.0)
+                    {
+                        v += parsedRemOwn * activeStrategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse;
+                    }
                     // 若为持续性（多回合每收尾触发）且单次净值为正，按剩余回合温和放大但不加固定常数偏置
                     bool isPersistent = def?.PersistentModes?.Any(m => m != null && string.Equals(m.Mode, mode, StringComparison.OrdinalIgnoreCase)) == true;
                     if (isPersistent && v > 0)
@@ -4116,7 +4312,17 @@ namespace YC.AI.Adapters
                         if (!checkCurrentAffordability) return 22.0;
                         int curG = self?.Resources?.GoldVoucher ?? 0;
                         return curG >= 27 ? 28.0 : curG >= 12 ? 23.0 : 16.5;
-                    case CharacterCardEffectKind.TinManDeepPlanning: return 15.0;
+                    case CharacterCardEffectKind.TinManDeepPlanning:
+                        {
+                            // 记牌器联动：弃牌区批量回收角色（如锡人计谋配缪尔赛思流形）按真实弃牌张数动态计价，不再写死 15.0
+                            int liveDiscard = CountOwnDiscardCards(view, playerId);
+                            if (!checkCurrentAffordability)
+                            {
+                                int totalDeck = activeStrategicContext?.CardTracker?.OwnTotalCharacterCount ?? 5;
+                                return totalDeck >= 6 ? 15.0 + (totalDeck - 5) * 3.5 : 15.0;
+                            }
+                            return liveDiscard <= 0 ? 5.0 : Math.Min(42.0, 4.0 + liveDiscard * 6.0);
+                        }
                     case CharacterCardEffectKind.CannotTradeChannel: return round <= 4 ? 13.5 : 10.0;
                     case CharacterCardEffectKind.CannotRequisition: return 13.0;
                 }
@@ -4145,6 +4351,149 @@ namespace YC.AI.Adapters
             double s = EstimateCharacterModeValue(view, playerId, cardDefId, "strategy", checkCurrentAffordability: checkCurrentAffordability);
             double t = EstimateCharacterModeValue(view, playerId, cardDefId, "tactic", checkCurrentAffordability: checkCurrentAffordability);
             return Math.Max(s, t) + Math.Min(s, t) * 0.25;
+        }
+
+        /// <summary>
+        /// 估算玩家手牌与弃牌区中当前最弱的可退还角色牌价值（用于干员特派算换牌净增，与直接放弃拿 1 分硬碰硬比较）。
+        /// </summary>
+        private int CountOwnDiscardCards(GameStateView view, int playerId)
+        {
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null || playerId <= 0)
+                return activeStrategicContext?.CardTracker?.OwnDiscardCount ?? 0;
+
+            var discardZones = new HashSet<string>(
+                view.ItemZones.Zones
+                    .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == playerId && z.Zone.LocalZoneId == "character_discard")
+                    .Select(z => z.Zone.ZoneId),
+                StringComparer.Ordinal);
+            if (discardZones.Count == 0) return 0;
+            return view.ItemZones.Items.Count(it => it != null && discardZones.Contains(it.ZoneId));
+        }
+
+        private double EstimateWeakestReturnableCharacterValue(GameStateView view, int playerId)
+        {
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null || playerId <= 0)
+                return 14.0;
+
+            var returnableZones = new HashSet<string>(
+                view.ItemZones.Zones
+                    .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == playerId &&
+                                (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_discard"))
+                    .Select(z => z.Zone.ZoneId),
+                StringComparer.Ordinal);
+            if (returnableZones.Count == 0) return 14.0;
+
+            double minVal = double.PositiveInfinity;
+            var itemTypes = YC.Domain.Items.ItemTypeRegistry.CreateBuiltIn();
+            foreach (var it in view.ItemZones.Items)
+            {
+                if (it == null || !returnableZones.Contains(it.ZoneId) || string.IsNullOrEmpty(it.DefinitionId))
+                    continue;
+                if (!itemTypes.HasOperationProfile(it.TypeId, "core.character_card_use"))
+                    continue;
+                double v = EstimateCharacterDefinitionValue(view, playerId, it.DefinitionId, checkCurrentAffordability: false);
+                if (v < minVal) minVal = v;
+            }
+            return double.IsPositiveInfinity(minVal) ? 14.0 : minVal;
+        }
+
+        private bool CharacterCardContainsEnterpriseSpecial(string cardDefId)
+        {
+            if (string.IsNullOrEmpty(cardDefId)) return false;
+            var def = publicDefinitions?.Characters?.FirstOrDefault(c => c != null && string.Equals(c.CardId, cardDefId, StringComparison.Ordinal))
+                   ?? CharacterCardDatabase.Get(cardDefId);
+            for (int mi = 0; mi < 2; mi++)
+            {
+                string mode = mi == 0 ? "strategy" : "tactic";
+                string[] luaKeys =
+                {
+                    cardDefId + "." + mode,
+                    mode == "strategy" ? (def?.StrategyAbilityId ?? string.Empty) : (def?.TacticAbilityId ?? string.Empty),
+                    "operator." + cardDefId + "." + mode
+                };
+                foreach (string lk in luaKeys)
+                {
+                    if (!string.IsNullOrEmpty(lk) && LuaValuationByContentId.TryGetValue(lk, out var luaSum) &&
+                        luaSum?.SelfDelta != null && luaSum.SelfDelta.EnterpriseSpecialCount > 0)
+                    {
+                        return true;
+                    }
+                }
+                string[] textKeys =
+                {
+                    "core:character." + cardDefId + "." + mode + ".description",
+                    "core:condition." + cardDefId + "." + mode,
+                    "core:settlement." + cardDefId + "." + mode + ".description"
+                };
+                foreach (string tk in textKeys)
+                {
+                    string txt = ResolveTextKey(tk);
+                    if (!string.IsNullOrWhiteSpace(txt) &&
+                        (txt.Contains("enterprise_special") || txt.Contains("企业特效") || txt.Contains("触发特效") || txt.Contains("发动特效")))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 评估“此刻使用已盖放角色牌”的时机得分：
+        /// - AR2（第二行动轮）：留不住了，保留门槛为 0，只要为正就必打，避免烂在盖牌区；
+        /// - AR1（第一行动轮）：读取第三层 CharacterTimingPlan 动态留牌阈值（含等别人带升企业/解锁更高特效与资金等待）；
+        ///   若此刻真实即时净值低于阈值，压成负分（低于 end_action:turn 的 0.0）自动留到 AR2；达到阈值则按真实净值立刻打出。
+        /// </summary>
+        private double EvaluateCharacterUseTimingScore(GameStateView view, int playerId, string cardDefId)
+        {
+            double stratNow = EstimateCharacterModeValue(view, playerId, cardDefId, "strategy", checkCurrentAffordability: true);
+            double tactNow = EstimateCharacterModeValue(view, playerId, cardDefId, "tactic", checkCurrentAffordability: true);
+            double bestNow = Math.Max(stratNow, tactNow);
+            double charNowVal = bestNow + Math.Min(stratNow, tactNow) * 0.10;
+
+            bool isAr1 = view != null && view.Phase == GamePhase.ActionRound1;
+            if (!isAr1)
+            {
+                // AR2 及其他非 AR1 窗口：不留牌，保底正分确保打完已盖角色
+                return Math.Max(4.0, charNowVal);
+            }
+
+            var timing = activeStrategicContext?.CharacterTiming;
+            double scale = Math.Max(0.0, (activeValueProfile ?? defaultValueProfile)?.Profile?.Ar1CharacterHoldThresholdScale ?? 1.0);
+            if (scale <= 1e-6)
+            {
+                return Math.Max(4.0, charNowVal);
+            }
+
+            double holdThreshold = timing != null ? timing.BaseAr1HoldThreshold : (8.0 * scale);
+            if (timing != null && timing.EnterpriseSpecialWaitBonus > 0.0 && CharacterCardContainsEnterpriseSpecial(cardDefId))
+            {
+                // 实时核验：若第三层原本在等“首个企业特效”解锁，但 AR1 前方对手刚才已经带升解锁了可用特效，则立刻解除等待门槛
+                bool stillWaitingFirst = !timing.HasAnyUnlockedEnterpriseSpecial;
+                if (stillWaitingFirst)
+                {
+                    EvaluateBestAffordableEnterpriseSpecialValue(view, playerId, out bool unlockedNow, topCount: 1);
+                    if (!unlockedNow)
+                    {
+                        holdThreshold += timing.EnterpriseSpecialWaitBonus;
+                    }
+                }
+                else
+                {
+                    holdThreshold += timing.EnterpriseSpecialWaitBonus;
+                }
+            }
+            if (timing != null && timing.ConsumptionWaitBonus > 0.0 && bestNow <= 6.0)
+            {
+                holdThreshold += timing.ConsumptionWaitBonus;
+            }
+
+            if (charNowVal < holdThreshold)
+            {
+                // 压到严格低于 end_action:turn (0.0)，让 AI 在 AR1 主动把该角色留到 AR2
+                return charNowVal - holdThreshold;
+            }
+            return charNowVal;
         }
 
         private string ResolveTextRefTemplate(GameplayTextRef textRef)
@@ -4262,6 +4611,8 @@ namespace YC.AI.Adapters
             target.Score += add.Score;
             target.PlaceInfluenceCount += add.PlaceInfluenceCount;
             target.RemoveInfluenceCount += add.RemoveInfluenceCount;
+            target.RemoveOwnInfluenceCount += add.RemoveOwnInfluenceCount;
+            target.DelayedRemoveOwnInfluenceCount += add.DelayedRemoveOwnInfluenceCount;
             target.ReplaceInfluenceCount += add.ReplaceInfluenceCount;
             target.MoveInfluenceCount += add.MoveInfluenceCount;
             target.MainActionCount += add.MainActionCount;
@@ -4346,7 +4697,8 @@ namespace YC.AI.Adapters
             int styleMarkerCount = 0,
             int influenceSupply = 20,
             GameStateView view = null,
-            int selfPlayerId = -1)
+            int selfPlayerId = -1,
+            bool allowSpecialLookahead = true)
         {
             if (string.IsNullOrWhiteSpace(desc) || summary == null) return false;
             desc = NormalizeIconMarkupToChinese(desc);
@@ -4364,8 +4716,8 @@ namespace YC.AI.Adapters
             {
                 string left = desc.Substring(0, condIdx);
                 string right = desc.Substring(condIdx + 3);
-                extractedAny |= ApplyGenericRuleTextToSummary(left, summary, defaultAsCost: true, styleMarkerCount: styleMarkerCount, influenceSupply: influenceSupply, view: view, selfPlayerId: selfPlayerId);
-                extractedAny |= ApplyGenericRuleTextToSummary(right, summary, defaultAsCost: false, styleMarkerCount: styleMarkerCount, influenceSupply: influenceSupply, view: view, selfPlayerId: selfPlayerId);
+                extractedAny |= ApplyGenericRuleTextToSummary(left, summary, defaultAsCost: true, styleMarkerCount: styleMarkerCount, influenceSupply: influenceSupply, view: view, selfPlayerId: selfPlayerId, allowSpecialLookahead: allowSpecialLookahead);
+                extractedAny |= ApplyGenericRuleTextToSummary(right, summary, defaultAsCost: false, styleMarkerCount: styleMarkerCount, influenceSupply: influenceSupply, view: view, selfPlayerId: selfPlayerId, allowSpecialLookahead: allowSpecialLookahead);
                 return extractedAny;
             }
 
@@ -4409,7 +4761,7 @@ namespace YC.AI.Adapters
                             else if (int.TryParse(q2, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mc2) && mc2 > 0) mvCnt = mc2;
                         }
                         summary.SelfDelta.PlaceInfluenceCount += mvCnt;
-                        summary.MechanismScoreBonus += mvCnt * 8.0;
+                        summary.MechanismScoreBonus += mvCnt * vp.GetEffectReferenceValue("city.move");
                         extractedAny = true;
                         continue;
                     }
@@ -4446,7 +4798,7 @@ namespace YC.AI.Adapters
                             string br = rawBr.Trim();
                             if (br.Length == 0) continue;
                             var tmpBr = new CandidateEffectSummary();
-                            if (!ApplyGenericRuleTextToSummary(br, tmpBr, defaultAsCost: defaultAsCost, styleMarkerCount: styleMarkerCount, influenceSupply: influenceSupply, view: view, selfPlayerId: selfPlayerId))
+                            if (!ApplyGenericRuleTextToSummary(br, tmpBr, defaultAsCost: defaultAsCost, styleMarkerCount: styleMarkerCount, influenceSupply: influenceSupply, view: view, selfPlayerId: selfPlayerId, allowSpecialLookahead: allowSpecialLookahead))
                                 continue;
                             bool affordable = selfPlayer == null || CanAffordDelta(selfPlayer.Resources, tmpBr.SelfDelta);
                             double val = vp.EvaluateDelta(tmpBr.SelfDelta, round, tmpBr.IsExchange, tmpBr.IncludesWholeActionBudget).TotalValue + tmpBr.MechanismScoreBonus;
@@ -4534,7 +4886,48 @@ namespace YC.AI.Adapters
 
                 if (clause.Contains("触发特效") || clause.Contains("发动特效") || clause.Contains("企业特效") || clause.Contains("已解锁特效"))
                 {
-                    summary.SelfDelta.EnterpriseSpecialCount += 1;
+                    if (view != null && selfPlayerId > 0 && allowSpecialLookahead)
+                    {
+                        double bestSpecVal = EvaluateBestAffordableEnterpriseSpecialValue(view, selfPlayerId, out bool hasSpec, topCount: 1);
+                        if (hasSpec)
+                        {
+                            summary.MechanismScoreBonus += bestSpecVal;
+                        }
+                        // 若无已解锁且付得起的特效，净收益记 0，不再按静态 14/20 误选企业特效
+                    }
+                    else
+                    {
+                        summary.SelfDelta.EnterpriseSpecialCount += 1;
+                    }
+                    extractedAny = true;
+                }
+
+                if ((clause.Contains("进行一次采集") || clause.Contains("进行1次采集") || clause.Contains("执行一次采集") || clause.Contains("执行1次采集")) && !defaultAsCost)
+                {
+                    summary.MechanismScoreBonus += vp.GetEffectReferenceValue("location.harvest");
+                    extractedAny = true;
+                }
+
+                if (clause.Contains("干员特派") && !defaultAsCost)
+                {
+                    int dispCnt = 0;
+                    int dIdx = 0;
+                    while ((dIdx = clause.IndexOf("干员特派", dIdx, StringComparison.Ordinal)) >= 0)
+                    {
+                        dispCnt++;
+                        dIdx += "干员特派".Length;
+                    }
+                    double dispVal = activeStrategicContext?.ComboSynergy != null
+                        ? activeStrategicContext.ComboSynergy.OperatorDispatchExpectedValue
+                        : vp.GetEffectReferenceValue("operator.dispatch");
+                    summary.MechanismScoreBonus += Math.Max(1, dispCnt) * dispVal;
+                    extractedAny = true;
+                }
+
+                if (clause.Contains("移除") && (clause.Contains("卡牌标记") || clause.Contains("卡标") || clause.Contains("此牌上")))
+                {
+                    double markerCost = vp.GetEffectReferenceValue("card.remove_marker");
+                    summary.MechanismScoreBonus += markerCost < 0 ? markerCost : -6.0;
                     extractedAny = true;
                 }
 
@@ -4652,7 +5045,10 @@ namespace YC.AI.Adapters
                             }
                             else if (isSelfOwned || isCost)
                             {
-                                summary.SelfDelta.PlaceInfluenceCount -= qty;
+                                if (isCleanupCost)
+                                    summary.SelfDelta.DelayedRemoveOwnInfluenceCount += qty;
+                                else
+                                    summary.SelfDelta.RemoveOwnInfluenceCount += qty;
                             }
                             else
                             {
@@ -4679,7 +5075,17 @@ namespace YC.AI.Adapters
                         case "至纯源石": summary.SelfDelta.PureOriginium += sign * qty; extractedAny = true; break;
                         case "金券": summary.SelfDelta.GoldVoucher += sign * qty; extractedAny = true; break;
                         case "分": summary.SelfDelta.Score += sign * qty; extractedAny = true; break;
-                        case "手牌": summary.MechanismScoreBonus += sign * qty * 5.0; extractedAny = true; break;
+                        case "手牌":
+                            if (sign < 0)
+                            {
+                                summary.MechanismScoreBonus += qty * vp.GetEffectReferenceValue("card.discard_hand");
+                            }
+                            else
+                            {
+                                summary.MechanismScoreBonus += qty * 5.0;
+                            }
+                            extractedAny = true;
+                            break;
                         // 终局不计分的技能燃料（指令/声望/骰子）：获取具备正引擎价值，但消耗触发技能时的机会成本显著低于获取价，避免 AI 囤积不用
                         case "指令": summary.MechanismScoreBonus += (sign > 0 ? 7.5 : -2.0) * qty; extractedAny = true; break;
                         case "声望": summary.MechanismScoreBonus += (sign > 0 ? 6.5 : -2.0) * qty; extractedAny = true; break;

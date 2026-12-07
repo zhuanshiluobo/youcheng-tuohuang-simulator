@@ -115,12 +115,12 @@ namespace YC.Application.Sessions
         private static readonly BotEffectValueDescriptor[] AdvancedEffectList =
         {
             new BotEffectValueDescriptor("influence.place", "放置影响力", 10.0, 0.0, 100.0, "放置 1 枚影响力的基准参考估值"),
-            new BotEffectValueDescriptor("influence.remove", "移除影响力", 10.0, 0.0, 100.0, "移除 1 枚影响力的基准参考估值"),
-            new BotEffectValueDescriptor("influence.replace", "替换影响力", 18.0, 0.0, 100.0, "整体替换 1 枚影响力的基准参考估值"),
+            new BotEffectValueDescriptor("influence.remove", "移除影响力", 9.0, 0.0, 100.0, "移除 1 枚影响力的基准参考估值"),
+            new BotEffectValueDescriptor("influence.replace", "替换影响力", 17.0, 0.0, 100.0, "整体替换 1 枚影响力的基准参考估值"),
             new BotEffectValueDescriptor("influence.move", "移动影响力", 5.0, 0.0, 100.0, "移动 1 枚影响力的基准参考估值"),
             new BotEffectValueDescriptor("action.main", "主要行动", 20.0, 0.0, 100.0, "1 次主要行动通用参考估值"),
             new BotEffectValueDescriptor("enterprise.upgrade", "企业升级", 10.0, 0.0, 100.0, "1 次企业升级基准参考估值"),
-            new BotEffectValueDescriptor("enterprise.special", "企业特效", 20.0, 0.0, 100.0, "1 次企业特效通用参考估值"),
+            new BotEffectValueDescriptor("enterprise.special", "企业特效", 14.0, 0.0, 100.0, "1 次企业特效静态参考估值"),
             new BotEffectValueDescriptor("character.cover", "盖放角色牌", 25.0, 0.0, 100.0, "盖放 1 张角色牌的基准参考估值"),
             new BotEffectValueDescriptor("event.green", "绿色事件", 9.5, 0.0, 100.0, "绿色事件牌整体收益参考估值"),
             new BotEffectValueDescriptor("event.yellow", "黄色事件", 15.0, 0.0, 100.0, "黄色事件牌整体收益参考估值"),

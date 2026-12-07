@@ -122,7 +122,8 @@ namespace YC.AI.Tactical
                 RegionControlScale = p.RegionControlScale,
                 CityStyleGapScale = p.CityStyleGapScale,
                 BuildFacilityBoardProgressBonus = p.BuildFacilityBoardProgressBonus,
-                SpecialActionScale = p.SpecialActionScale
+                SpecialActionScale = p.SpecialActionScale,
+                Ar1CharacterHoldThresholdScale = src.Ar1CharacterHoldThresholdScale
             };
         }
 
@@ -165,6 +166,8 @@ namespace YC.AI.Tactical
                 {
                     PlaceInfluenceCount = summary.SelfDelta.PlaceInfluenceCount,
                     RemoveInfluenceCount = summary.SelfDelta.RemoveInfluenceCount,
+                    RemoveOwnInfluenceCount = summary.SelfDelta.RemoveOwnInfluenceCount,
+                    DelayedRemoveOwnInfluenceCount = summary.SelfDelta.DelayedRemoveOwnInfluenceCount,
                     ReplaceInfluenceCount = summary.SelfDelta.ReplaceInfluenceCount,
                     MoveInfluenceCount = summary.SelfDelta.MoveInfluenceCount,
                     MainActionCount = summary.SelfDelta.MainActionCount,
@@ -341,6 +344,15 @@ namespace YC.AI.Tactical
                             breakdown.Sources.Add("strategic_adj:" + adj.SourceId);
                         }
                     }
+                }
+                // 第三层已激活持续区触发器协同：例如持续区存在“影响力被移除时叠标记/返利”或帮派循环时，
+                // 每次真实发生的移除己方影响力按第三层动态修饰补偿收益
+                int totalRemOwn = Math.Max(0, summary.SelfDelta.RemoveOwnInfluenceCount) +
+                                  Math.Max(0, summary.SelfDelta.DelayedRemoveOwnInfluenceCount);
+                if (totalRemOwn > 0 && strategicContext.ComboSynergy != null && strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse > 0.0)
+                {
+                    breakdown.StrategicBonus += totalRemOwn * strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse;
+                    breakdown.Sources.Add("strategic:remove_own_trigger_synergy");
                 }
             }
 

@@ -35,7 +35,7 @@ namespace YC.Tests.EditMode.AI
                 Assert.That(direct.ConversionDelta, Is.EqualTo(0.0));
             }
 
-            // 终局边界（按 Score=12 锚点：c钱=-1, c分=0, 1矿=-0.20, 6铁=8碎=-0.50, 9土=-5/9）
+            // 终局边界（按 Score=12, PureOriginium=12 锚点：c钱=-1, c分=0, 1矿=0, 6铁=8碎=-0.50, 9土=-5/9）
             var boundarySvc = new ValueProfileService(ValueProfileFactory.CreateEndgameBoundaryProfile());
             Assert.That(boundarySvc.EvaluateDelta(lin, 8, true).TotalValue, Is.EqualTo(120.0).Within(1e-6));
             Assert.That(boundarySvc.EvaluateDelta(trade, 8, true).TotalValue, Is.EqualTo(-12.0).Within(1e-6));
@@ -61,14 +61,24 @@ namespace YC.Tests.EditMode.AI
             double sumSteps = svc.EvaluateDelta(step1, 5, false).TotalValue + svc.EvaluateDelta(step2, 5, false).TotalValue;
             Assert.That(sumSteps, Is.EqualTo(svc.EvaluateDelta(merged, 5, false).TotalValue).Within(1e-6));
 
-            // 替换影响力整体 18，不叠加移除 10 + 放置 10
+            // 替换影响力整体 17，不叠加移除 9 + 放置 10
             var replace = new AssetDelta { ReplaceInfluenceCount = 1, PlaceInfluenceCount = 1, RemoveInfluenceCount = 1 };
-            Assert.That(svc.EvaluateDelta(replace, 3, false).TotalValue, Is.EqualTo(18.0).Within(1e-6));
+            Assert.That(svc.EvaluateDelta(replace, 3, false).TotalValue, Is.EqualTo(17.0).Within(1e-6));
 
             // 矿转分扣除矿既有估值，不凭空双倍计分
             var oreToScore = new AssetDelta { PureOriginium = -1, Score = 1 };
             var endSvc = new ValueProfileService(ValueProfileFactory.CreateEndgameBoundaryProfile());
             Assert.That(endSvc.EvaluateDelta(oreToScore, 8, true).TotalValue, Is.EqualTo(0.0).Within(1e-6));
+
+            // 组合影响力配对：拔自己1+下1 严格等价于 move(5)（不加跨区重排溢价）；下1+收尾拔自己1 等价于 move(5)+租期(3)
+            var removeAndPlace = new AssetDelta { PlaceInfluenceCount = 1, RemoveOwnInfluenceCount = 1 };
+            Assert.That(svc.EvaluateDelta(removeAndPlace, 3, false).TotalValue, Is.EqualTo(5.0).Within(1e-6));
+            var placeAndDelayedRemove = new AssetDelta { PlaceInfluenceCount = 1, DelayedRemoveOwnInfluenceCount = 1 };
+            Assert.That(svc.EvaluateDelta(placeAndDelayedRemove, 3, false).TotalValue, Is.EqualTo(8.0).Within(1e-6));
+            var liskarmCombo = new AssetDelta { PlaceInfluenceCount = 2, DelayedRemoveOwnInfluenceCount = 1 };
+            Assert.That(svc.EvaluateDelta(liskarmCombo, 3, false).TotalValue, Is.EqualTo(18.0).Within(1e-6));
+            var dorothyCombo = new AssetDelta { PlaceInfluenceCount = 3, RemoveOwnInfluenceCount = 2 };
+            Assert.That(svc.EvaluateDelta(dorothyCombo, 3, false).TotalValue, Is.EqualTo(20.0).Within(1e-6));
         }
 
         [Test]

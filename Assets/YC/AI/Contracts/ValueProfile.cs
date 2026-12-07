@@ -87,6 +87,8 @@ namespace YC.AI.Contracts
         public double CityStyleGapScale = 1.0;
         public double BuildFacilityBoardProgressBonus = 0.0;
         public double SpecialActionScale = 1.0;
+        /// <summary>第三层第一行动轮（AR1）角色牌留到第二行动轮（AR2）的阈值缩放系数（0=关闭留牌，1=标准动态阈值）。</summary>
+        public double Ar1CharacterHoldThresholdScale = 1.0;
 
         public static AssetValueKind ToAssetKind(ResourceType resourceType)
         {

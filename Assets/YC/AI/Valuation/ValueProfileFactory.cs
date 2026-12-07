@@ -27,13 +27,13 @@ namespace YC.AI.Valuation
                 }
             };
 
-            // 1. 账面参考价格 b（未含转化修正）
+            // 1. 账面参考价格 b（未含转化修正；Score 与 PureOriginium 统一锚定 12.0）
             profile.ReferencePrices[AssetValueKind.Originium] = 3.0;
             profile.ReferencePrices[AssetValueKind.OriginiumShard] = 3.0;
             profile.ReferencePrices[AssetValueKind.Iron] = 4.0;
             profile.ReferencePrices[AssetValueKind.GoldVoucher] = 1.0;
             profile.ReferencePrices[AssetValueKind.Score] = 12.0;
-            profile.ReferencePrices[AssetValueKind.PureOriginium] = 15.0;
+            profile.ReferencePrices[AssetValueKind.PureOriginium] = 12.0;
 
             // 2. 基础效果与整体行动参考值（区间与约数保留原口径）
             void AddRef(string key, double min, double max, double def, bool approx, bool calibrated, string note)
@@ -51,26 +51,35 @@ namespace YC.AI.Valuation
             }
 
             AddRef("influence.place", 10.0, 10.0, 10.0, false, true, "放置 1 枚影响力");
-            AddRef("influence.remove", 10.0, 10.0, 10.0, false, true, "移除 1 枚影响力");
-            AddRef("influence.replace", 18.0, 18.0, 18.0, false, true, "整体替换（不叠加移除+放置）");
+            AddRef("influence.remove", 9.0, 9.0, 9.0, false, true, "移除 1 枚影响力");
+            AddRef("influence.replace", 17.0, 17.0, 17.0, false, true, "整体替换（不叠加移除+放置）");
             AddRef("influence.move", 5.0, 5.0, 5.0, false, true, "移动 1 枚影响力（不叠加起终点）");
             AddRef("action.main", 20.0, 20.0, 20.0, false, true, "1 次主要行动通用参考");
             AddRef("enterprise.upgrade", 10.0, 10.0, 10.0, false, true, "1 次企业升级");
-            AddRef("enterprise.special", 20.0, 20.0, 20.0, false, true, "1 次企业特效通用参考");
-            AddRef("character.cover", 25.0, 25.0, 25.0, false, true, "盖放 1 张角色牌");
+            AddRef("enterprise.special", 10.0, 20.0, 14.0, true, true, "1 次企业特效静态参考（实战由第二层动态前瞻当前可用最优特效）");
+            AddRef("character.cover", 25.0, 25.0, 25.0, false, true, "盖放 1 张角色牌（按强卡+先手节奏估算）");
             AddRef("event.green", 9.0, 10.0, 9.5, true, true, "绿色事件牌颜色级整体收益参考");
             AddRef("event.yellow", 15.0, 15.0, 15.0, true, true, "黄色事件牌约 15");
             AddRef("event.red", 18.0, 21.0, 19.5, true, true, "红色事件牌颜色级整体收益参考");
             AddRef("facility.build", 30.0, 30.0, 30.0, true, true, "1 次建设约 30（已含平均宣告分预算）");
+            AddRef("influence.remove_own", -12.0, -8.0, -10.0, true, true, "移除 1 枚自己影响力的通用负面代价");
+            AddRef("card.remove_marker", -8.0, -4.0, -6.0, true, true, "移除 1 枚卡牌标记/指示物的通用负面代价");
+            AddRef("card.discard_hand", -2.0, 0.0, 0.0, true, true, "将 1 张手牌放入弃牌区（第一层暂按中性 0 记，不计质变）");
+            AddRef("city.move", 8.0, 15.0, 10.0, true, true, "1 次城市移动静态基础参考（快速多一车/出矿率由二三层评估）");
+            AddRef("location.harvest", 12.0, 20.0, 16.0, true, true, "1 次采集静态参考（偏高取值贴合 R4+ 出矿后使用；有具体地点由第二层精算）");
+            AddRef("operator.dispatch", 12.0, 22.0, 15.0, true, true, "1 次干员特派静态参考（下界 12 为放弃特派保底 +1 分，随剩余回合与牌库由第三层动态调整）");
 
-            // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1）
-            // R1-R2 保持金券略高于基础资源以满足前期流通性（KP-03），R3 起基础资源高于金券，中后期显著下调金券权重促进向至纯源石/基建/高分样式转化
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.20, 0.14, 0.04, -0.08, -0.28, -0.50, -0.65, -0.80 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.14, 0.12, 0.08, 0.02, -0.10, -0.22, -0.26, -0.32 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.16, 0.14, 0.10, 0.03, -0.08, -0.20, -0.24, -0.30 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { 0.15, 0.13, 0.09, 0.03, -0.06, -0.18, -0.22, -0.28 };
-            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.00, 0.00, 0.00, 0.02, 0.04, 0.05, 0.05, 0.02 };
-            profile.RoundConversionCurves[AssetValueKind.Score] = new[] { -0.05, -0.05, -0.03, 0.00, 0.02, 0.04, 0.05, 0.05 };
+            // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1 且严格单调非增）
+            // 基于 Track A 第二轮跨模式反事实标定（K = 12.0）平滑回填：
+            // - Score 全程恒定为 0（严格等于 12.0 基准标尺，避免与资源曲线双重计价）
+            // - PureOriginium 账面 12.0，前中期保留轻度流通弹性，R6-R8 精确落于终局 1:1 边界（0.00）
+            // - 金券/源岩/碎片/异铁单调衰减至终局计分与取整尾数折损边界（修正旧版 R6-R8 反物理翘起）
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.12, 0.08, 0.04, -0.02, -0.12, -0.22, -0.35, -0.78 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.05, -0.15, -0.25, -0.35, -0.42, -0.48, -0.58, -0.64 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.55, 0.50, 0.45, 0.35, 0.18, 0.05, -0.15, -0.48 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.05, -0.08, -0.10, -0.15, -0.22, -0.38, -0.50, -0.58 };
+            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.12, 0.08, 0.06, 0.04, 0.02, 0.00, 0.00, 0.00 };
+            profile.RoundConversionCurves[AssetValueKind.Score] = new[] { 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00 };
 
             // 4. 固定参考价基准档（c = 0）所需辅助也可按此复制后归零
             // 5. 特殊标记与类别先验兜底值（用于未覆盖 DIY/复杂机制排序）
@@ -89,14 +98,13 @@ namespace YC.AI.Valuation
                 Note = "骰子通用估算"
             };
 
-            profile.CategoryFallbackPriors["enterprise.special"] = 16.0;
+            // 未覆盖 DIY/复杂机制的低先验安全兜底（不为快速行动/特殊行动外壳设固定高参考价）
+            profile.CategoryFallbackPriors["enterprise.special"] = 10.0;
             profile.CategoryFallbackPriors["use_character"] = 12.0;
-            profile.CategoryFallbackPriors["ability_action:quick"] = 13.0;
-            profile.CategoryFallbackPriors["ability_action"] = 11.0;
-            profile.CategoryFallbackPriors["facility.entry_effect"] = 12.0;
-            profile.CategoryFallbackPriors["settlement_option"] = 8.0;
+            profile.CategoryFallbackPriors["ability_action"] = 4.0;
+            profile.CategoryFallbackPriors["facility.entry_effect"] = 8.0;
+            profile.CategoryFallbackPriors["settlement_option"] = 6.0;
             profile.CategoryFallbackPriors["settlement_insertion"] = 4.0;
-            profile.CategoryFallbackPriors["special_action"] = 14.0;
             profile.CategoryFallbackPriors["event"] = 9.0;
             profile.CategoryFallbackPriors["unknown"] = 2.0;
 
@@ -104,39 +112,12 @@ namespace YC.AI.Valuation
             return profile;
         }
 
-        private static void ApplyProbeCalibratedBaseValues(ValueProfile profile)
-        {
-            // 基于 12 局全新随机种子全回合（R1-R8 × AR1/AR2）反事实微扰动标定并经 32/32 测验与 8 局盲测验证的通用基础数值回填
-            void SetEffect(string key, double value)
-            {
-                if (profile.EffectReferenceValues.TryGetValue(key, out var entry) && entry != null)
-                {
-                    entry.DefaultValue = value;
-                    entry.MinValue = Math.Min(entry.MinValue, value);
-                    entry.MaxValue = Math.Max(entry.MaxValue, value);
-                }
-            }
-
-            SetEffect("influence.place", 10.5);
-            SetEffect("influence.remove", 7.0);
-            SetEffect("influence.replace", 16.4);
-            SetEffect("influence.move", 4.5);
-            SetEffect("action.main", 18.6);
-
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2228, 0.5219, 0.6298, 0.6192, 0.3346, 0.1500, -0.0500, -0.2500 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { -0.0771, 0.0737, -0.2903, -0.2941, -0.4422, -0.4328, -0.5594, -0.5405 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1344, 0.4432, 0.4738, 0.4813, 0.1472, 0.3048, 0.3932, 0.4768 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2601, 0.1126, 0.1160, -0.1212, -0.0713, 0.1935, 0.4096, 0.5085 };
-            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.5456, 0.4109, 0.3423, 0.2034, 0.1027, 0.0449, 0.0000, 0.0000 };
-        }
-
         /// <summary>
-        /// 蹲坑基建路线预设（回填全回合实测基础数值 + 浅区控与动数溢出移城区控能力）。
+        /// 蹲坑基建路线预设（共享统一第一层基础数值底座 + 浅区控与动数溢出移城区控能力）。
         /// </summary>
-        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v2")
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v3")
         {
             var profile = CreateDefault(profileVersion);
-            ApplyProbeCalibratedBaseValues(profile);
             profile.OpponentHarmWeight = 0.27;
             profile.ActionOpportunityCostScale = 1.40;
             profile.RedZoneApproachPotential = 3.5;
@@ -156,12 +137,11 @@ namespace YC.AI.Valuation
         }
 
         /// <summary>
-        /// 主动进红区路线预设（回填全回合实测基础数值 + 强化移城开图、R3 红区边缘定位与 R4+ 进红区开矿/翻红事件，同时保留浅区控与基建转换）。
+        /// 主动进红区路线预设（共享统一第一层基础数值底座 + 强化移城开图、R3 红区边缘定位与 R4+ 进红区开矿/翻红事件，同时保留浅区控与基建转换）。
         /// </summary>
-        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v2")
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v3")
         {
             var profile = CreateDefault(profileVersion);
-            ApplyProbeCalibratedBaseValues(profile);
             profile.OpponentHarmWeight = 0.27;
             profile.ActionOpportunityCostScale = 1.20;
             profile.RedZoneApproachPotential = 11.0;
@@ -194,12 +174,13 @@ namespace YC.AI.Valuation
         {
             var profile = CreateDefault("yc.value_profile.endgame_boundary.v1");
             double scorePrice = profile.ReferencePrices[AssetValueKind.Score];
+            double purePrice = profile.ReferencePrices[AssetValueKind.PureOriginium];
             for (int r = 0; r < 8; r++)
             {
                 profile.RoundConversionCurves[AssetValueKind.GoldVoucher][r] = -1.0;
                 profile.RoundConversionCurves[AssetValueKind.Score][r] = 0.0;
-                // 1 矿账面 15，计分 scorePrice => scorePrice/15 - 1（K=12 时为 -0.20）
-                profile.RoundConversionCurves[AssetValueKind.PureOriginium][r] = scorePrice / 15.0 - 1.0;
+                // 1 矿账面 purePrice，计分 scorePrice => scorePrice/purePrice - 1（均为 12 时为 0.00）
+                profile.RoundConversionCurves[AssetValueKind.PureOriginium][r] = purePrice > 0.0 ? (scorePrice / purePrice - 1.0) : 0.0;
                 // 6 铁参考 24，计分 scorePrice => scorePrice/24 - 1（K=12 时为 -0.50）
                 profile.RoundConversionCurves[AssetValueKind.Iron][r] = scorePrice / 24.0 - 1.0;
                 // 8 碎参考 24，计分 scorePrice => scorePrice/24 - 1（K=12 时为 -0.50）

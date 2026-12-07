@@ -23,6 +23,8 @@ namespace YC.AI.Contracts
         public int Score;
         public int PlaceInfluenceCount;
         public int RemoveInfluenceCount;
+        public int RemoveOwnInfluenceCount;
+        public int DelayedRemoveOwnInfluenceCount;
         public int ReplaceInfluenceCount;
         public int MoveInfluenceCount;
         public int MainActionCount;
@@ -61,6 +63,7 @@ namespace YC.AI.Contracts
             return Originium == 0 && OriginiumShard == 0 && Iron == 0 &&
                    PureOriginium == 0 && GoldVoucher == 0 && Score == 0 &&
                    PlaceInfluenceCount == 0 && RemoveInfluenceCount == 0 &&
+                   RemoveOwnInfluenceCount == 0 && DelayedRemoveOwnInfluenceCount == 0 &&
                    ReplaceInfluenceCount == 0 && MoveInfluenceCount == 0 &&
                    MainActionCount == 0 && EnterpriseUpgradeCount == 0 &&
                    EnterpriseSpecialCount == 0 && CoverCharacterCount == 0 &&

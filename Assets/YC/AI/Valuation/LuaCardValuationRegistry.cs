@@ -58,7 +58,7 @@ namespace YC.AI.Valuation
 
             Add("liskarm.strategy", "lua/characters/liskarm.strategy.lua",
                 "b53656f375170e051e3c7d1cef742e1761602024753eef34118befeb0b4983a8",
-                s => { s.SelfDelta.PlaceInfluenceCount = 2; });
+                s => { s.SelfDelta.PlaceInfluenceCount = 2; s.SelfDelta.DelayedRemoveOwnInfluenceCount = 1; });
 
             Add("facility.replace_one_influence", "lua/facilities/replace_one_influence.lua",
                 "21ffccd07c341afb582dff1f53ce08f837e2d6e54e5d72095a82e3ea3ecd9b79",

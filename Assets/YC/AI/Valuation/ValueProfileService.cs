@@ -128,10 +128,46 @@ namespace YC.AI.Valuation
             }
             else
             {
-                if (delta.PlaceInfluenceCount != 0)
-                    result.BaseNetValue += delta.PlaceInfluenceCount * GetEffectReferenceValue("influence.place");
+                int place = delta.PlaceInfluenceCount;
+                int remOwnImm = Math.Max(0, delta.RemoveOwnInfluenceCount);
+                int remOwnDel = Math.Max(0, delta.DelayedRemoveOwnInfluenceCount);
+
+                if (place > 0 && (remOwnImm > 0 || remOwnDel > 0))
+                {
+                    // 第二层同动作正负配对纠偏（通用物理等价，不加跨区重排溢价——move 本身即可全图自由移动）：
+                    // 1) 先下子 + 收尾拔自己：等价于 1 次 move + 1 轮当回合采集/控区租期红利；
+                    // 2) 拔自己 + 下子（立即）：严格等价于 1 次 move。
+                    double moveRef = GetEffectReferenceValue("influence.move");
+                    double rentalBonus = round <= 6 ? 3.0 : 2.0;
+
+                    int pairDel = Math.Min(place, remOwnDel);
+                    if (pairDel > 0)
+                    {
+                        result.BaseNetValue += pairDel * (moveRef + rentalBonus);
+                        place -= pairDel;
+                        remOwnDel -= pairDel;
+                    }
+
+                    int pairImm = Math.Min(place, remOwnImm);
+                    if (pairImm > 0)
+                    {
+                        result.BaseNetValue += pairImm * moveRef;
+                        place -= pairImm;
+                        remOwnImm -= pairImm;
+                    }
+                }
+
+                if (place != 0)
+                    result.BaseNetValue += place * GetEffectReferenceValue("influence.place");
                 if (delta.RemoveInfluenceCount != 0)
                     result.BaseNetValue += delta.RemoveInfluenceCount * GetEffectReferenceValue("influence.remove");
+
+                int leftoverRemOwn = remOwnImm + remOwnDel;
+                if (leftoverRemOwn > 0)
+                {
+                    double ownCost = GetEffectReferenceValue("influence.remove_own");
+                    result.BaseNetValue += leftoverRemOwn * (ownCost < 0.0 ? ownCost : -10.0);
+                }
             }
 
             if (delta.MoveInfluenceCount != 0)
