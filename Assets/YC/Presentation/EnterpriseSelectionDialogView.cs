@@ -244,9 +244,9 @@ namespace YC.Presentation
             if (detailTitleDocument != null) detailTitleDocument.ClearBinding();
             context.text = summary.text = string.Empty;
             if (detailImage != null) detailImage.texture = null;
-            enlargedImage.texture = null;
-            enlargedDepartmentOverlay.Bind(null, catalog);
-            detailPage.SetActive(false);
+            if (enlargedImage != null) enlargedImage.texture = null;
+            if (enlargedDepartmentOverlay != null) enlargedDepartmentOverlay.Bind(null, catalog);
+            if (detailPage != null) detailPage.SetActive(false);
             if (detailsReturnSurface != null) detailsReturnSurface.SetActive(false);
         }
 

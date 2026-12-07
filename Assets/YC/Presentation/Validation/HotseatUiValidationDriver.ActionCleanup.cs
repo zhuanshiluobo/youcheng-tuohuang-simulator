@@ -265,7 +265,20 @@ namespace YC.Presentation.Validation
                     option.SettlementState, option.DisabledReason, PriorSettled = cleanupPolicy.Completed(candidate.CoverageKey) });
                 clicks.Add(new CleanupClick { Chip = chip, Option = option, Candidate = candidate, Coverage = row });
             }
-            var choice = cleanupPolicy.Choose(clicks.Select(value => value.Candidate));
+            ActionCleanupCandidate choice = null;
+            if (UseTrainedAiPolicy && TryTrainedAiCleanupOption(out var aiCleanupOptionId, out var aiPreferEnd))
+            {
+                if (!string.IsNullOrEmpty(aiCleanupOptionId))
+                {
+                    var aiMatch = clicks.FirstOrDefault(c => c.Option.OptionId == aiCleanupOptionId && c.Candidate.Enabled && !c.Candidate.Pending);
+                    if (aiMatch != null) choice = aiMatch.Candidate;
+                }
+                else if (aiPreferEnd && !clicks.Any(c => c.Candidate.Required && c.Candidate.Enabled && !c.Candidate.Pending))
+                {
+                    yield break;
+                }
+            }
+            if (choice == null) choice = cleanupPolicy.Choose(clicks.Select(value => value.Candidate));
             if (choice == null)
             {
                 Append("行动收尾未覆盖与下一局优先.jsonl", new { visible.GameId, visible.Round, Player = visible.ViewerPlayerId,

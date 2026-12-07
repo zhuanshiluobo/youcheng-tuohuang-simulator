@@ -139,8 +139,12 @@ namespace YC.Presentation.Validation
                 var ids = cards.Select(v => v.Id.Substring("selection.card.".Length)).ToArray();
                 CheckContent(ids.Length == request.CandidateIds.Count && ids.All(request.CandidateIds.Contains),
                     "企业家选择控件与正式候选集合不一致");
-                // 以当前正式顺序选首个尚可选项；不按未公开牌或库存推算收益。
-                selected = request.CandidateIds.FirstOrDefault(ids.Contains);
+                // 启用训练人机时按当前本人可见投影的 AI 评估择优；否则按原正式顺序选首个尚可选项。
+                selected = null;
+                if (TryTrainedAiRequestOptions(request, out var aiEntrepreneurOptions, out _))
+                    selected = aiEntrepreneurOptions.FirstOrDefault(id => ids.Contains(id) && request.CandidateIds.Contains(id));
+                if (selected == null)
+                    selected = request.CandidateIds.FirstOrDefault(ids.Contains);
                 if (LuaApiAcceptanceMode && request.InteractionTypeId == EntrepreneurFlow.ChooseInteraction)
                 {
                     selected = LuaApiEntrepreneurCandidate(request.CandidateIds, ids);

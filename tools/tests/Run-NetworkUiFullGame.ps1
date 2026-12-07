@@ -1,11 +1,12 @@
-param([Parameter(Mandatory=$true)][string]$EvidenceRoot, [string]$BuildDirectory='build', [string]$ExecutablePath='',
+﻿param([Parameter(Mandatory=$true)][string]$EvidenceRoot, [string]$BuildDirectory='build', [string]$ExecutablePath='',
     [switch]$NetworkObservation, [string]$CampaignRequestedPriorities='',
     [string]$RuleMode='standard', [string]$FrozenPackageManifest='', [switch]$FixtureIsolation,
     [string]$CampaignExpansions='enterprise,infected', [int[]]$AllowedIsolatedLocalProcessIds=@(),
     [string[]]$FixtureDiyReleaseManifests=@(), [string]$FixtureDiyTool='', [string]$FixtureHostContentRoot='',
     [string]$FixtureResumeMetadata='', [ValidateSet(0,2,3)][int]$NetworkStopAfterRound=0,
     [switch]$CrossNavigationAudit,
-    [ValidateSet('','client2','client3','client4')][string]$ManualReconnectRole='')
+    [ValidateSet('','client2','client3','client4')][string]$ManualReconnectRole='',
+    [ValidateSet(0,1,2)][int]$BotSeatCount=0)
 $ErrorActionPreference = 'Stop'
 $processPathValue = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::Process)
 [Environment]::SetEnvironmentVariable('PATH', $null, [EnvironmentVariableTarget]::Process)
@@ -20,6 +21,10 @@ if ($RuleMode.Length -gt 192 -or $RuleMode -cnotmatch '^[A-Za-z0-9]+(?:[._-][A-Z
 if ($ManualReconnectRole -and !$FixtureIsolation) { throw '主动重连测试必须隔离内容和存档。' }
 if ($CrossNavigationAudit -and !$FixtureIsolation) { throw '互查页面验收必须隔离内容和存档。' }
 if ($RuleMode -cnotin @('standard','entrepreneur') -and !$FixtureIsolation) { throw 'DIY 模式验收必须使用隔离内容目录。' }
+$allRoles = @('host','client2','client3','client4')
+$roles = @($allRoles[0..(3 - $BotSeatCount)])
+if ($ManualReconnectRole -and ($roles -notcontains $ManualReconnectRole)) { throw "主动重连角色不在当前实例集合内：$ManualReconnectRole" }
+if ($FixtureResumeMetadata -and $BotSeatCount -gt 0) { throw '续局夹具暂不支持动态增配人机席位数。' }
 $resume = $null
 if ($FixtureResumeMetadata) {
     if (!$FixtureIsolation) { throw '续局夹具必须使用隔离内容和存档。' }
@@ -177,7 +182,7 @@ if ($FixtureDiyReleaseManifests.Count -gt 0) {
         $diyFixtures += @{ Manifest=$manifestPath; Archive=$archive; Data=$release }
     }
 }
-foreach ($role in @('host','client2','client3','client4')) {
+foreach ($role in $roles) {
     $output = Join-Path $cohort $role
     New-Item -ItemType Directory -Path $output | Out-Null
     if ($FixtureIsolation) {
@@ -217,7 +222,7 @@ foreach ($role in @('host','client2','client3','client4')) {
 }
 $players = @()
 $launches = @()
-foreach ($role in @('host','client2','client3','client4')) {
+foreach ($role in $roles) {
     $output = Join-Path $cohort $role
     $playerName = if ($resume) { $resume.roles.$role.name } else { "本地验收-$role-$(Get-Date -Format 'MMddHHmmss')" }
     $playerArguments = @(
@@ -241,6 +246,7 @@ foreach ($role in @('host','client2','client3','client4')) {
     if ($NetworkStopAfterRound -gt 0) { $playerArguments += "--yc-network-stop-after-round=$NetworkStopAfterRound" }
     if ($CrossNavigationAudit) { $playerArguments += '--yc-cross-navigation-audit=true' }
     if ($ManualReconnectRole) { $playerArguments += "--yc-network-manual-reconnect-role=$ManualReconnectRole" }
+    if ($BotSeatCount -gt 0) { $playerArguments += "--yc-network-bot-count=$BotSeatCount" }
     if (![string]::IsNullOrWhiteSpace($CampaignRequestedPriorities)) {
         $playerArguments += "--yc-campaign-requested-priorities=$CampaignRequestedPriorities"
     }
@@ -267,7 +273,7 @@ foreach ($role in @('host','client2','client3','client4')) {
     Write-Host "已启动可见独立程序 $role，PID=$($player.Id)"
 }
 $exits = @{}
-while ($exits.Count -lt 4) {
+while ($exits.Count -lt $roles.Count) {
     for ($index=0; $index -lt $players.Count; $index++) {
         $player = $players[$index]; $role = $launches[$index].Role
         if ($exits.ContainsKey($role)) { continue }

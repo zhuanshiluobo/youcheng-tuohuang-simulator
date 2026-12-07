@@ -1099,23 +1099,12 @@ namespace YC.AI.Adapters
                 int maxCount = Math.Min(ids.Count, Math.Max(minCount, maxSel));
                 if (minCount == 0 || ids.Count == 0)
                 {
-                    var emptyCmd = CreateBaseAnswerCommand(request, playerId);
-                    output.Add(new BotCandidate
-                    {
-                        CandidateId = "answer:empty",
-                        Category = "interaction." + request.Kind,
-                        CommandKind = GameCommandKind.AnswerInteraction,
-                        Command = emptyCmd,
-                        RequestId = request.InteractionId,
-                        RequestKind = request.Kind,
-                        EffectSummary = new CandidateEffectSummary { IsDeclineOrEnd = true, SourceCategory = request.Kind }
-                    });
-                }
-                else
-                {
-                    if (minSel == 0)
+                    // 空 OptionIds 本身无法通过规则层的 TryBuildAnswer 校验；
+                    // 仅当允许放弃或无可选候选且 Min=Max=0 时，按正式协议发送 answerValue="false"。
+                    if (!request.AllowDecline && ids.Count == 0 && request.MinSelections == 0 && request.MaxSelections == 0)
                     {
                         var emptyCmd = CreateBaseAnswerCommand(request, playerId);
+                        emptyCmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "false";
                         output.Add(new BotCandidate
                         {
                             CandidateId = "answer:empty",
@@ -1124,8 +1113,6 @@ namespace YC.AI.Adapters
                             Command = emptyCmd,
                             RequestId = request.InteractionId,
                             RequestKind = request.Kind,
-                            MinSelections = minSel,
-                            MaxSelections = maxSel,
                             EffectSummary = new CandidateEffectSummary
                             {
                                 IsDeclineOrEnd = true,
@@ -1135,6 +1122,11 @@ namespace YC.AI.Adapters
                             }
                         });
                     }
+                }
+                else
+                {
+                    // MinSelections == 0 且允许放弃时，下方统一通过 AddBooleanOrDeclineAnswer(answerValue="false")
+                    // 提供合法放弃候选；绝不生成既无 OptionIds 又无 answerValue 的非法空载荷命令。
 
                     // 先对每个单项做独立估值并按价值排序（弃牌选最弱、非弃牌选最强），再覆盖 [minCount..maxCount] 变长多选组合
                     var selectable = ids.Where(id => id != "choice.skip" && id != "decline").ToList();

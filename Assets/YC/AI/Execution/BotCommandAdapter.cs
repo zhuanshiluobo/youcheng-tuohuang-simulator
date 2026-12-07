@@ -5,6 +5,7 @@ using YC.AI.Contracts;
 using YC.Application.Interactions;
 using YC.Application.Sessions;
 using YC.Domain.Commands;
+using YC.Domain.Effects;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
@@ -68,6 +69,18 @@ namespace YC.AI.Execution
                 if (candidate.Command.OptionIds.Any(id => !open.CandidateIds.Contains(id)))
                 {
                     reason = "candidate_not_in_open_request";
+                    return false;
+                }
+
+                bool hasAllocation = candidate.Command.Parameters.TryGetValue(AllocationSequenceAnswerJson.Parameter, out string allocJson) &&
+                                     !string.IsNullOrEmpty(allocJson);
+                bool hasAnswerValue = candidate.Command.Parameters.TryGetValue(AnswerInteractionCommandHandler.AnswerValueParameter, out string ansVal) &&
+                                      !string.IsNullOrEmpty(ansVal);
+                bool hasOptionIds = candidate.Command.OptionIds != null && candidate.Command.OptionIds.Count > 0;
+                bool hasTargetId = !string.IsNullOrEmpty(candidate.Command.TargetId);
+                if (!hasAllocation && !hasAnswerValue && !hasOptionIds && !hasTargetId)
+                {
+                    reason = "missing_interaction_answer_payload";
                     return false;
                 }
             }

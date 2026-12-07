@@ -110,6 +110,78 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void RequiredResponseChildEventResolvesValidMainContextWithoutContradictingPausedMainWindow()
+        {
+            var state = State();
+            state.Players.Add(new PlayerState { PlayerId = 3 });
+            state.Players.Add(new PlayerState { PlayerId = 4 });
+            var mainWindow = state.EffectRuntime.OperationWindows.Single();
+            mainWindow.AvailablePlayerIds.Clear(); // 主窗被玩家 4 的必要响应暂停
+
+            state.EffectRuntime.EffectNodes.Add(new EffectNodeRuntimeState
+            {
+                EffectId = "p4_response_branch",
+                ParentEffectId = "main",
+                PlayerId = 4,
+                Status = EffectNodeStatus.Blocked
+            });
+            state.EffectRuntime.EffectNodes.Add(new EffectNodeRuntimeState
+            {
+                EffectId = "p4_departure",
+                ParentEffectId = "p4_response_branch",
+                PlayerId = 4,
+                Status = EffectNodeStatus.Ready
+            });
+            var reqWindow = new OperationWindowState
+            {
+                OperationWindowId = StableIdFactory.Create("operation_window", state.GameId, OperationWindowService.RequiredResponse, "main-node", "p4_response_branch", "", mainWindow.OperationWindowId, "1", "4"),
+                WindowGeneration = 1,
+                WindowKind = OperationWindowService.RequiredResponse,
+                SourceMainNodeId = "main-node",
+                SourceEffectId = "p4_response_branch",
+                ParentOperationWindowId = mainWindow.OperationWindowId,
+                AuthorizedPlayerIds = new List<int> { 4 },
+                AvailablePlayerIds = new List<int> { 4 },
+                Lifecycle = OperationWindowLifecycle.Open,
+                OpenedOrdinal = state.EffectRuntime.NextOperationWindowOrdinal++
+            };
+            state.EffectRuntime.OperationWindows.Add(reqWindow);
+
+            var childEvent = new RuleEvent
+            {
+                EventId = "ev-p4-replace",
+                SourceEffectId = "p4_departure",
+                OperationContext = new OperationCommandContext
+                {
+                    OperationWindowId = reqWindow.OperationWindowId,
+                    WindowGeneration = 1,
+                    WindowKind = OperationWindowService.RequiredResponse,
+                    SourceMainNodeId = "main-node",
+                    SourceEffectId = "p4_departure",
+                    ActingPlayerId = 4,
+                    SourceCommandId = "cmd-p4",
+                    OriginMainOperationWindowId = mainWindow.OperationWindowId,
+                    MainWindowPlayerIdAtCreation = 1,
+                    WindowFacts = GameStateCloneService.DeepClone(reqWindow)
+                }
+            };
+
+            Assert.That(OperationWindowService.TryResolveSingleMainWindowOnWorking(state, childEvent, out var resolved), Is.True);
+            Assert.That(resolved.OriginMainOperationWindowId, Is.EqualTo(mainWindow.OperationWindowId));
+            Assert.That(resolved.MainWindowPlayerIdAtCreation, Is.EqualTo(1));
+            Assert.That(resolved.ActingPlayerId, Is.EqualTo(4));
+
+            state.EffectRuntime.EffectNodes.Add(new EffectNodeRuntimeState
+            {
+                EffectId = "departure_root",
+                PlayerId = 2,
+                Status = EffectNodeStatus.Ready,
+                OperationContext = resolved.Clone()
+            });
+            Assert.That(OperationWindowService.TryValidateRuntime(state.EffectRuntime, out var diagnostic), Is.True, diagnostic);
+        }
+
+        [Test]
         public void PendingResponseKeepsOwnWindowAfterOriginClosesAndLocalStillBlocks()
         {
             var state = State(); var response = AddResponse(state);
