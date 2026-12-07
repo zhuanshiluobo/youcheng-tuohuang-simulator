@@ -313,14 +313,18 @@ namespace YC.AI.Strategic
             var styles = CollectPublicStyleIds(view);
             if (styles.Count == 0) return;
 
+            bool wildcardReshape = ctx.CardTracker?.HasWildcardRetirableFacilityInGame == true;
             var ranked = new List<(string Id, double Score, int Missing)>();
             foreach (string id in styles)
             {
                 if (!CityStyleDatabase.TryGet(id, out var def) || def == null) continue;
                 int reqCount = def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
                 if (reqCount <= 0) reqCount = Math.Max(1, def.DeclarationRequirement?.RequiredFacilityCount ?? 3);
-                // 优先选择性价比高且需求设施数适中的城市样式
-                double score = def.Score * valueProfile.GetBaseUnitPrice(AssetValueKind.Score) - reqCount * 6.0;
+                // 开启感染者扩/存在万能可回盒设施（如临时聚居点）时，可先靠万能色过渡吃分再拆掉回盒退钱腾格，
+                // 面板重塑弹性显著提升：放宽多格高分大样式的格数惩罚并温和抬升大样式倾向
+                double cellPenalty = wildcardReshape ? 4.2 : 6.0;
+                double highStyleBonus = (wildcardReshape && def.Score >= 4) ? 4.0 : 0.0;
+                double score = def.Score * valueProfile.GetBaseUnitPrice(AssetValueKind.Score) - reqCount * cellPenalty + highStyleBonus;
                 ranked.Add((id, score, reqCount));
             }
 
@@ -331,6 +335,7 @@ namespace YC.AI.Strategic
                 {
                     CityStyleId = ranked[0].Id,
                     MissingFacilityCount = ranked[0].Missing,
+                    EnableWildcardPanelReshaping = wildcardReshape,
                     SwitchCondition = "目标城市样式被他人宣告或供应区不可得"
                 };
             }
@@ -340,6 +345,7 @@ namespace YC.AI.Strategic
                 {
                     CityStyleId = ranked[1].Id,
                     MissingFacilityCount = ranked[1].Missing,
+                    EnableWildcardPanelReshaping = wildcardReshape,
                     SwitchCondition = "主样式失效时切入"
                 };
             }
@@ -724,6 +730,18 @@ namespace YC.AI.Strategic
             // R8：若仍在准备/盖牌前还能盖 1 次；一旦进入行动/采集/收尾阶段，已无下一次盖牌窗口，换进手牌基本盖不出来
             bool beforeCover = phase == GamePhase.RoundStart || phase == GamePhase.CharacterCover;
             return beforeCover ? 0.35 : 0.05;
+        }
+
+        /// <summary>
+        /// 干员特派换入一张角色牌在剩余回合内的期望有效出场次数（用于 operator.dispatch.choose 与“放弃拿 +1 分(12 金)”精确比价）。
+        /// </summary>
+        internal static double GetOperatorDispatchExpectedUses(int round, GamePhase phase, int totalDeckCards = 6)
+        {
+            bool beforeCover = phase == GamePhase.RoundStart || phase == GamePhase.CharacterCover;
+            if (round >= 8) return beforeCover ? 0.70 : 0.05;
+            double baseUses = 0.75 + Math.Max(0, 8 - round) * 0.45; // R1=3.90, R2=3.45, R3=3.00, R4=2.55, R5=2.10, R6=1.65, R7=1.20
+            double deckScale = 6.0 / Math.Max(5.0, totalDeckCards > 0 ? totalDeckCards : 6.0);
+            return Math.Max(0.40, baseUses * Math.Min(1.15, Math.Max(0.65, deckScale)));
         }
 
         private static double EstimateLevelHeuristicValue(int lv, bool isSpecial, bool isReward, string txt, double scoreUnit, double dispatchUnit)
@@ -1401,23 +1419,38 @@ namespace YC.AI.Strategic
                 return;
             }
 
-            bool ClassifyFacilityText(string defId, out bool isEntSpec, out bool isFreeMove, out bool isExtraBuild, out FacilityCardDefinition def)
+            bool ClassifyFacilityText(string defId, out bool isEntSpec, out bool isFreeMove, out bool isExtraBuild, out bool isWildcardRetirable, out FacilityCardDefinition def)
             {
                 isEntSpec = false;
                 isFreeMove = false;
                 isExtraBuild = false;
+                isWildcardRetirable = false;
                 def = null;
                 if (string.IsNullOrEmpty(defId)) return false;
                 FacilityCardDatabase.TryGet(defId, out def);
                 string txt = (def?.EffectText ?? string.Empty) + " " + (def?.Description ?? string.Empty);
                 string resDesc = ResolveText("core:facility." + defId + ".description");
                 if (!string.IsNullOrWhiteSpace(resDesc)) txt += " " + resDesc;
-                if (string.IsNullOrWhiteSpace(txt)) return false;
+
+                bool isRainbow = def != null && string.Equals(def.Color?.Trim(), "rainbow", StringComparison.OrdinalIgnoreCase);
+                if (isRainbow && (txt.Contains("回盒") || string.Equals(def.EffectType, "declaration", StringComparison.OrdinalIgnoreCase)))
+                {
+                    isWildcardRetirable = true;
+                }
+                if (string.IsNullOrWhiteSpace(txt)) return isWildcardRetirable;
 
                 isEntSpec = txt.Contains("rule.enterprise_special") || txt.Contains("企业特效");
                 isFreeMove = (txt.Contains("免费") && (txt.Contains("city_move") || txt.Contains("move_city") || txt.Contains("移动城市")));
                 isExtraBuild = txt.Contains("入场时执行[icon:core:rule.build]") || txt.Contains("额外建设") || (txt.Contains("入场") && txt.Contains("rule.build"));
-                return isEntSpec || isFreeMove || isExtraBuild;
+                return isEntSpec || isFreeMove || isExtraBuild || isWildcardRetirable;
+            }
+
+            // 检测本局是否启用感染者扩或包含万能可回盒过渡设施（如临时聚居点或同类 DIY 设施）
+            var enabledExpansions = view.RuleConfiguration?.EnabledExpansionIds;
+            if (enabledExpansions != null &&
+                enabledExpansions.Any(e => string.Equals(e, "infected", StringComparison.OrdinalIgnoreCase)))
+            {
+                tracker.HasWildcardRetirableFacilityInGame = true;
             }
 
             // 1. 公开设施供应区记牌 + 高协同建筑资源成本提取
@@ -1436,11 +1469,16 @@ namespace YC.AI.Strategic
                     if (it == null || string.IsNullOrEmpty(it.DefinitionId)) continue;
                     if (supplyZoneIds.Contains(it.ZoneId))
                     {
-                        if (ClassifyFacilityText(it.DefinitionId, out bool isEntSpec, out bool isFreeMove, out bool isExtraBuild, out var fDef))
+                        if (ClassifyFacilityText(it.DefinitionId, out bool isEntSpec, out bool isFreeMove, out bool isExtraBuild, out bool isWildRet, out var fDef))
                         {
                             if (isEntSpec) tracker.SupplyEnterpriseSpecialFacilityCount++;
                             if (isFreeMove) tracker.SupplyFreeMoveFacilityCount++;
                             if (isExtraBuild) tracker.SupplyExtraBuildFacilityCount++;
+                            if (isWildRet)
+                            {
+                                tracker.SupplyWildcardRetirableCount++;
+                                tracker.HasWildcardRetirableFacilityInGame = true;
+                            }
                             if (fDef?.ResourceCost != null)
                             {
                                 tracker.SupplyHighlightOriginiumCost = Math.Max(tracker.SupplyHighlightOriginiumCost, fDef.ResourceCost.Originium);
@@ -1477,16 +1515,27 @@ namespace YC.AI.Strategic
                 tracker.OwnTotalCharacterCount = tracker.OwnHandCount + tracker.OwnDiscardCount + tracker.OwnCoveredCount + tracker.OwnPersistentCount;
             }
 
-            // 1b. 全图已建设施统计
+            // 1b. 全图已建设施统计与本人面板占格追踪
             if (view.Map?.Facilities != null)
             {
+                var ownOccupiedSlots = new HashSet<int>();
                 foreach (var f in view.Map.Facilities)
                 {
                     if (f == null || string.IsNullOrEmpty(f.FacilityCardId)) continue;
-                    ClassifyFacilityText(f.FacilityCardId, out bool isEntSpec, out bool isFreeMove, out _, out _);
+                    ClassifyFacilityText(f.FacilityCardId, out bool isEntSpec, out bool isFreeMove, out _, out bool isWildRet, out _);
                     if (isEntSpec) tracker.BuiltEnterpriseSpecialFacilityCount++;
                     if (isFreeMove) tracker.BuiltFreeMoveFacilityCount++;
+                    if (f.PlayerId == self.PlayerId)
+                    {
+                        if (f.CityBoardSlotIndex >= 0) ownOccupiedSlots.Add(f.CityBoardSlotIndex);
+                        if (isWildRet)
+                        {
+                            tracker.OwnBuiltWildcardRetirableCount++;
+                            tracker.HasWildcardRetirableFacilityInGame = true;
+                        }
+                    }
                 }
+                tracker.OwnOccupiedBoardSlots = ownOccupiedSlots.Count;
             }
 
             // 2. 公开地图事件揭开状态记牌

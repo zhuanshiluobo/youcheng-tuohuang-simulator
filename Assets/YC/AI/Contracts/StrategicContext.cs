@@ -35,6 +35,8 @@ namespace YC.AI.Contracts
         public int RotationDegrees;
         public List<int> TargetSlots = new List<int>();
         public int MissingFacilityCount;
+        /// <summary>本局存在万能色可回盒过渡设施（如感染者扩临时聚居点）时启用面板重塑弹性，敢于追更高分/多格城市样式。</summary>
+        public bool EnableWildcardPanelReshaping;
         public string SwitchCondition = string.Empty;
     }
 
@@ -146,6 +148,11 @@ namespace YC.AI.Contracts
         public int SupplyEnterpriseSpecialFacilityCount;
         public int SupplyFreeMoveFacilityCount;
         public int SupplyExtraBuildFacilityCount;
+        /// <summary>本局是否启用含万能色可回盒过渡设施（如感染者扩临时聚居点或同类 DIY 设施）。</summary>
+        public bool HasWildcardRetirableFacilityInGame;
+        public int SupplyWildcardRetirableCount;
+        public int OwnBuiltWildcardRetirableCount;
+        public int OwnOccupiedBoardSlots;
         public int BuiltEnterpriseSpecialFacilityCount;
         public int BuiltFreeMoveFacilityCount;
         public int SupplyHighlightOriginiumCost;

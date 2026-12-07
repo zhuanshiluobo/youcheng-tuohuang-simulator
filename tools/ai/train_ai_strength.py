@@ -1,60 +1,76 @@
 #!/usr/bin/env python3
-"""Track B：AI 实力进化训练器（冻结第一层基础价值表，优化第二/三层战术与动态路线姿态参数）。
+"""Track B v3：全局多峰弹性寻优训练器（锁定第一层静态基准表，联合优化 5 条资源回合曲线 + 二/三层策略权重）。
 
-支持两种搜索策略：
-1. --strategy multipeak（推荐默认）：全局多峰搜索 + 多山头协同进化，打破“局部高点与更高高点之间隔着低谷”的困境：
-   - 阶段 1（全局探索）：默认基线 + 6 组差异化极端打法原型（含极简低偏置、极速节奏、高对抗区控、高经济建房、强特殊行动、统一收敛态）+ Maximin LHS 全空间拉丁超立方撒点，多候选并发粗筛；
-   - 阶段 2（多山头精评）：按归一化参数距离去重（Niching），挑选来自不同盆地/山头的 Top-K 精英进行双倍种子精评；
-   - 阶段 3（多山头差分演化）：对 Top-3 精英山头并发执行 DE 差分变异、跨山头重组（Crossover）与局部高斯精修；
-   - 阶段 4（独立盲测验收）：对最终优胜者跑四模式独立留出集盲测（最高 64 局）+ 32 题 Quiz 门禁。
-2. --strategy local：兼容旧版单点局部 (1+1)-ES 爬山。
-
-设计红线：
-- 严格设置 InheritCurrentBaseProfile=true（或显式注入经 Track A 标定的 --base-profile-override），绝不在搜索中自由篡改第一层基础价值表；
-- 四模式（core / enterprise / enterprise_infected / entrepreneur）四席位轮换对战基线，训练种子与独立盲测留出种子严格隔离。
+核心特性：
+1. 锁定第一层静态锚点：不修改 ReferencePrices（Score=12, PureOriginium=12 等）与 EffectReferenceValues（敲定的全部效果基准）；
+   仅联合优化 5 条资源回合转化曲线（3 控制点平滑插值，15 维）+ AR1 留牌缩放（1 维）+ 24 维二/三层空间与动态姿态参数（共 40 维）。
+2. 每局全新随机种子（无复用、不跟基线同种子对照）：
+   - 采用 4 席全候选独立随机种子自对弈（benchmark），每局使用系统真随机抽取的全局不重复种子，彻底消除固定种子过拟合与基线投机。
+3. 全局多峰搜索（--strategy multipeak）：
+   - 阶段 1：7 组跨低谷差异化原型（含消融 A 组高分等效山头、物理单调重建房山头、极简/极速/区控/经济/连招山头）+ Maximin LHS 全空间撒点；
+   - 阶段 2：按归一化距离去重（Niching）挑选不同盆地的 Top-K 山头，以 2 倍全新随机种子精评；
+   - 阶段 3：Top-3 山头并发 DE 差分变异、跨山头重组与局部高斯精修（每轮每局均抽全新随机种子）；
+   - 阶段 4：对最终优胜者跑 32 题 Quiz 门禁 + 4 模式全新随机种子大样本独立盲测。
+4. 礼貌弹性资源调度：
+   - 所有子进程带 nice -n 12，单局粒度的全局调度队列每秒读取 /proc/loadavg，动态避让其他用户负载（自动限制并发上限并保留充裕余核）。
 """
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
 import math
 import os
 import random
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any
 
 # (key, default_val, lo, hi, step_sigma)
 PARAM_SPECS: list[tuple[str, float, float, float, float]] = [
-    # 共享第二层参数
-    ("opp_harm", 0.27, 0.08, 0.55, 0.08),
-    ("region_early", 0.30, 0.10, 0.65, 0.09),
-    ("region_abandon", 3.0, 1.5, 6.0, 0.7),
-    ("region_safe", 2.5, 1.2, 5.0, 0.6),
-    # RedZone 姿态叠加
-    ("rz_opp_cost", 1.20, 0.70, 1.80, 0.16),
-    ("rz_approach", 11.0, 2.0, 20.0, 2.5),
-    ("rz_entry", 14.0, 3.0, 24.0, 3.0),
-    ("rz_move_base", 9.0, 0.0, 16.0, 2.5),
-    ("rz_unrev_scale", 1.35, 0.75, 2.00, 0.20),
+    # --- A. 5 条资源回合曲线控制点 (R1, R4, R8 -> 平滑插值 8 回合；Score 恒为 0.00 锁定不动) ---
+    ("gold_r1",  0.22, -0.10,  0.75, 0.12),
+    ("gold_r4",  0.40, -0.25,  0.75, 0.14),
+    ("gold_r8", -0.35, -0.95,  0.05, 0.14),
+    ("ori_r1",   0.00, -0.40,  0.45, 0.12),
+    ("ori_r4",  -0.25, -0.55,  0.25, 0.12),
+    ("ori_r8",  -0.55, -0.75, -0.20, 0.10),
+    ("shard_r1", 0.18, -0.20,  0.75, 0.14),
+    ("shard_r4", 0.30, -0.20,  0.75, 0.14),
+    ("shard_r8",-0.25, -0.65,  0.45, 0.16),
+    ("iron_r1", -0.10, -0.45,  0.40, 0.12),
+    ("iron_r4", -0.10, -0.45,  0.40, 0.12),
+    ("iron_r8", -0.30, -0.65,  0.45, 0.16),
+    ("pure_r1",  0.65,  0.00,  1.15, 0.16),
+    ("pure_r4",  0.35,  0.00,  0.85, 0.14),
+    ("pure_r8",  0.05, -0.10,  0.35, 0.08),
+    # --- B. 共享二/三层参数 ---
+    ("ar1_hold_scale", 0.60, 0.00, 1.50, 0.25),
+    ("opp_harm",       0.27, 0.08, 0.55, 0.08),
+    ("region_early",   0.30, 0.10, 0.65, 0.09),
+    ("region_abandon", 3.00, 1.50, 6.00, 0.70),
+    ("region_safe",    2.50, 1.20, 5.00, 0.60),
+    # --- C. RedZone 姿态叠加 ---
+    ("rz_opp_cost",      1.20, 0.70, 1.80, 0.16),
+    ("rz_approach",     11.00, 2.00, 20.0, 2.50),
+    ("rz_entry",        14.00, 3.00, 24.0, 3.00),
+    ("rz_move_base",     9.00, 0.00, 16.0, 2.50),
+    ("rz_unrev_scale",   1.35, 0.75, 2.00, 0.20),
     ("rz_harvest_scale", 0.80, 0.45, 1.35, 0.15),
-    ("rz_region_scale", 0.95, 0.50, 1.60, 0.18),
-    ("rz_style_gap", 1.25, 0.75, 2.00, 0.20),
-    ("rz_build_prog", 5.5, 1.0, 13.0, 2.0),
+    ("rz_region_scale",  0.95, 0.50, 1.60, 0.18),
+    ("rz_style_gap",     1.25, 0.75, 2.00, 0.20),
+    ("rz_build_prog",    5.50, 1.00, 14.0, 2.00),
     ("rz_special_scale", 1.05, 0.75, 1.40, 0.10),
-    # Camp 姿态叠加
-    ("cp_opp_cost", 1.40, 0.75, 2.00, 0.18),
-    ("cp_approach", 3.5, 0.0, 9.0, 1.5),
-    ("cp_entry", 2.0, 0.0, 9.0, 1.8),
-    ("cp_move_base", 0.0, 0.0, 8.0, 1.5),
-    ("cp_unrev_scale", 0.90, 0.50, 1.50, 0.18),
+    # --- D. Camp 姿态叠加 ---
+    ("cp_opp_cost",      1.40, 0.75, 2.00, 0.18),
+    ("cp_approach",      3.50, 0.00,  9.0, 1.50),
+    ("cp_entry",         2.00, 0.00,  9.0, 1.80),
+    ("cp_move_base",     0.00, 0.00,  8.0, 1.50),
+    ("cp_unrev_scale",   0.90, 0.50, 1.50, 0.18),
     ("cp_harvest_scale", 0.65, 0.40, 1.25, 0.15),
-    ("cp_region_scale", 0.85, 0.45, 1.50, 0.18),
-    ("cp_style_gap", 1.42, 0.85, 2.20, 0.22),
-    ("cp_build_prog", 8.5, 1.5, 16.0, 2.2),
+    ("cp_region_scale",  0.85, 0.45, 1.50, 0.18),
+    ("cp_style_gap",     1.42, 0.85, 2.20, 0.22),
+    ("cp_build_prog",    8.50, 1.50, 16.0, 2.20),
     ("cp_special_scale", 1.00, 0.75, 1.35, 0.10),
 ]
 
@@ -62,9 +78,28 @@ SPEC_MAP: dict[str, tuple[float, float, float, float]] = {
     k: (d, lo, hi, s) for k, d, lo, hi, s in PARAM_SPECS
 }
 
+# 按耗时从慢到快排列，最大化弹性并发利用率
+MODES_SLOW_FIRST: list[str] = ["entrepreneur", "standard", "enterprise", "core"]
+MODES_REPORT_ORDER: list[str] = ["core", "enterprise", "standard", "entrepreneur"]
+
 
 def default_vec() -> dict[str, float]:
     return {k: d for k, d, _, _, _ in PARAM_SPECS}
+
+
+def interp_curve(r1: float, r4: float, r8: float) -> list[float]:
+    """3 控制点 (R1, R4, R8) 线性平滑插值生成 8 回合数组，满足 c >= -0.98。"""
+    pts = [
+        r1,
+        r1 + (r4 - r1) * (1.0 / 3.0),
+        r1 + (r4 - r1) * (2.0 / 3.0),
+        r4,
+        r4 + (r8 - r4) * (1.0 / 4.0),
+        r4 + (r8 - r4) * (2.0 / 4.0),
+        r4 + (r8 - r4) * (3.0 / 4.0),
+        r8,
+    ]
+    return [round(max(-0.98, v), 4) for v in pts]
 
 
 def clamp_and_enforce(vec: dict[str, float]) -> dict[str, float]:
@@ -77,6 +112,11 @@ def clamp_and_enforce(vec: dict[str, float]) -> dict[str, float]:
         out["rz_entry"] = round(min(SPEC_MAP["rz_entry"][2], out["cp_entry"] + 1.0), 4)
     if out["rz_approach"] < out["cp_approach"] + 1.0:
         out["rz_approach"] = round(min(SPEC_MAP["rz_approach"][2], out["cp_approach"] + 1.0), 4)
+    # PureOriginium 不允许后期高于前期（避免倒挂）
+    if out["pure_r4"] > out["pure_r1"]:
+        out["pure_r4"] = out["pure_r1"]
+    if out["pure_r8"] > out["pure_r4"]:
+        out["pure_r8"] = out["pure_r4"]
     return out
 
 
@@ -90,7 +130,7 @@ def normalized_distance(a: dict[str, float], b: dict[str, float]) -> float:
 
 
 def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
-    """6 组刻意跨越低谷的差异化战略原型，覆盖截然不同的决策盆地。"""
+    """7 组刻意跨越低谷的差异化战略原型，覆盖截然不同的决策与曲线盆地。"""
     base = default_vec()
 
     def make(overrides: dict[str, float]) -> dict[str, float]:
@@ -100,85 +140,123 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
 
     return [
         (
+            "proto_proven_A_equiv",
+            make({
+                # 复现消融 A 组（32.88 分、enterprise 35.31）在 Pure=12 账面下的等效高采矿/高建房曲线
+                "gold_r1": 0.25, "gold_r4": 0.60, "gold_r8": -0.25,
+                "ori_r1": -0.05, "ori_r4": -0.30, "ori_r8": -0.54,
+                "shard_r1": 0.15, "shard_r4": 0.48, "shard_r8": 0.35,
+                "iron_r1": -0.20, "iron_r4": -0.10, "iron_r8": 0.35,
+                "pure_r1": 0.92, "pure_r4": 0.50, "pure_r8": 0.25,
+                "ar1_hold_scale": 0.60,
+            }),
+        ),
+        (
+            "proto_monotone_rebalanced",
+            make({
+                # 物理单调衰减曲线 + 匹配抬高建房/样式权重与至纯采矿激励
+                "gold_r1": 0.30, "gold_r4": 0.15, "gold_r8": -0.60,
+                "ori_r1": 0.00, "ori_r4": -0.28, "ori_r8": -0.60,
+                "shard_r1": 0.25, "shard_r4": 0.15, "shard_r8": -0.42,
+                "iron_r1": -0.05, "iron_r4": -0.12, "iron_r8": -0.45,
+                "pure_r1": 0.78, "pure_r4": 0.45, "pure_r8": 0.12,
+                "ar1_hold_scale": 0.45,
+                "rz_build_prog": 9.0, "rz_style_gap": 1.55,
+                "cp_build_prog": 12.0, "cp_style_gap": 1.75,
+            }),
+        ),
+        (
             "proto_minimal_clean",
             make({
-                # 极简低人为偏置：让标定后的第一层价值表与第三层规划主导决策
+                # 极简低人为偏置：靠平滑曲线与第一/三层主导
+                "gold_r1": 0.18, "gold_r4": 0.05, "gold_r8": -0.55,
+                "ori_r1": -0.05, "ori_r4": -0.25, "ori_r8": -0.58,
+                "shard_r1": 0.20, "shard_r4": 0.10, "shard_r8": -0.45,
+                "iron_r1": -0.08, "iron_r4": -0.15, "iron_r8": -0.50,
+                "pure_r1": 0.55, "pure_r4": 0.30, "pure_r8": 0.05,
+                "ar1_hold_scale": 0.30,
                 "opp_harm": 0.22,
-                "rz_opp_cost": 1.02, "rz_approach": 4.5, "rz_entry": 6.0, "rz_move_base": 2.0,
+                "rz_opp_cost": 1.02, "rz_approach": 5.0, "rz_entry": 6.5, "rz_move_base": 2.5,
                 "rz_unrev_scale": 1.05, "rz_harvest_scale": 0.90, "rz_region_scale": 0.90,
-                "rz_style_gap": 1.05, "rz_build_prog": 2.5, "rz_special_scale": 1.00,
+                "rz_style_gap": 1.10, "rz_build_prog": 4.0, "rz_special_scale": 1.00,
                 "cp_opp_cost": 1.12, "cp_approach": 1.5, "cp_entry": 1.0, "cp_move_base": 0.5,
                 "cp_unrev_scale": 0.95, "cp_harvest_scale": 0.85, "cp_region_scale": 0.85,
-                "cp_style_gap": 1.10, "cp_build_prog": 3.5, "cp_special_scale": 1.00,
+                "cp_style_gap": 1.15, "cp_build_prog": 5.0, "cp_special_scale": 1.00,
             }),
         ),
         (
             "proto_hyper_tempo",
             make({
-                # 极速开图红区节奏 + 低行动机会成本
+                # 极速开图红区 + 强采矿激励 + 低行动机会成本
+                "gold_r1": 0.35, "gold_r4": 0.30, "gold_r8": -0.40,
+                "shard_r1": 0.10, "shard_r4": 0.25, "shard_r8": -0.30,
+                "pure_r1": 1.05, "pure_r4": 0.65, "pure_r8": 0.22,
+                "ar1_hold_scale": 0.20,
                 "opp_harm": 0.18, "region_early": 0.20,
-                "rz_opp_cost": 0.82, "rz_approach": 16.5, "rz_entry": 20.0, "rz_move_base": 13.0,
-                "rz_unrev_scale": 1.70, "rz_harvest_scale": 0.95, "rz_region_scale": 0.75,
-                "rz_style_gap": 1.10, "rz_build_prog": 3.5, "rz_special_scale": 1.22,
-                "cp_opp_cost": 0.95, "cp_approach": 5.5, "cp_entry": 4.5, "cp_move_base": 3.0,
-                "cp_unrev_scale": 1.20, "cp_build_prog": 5.5, "cp_special_scale": 1.18,
+                "rz_opp_cost": 0.85, "rz_approach": 16.5, "rz_entry": 20.0, "rz_move_base": 13.0,
+                "rz_unrev_scale": 1.70, "rz_harvest_scale": 0.95, "rz_region_scale": 0.78,
+                "rz_style_gap": 1.15, "rz_build_prog": 5.0, "rz_special_scale": 1.22,
+                "cp_opp_cost": 0.98, "cp_approach": 5.5, "cp_entry": 4.5, "cp_move_base": 3.0,
+                "cp_unrev_scale": 1.20, "cp_build_prog": 6.5, "cp_special_scale": 1.18,
             }),
         ),
         (
             "proto_control_bully",
             make({
-                # 高对抗压制 + 深度区控 + 强防守阈值
+                # 高对抗压制 + 深度区控 + 中高留牌等待反制
+                "gold_r1": 0.20, "gold_r4": 0.35, "gold_r8": -0.35,
+                "pure_r1": 0.75, "pure_r4": 0.45, "pure_r8": 0.15,
+                "ar1_hold_scale": 1.05,
                 "opp_harm": 0.46, "region_early": 0.52, "region_abandon": 4.8, "region_safe": 4.0,
-                "rz_opp_cost": 1.10, "rz_region_scale": 1.45, "rz_approach": 9.0, "rz_entry": 11.5,
-                "rz_move_base": 6.0, "rz_build_prog": 4.5,
+                "rz_opp_cost": 1.10, "rz_region_scale": 1.45, "rz_approach": 9.5, "rz_entry": 12.0,
+                "rz_move_base": 6.0, "rz_build_prog": 6.0,
                 "cp_opp_cost": 1.25, "cp_region_scale": 1.38, "cp_harvest_scale": 0.80,
-                "cp_style_gap": 1.25, "cp_build_prog": 6.0,
+                "cp_style_gap": 1.30, "cp_build_prog": 8.0,
             }),
         ),
         (
             "proto_builder_economy",
             make({
-                # 重经济转化 + 高样式缺口权重 + 重建房推进
+                # 重经济转化 + 低碎片溢价鼓励猛建房凑样式 + 稳健拿矿
+                "gold_r1": 0.35, "gold_r4": 0.45, "gold_r8": -0.30,
+                "ori_r1": -0.15, "ori_r4": -0.35, "ori_r8": -0.58,
+                "shard_r1": 0.05, "shard_r4": 0.12, "shard_r8": -0.35,
+                "iron_r1": -0.15, "iron_r4": -0.18, "iron_r8": -0.35,
+                "pure_r1": 0.85, "pure_r4": 0.50, "pure_r8": 0.18,
+                "ar1_hold_scale": 0.40,
                 "opp_harm": 0.16, "region_early": 0.22, "region_abandon": 2.2, "region_safe": 1.8,
-                "rz_opp_cost": 1.38, "rz_approach": 6.5, "rz_entry": 8.0, "rz_move_base": 3.0,
-                "rz_harvest_scale": 1.20, "rz_style_gap": 1.78, "rz_build_prog": 10.5,
-                "cp_opp_cost": 1.55, "cp_approach": 1.5, "cp_entry": 1.0, "cp_move_base": 0.0,
-                "cp_harvest_scale": 1.15, "cp_style_gap": 1.92, "cp_build_prog": 13.5,
+                "rz_opp_cost": 1.32, "rz_approach": 7.5, "rz_entry": 9.5, "rz_move_base": 4.0,
+                "rz_harvest_scale": 1.18, "rz_style_gap": 1.75, "rz_build_prog": 10.5,
+                "cp_opp_cost": 1.48, "cp_approach": 2.0, "cp_entry": 1.5, "cp_move_base": 0.0,
+                "cp_harvest_scale": 1.15, "cp_style_gap": 1.90, "cp_build_prog": 13.5,
             }),
         ),
         (
             "proto_special_combo",
             make({
-                # 高特殊行动/探索收益 + 中性行动成本（利好企业特效与企业家循环）
+                # 高特殊行动/企业特效/企业家循环 + 中性行动成本
+                "gold_r1": 0.28, "gold_r4": 0.42, "gold_r8": -0.30,
+                "pure_r1": 0.88, "pure_r4": 0.48, "pure_r8": 0.20,
+                "ar1_hold_scale": 0.85,
                 "opp_harm": 0.28, "region_early": 0.35,
-                "rz_opp_cost": 0.92, "rz_special_scale": 1.34, "rz_unrev_scale": 1.58,
-                "rz_harvest_scale": 1.05, "rz_style_gap": 1.45, "rz_build_prog": 6.0,
-                "cp_opp_cost": 1.02, "cp_special_scale": 1.28, "cp_unrev_scale": 1.25,
-                "cp_harvest_scale": 0.95, "cp_style_gap": 1.55, "cp_build_prog": 7.5,
-            }),
-        ),
-        (
-            "proto_converged_unified",
-            make({
-                # 温和收敛态：缩小 RedZone 与 Camp 姿态系数落差，降低切换震荡
-                "opp_harm": 0.30, "region_early": 0.32, "region_abandon": 3.2, "region_safe": 2.8,
-                "rz_opp_cost": 1.18, "rz_approach": 8.0, "rz_entry": 9.5, "rz_move_base": 5.0,
-                "rz_unrev_scale": 1.20, "rz_harvest_scale": 0.82, "rz_region_scale": 1.00,
-                "rz_style_gap": 1.35, "rz_build_prog": 6.5, "rz_special_scale": 1.08,
-                "cp_opp_cost": 1.22, "cp_approach": 5.5, "cp_entry": 6.5, "cp_move_base": 3.5,
-                "cp_unrev_scale": 1.08, "cp_harvest_scale": 0.78, "cp_region_scale": 0.95,
-                "cp_style_gap": 1.38, "cp_build_prog": 7.2, "cp_special_scale": 1.05,
+                "rz_opp_cost": 0.92, "rz_special_scale": 1.34, "rz_unrev_scale": 1.55,
+                "rz_harvest_scale": 1.05, "rz_style_gap": 1.48, "rz_build_prog": 7.5,
+                "cp_opp_cost": 1.05, "cp_special_scale": 1.28, "cp_unrev_scale": 1.25,
+                "cp_harvest_scale": 0.95, "cp_style_gap": 1.58, "cp_build_prog": 9.0,
             }),
         ),
     ]
 
 
-def generate_maximin_lhs(n_samples: int, rng: random.Random, existing: list[dict[str, float]], trials: int = 40) -> list[dict[str, float]]:
-    """生成 Maximin Latin Hypercube 采样点，保证 24 维空间充分覆盖且远离已有原型。"""
+def generate_maximin_lhs(
+    n_samples: int,
+    rng: random.Random,
+    existing: list[dict[str, float]],
+    trials: int = 40,
+) -> list[dict[str, float]]:
     best_set: list[dict[str, float]] = []
     best_min_dist = -1.0
     for _ in range(trials):
-        # 对每一维独立做分层随机排列
         perms = []
         for _k, _d, lo, hi, _s in PARAM_SPECS:
             bins = list(range(n_samples))
@@ -189,7 +267,6 @@ def generate_maximin_lhs(n_samples: int, rng: random.Random, existing: list[dict
         for i in range(n_samples):
             raw = {PARAM_SPECS[d][0]: perms[d][i] for d in range(len(PARAM_SPECS))}
             cand_set.append(clamp_and_enforce(raw))
-        # 计算采样点两两之间及与已有原型之间的最小距离
         pool = existing + cand_set
         min_d = 999.0
         for i in range(len(existing), len(pool)):
@@ -205,18 +282,28 @@ def generate_maximin_lhs(n_samples: int, rng: random.Random, existing: list[dict
 
 def build_bundle(
     vec: dict[str, float],
-    version_tag: str = "track_b",
+    version_tag: str = "track_b_v3",
     base_profile_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """锁定第一层静态 ReferencePrices 与 EffectReferenceValues，仅覆写 5 条资源回合曲线 + 二/三层参数。"""
     vp: dict[str, Any] = {
         "ProfileVersion": f"yc.value_profile.hard_auto.{version_tag}",
         "OpponentHarmWeight": round(vec["opp_harm"], 4),
         "RegionEarlyWeight": round(vec["region_early"], 4),
         "RegionAbandonDeficit": round(vec["region_abandon"], 4),
         "RegionSafeLead": round(vec["region_safe"], 4),
+        "Ar1CharacterHoldThresholdScale": round(vec["ar1_hold_scale"], 4),
+        "RoundConversionCurves": {
+            "GoldVoucher":    interp_curve(vec["gold_r1"], vec["gold_r4"], vec["gold_r8"]),
+            "Originium":      interp_curve(vec["ori_r1"], vec["ori_r4"], vec["ori_r8"]),
+            "OriginiumShard": interp_curve(vec["shard_r1"], vec["shard_r4"], vec["shard_r8"]),
+            "Iron":           interp_curve(vec["iron_r1"], vec["iron_r4"], vec["iron_r8"]),
+            "PureOriginium":  interp_curve(vec["pure_r1"], vec["pure_r4"], vec["pure_r8"]),
+            "Score":          [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        },
     }
     if base_profile_override:
-        for k in ("ReferencePrices", "EffectReferenceValues", "RoundConversionCurves", "SpecialMarkerValues", "CategoryFallbackPriors"):
+        for k in ("ReferencePrices", "EffectReferenceValues", "SpecialMarkerValues", "CategoryFallbackPriors"):
             if k in base_profile_override:
                 vp[k] = base_profile_override[k]
 
@@ -286,7 +373,6 @@ def de_crossover_vec(
     cr: float = 0.45,
     jitter: float = 0.25,
 ) -> dict[str, float]:
-    """差分演化变异 + 二项式交叉（用于跨山头重组与大步长跃迁）。"""
     out = dict(target)
     force_idx = rng.randrange(len(PARAM_SPECS))
     for i, (k, _, lo, hi, sigma) in enumerate(PARAM_SPECS):
@@ -302,43 +388,11 @@ def resolve_sim_cmd(sim_exe: str, dotnet_exe: str) -> list[str]:
     return [sim_exe]
 
 
-def run_single_mode_duel(
-    sim_cmd: list[str],
-    cfg_path: Path,
-    baseline: str,
-    mode: str,
-    seeds: list[int],
-    rotations: int,
-    per_mode_parallel: int,
-    env: dict[str, str],
-) -> tuple[str, dict[str, Any]]:
-    cmd = [
-        *sim_cmd,
-        "duel",
-        "--candidate-config", str(cfg_path),
-        "--baseline", baseline,
-        "--mode", mode,
-        "--seeds", ",".join(str(s) for s in seeds),
-        "--rotations", str(rotations),
-        "--parallel", str(max(1, per_mode_parallel)),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
-    try:
-        data = json.loads(proc.stdout)
-    except Exception:
-        data = {
-            "SucceededMatches": 0,
-            "TotalMatches": len(seeds) * rotations,
-            "CandidateWinRate": 0.0,
-            "CandidateAvgRankScore": 0.0,
-            "CandidateAvgScoreMargin": 0.0,
-            "Error": (proc.stderr or proc.stdout)[-300:] if (proc.stderr or proc.stdout) else f"exit={proc.returncode}",
-        }
-    return mode, data
-
-
-def run_quiz_gate(sim_cmd: list[str], cfg_path: Path, env: dict[str, str]) -> tuple[bool, int, int]:
-    proc = subprocess.run([*sim_cmd, "quiz", "--candidate-config", str(cfg_path)], capture_output=True, text=True, check=False, env=env)
+def run_quiz_gate(sim_cmd: list[str], cfg_path: Path, env: dict[str, str], cwd: str) -> tuple[bool, int, int]:
+    proc = subprocess.run(
+        [*sim_cmd, "quiz", "--policy", "hard_auto", "--policy-config", str(cfg_path)],
+        capture_output=True, text=True, check=False, env=env, cwd=cwd,
+    )
     try:
         d = json.loads(proc.stdout)
         passed = int(d.get("Passed", 0))
@@ -348,89 +402,198 @@ def run_quiz_gate(sim_cmd: list[str], cfg_path: Path, env: dict[str, str]) -> tu
         return False, 0, 32
 
 
-def evaluate_4modes(
+class FreshSeedGenerator:
+    """保证全训练过程每一局都抽取独立且永不重复的随机种子（不复用、不跟基线绑死同种子）。"""
+    def __init__(self, used: list[int] | None = None):
+        self.sys_rng = random.SystemRandom()
+        self.used: set[int] = set(used or [])
+        self.used.add(840101)  # 避开历史已知故障种子
+
+    def draw(self, count: int) -> list[int]:
+        out: list[int] = []
+        while len(out) < count:
+            s = self.sys_rng.randint(100000, 9999999)
+            if s not in self.used:
+                self.used.add(s)
+                out.append(s)
+        return out
+
+
+def get_elastic_target_slots(running_ours: int, max_cores: int, min_cores: int, headroom: int) -> int:
+    """礼貌弹性调度：实时读取 1 分钟负载，自动给其他用户让核，绝不打满服务器。"""
+    try:
+        load1 = float(open("/proc/loadavg").read().split()[0])
+    except Exception:
+        load1 = float(running_ours)
+    total_cpus = os.cpu_count() or 56
+    other_load = max(0.0, load1 - running_ours)
+    budget = int(total_cpus - headroom - other_load)
+    return max(min_cores, min(max_cores, budget))
+
+
+def run_elastic_selfplay_batch(
     sim_cmd: list[str],
-    cfg_path: Path,
-    baseline: str,
-    mode_seeds: dict[str, list[int]],
-    rotations: int,
-    total_cores: int,
+    stage_name: str,
+    cands: list[tuple[str, dict[str, float]]],
+    games_per_mode: int,
+    seed_gen: FreshSeedGenerator,
+    out_dir: Path,
+    base_profile_override: dict[str, Any] | None,
     env: dict[str, str],
-) -> dict[str, Any]:
-    modes = list(mode_seeds.keys())
-    per_mode_par = max(1, total_cores // max(1, len(modes)))
-    by_mode: dict[str, Any] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(modes)) as ex:
-        futs = [
-            ex.submit(run_single_mode_duel, sim_cmd, cfg_path, baseline, m, mode_seeds[m], rotations, per_mode_par, env)
-            for m in modes
-        ]
-        for fut in concurrent.futures.as_completed(futs):
-            m, d = fut.result()
-            by_mode[m] = d
-
-    win_rates = []
-    rank_pts = []
-    margins = []
-    cand_scores = []
-    base_scores = []
-    ok_matches = 0
-    tot_matches = 0
-    mode_ok_count = 0
-    for m in modes:
-        d = by_mode[m]
-        ok = int(d.get("SucceededMatches", 0))
-        tot = int(d.get("TotalMatches", 0))
-        ok_matches += ok
-        tot_matches += tot
-        if ok > 0:
-            mode_ok_count += 1
-            win_rates.append(float(d.get("CandidateWinRate", 0.0)))
-            rank_pts.append(float(d.get("CandidateAvgRankScore", 1.5)))
-            margins.append(float(d.get("CandidateAvgScoreMargin", 0.0)))
-            cand_scores.append(float(d.get("CandidateAvgScore", 0.0)))
-            base_scores.append(float(d.get("BaselineAvgScore", 0.0)))
-    avg_win = sum(win_rates) / max(1, len(win_rates))
-    avg_rank = sum(rank_pts) / max(1, len(rank_pts))
-    avg_margin = sum(margins) / max(1, len(margins))
-    avg_cand = sum(cand_scores) / max(1, len(cand_scores))
-    avg_base = sum(base_scores) / max(1, len(base_scores))
-    # 标量适应度：名次分 (基准 1.50) + 0.12 * 分差 + 0.50 * (胜率 - 0.25)
-    # 若有缺失局轻微惩罚稳定性，避免靠掉局虚高
-    completion = ok_matches / max(1, tot_matches)
-    stability_penalty = max(0.0, 0.90 - completion) * 1.5
-    fitness = avg_rank + 0.12 * avg_margin + 0.50 * (avg_win - 0.25) - stability_penalty
-    return {
-        "fitness": round(fitness, 4),
-        "avg_win_rate": round(avg_win, 4),
-        "avg_rank_points": round(avg_rank, 4),
-        "avg_margin": round(avg_margin, 3),
-        "avg_cand_score": round(avg_cand, 2),
-        "avg_base_score": round(avg_base, 2),
-        "ok_matches": ok_matches,
-        "total_matches": tot_matches,
-        "modes_with_data": mode_ok_count,
-        "by_mode": {
-            m: {
-                "ok": by_mode[m].get("SucceededMatches", 0),
-                "tot": by_mode[m].get("TotalMatches", 0),
-                "win": round(float(by_mode[m].get("CandidateWinRate", 0.0)), 4),
-                "rank": round(float(by_mode[m].get("CandidateAvgRankScore", 0.0)), 4),
-                "margin": round(float(by_mode[m].get("CandidateAvgScoreMargin", 0.0)), 3),
-                "cand_score": round(float(by_mode[m].get("CandidateAvgScore", 0.0)), 2),
-                "base_score": round(float(by_mode[m].get("BaselineAvgScore", 0.0)), 2),
-            }
-            for m in modes
-        },
-    }
-
-
-def select_diverse_elites(
-    records: list[dict[str, Any]],
-    k: int,
-    min_dist: float = 0.22,
+    cwd: str,
+    max_cores: int,
+    min_cores: int,
+    headroom: int,
 ) -> list[dict[str, Any]]:
-    """按适应度排序后做跨山头距离去重，确保每个入选精英代表不同盆地。"""
+    """把本阶段全部候选×4模式×独立随机种子拆成单局任务，由唯一弹性调度器统一派发执行。"""
+    stage_dir = out_dir / stage_name
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. 为每个候选写配置，并为每候选×每模式×每局分配独立不重复的随机种子
+    cand_meta: dict[str, dict[str, Any]] = {}
+    job_queue: list[tuple[str, str, int, Path, Path]] = []
+    for name, vec in cands:
+        cfg_path = stage_dir / f"cfg_{name}.json"
+        cfg_path.write_text(
+            json.dumps(build_bundle(vec, f"{stage_name}_{name}", base_profile_override), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        mode_seeds: dict[str, list[int]] = {}
+        for m in MODES_SLOW_FIRST:
+            mode_seeds[m] = seed_gen.draw(games_per_mode)
+        cand_meta[name] = {"vec": vec, "cfg_path": cfg_path, "mode_seeds": mode_seeds, "results": {m: [] for m in MODES_REPORT_ORDER}}
+
+    # 按模式从慢到快（entrepreneur -> standard -> enterprise -> core）交错排入队列，缩短长尾
+    for m in MODES_SLOW_FIRST:
+        for gi in range(games_per_mode):
+            for name, _ in cands:
+                seed = cand_meta[name]["mode_seeds"][m][gi]
+                out_json = stage_dir / f"res_{name}_{m}_{seed}.json"
+                job_queue.append((name, m, seed, cand_meta[name]["cfg_path"], out_json))
+
+    t0 = time.time()
+    total_jobs = len(job_queue)
+    pending = list(job_queue)
+    running: list[tuple[subprocess.Popen[Any], str, str, int, Path, float, Any]] = []
+    done_jobs = 0
+    print(f"[{stage_name}] Elastic self-play batch: {len(cands)} cands x 4 modes x {games_per_mode} fresh seeds = {total_jobs} games (max_cores={max_cores}, headroom={headroom})", flush=True)
+
+    while pending or running:
+        still = []
+        for item in running:
+            proc, name, mode, seed, out_json, st, log_fh = item
+            rc = proc.poll()
+            if rc is None:
+                still.append(item)
+            else:
+                log_fh.close()
+                done_jobs += 1
+                dt = time.time() - st
+                ok = False
+                avg_sc = 0.0
+                win_sc = 0.0
+                fac = 0.0
+                pure = 0.0
+                if rc == 0 and out_json.exists():
+                    try:
+                        d = json.loads(out_json.read_text(encoding="utf-8"))
+                        if d.get("Succeeded", 0) >= 1:
+                            ok = True
+                            avg_sc = float(d.get("AllSeatAvgScore", 0.0))
+                            win_sc = float(d.get("WinnerAvgScore", 0.0))
+                            fac = float(d.get("BoardAvg", {}).get("FacilitiesBuilt", 0.0))
+                            pure = float(d.get("BoardAvg", {}).get("PureOriginium", 0.0))
+                    except Exception:
+                        ok = False
+                cand_meta[name]["results"][mode].append({
+                    "seed": seed, "ok": ok, "avg_score": avg_sc, "win_score": win_sc, "fac": fac, "pure": pure, "dt": round(dt, 1)
+                })
+                if done_jobs % max(1, min(8, total_jobs)) == 0 or done_jobs == total_jobs or not ok:
+                    slots = get_elastic_target_slots(len(still), max_cores, min_cores, headroom)
+                    print(f"  [{stage_name} {done_jobs:3d}/{total_jobs}] {name[:18]:18s} {mode:12s} s={seed} {'OK' if ok else 'FAIL'} avg={avg_sc:.2f} ({dt:.0f}s | elapsed {time.time()-t0:.0f}s | slots={slots})", flush=True)
+        running = still
+
+        target_slots = get_elastic_target_slots(len(running), max_cores, min_cores, headroom)
+        while pending and len(running) < target_slots:
+            name, mode, seed, cfg_path, out_json = pending.pop(0)
+            log_fh = open(str(out_json).replace(".json", ".log"), "w", encoding="utf-8")
+            cmd = [
+                "nice", "-n", "12",
+                *sim_cmd,
+                "benchmark",
+                "--mode", mode,
+                "--players", "4",
+                "--policy", "hard_auto",
+                "--policy-config", str(cfg_path),
+                "--seeds", str(seed),
+                "--parallel", "1",
+                "--in-process",
+                "--out", str(out_json),
+            ]
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+            running.append((proc, name, mode, seed, out_json, time.time(), log_fh))
+            time.sleep(0.15)
+        if running:
+            time.sleep(1.0)
+
+    # 2. 聚合每个候选的 4 模式指标
+    records: list[dict[str, Any]] = []
+    batch_dt = round(time.time() - t0, 1)
+    for name, _ in cands:
+        meta = cand_meta[name]
+        by_mode: dict[str, Any] = {}
+        mode_avgs: list[float] = []
+        mode_wins: list[float] = []
+        ok_total = 0
+        tot_total = 0
+        for m in MODES_REPORT_ORDER:
+            rows = meta["results"][m]
+            ok_rows = [r for r in rows if r["ok"]]
+            ok_total += len(ok_rows)
+            tot_total += len(rows)
+            m_avg = sum(r["avg_score"] for r in ok_rows) / len(ok_rows) if ok_rows else 0.0
+            m_win = sum(r["win_score"] for r in ok_rows) / len(ok_rows) if ok_rows else 0.0
+            m_fac = sum(r["fac"] for r in ok_rows) / len(ok_rows) if ok_rows else 0.0
+            m_pure = sum(r["pure"] for r in ok_rows) / len(ok_rows) if ok_rows else 0.0
+            if ok_rows:
+                mode_avgs.append(m_avg)
+                mode_wins.append(m_win)
+            by_mode[m] = {
+                "ok": len(ok_rows),
+                "tot": len(rows),
+                "avg_score": round(m_avg, 2),
+                "win_score": round(m_win, 2),
+                "fac": round(m_fac, 2),
+                "pure": round(m_pure, 2),
+                "seeds": [r["seed"] for r in rows],
+            }
+        avg_4m = sum(mode_avgs) / max(1, len(mode_avgs))
+        win_4m = sum(mode_wins) / max(1, len(mode_wins))
+        comp = ok_total / max(1, tot_total)
+        # 适应度 = 4模式均分 + 0.15*胜者均分（奖励打高上限）- 掉局惩罚（严禁靠掉局虚高）
+        penalty = max(0.0, 0.90 - comp) * 18.0
+        fitness = avg_4m + 0.15 * (win_4m - avg_4m) - penalty
+        ev = {
+            "fitness": round(fitness, 4),
+            "avg_score_4m": round(avg_4m, 2),
+            "win_score_4m": round(win_4m, 2),
+            "ok_matches": ok_total,
+            "total_matches": tot_total,
+            "by_mode": by_mode,
+        }
+        print(f"  => [{stage_name}] {name:26s} | fit={ev['fitness']:.3f} avg4m={ev['avg_score_4m']:.2f} win4m={ev['win_score_4m']:.2f} ok={ok_total}/{tot_total} | core={by_mode['core']['avg_score']:.1f} ent={by_mode['enterprise']['avg_score']:.1f} std={by_mode['standard']['avg_score']:.1f} epr={by_mode['entrepreneur']['avg_score']:.1f}", flush=True)
+        records.append({
+            "stage": stage_name,
+            "name": name,
+            "elapsed_s": batch_dt,
+            "eval": ev,
+            "vec": meta["vec"],
+            "cfg_path": str(meta["cfg_path"]),
+        })
+    return records
+
+
+def select_diverse_elites(records: list[dict[str, Any]], k: int, min_dist: float = 0.20) -> list[dict[str, Any]]:
     ranked = sorted(
         [r for r in records if r["eval"]["ok_matches"] >= int(r["eval"]["total_matches"] * 0.70)],
         key=lambda r: r["eval"]["fitness"],
@@ -442,7 +605,6 @@ def select_diverse_elites(
             break
         if all(normalized_distance(r["vec"], s["vec"]) >= min_dist for s in selected):
             selected.append(r)
-    # 若严格距离下不足 k 个，按适应度补齐
     if len(selected) < k:
         seen = {s["name"] for s in selected}
         for r in ranked:
@@ -459,306 +621,89 @@ def write_multipeak_report(
     stage1_records: list[dict[str, Any]],
     stage2_records: list[dict[str, Any]],
     stage3_records: list[dict[str, Any]],
-    best_record: dict[str, Any],
-    blind_eval: dict[str, Any] | None,
+    best_record: dict[str, Any] | None,
+    blind_record: dict[str, Any] | None,
     quiz_res: tuple[bool, int, int] | None,
 ) -> None:
     lines: list[str] = [
-        "# Track B v2 全局多峰第二/三层优化报告",
+        "# Track B v3 弹性多峰全局寻优报告（独立随机种子自对弈）",
         "",
-        "## 一、最终优胜配置与盲测验收",
+        "- **第一层冻结约束**：`Score = 12.0`、`PureOriginium = 12.0`、`Gold=1/Ori=3/Shard=3/Iron=4` 及全部敲定效果参考值锁定不变。",
+        "- **种子策略**：全流程每一局独立抽取全局不重复真随机种子，无固定种子复测、无基线同种子对照。",
+        "",
+        "## 一、最终优胜配置与独立随机盲测",
     ]
     if best_record:
         ev = best_record["eval"]
-        lines.append(f"- **优胜候选**：`{best_record['name']}`（来源阶段：`{best_record.get('stage', '?')}`）")
-        lines.append(f"- **训练精评**：fitness=`{ev['fitness']:.4f}` | win=`{ev['avg_win_rate']:.3f}` | rank=`{ev['avg_rank_points']:.3f}` | margin=`{ev['avg_margin']:+.2f}` | ok=`{ev['ok_matches']}/{ev['total_matches']}`")
+        lines.append(f"- **优胜候选**：`{best_record['name']}`（来源：`{best_record.get('stage', '?')}`）")
+        lines.append(f"- **训练精评**：fit=`{ev['fitness']:.3f}` | 4模式均分=`{ev['avg_score_4m']:.2f}` | 胜者均分=`{ev['win_score_4m']:.2f}` | 完成=`{ev['ok_matches']}/{ev['total_matches']}`")
     if quiz_res is not None:
         lines.append(f"- **32 题 Quiz 门禁**：`{quiz_res[1]}/{quiz_res[2]}`（{'PASS' if quiz_res[0] else 'FAIL'}）")
-    if blind_eval is not None:
-        lines.append(f"- **独立留出集盲测**：fitness=`{blind_eval['fitness']:.4f}` | win=`{blind_eval['avg_win_rate']:.3f}` | rank=`{blind_eval['avg_rank_points']:.3f}` | margin=`{blind_eval['avg_margin']:+.2f}` | score=`{blind_eval['avg_cand_score']:.2f} vs {blind_eval['avg_base_score']:.2f}` | ok=`{blind_eval['ok_matches']}/{blind_eval['total_matches']}`")
-        lines.append("")
-        lines.append("| 模式 | 完成局数 | 胜率 | 名次分 | 净分差 | 候选均分 | 基线均分 |")
-        lines.append("|---|---:|---:|---:|---:|---:|---:|")
-        for m, md in blind_eval["by_mode"].items():
-            lines.append(f"| `{m}` | {md['ok']}/{md['tot']} | {md['win']:.3f} | {md['rank']:.3f} | {md['margin']:+.2f} | {md['cand_score']:.2f} | {md['base_score']:.2f} |")
+    if blind_record is not None:
+        be = blind_record["eval"]
+        lines.append(f"- **独立随机盲测**：fit=`{be['fitness']:.3f}` | 4模式均分=`{be['avg_score_4m']:.2f}` | 胜者均分=`{be['win_score_4m']:.2f}` | 完成=`{be['ok_matches']}/{be['total_matches']}`")
+        lines.extend(["", "| 模式 | 完成 | 席位均分 | 胜者均分 | 均建房 | 均至纯 |", "|---|---:|---:|---:|---:|---:|"])
+        for m in MODES_REPORT_ORDER:
+            md = be["by_mode"][m]
+            lines.append(f"| `{m}` | {md['ok']}/{md['tot']} | {md['avg_score']:.2f} | {md['win_score']:.2f} | {md['fac']:.2f} | {md['pure']:.2f} |")
 
     def append_table(title: str, recs: list[dict[str, Any]]) -> None:
         if not recs:
             return
-        lines.extend(["", f"## {title}", "", "| 候选名 | Fitness | 胜率 | 名次分 | 净分差 | 完成 | 距默认点距离 |", "|---|---:|---:|---:|---:|---:|---:|"])
+        lines.extend(["", f"## {title}", "", "| 候选名 | Fit | 4模式均分 | 胜者均分 | core | ent | std | epr | 完成 | 距默认距离 |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
         dvec = default_vec()
         for r in sorted(recs, key=lambda x: x["eval"]["fitness"], reverse=True):
             e = r["eval"]
+            bm = e["by_mode"]
             dist = normalized_distance(r["vec"], dvec)
-            lines.append(f"| `{r['name']}` | {e['fitness']:.4f} | {e['avg_win_rate']:.3f} | {e['avg_rank_points']:.3f} | {e['avg_margin']:+.2f} | {e['ok_matches']}/{e['total_matches']} | {dist:.3f} |")
+            lines.append(
+                f"| `{r['name']}` | {e['fitness']:.3f} | **{e['avg_score_4m']:.2f}** | {e['win_score_4m']:.2f} | "
+                f"{bm['core']['avg_score']:.1f} | {bm['enterprise']['avg_score']:.1f} | {bm['standard']['avg_score']:.1f} | {bm['entrepreneur']['avg_score']:.1f} | "
+                f"{e['ok_matches']}/{e['total_matches']} | {dist:.3f} |"
+            )
 
-    append_table("二、阶段 1：全局宽网探索（差异化原型 + Maximin LHS）", stage1_records)
-    append_table("三、阶段 2：多山头精英双倍种子精评", stage2_records)
-    append_table("四、阶段 3：多山头差分演化与局部精修", stage3_records)
+    append_table("二、阶段 1：全局宽网探索（7 差异化原型 + Maximin LHS）", stage1_records)
+    append_table("三、阶段 2：多山头精英双倍随机种子精评", stage2_records)
+    append_table("四、阶段 3：多山头 DE 差分演化与局部精修", stage3_records)
 
     if best_record:
+        bundle = build_bundle(best_record["vec"], "winner")
+        curves = bundle["ValueProfile"]["RoundConversionCurves"]
+        lines.extend(["", "## 五、优胜配置 5 条资源转化曲线（锁定 Score=12, Pure=12）", "", "| 资产 | R1 | R2 | R3 | R4 | R5 | R6 | R7 | R8 |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|"])
+        for k in ("GoldVoucher", "Originium", "OriginiumShard", "Iron", "PureOriginium", "Score"):
+            vals = " | ".join(f"{x:+.3f}" for x in curves[k])
+            lines.append(f"| `{k}` | {vals} |")
+
         dvec = default_vec()
-        lines.extend(["", "## 五、优胜配置相对默认参数变化", "", "| 参数 | 默认值 | 优胜值 | 变化 |", "|---|---:|---:|---:|"])
+        lines.extend(["", "## 六、优胜配置二/三层关键参数", "", "| 参数 | 默认值 | 优胜值 | 变化 |", "|---|---:|---:|---:|"])
         for k, d, _, _, _ in PARAM_SPECS:
+            if k.endswith(("_r1", "_r4", "_r8")):
+                continue
             nv = best_record["vec"][k]
-            if abs(nv - d) >= 0.01:
-                lines.append(f"| `{k}` | {d:.4f} | {nv:.4f} | {nv - d:+.4f} |")
+            lines.append(f"| `{k}` | {d:.4f} | {nv:.4f} | {nv - d:+.4f} |")
 
     (out_dir / "multipeak_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def run_multipeak(
-    args: argparse.Namespace,
-    sim_cmd: list[str],
-    out_dir: Path,
-    rng: random.Random,
-    base_profile_override: dict[str, Any] | None,
-    env: dict[str, str],
-) -> None:
-    # 训练集种子池（避开历史故障种子 840101）与盲测集严格隔离
-    train_pool = {
-        "core": [810203, 810307, 810411],
-        "enterprise": [820203, 820307, 820411],
-        "enterprise_infected": [830203, 830307, 830411],
-        "entrepreneur": [840203, 840307, 840411],
-    }
-    blind_pool = {
-        "core": [910109, 910217, 910329, 910433],
-        "enterprise": [920109, 920217, 920329, 920433],
-        "enterprise_infected": [930109, 930217, 930329, 930433],
-        "entrepreneur": [940109, 940217, 940329, 940433],
-    }
-
-    s1_seeds = {m: s[:1] for m, s in train_pool.items()}
-    s2_seeds = {m: s[:2] for m, s in train_pool.items()}
-    s3_seeds = {m: s[:max(1, args.seeds_per_mode)] for m, s in train_pool.items()}
-    blind_seeds = {m: s[:max(1, args.blind_seeds_per_mode)] for m, s in blind_pool.items()}
-
-    # 1. 构建阶段 1 候选：6 个差异化原型 + N 个 Maximin LHS 全空间点
-    protos = build_diverse_prototypes()
-    lhs_vecs = generate_maximin_lhs(args.lhs_samples, rng, [default_vec()] + [v for _, v in protos])
-    stage1_cands: list[tuple[str, dict[str, float]]] = list(protos) + [
-        (f"lhs_{i + 1:02d}", v) for i, v in enumerate(lhs_vecs)
-    ]
-
-    if args.dry_run:
-        print(f"[DRY-RUN] Generated {len(stage1_cands)} Stage-1 global candidates (6 prototypes + {args.lhs_samples} Maximin LHS):")
-        dvec = default_vec()
-        for name, vec in stage1_cands:
-            cfg = build_bundle(vec, name, base_profile_override)
-            (out_dir / f"{name}.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"  {name:24s} dist_from_default={normalized_distance(vec, dvec):.3f} | rz_entry={vec['rz_entry']:.1f} cp_build={vec['cp_build_prog']:.1f} opp_harm={vec['opp_harm']:.2f}")
-        return
-
-    cache_path = out_dir / "multipeak_state.json"
-    state: dict[str, Any] = {"stage1": [], "stage2": [], "stage3": []}
-    if args.resume and cache_path.exists():
-        state = json.loads(cache_path.read_text(encoding="utf-8"))
-        print(f"[RESUME] Loaded state: s1={len(state['stage1'])}, s2={len(state['stage2'])}, s3={len(state['stage3'])}", flush=True)
-
-    def save_state() -> None:
-        cache_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    def eval_batch(
-        stage_name: str,
-        cands: list[tuple[str, dict[str, float]]],
-        mode_seeds: dict[str, list[int]],
-        existing_list: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        done_names = {r["name"] for r in existing_list}
-        todo = [(n, v) for n, v in cands if n not in done_names]
-        if not todo:
-            return existing_list
-        conc = max(1, min(args.cand_concurrency, len(todo)))
-        cores_per_cand = max(4, args.cores // conc)
-        print(f"[{stage_name}] Evaluating {len(todo)} candidates (concurrency={conc}, cores/cand={cores_per_cand}, matches/cand={sum(len(v) for v in mode_seeds.values()) * args.rotations})...", flush=True)
-
-        def worker(name: str, vec: dict[str, float]) -> dict[str, Any]:
-            cfg_path = out_dir / f"cfg_{stage_name}_{name}.json"
-            cfg_path.write_text(json.dumps(build_bundle(vec, f"{stage_name}_{name}", base_profile_override), ensure_ascii=False, indent=2), encoding="utf-8")
-            t0 = time.time()
-            ev = evaluate_4modes(sim_cmd, cfg_path, args.baseline, mode_seeds, args.rotations, cores_per_cand, env)
-            dt = round(time.time() - t0, 1)
-            print(f"  [{stage_name}] {name:24s} | fit={ev['fitness']:.4f} win={ev['avg_win_rate']:.3f} rank={ev['avg_rank_points']:.3f} margin={ev['avg_margin']:+.2f} ok={ev['ok_matches']}/{ev['total_matches']} ({dt}s)", flush=True)
-            return {"stage": stage_name, "name": name, "elapsed_s": dt, "eval": ev, "vec": vec, "cfg_path": str(cfg_path)}
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as ex:
-            futs = [ex.submit(worker, n, v) for n, v in todo]
-            for fut in concurrent.futures.as_completed(futs):
-                existing_list.append(fut.result())
-                save_state()
-        return existing_list
-
-    # ---- Stage 1: Global Exploration ----
-    eval_batch("stage1", stage1_cands, s1_seeds, state["stage1"])
-    write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], {}, None, None)
-
-    # ---- Stage 2: Diverse Multi-Peak Verification (Top-K basins) ----
-    elites_s1 = select_diverse_elites(state["stage1"], k=args.top_peaks, min_dist=0.22)
-    print("\n[STAGE 2] Selected diverse basins for 2x-seed verification:", [e["name"] for e in elites_s1], flush=True)
-    s2_cands = [(e["name"], e["vec"]) for e in elites_s1]
-    eval_batch("stage2", s2_cands, s2_seeds, state["stage2"])
-
-    # 选出 Top-3 独立山头进入阶段 3 协同演化
-    islands = select_diverse_elites(state["stage2"], k=min(3, len(state["stage2"])), min_dist=0.18)
-    # 同时加入理论基线作为参考下界
-    island_pool = [{"name": e["name"], "vec": dict(e["vec"]), "fitness": e["eval"]["fitness"], "rec": e} for e in islands]
-    print("\n[STAGE 3] Active islands for multi-peak refinement:", [(x["name"], x["fitness"]) for x in island_pool], flush=True)
-    write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], islands[0] if islands else {}, None, None)
-
-    # ---- Stage 3: Multi-Island DE + Crossover + Local Gaussian Refinement ----
-    for rd in range(1, args.iters + 1):
-        round_cands: list[tuple[str, dict[str, float]]] = []
-        scale = 0.85 if rd <= max(2, args.iters // 2) else 0.45
-        for idx, isl in enumerate(island_pool):
-            cname = f"r{rd}_isl{idx + 1}_{isl['name'][:10]}"
-            if len(island_pool) >= 2 and (rd + idx) % 2 == 1:
-                # 跨山头差分变异 + 重组（结合不同山头优势维度）
-                others = [x["vec"] for j, x in enumerate(island_pool) if j != idx]
-                pa = rng.choice(others)
-                pb = default_vec() if len(others) < 2 else others[-1]
-                vec = de_crossover_vec(isl["vec"], pa, pb, rng, f_weight=0.60 * scale, cr=0.45, jitter=0.25 * scale)
-                cname += "_de"
-            else:
-                vec = mutate_vec(isl["vec"], rng, scale=scale, k_dims=6 if rd <= 2 else 4)
-                cname += "_mut"
-            round_cands.append((cname, vec))
-
-        prev_len = len(state["stage3"])
-        eval_batch("stage3", round_cands, s3_seeds, state["stage3"])
-        new_recs = state["stage3"][prev_len:]
-        # 按岛屿更新各自山头最优解
-        for idx, isl in enumerate(island_pool):
-            prefix = f"r{rd}_isl{idx + 1}_"
-            matched = [r for r in new_recs if r["name"].startswith(prefix)]
-            if matched:
-                r = matched[0]
-                if r["eval"]["ok_matches"] >= int(r["eval"]["total_matches"] * 0.80) and r["eval"]["fitness"] > isl["fitness"] + 0.01:
-                    print(f"  [ISLAND {idx + 1} IMPROVED] {isl['fitness']:.4f} -> {r['eval']['fitness']:.4f} ({r['name']})", flush=True)
-                    isl["vec"] = dict(r["vec"])
-                    isl["fitness"] = r["eval"]["fitness"]
-                    isl["rec"] = r
-        best_so_far = max(island_pool, key=lambda x: x["fitness"])["rec"]
-        best_cfg_path = out_dir / "best_bundle.json"
-        best_cfg_path.write_text(json.dumps(build_bundle(best_so_far["vec"], f"multipeak_best_r{rd}", base_profile_override), ensure_ascii=False, indent=2), encoding="utf-8")
-        write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], best_so_far, None, None)
-
-    # ---- Stage 4: Strict Blind Holdout & 32-Quiz Gate ----
-    # 对比阶段 2 与阶段 3 的全场最高适应度（确保选出全局最佳）
-    all_fine = state["stage2"] + state["stage3"]
-    valid_fine = [r for r in all_fine if r["eval"]["ok_matches"] >= int(r["eval"]["total_matches"] * 0.80)]
-    best_rec = max(valid_fine or state["stage1"], key=lambda r: r["eval"]["fitness"])
-    best_cfg_path = out_dir / "best_bundle.json"
-    best_cfg_path.write_text(json.dumps(build_bundle(best_rec["vec"], "multipeak_winner", base_profile_override), ensure_ascii=False, indent=2), encoding="utf-8")
-
-    quiz_res = run_quiz_gate(sim_cmd, best_cfg_path, env)
-    print(f"\n[STAGE 4 QUIZ] {best_rec['name']} -> {quiz_res[1]}/{quiz_res[2]} ({'PASS' if quiz_res[0] else 'FAIL'})", flush=True)
-
-    print(f"[STAGE 4 BLIND] Running strict blind holdout ({sum(len(v) for v in blind_seeds.values()) * args.rotations} matches)...", flush=True)
-    tb = time.time()
-    blind_eval = evaluate_4modes(sim_cmd, best_cfg_path, args.baseline, blind_seeds, args.rotations, args.cores, env)
-    print(f"[STAGE 4 BLIND DONE] fit={blind_eval['fitness']:.4f} win={blind_eval['avg_win_rate']:.3f} rank={blind_eval['avg_rank_points']:.3f} margin={blind_eval['avg_margin']:+.2f} score={blind_eval['avg_cand_score']:.2f} vs {blind_eval['avg_base_score']:.2f} ok={blind_eval['ok_matches']}/{blind_eval['total_matches']} ({round(time.time() - tb, 1)}s)", flush=True)
-
-    write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], best_rec, blind_eval, quiz_res)
-    summary = {
-        "strategy": "multipeak",
-        "baseline": args.baseline,
-        "winner_name": best_rec["name"],
-        "winner_stage": best_rec["stage"],
-        "winner_train_eval": best_rec["eval"],
-        "quiz_gate": {"passed": quiz_res[0], "score": quiz_res[1], "total": quiz_res[2]},
-        "blind_holdout": blind_eval,
-        "best_vec": best_rec["vec"],
-        "default_vec": default_vec(),
-        "best_bundle_path": str(best_cfg_path),
-    }
-    (out_dir / "track_b_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def run_local(
-    args: argparse.Namespace,
-    sim_cmd: list[str],
-    out_dir: Path,
-    rng: random.Random,
-    base_profile_override: dict[str, Any] | None,
-    env: dict[str, str],
-) -> None:
-    all_train_seeds = {
-        "core": [810203, 810307, 810411],
-        "enterprise": [820203, 820307, 820411],
-        "enterprise_infected": [830203, 830307, 830411],
-        "entrepreneur": [840203, 840307, 840411],
-    }
-    all_blind_seeds = {
-        "core": [910109, 910217, 910329, 910433],
-        "enterprise": [920109, 920217, 920329, 920433],
-        "enterprise_infected": [930109, 930217, 930329, 930433],
-        "entrepreneur": [940109, 940217, 940329, 940433],
-    }
-    train_seeds = {m: s[:max(1, args.seeds_per_mode)] for m, s in all_train_seeds.items()}
-    blind_seeds = {m: s[:max(1, args.blind_seeds_per_mode)] for m, s in all_blind_seeds.items()}
-
-    best_vec = default_vec()
-    best_cfg_path = out_dir / "best_bundle.json"
-    best_cfg_path.write_text(json.dumps(build_bundle(best_vec, "iter0", base_profile_override), ensure_ascii=False, indent=2), encoding="utf-8")
-
-    if args.skip_iter0:
-        best_eval = {"fitness": 1.5000, "avg_win_rate": 0.2500, "avg_rank_points": 1.5000, "avg_margin": 0.0, "ok_matches": 0, "total_matches": 0, "by_mode": {}}
-        history = [{"iter": 0, "accepted": True, "elapsed_s": 0.0, "eval": best_eval, "vec": best_vec}]
-    else:
-        t0 = time.time()
-        best_eval = evaluate_4modes(sim_cmd, best_cfg_path, args.baseline, train_seeds, args.rotations, args.cores, env)
-        history = [{"iter": 0, "accepted": True, "elapsed_s": round(time.time() - t0, 1), "eval": best_eval, "vec": best_vec}]
-
-    for it in range(1, args.iters + 1):
-        scale = 1.0 if it <= max(2, args.iters // 2) else 0.55
-        k_dims = 6 if it <= max(2, args.iters // 2) else 4
-        cand_vec = mutate_vec(best_vec, rng, scale=scale, k_dims=k_dims)
-        cand_path = out_dir / f"cand_iter{it}.json"
-        cand_path.write_text(json.dumps(build_bundle(cand_vec, f"iter{it}", base_profile_override), ensure_ascii=False, indent=2), encoding="utf-8")
-        ti = time.time()
-        ev = evaluate_4modes(sim_cmd, cand_path, args.baseline, train_seeds, args.rotations, args.cores, env)
-        accepted = ev["ok_matches"] >= int(ev["total_matches"] * 0.85) and ev["fitness"] > best_eval["fitness"] + 0.015
-        if accepted:
-            best_vec = cand_vec
-            best_eval = ev
-            best_cfg_path.write_text(json.dumps(build_bundle(best_vec, f"best_iter{it}", base_profile_override), ensure_ascii=False, indent=2), encoding="utf-8")
-        history.append({"iter": it, "accepted": accepted, "elapsed_s": round(time.time() - ti, 1), "eval": ev, "vec": cand_vec})
-        print(f"[TrackB iter {it:2d} {'ACCEPT' if accepted else 'reject'}] fitness={ev['fitness']:.4f} (best={best_eval['fitness']:.4f}) win={ev['avg_win_rate']:.3f} rank={ev['avg_rank_points']:.3f} margin={ev['avg_margin']:+.2f} ok={ev['ok_matches']}/{ev['total_matches']} ({round(time.time() - ti, 1)}s)", flush=True)
-        (out_dir / "train_history.json").write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    blind_eval = evaluate_4modes(sim_cmd, best_cfg_path, args.baseline, blind_seeds, args.rotations, args.cores, env)
-    summary = {
-        "strategy": "local",
-        "baseline": args.baseline,
-        "best_train": best_eval,
-        "blind_holdout": blind_eval,
-        "best_vec": best_vec,
-        "default_vec": default_vec(),
-        "best_bundle_path": str(best_cfg_path),
-    }
-    (out_dir / "track_b_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Track B：冻结第一层基础表，全局多峰/局部进化优化第二/三层 AI 实力")
-    parser.add_argument("--sim-exe", required=True, help="NoMadCity.AiSim 可执行文件或 .dll 路径")
-    parser.add_argument("--dotnet-exe", default="dotnet", help="当 --sim-exe 为 .dll 时的 dotnet 路径")
-    parser.add_argument("--strategy", choices=["multipeak", "local"], default="multipeak")
-    parser.add_argument("--baseline", default="hard_auto")
-    parser.add_argument("--base-profile-override", default="", help="可选：叠加第一层 ValueProfile 覆盖 JSON 文件路径")
-    parser.add_argument("--cores", type=int, default=48)
-    parser.add_argument("--cand-concurrency", type=int, default=3, help="多峰模式下同时并行评估的候选数量")
-    parser.add_argument("--lhs-samples", type=int, default=10, help="多峰阶段 1 Maximin LHS 全局撒点数（另加 6 个差异化原型）")
-    parser.add_argument("--top-peaks", type=int, default=5, help="多峰阶段 2 保留的不同山头精英数")
-    parser.add_argument("--iters", type=int, default=5, help="阶段 3 多山头精修轮数（或 local 模式总轮数）")
-    parser.add_argument("--rotations", type=int, default=4)
-    parser.add_argument("--seeds-per-mode", type=int, default=2, help="阶段 3 精修每模式种子数")
-    parser.add_argument("--blind-seeds-per-mode", type=int, default=4, help="最终独立盲测每模式种子数（4=64 局）")
-    parser.add_argument("--skip-iter0", action="store_true")
-    parser.add_argument("--resume", action="store_true", help="从输出目录已有 multipeak_state.json 断点续跑")
-    parser.add_argument("--dry-run", action="store_true", help="仅生成阶段 1 候选并打印多样性距离，不跑仿真")
+    parser = argparse.ArgumentParser(description="Track B v3：弹性多峰全局寻优（每局全新随机种子，锁定第一层静态基准）")
+    parser.add_argument("--sim-exe", required=True)
+    parser.add_argument("--dotnet-exe", default="dotnet")
+    parser.add_argument("--base-profile-override", default="")
+    parser.add_argument("--max-cores", type=int, default=28, help="弹性调度最大占用核数上限（默认 28，对 56 核服务器留足余量）")
+    parser.add_argument("--min-cores", type=int, default=4, help="服务器极忙时的最低保底并发")
+    parser.add_argument("--headroom", type=int, default=16, help="始终给其他同事预留的空闲核数")
+    parser.add_argument("--lhs-samples", type=int, default=9, help="阶段 1 LHS 撒点数（另加 7 个差异化原型）")
+    parser.add_argument("--top-peaks", type=int, default=5, help="阶段 2 保留的不同山头数")
+    parser.add_argument("--s1-games", type=int, default=2, help="阶段 1 每模式独立随机局数（2=8 局/候选）")
+    parser.add_argument("--s2-games", type=int, default=4, help="阶段 2 每模式独立随机局数（4=16 局/候选）")
+    parser.add_argument("--s3-games", type=int, default=4, help="阶段 3 每模式独立随机局数（4=16 局/候选）")
+    parser.add_argument("--blind-games", type=int, default=8, help="阶段 4 最终盲测每模式独立随机局数（8=32 局）")
+    parser.add_argument("--iters", type=int, default=4, help="阶段 3 多岛演化轮数")
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--cwd", default="/ext/wang_zilong/NoMadCity")
     parser.add_argument("--seed", type=int, default=20261207)
     args = parser.parse_args()
 
@@ -779,10 +724,144 @@ def main() -> None:
             env["DOTNET_ROOT"] = str(home_dotnet)
             env["PATH"] = f"{home_dotnet}:{env.get('PATH', '')}"
 
-    if args.strategy == "multipeak":
-        run_multipeak(args, sim_cmd, out_dir, rng, base_profile_override, env)
-    else:
-        run_local(args, sim_cmd, out_dir, rng, base_profile_override, env)
+    protos = build_diverse_prototypes()
+    lhs_vecs = generate_maximin_lhs(args.lhs_samples, rng, [default_vec()] + [v for _, v in protos])
+    stage1_cands: list[tuple[str, dict[str, float]]] = list(protos) + [
+        (f"lhs_{i + 1:02d}", v) for i, v in enumerate(lhs_vecs)
+    ]
+
+    if args.dry_run:
+        dvec = default_vec()
+        print(f"[DRY-RUN] {len(stage1_cands)} Stage-1 candidates (7 prototypes + {args.lhs_samples} Maximin LHS, {len(PARAM_SPECS)} dims):")
+        for name, vec in stage1_cands:
+            print(f"  {name:26s} dist={normalized_distance(vec, dvec):.3f} | pure_r1={vec['pure_r1']:.2f} gold_r4={vec['gold_r4']:+.2f} shard_r1={vec['shard_r1']:+.2f} ar1_hold={vec['ar1_hold_scale']:.2f}")
+        return
+
+    cache_path = out_dir / "multipeak_state.json"
+    state: dict[str, Any] = {"stage1": [], "stage2": [], "stage3": [], "used_seeds": []}
+    if args.resume and cache_path.exists():
+        state = json.loads(cache_path.read_text(encoding="utf-8"))
+        print(f"[RESUME] Loaded state: s1={len(state['stage1'])}, s2={len(state['stage2'])}, s3={len(state['stage3'])}, used_seeds={len(state.get('used_seeds', []))}", flush=True)
+
+    seed_gen = FreshSeedGenerator(state.get("used_seeds"))
+
+    def save_state() -> None:
+        state["used_seeds"] = sorted(seed_gen.used)
+        cache_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # ---- Stage 1: Global Exploration ----
+    done_s1 = {r["name"] for r in state["stage1"]}
+    todo_s1 = [(n, v) for n, v in stage1_cands if n not in done_s1]
+    if todo_s1:
+        recs = run_elastic_selfplay_batch(
+            sim_cmd, "stage1", todo_s1, args.s1_games, seed_gen, out_dir,
+            base_profile_override, env, args.cwd, args.max_cores, args.min_cores, args.headroom,
+        )
+        state["stage1"].extend(recs)
+        save_state()
+    write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], None, None, None)
+
+    # ---- Stage 2: Diverse Multi-Peak Verification ----
+    elites_s1 = select_diverse_elites(state["stage1"], k=args.top_peaks, min_dist=0.18)
+    print("\n[STAGE 2] Diverse basins selected for 2x fresh-seed verification:", [e["name"] for e in elites_s1], flush=True)
+    done_s2 = {r["name"] for r in state["stage2"]}
+    todo_s2 = [(e["name"], e["vec"]) for e in elites_s1 if e["name"] not in done_s2]
+    if todo_s2:
+        recs = run_elastic_selfplay_batch(
+            sim_cmd, "stage2", todo_s2, args.s2_games, seed_gen, out_dir,
+            base_profile_override, env, args.cwd, args.max_cores, args.min_cores, args.headroom,
+        )
+        state["stage2"].extend(recs)
+        save_state()
+
+    islands = select_diverse_elites(state["stage2"], k=min(3, len(state["stage2"])), min_dist=0.16)
+    island_pool = [{"name": e["name"], "vec": dict(e["vec"]), "fitness": e["eval"]["fitness"], "rec": e} for e in islands]
+    print("\n[STAGE 3] Active islands:", [(x["name"], x["fitness"]) for x in island_pool], flush=True)
+    if island_pool:
+        (out_dir / "best_bundle.json").write_text(
+            json.dumps(build_bundle(island_pool[0]["vec"], "stage2_best", base_profile_override), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], island_pool[0]["rec"], None, None)
+
+    # ---- Stage 3: Multi-Island DE + Crossover + Local Gaussian Refinement ----
+    for rd in range(1, args.iters + 1):
+        round_cands: list[tuple[str, dict[str, float]]] = []
+        scale = 0.85 if rd <= max(2, args.iters // 2) else 0.45
+        for idx, isl in enumerate(island_pool):
+            cname = f"r{rd}_isl{idx + 1}_{isl['name'][:10]}"
+            if len(island_pool) >= 2 and (rd + idx) % 2 == 1:
+                others = [x["vec"] for j, x in enumerate(island_pool) if j != idx]
+                pa = rng.choice(others)
+                pb = default_vec() if len(others) < 2 else others[-1]
+                vec = de_crossover_vec(isl["vec"], pa, pb, rng, f_weight=0.60 * scale, cr=0.45, jitter=0.25 * scale)
+                cname += "_de"
+            else:
+                vec = mutate_vec(isl["vec"], rng, scale=scale, k_dims=8 if rd <= 2 else 5)
+                cname += "_mut"
+            round_cands.append((cname, vec))
+
+        done_s3 = {r["name"] for r in state["stage3"]}
+        todo_s3 = [(n, v) for n, v in round_cands if n not in done_s3]
+        if todo_s3:
+            new_recs = run_elastic_selfplay_batch(
+                sim_cmd, f"stage3_r{rd}", todo_s3, args.s3_games, seed_gen, out_dir,
+                base_profile_override, env, args.cwd, args.max_cores, args.min_cores, args.headroom,
+            )
+            state["stage3"].extend(new_recs)
+            save_state()
+            for idx, isl in enumerate(island_pool):
+                prefix = f"r{rd}_isl{idx + 1}_"
+                matched = [r for r in new_recs if r["name"].startswith(prefix)]
+                if matched:
+                    r = matched[0]
+                    if r["eval"]["ok_matches"] >= int(r["eval"]["total_matches"] * 0.80) and r["eval"]["fitness"] > isl["fitness"] + 0.15:
+                        print(f"  [ISLAND {idx + 1} IMPROVED] {isl['fitness']:.3f} -> {r['eval']['fitness']:.3f} ({r['name']})", flush=True)
+                        isl["vec"] = dict(r["vec"])
+                        isl["fitness"] = r["eval"]["fitness"]
+                        isl["rec"] = r
+            best_so_far = max(island_pool, key=lambda x: x["fitness"])["rec"]
+            (out_dir / "best_bundle.json").write_text(
+                json.dumps(build_bundle(best_so_far["vec"], f"multipeak_best_r{rd}", base_profile_override), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], best_so_far, None, None)
+
+    # ---- Stage 4: Quiz Gate + Independent Fresh-Seed Blind Holdout ----
+    all_fine = state["stage2"] + state["stage3"]
+    valid_fine = [r for r in all_fine if r["eval"]["ok_matches"] >= int(r["eval"]["total_matches"] * 0.80)]
+    best_rec = max(valid_fine or state["stage1"], key=lambda r: r["eval"]["fitness"])
+    best_cfg_path = out_dir / "best_bundle.json"
+    best_cfg_path.write_text(
+        json.dumps(build_bundle(best_rec["vec"], "multipeak_winner", base_profile_override), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    quiz_res = run_quiz_gate(sim_cmd, best_cfg_path, env, args.cwd)
+    print(f"\n[STAGE 4 QUIZ] {best_rec['name']} -> {quiz_res[1]}/{quiz_res[2]} ({'PASS' if quiz_res[0] else 'FAIL'})", flush=True)
+
+    blind_recs = run_elastic_selfplay_batch(
+        sim_cmd, "stage4_blind", [(f"blind_{best_rec['name']}", best_rec["vec"])],
+        args.blind_games, seed_gen, out_dir,
+        base_profile_override, env, args.cwd, args.max_cores, args.min_cores, args.headroom,
+    )
+    save_state()
+    blind_rec = blind_recs[0] if blind_recs else None
+
+    write_multipeak_report(out_dir, state["stage1"], state["stage2"], state["stage3"], best_rec, blind_rec, quiz_res)
+    summary = {
+        "strategy": "multipeak_elastic_fresh_seeds",
+        "winner_name": best_rec["name"],
+        "winner_stage": best_rec["stage"],
+        "winner_train_eval": best_rec["eval"],
+        "quiz_gate": {"passed": quiz_res[0], "score": quiz_res[1], "total": quiz_res[2]},
+        "blind_holdout": blind_rec["eval"] if blind_rec else None,
+        "best_vec": best_rec["vec"],
+        "best_bundle_path": str(best_cfg_path),
+        "total_unique_seeds_used": len(seed_gen.used),
+    }
+    (out_dir / "track_b_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("[ALL DONE] Report saved to", out_dir / "multipeak_report.md", flush=True)
 
 
 if __name__ == "__main__":

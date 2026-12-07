@@ -52,10 +52,12 @@ namespace YC.AI.Tactical
             var supplyStyleIds = CollectPublicStyleIds(view);
             if (supplyStyleIds.Count == 0) return result;
 
-            // 构造仅含当前玩家己建非宣告设施的微型只读状态，严禁克隆完整 GameState
+            // 构造仅含当前玩家己建未宣告顶层设施的微型只读状态，严禁克隆完整 GameState
+            // 按实例 ID + 旋转态识别已宣告设施（兼容临时聚居点回盒后腾空槽复用、马丁叠放顶层新设施）
             var usedSlots = new HashSet<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
-            var beforeState = BuildLightweightProbeState(view, playerId, usedSlots, null, -1);
-            var afterState = BuildLightweightProbeState(view, playerId, usedSlots, facilityDefinitionId, slotIndex);
+            var usedInstanceIds = CollectDeclaredFacilityInstanceIds(view, self, playerId);
+            var beforeState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, null, -1);
+            var afterState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, facilityDefinitionId, slotIndex);
 
             int bestBeforeFit = 0;
             int bestAfterFit = 0;
@@ -160,10 +162,42 @@ namespace YC.AI.Tactical
             return ids.ToList();
         }
 
+        private static HashSet<string> CollectDeclaredFacilityInstanceIds(
+            GameStateView view,
+            PlayerStateView self,
+            int playerId)
+        {
+            var result = new HashSet<string>(StringComparer.Ordinal);
+            if (self?.DeclaredCityStyles != null)
+            {
+                foreach (var decl in self.DeclaredCityStyles)
+                {
+                    if (decl?.UsedFacilityIds == null) continue;
+                    foreach (var id in decl.UsedFacilityIds)
+                    {
+                        if (!string.IsNullOrEmpty(id)) result.Add(id);
+                    }
+                }
+            }
+            if (view?.ItemZones?.Items != null)
+            {
+                foreach (var item in view.ItemZones.Items)
+                {
+                    if (item == null || string.IsNullOrEmpty(item.ItemId)) continue;
+                    if (item.ControllerSubject.PlayerId == playerId && FacilityLayerQuery.IsRotated(item))
+                    {
+                        result.Add(item.ItemId);
+                    }
+                }
+            }
+            return result;
+        }
+
         private static GameState BuildLightweightProbeState(
             GameStateView view,
             int playerId,
             HashSet<int> usedSlots,
+            HashSet<string> usedInstanceIds,
             string extraFacilityDefId,
             int extraSlotIndex)
         {
@@ -173,26 +207,26 @@ namespace YC.AI.Tactical
                 MapId = view.MapId
             };
             var p = new PlayerState { PlayerId = playerId };
-            foreach (int s in usedSlots)
-            {
-                p.DeclaredCityStyles.Add(new CityStyleDeclarationState
-                {
-                    CityStyleId = "probe",
-                    UsedCityBoardSlotIndexes = new List<int> { s }
-                });
-            }
             probe.Players.Add(p);
 
             if (view.Map?.Facilities != null)
             {
                 foreach (var f in view.Map.Facilities)
                 {
-                    if (f.PlayerId != playerId || f.CityBoardSlotIndex < 0 || usedSlots.Contains(f.CityBoardSlotIndex))
-                        continue;
+                    if (f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
+                    // 若新落子叠放在该槽位，原槽位顶层设施被覆盖，不与新设施同时参与匹配
+                    if (extraSlotIndex >= 0 && f.CityBoardSlotIndex == extraSlotIndex) continue;
+
+                    bool alreadyDeclared = !string.IsNullOrEmpty(f.ContentInstanceId)
+                        ? usedInstanceIds.Contains(f.ContentInstanceId)
+                        : usedSlots.Contains(f.CityBoardSlotIndex);
+                    if (alreadyDeclared) continue;
+
                     probe.Map.Facilities.Add(new FacilityPlacement
                     {
                         PlayerId = playerId,
                         FacilityCardId = f.FacilityCardId,
+                        ContentInstanceId = f.ContentInstanceId,
                         CityBoardSlotIndex = f.CityBoardSlotIndex
                     });
                 }
@@ -209,6 +243,30 @@ namespace YC.AI.Tactical
             }
 
             return probe;
+        }
+
+        private static bool MatchesFacilityColors(FacilityCardDefinition facility, List<string> allowedColors)
+        {
+            if (allowedColors == null || allowedColors.Count == 0) return true;
+            if (facility == null || string.IsNullOrEmpty(facility.Color)) return false;
+
+            var facilityColors = facility.Color.Split(new[] { ',', '/', ';', '|', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < facilityColors.Length; i++)
+            {
+                string fc = facilityColors[i].Trim();
+                if (string.Equals(fc, "rainbow", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                for (int j = 0; j < allowedColors.Count; j++)
+                {
+                    if (string.Equals(fc, (allowedColors[j] ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private static int ComputePatternFit(
@@ -258,8 +316,7 @@ namespace YC.AI.Tactical
                             int r = r0 + dr, c = c0 + dc;
                             if (r < 0 || r >= rows || c < 0 || c >= cols) { valid = false; break; }
                             int targetSlot = r * cols + c;
-                            var hit = eligible.FirstOrDefault(e => e.Slot == targetSlot && (cell.AllowedFacilityColors.Count == 0 ||
-                                cell.AllowedFacilityColors.Any(col => string.Equals(col.Trim(), e.Card.Color.Trim(), StringComparison.OrdinalIgnoreCase))));
+                            var hit = eligible.FirstOrDefault(e => e.Slot == targetSlot && MatchesFacilityColors(e.Card, cell.AllowedFacilityColors));
                             if (hit.Card != null)
                             {
                                 matched++;

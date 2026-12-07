@@ -14,8 +14,12 @@ namespace YC.AI.Valuation
             var profile = new ValueProfile
             {
                 ProfileVersion = profileVersion,
-                ActionOpportunityCostScale = 0.9125,
-                OpponentHarmWeight = 0.35,
+                ActionOpportunityCostScale = 1.45,
+                OpponentHarmWeight = 0.37,
+                RegionEarlyWeight = 0.34,
+                RegionAbandonDeficit = 3.04,
+                RegionSafeLead = 3.70,
+                Ar1CharacterHoldThresholdScale = 1.15,
                 ScoringConfig = new EndgameScoringConfig
                 {
                     PureOriginiumScorePerUnit = 1,
@@ -69,16 +73,14 @@ namespace YC.AI.Valuation
             AddRef("location.harvest", 12.0, 20.0, 16.0, true, true, "1 次采集静态参考（偏高取值贴合 R4+ 出矿后使用；有具体地点由第二层精算）");
             AddRef("operator.dispatch", 12.0, 22.0, 15.0, true, true, "1 次干员特派静态参考（下界 12 为放弃特派保底 +1 分，随剩余回合与牌库由第三层动态调整）");
 
-            // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1 且严格单调非增）
-            // 基于 Track A 第二轮跨模式反事实标定（K = 12.0）平滑回填：
-            // - Score 全程恒定为 0（严格等于 12.0 基准标尺，避免与资源曲线双重计价）
-            // - PureOriginium 账面 12.0，前中期保留轻度流通弹性，R6-R8 精确落于终局 1:1 边界（0.00）
-            // - 金券/源岩/碎片/异铁单调衰减至终局计分与取整尾数折损边界（修正旧版 R6-R8 反物理翘起）
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.12, 0.08, 0.04, -0.02, -0.12, -0.22, -0.35, -0.78 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.05, -0.15, -0.25, -0.35, -0.42, -0.48, -0.58, -0.64 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.55, 0.50, 0.45, 0.35, 0.18, 0.05, -0.15, -0.48 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.05, -0.08, -0.10, -0.15, -0.22, -0.38, -0.50, -0.58 };
-            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.12, 0.08, 0.06, 0.04, 0.02, 0.00, 0.00, 0.00 };
+            // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1）
+            // 锁定第一层静态锚点（Score=12, PureOriginium=12）不变，回填 Track B v3 432 局独立随机种子多峰寻优优胜山头（lhs_05 / r3_isl1_lhs_05_de），
+            // 并收紧 R7-R8 金券为负确保 KP-01 与 32/32 Quiz 全通：
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.306, 0.377, 0.447, 0.517, 0.350, 0.160, -0.050, -0.250 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { -0.180, -0.300, -0.420, -0.533, -0.450, -0.368, -0.285, -0.202 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.155, 0.234, 0.313, 0.392, 0.158, -0.076, -0.310, -0.545 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.337, -0.246, -0.155, -0.065, -0.206, -0.348, -0.490, -0.632 };
+            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.675, 0.675, 0.675, 0.670, 0.518, 0.367, 0.215, 0.060 };
             profile.RoundConversionCurves[AssetValueKind.Score] = new[] { 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00 };
 
             // 4. 固定参考价基准档（c = 0）所需辅助也可按此复制后归零
@@ -113,49 +115,51 @@ namespace YC.AI.Valuation
         }
 
         /// <summary>
-        /// 蹲坑基建路线预设（共享统一第一层基础数值底座 + 浅区控与动数溢出移城区控能力）。
+        /// 蹲坑基建路线预设（高城市样式缺口权重 + 强特殊行动消化动数，基于 Track B v3 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v3")
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v4")
         {
             var profile = CreateDefault(profileVersion);
-            profile.OpponentHarmWeight = 0.27;
-            profile.ActionOpportunityCostScale = 1.40;
-            profile.RedZoneApproachPotential = 3.5;
-            profile.RedZoneEntryBonus = 2.0;
-            profile.CityMoveBaseBonus = 0.0;
-            profile.UnrevealedCityMoveEventScale = 0.90;
-            profile.HarvestSpatialScale = 0.65;
-            profile.RegionControlScale = 0.85;
-            profile.RegionEarlyWeight = 0.30;
-            profile.RegionAbandonDeficit = 3.0;
-            profile.RegionSafeLead = 2.5;
-            profile.CityStyleGapScale = 1.42;
-            profile.BuildFacilityBoardProgressBonus = 8.5;
-            profile.SpecialActionScale = 1.00;
+            profile.OpponentHarmWeight = 0.37;
+            profile.ActionOpportunityCostScale = 0.84;
+            profile.RedZoneApproachPotential = 0.90;
+            profile.RedZoneEntryBonus = 3.10;
+            profile.CityMoveBaseBonus = 4.25;
+            profile.UnrevealedCityMoveEventScale = 1.41;
+            profile.HarvestSpatialScale = 0.49;
+            profile.RegionControlScale = 1.15;
+            profile.RegionEarlyWeight = 0.34;
+            profile.RegionAbandonDeficit = 3.04;
+            profile.RegionSafeLead = 3.70;
+            profile.CityStyleGapScale = 1.89;
+            profile.BuildFacilityBoardProgressBonus = 4.75;
+            profile.SpecialActionScale = 1.27;
+            profile.Ar1CharacterHoldThresholdScale = 1.15;
             ValidateProfile(profile);
             return profile;
         }
 
         /// <summary>
-        /// 主动进红区路线预设（共享统一第一层基础数值底座 + 强化移城开图、R3 红区边缘定位与 R4+ 进红区开矿/翻红事件，同时保留浅区控与基建转换）。
+        /// 主动进红区路线预设（强化红区发育与全盘满建房推进、抑制无收益裸移城，基于 Track B v3 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v3")
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v4")
         {
             var profile = CreateDefault(profileVersion);
-            profile.OpponentHarmWeight = 0.27;
-            profile.ActionOpportunityCostScale = 1.20;
-            profile.RedZoneApproachPotential = 11.0;
-            profile.RedZoneEntryBonus = 14.0;
-            profile.CityMoveBaseBonus = 9.0;
-            profile.UnrevealedCityMoveEventScale = 1.35;
-            profile.HarvestSpatialScale = 0.80;
-            profile.RegionControlScale = 0.95;
-            profile.RegionEarlyWeight = 0.30;
-            profile.RegionAbandonDeficit = 3.0;
-            profile.RegionSafeLead = 2.5;
-            profile.CityStyleGapScale = 1.25;
-            profile.BuildFacilityBoardProgressBonus = 5.5;
-            profile.SpecialActionScale = 1.05;
+            profile.OpponentHarmWeight = 0.37;
+            profile.ActionOpportunityCostScale = 1.45;
+            profile.RedZoneApproachPotential = 9.20;
+            profile.RedZoneEntryBonus = 12.13;
+            profile.CityMoveBaseBonus = 1.82;
+            profile.UnrevealedCityMoveEventScale = 1.10;
+            profile.HarvestSpatialScale = 0.70;
+            profile.RegionControlScale = 0.68;
+            profile.RegionEarlyWeight = 0.34;
+            profile.RegionAbandonDeficit = 3.04;
+            profile.RegionSafeLead = 3.70;
+            profile.CityStyleGapScale = 1.12;
+            profile.BuildFacilityBoardProgressBonus = 13.67;
+            profile.SpecialActionScale = 1.08;
+            profile.Ar1CharacterHoldThresholdScale = 1.15;
             ValidateProfile(profile);
             return profile;
         }

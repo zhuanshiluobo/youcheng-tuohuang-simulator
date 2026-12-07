@@ -14,31 +14,31 @@ namespace YC.AI.Tactical
     [Serializable]
     public sealed class RouteStanceOverlayParams
     {
-        public double ActionOpportunityCostScale = 1.20;
-        public double RedZoneApproachPotential = 11.0;
-        public double RedZoneEntryBonus = 14.0;
-        public double CityMoveBaseBonus = 9.0;
-        public double UnrevealedCityMoveEventScale = 1.35;
-        public double HarvestSpatialScale = 0.80;
-        public double RegionControlScale = 0.95;
-        public double CityStyleGapScale = 1.25;
-        public double BuildFacilityBoardProgressBonus = 5.5;
-        public double SpecialActionScale = 1.05;
+        public double ActionOpportunityCostScale = 1.45;
+        public double RedZoneApproachPotential = 9.20;
+        public double RedZoneEntryBonus = 12.13;
+        public double CityMoveBaseBonus = 1.82;
+        public double UnrevealedCityMoveEventScale = 1.10;
+        public double HarvestSpatialScale = 0.70;
+        public double RegionControlScale = 0.68;
+        public double CityStyleGapScale = 1.12;
+        public double BuildFacilityBoardProgressBonus = 13.67;
+        public double SpecialActionScale = 1.08;
 
         public static RouteStanceOverlayParams CreateDefaultRedZone() => new RouteStanceOverlayParams();
 
         public static RouteStanceOverlayParams CreateDefaultCamp() => new RouteStanceOverlayParams
         {
-            ActionOpportunityCostScale = 1.40,
-            RedZoneApproachPotential = 3.5,
-            RedZoneEntryBonus = 2.0,
-            CityMoveBaseBonus = 0.0,
-            UnrevealedCityMoveEventScale = 0.90,
-            HarvestSpatialScale = 0.65,
-            RegionControlScale = 0.85,
-            CityStyleGapScale = 1.42,
-            BuildFacilityBoardProgressBonus = 8.5,
-            SpecialActionScale = 1.00
+            ActionOpportunityCostScale = 0.84,
+            RedZoneApproachPotential = 0.90,
+            RedZoneEntryBonus = 3.10,
+            CityMoveBaseBonus = 4.25,
+            UnrevealedCityMoveEventScale = 1.41,
+            HarvestSpatialScale = 0.49,
+            RegionControlScale = 1.15,
+            CityStyleGapScale = 1.89,
+            BuildFacilityBoardProgressBonus = 4.75,
+            SpecialActionScale = 1.27
         };
     }
 

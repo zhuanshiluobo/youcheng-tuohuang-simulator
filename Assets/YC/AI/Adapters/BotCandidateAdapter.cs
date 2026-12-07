@@ -1881,7 +1881,8 @@ namespace YC.AI.Adapters
                                 if (hasStructFreeMove)
                                 {
                                     textSum.SelfDelta.PlaceInfluenceCount = Math.Max(0, textSum.SelfDelta.PlaceInfluenceCount - matchedSpecial.FreeMoveCount);
-                                    textSum.MechanismScoreBonus = Math.Max(0.0, textSum.MechanismScoreBonus - matchedSpecial.FreeMoveCount * 8.0);
+                                    double mvRef = (activeValueProfile ?? defaultValueProfile).GetEffectReferenceValue("city.move");
+                                    textSum.MechanismScoreBonus = Math.Max(0.0, textSum.MechanismScoreBonus - matchedSpecial.FreeMoveCount * mvRef);
                                 }
                                 if (hasStructExtraMain)
                                 {
@@ -1900,6 +1901,12 @@ namespace YC.AI.Adapters
 
                     if (parsed)
                     {
+                        if (!CanAffordDelta(observation.Self?.Resources, summary.SelfDelta))
+                        {
+                            // 费用落在 Lua 条件式/付款内的特殊或快速能力（如复合动力系统、高效移动管理系统等）当前买不起时，
+                            // 严禁按虚高净值压过建房并反复空点撞循环上限
+                            summary.MechanismScoreBonus -= 60.0;
+                        }
                         if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
                         {
                             summary.MechanismScoreBonus += EvaluateBestEnterpriseUpgradeProgressionDelta(observation.View, playerId, summary.SelfDelta.EnterpriseUpgradeCount);
@@ -2107,6 +2114,18 @@ namespace YC.AI.Adapters
                             {
                                 // 第三层消费预期：R5-R8 优先用普通资源直建高分设施换真分，减少终局资源折损
                                 buildStratBonus += activeStrategicContext.Consumption.ScoreConversionBoost * 0.55;
+                            }
+                            // 感染者扩/万能可回盒过渡设施（如临时聚居点：rainbow 万能色 + 宣告后回盒退 12 金并腾回空槽）：
+                            // 几乎零沉没成本即可撬动样式宣告并重塑更优城市面板，前中期放在中心/十字枢纽格价值显著
+                            if (facilityDef != null &&
+                                string.Equals(facilityDef.Color?.Trim(), "rainbow", StringComparison.OrdinalIgnoreCase) &&
+                                ((facilityDef.EffectText ?? string.Empty).Contains("回盒") || string.Equals(facilityDef.EffectType, "declaration", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                buildStratBonus += curRound <= 6 ? 9.0 : 5.0;
+                                if (slot == 4 || slot == 1 || slot == 3 || slot == 5 || slot == 7)
+                                {
+                                    buildStratBonus += 2.0;
+                                }
                             }
                             var buildSummary = new CandidateEffectSummary
                             {
@@ -2504,7 +2523,7 @@ namespace YC.AI.Adapters
             RegexOptions.Compiled);
 
         private static readonly Regex CombinedBasicCostRegex = new Regex(
-            @"合计\s*(?<qty>\d+)\s*(?:个|枚)?\s*(?:源岩|源石碎片|源石|异铁)",
+            @"合计\s*(?<qty>\d+)\s*(?:个|枚)?\s*(?<types>(?:源岩|源石碎片|源石|异铁)(?:\s*[/／、,，和与或]?\s*(?:源岩|源石碎片|源石|异铁))*)",
             RegexOptions.Compiled);
 
         private static readonly Regex UpgradeLevelsRegex = new Regex(
@@ -3151,18 +3170,18 @@ namespace YC.AI.Adapters
             if (request.Kind == "operator.dispatch.choose")
             {
                 // 干员特派选牌（与放弃直接拿 +1 分对比）：
-                // 换牌真实收益 = max(0, 候选干员价值 - 本人当前可退还最弱角色牌价值) × 剩余回合有效使用次数折现因子
-                // R7/R8（尤其 R8 行动阶段盖牌已过）或翻出平庸干员时，净增价值低于 1 分（12.0 金），AI 将果断放弃直接拿 +1 分！
+                // 换牌真实收益 = max(0, 候选干员价值 - 本人当前可退还最弱角色牌价值) × 剩余回合期望有效出场次数
+                // R1-R5 换入强干员可循环打出 2~4 次，净增超过 1 分(12 金)时积极拿牌；R6-R8 或候选平庸时果断拿 +1 分！
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : ResolveItemDefinitionId(view, cid);
                 double candVal = EstimateCharacterDefinitionValue(view, playerId, charDef, checkCurrentAffordability: false);
                 double minReturnVal = EstimateWeakestReturnableCharacterValue(view, playerId);
-                double liveTimeFactor = YC.AI.Strategic.StrategicContextService.GetOperatorDispatchTimeFactor(Math.Max(1, view?.Round ?? 1), view?.Phase ?? GamePhase.ActionRound1);
-                double usesFactor = activeStrategicContext?.ComboSynergy != null
-                    ? Math.Min(activeStrategicContext.ComboSynergy.OperatorDispatchUsesFactor, liveTimeFactor)
-                    : liveTimeFactor;
-                // R1-R4 换进来的强卡可循环多次，单次净差按 usesFactor 放大；R8 行动阶段 usesFactor=0.05，稳定输给直接拿 1 分
+                int deckCount = activeStrategicContext?.CardTracker?.OwnTotalCharacterCount ?? 6;
+                double expectedUses = YC.AI.Strategic.StrategicContextService.GetOperatorDispatchExpectedUses(
+                    Math.Max(1, view?.Round ?? 1),
+                    view?.Phase ?? GamePhase.ActionRound1,
+                    deckCount);
                 double netUpgrade = Math.Max(0.0, candVal - minReturnVal);
-                summary.MechanismScoreBonus = netUpgrade * usesFactor;
+                summary.MechanismScoreBonus = netUpgrade * expectedUses;
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;
@@ -4843,13 +4862,16 @@ namespace YC.AI.Adapters
                 bool isCost = defaultAsCost || isCleanupCost || clause.Contains("支付") || clause.Contains("失去") || clause.Contains("消耗") || clause.Contains("弃置");
                 bool isGain = !defaultAsCost && (clause.Contains("获得") || clause.Contains("拿取"));
 
-                // 1. 合计资源成本（如“支付合计2个源岩源石碎片异铁”）
+                // 1. 先提取并剥离“合计 N 个源岩/异铁...”片段（避免后续显式数字正则误重复计费），
+                // 等同句内固定显式费用（如“1 源石”）扣完后，再按玩家剩余持有量灵活分摊合计费用
+                int pendingCombQty = 0;
+                string pendingCombTypes = string.Empty;
                 var combMatch = CombinedBasicCostRegex.Match(clause);
                 if (combMatch.Success && int.TryParse(combMatch.Groups["qty"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int combQty) && combQty > 0)
                 {
-                    summary.SelfDelta.Originium += (isCost ? -combQty : combQty);
-                    extractedAny = true;
-                    continue;
+                    pendingCombQty = combQty;
+                    pendingCombTypes = combMatch.Groups["types"].Value ?? string.Empty;
+                    clause = clause.Remove(combMatch.Index, combMatch.Length).Trim();
                 }
 
                 // 2. 企业升级（含连续提升2级/同一家企业升2级/双升级） / 特效 / 探索 / 额外行动 / 建设
@@ -4923,6 +4945,17 @@ namespace YC.AI.Adapters
                     extractedAny = true;
                 }
 
+                // 宣告后将 0 分万能过渡设施从城市面板放回游戏盒（如临时聚居点）：腾出宝贵空槽重塑更好城市面板，在 R1-R6 或面板已占 >=5 格时是正价值
+                if (defaultAsCost && clause.Contains("从城市面板") && clause.Contains("放回游戏盒"))
+                {
+                    int occupiedSlots = activeStrategicContext?.CardTracker?.OwnOccupiedBoardSlots ?? 0;
+                    if (round <= 6 || occupiedSlots >= 5)
+                    {
+                        summary.MechanismScoreBonus += 4.0;
+                    }
+                    extractedAny = true;
+                }
+
                 if (clause.Contains("探索") && !defaultAsCost)
                 {
                     summary.SelfDelta.PlaceInfluenceCount += 1;
@@ -4988,7 +5021,26 @@ namespace YC.AI.Adapters
                     {
                         case "部署":
                         case "放置":
-                            summary.SelfDelta.PlaceInfluenceCount += defaultAsCost ? -qty : qty;
+                            if (defaultAsCost)
+                            {
+                                summary.SelfDelta.PlaceInfluenceCount -= qty;
+                            }
+                            else
+                            {
+                                int effQty = Math.Min(qty, Math.Max(0, influenceSupply));
+                                bool isCityLocPlace = isCityLocationTarget || clause.Contains("移动城市所在资源点") || clause.Contains("移动城市所在");
+                                if (isCityLocPlace && view?.Map != null && selfPlayer != null && !string.IsNullOrEmpty(selfPlayer.CityLocationId) && mapQuery?.Map?.Locations != null)
+                                {
+                                    var cityLoc = mapQuery.Map.Locations.FirstOrDefault(l => l != null && string.Equals(l.LocationId, selfPlayer.CityLocationId, StringComparison.Ordinal));
+                                    if (cityLoc != null)
+                                    {
+                                        int occupiedAtCity = view.Map.Influences?.Count(inf => inf != null && string.Equals(inf.LocationId, selfPlayer.CityLocationId, StringComparison.Ordinal)) ?? 0;
+                                        int emptyAtCity = Math.Max(0, cityLoc.InfluenceSlotCount - occupiedAtCity);
+                                        effQty = Math.Min(effQty, emptyAtCity);
+                                    }
+                                }
+                                summary.SelfDelta.PlaceInfluenceCount += effQty;
+                            }
                             extractedAny = true;
                             break;
                         case "替换":
@@ -5090,6 +5142,40 @@ namespace YC.AI.Adapters
                             }
                             break;
                     }
+                }
+
+                // 4b. 在扣除同句固定费用后再分配“合计 N 个...”灵活资源费用，保证同资源重叠时支付判定 100% 精确
+                if (pendingCombQty > 0)
+                {
+                    bool allowOri = pendingCombTypes.Contains("源岩");
+                    bool allowShard = pendingCombTypes.Contains("源石");
+                    bool allowIron = pendingCombTypes.Contains("异铁");
+                    if (!allowOri && !allowShard && !allowIron) allowOri = true;
+
+                    if (isCost && selfPlayer?.Resources != null)
+                    {
+                        int rem = pendingCombQty;
+                        int availOri = Math.Max(0, selfPlayer.Resources.Originium + summary.SelfDelta.Originium);
+                        int availShard = Math.Max(0, selfPlayer.Resources.OriginiumShard + summary.SelfDelta.OriginiumShard);
+                        int availIron = Math.Max(0, selfPlayer.Resources.Iron + summary.SelfDelta.Iron);
+                        if (allowOri && rem > 0) { int take = Math.Min(rem, availOri); summary.SelfDelta.Originium -= take; rem -= take; }
+                        if (allowShard && rem > 0) { int take = Math.Min(rem, availShard); summary.SelfDelta.OriginiumShard -= take; rem -= take; }
+                        if (allowIron && rem > 0) { int take = Math.Min(rem, availIron); summary.SelfDelta.Iron -= take; rem -= take; }
+                        if (rem > 0)
+                        {
+                            if (allowOri) summary.SelfDelta.Originium -= rem;
+                            else if (allowShard) summary.SelfDelta.OriginiumShard -= rem;
+                            else summary.SelfDelta.Iron -= rem;
+                        }
+                    }
+                    else
+                    {
+                        int signed = isCost ? -pendingCombQty : pendingCombQty;
+                        if (allowOri) summary.SelfDelta.Originium += signed;
+                        else if (allowShard) summary.SelfDelta.OriginiumShard += signed;
+                        else summary.SelfDelta.Iron += signed;
+                    }
+                    extractedAny = true;
                 }
             }
 
