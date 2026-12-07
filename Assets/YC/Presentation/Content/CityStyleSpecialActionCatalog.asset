@@ -261,7 +261,7 @@ MonoBehaviour:
   - specialActionId: special_action.city_style.composite_power_system
     cityStyleId: city_style_composite_power_system
     name: "复合动力系统"
-    description: "支付 1 源石碎片及合计 3 个源岩/异铁，免费移动一次，再在经过的航道放置影响力。"
+    description: "支付 1 源石及合计 3 个源岩/异铁，免费移动一次，再在经过的航道放置影响力。"
     level: 1
     effectKind: 2
     fixedCost:
@@ -295,7 +295,7 @@ MonoBehaviour:
   - specialActionId: special_action.city_style.efficient_mobile_management_system
     cityStyleId: city_style_efficient_mobile_management_system
     name: "高效移动管理体系"
-    description: "支付 3 源石碎片，连续执行 2 次免费移动城市。"
+    description: "支付 3 源石，连续执行 2 次免费移动城市。"
     level: 2
     effectKind: 4
     fixedCost:

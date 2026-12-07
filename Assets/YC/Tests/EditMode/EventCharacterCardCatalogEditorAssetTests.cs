@@ -15,7 +15,7 @@ namespace YC.Tests.EditMode
         private const string ManifestPath =
             "Assets/YC/Editor/Data/event_character_cards_manifest.json";
         private const string ExpectedManifestSha256 =
-            "881C7BF30F28D930C39D4664BDFABDB6ED9A020C2CD781C5D9876AB216DB0379";
+            "DCB915622BD17E7ECC283E3630BAF958ECF7B7C8C3287893E19D412D37606E06";
 
         [Test]
         public void PersistentCatalog_IsUniqueValidAndExactlyMatchesLockedManifest()

@@ -76,21 +76,27 @@
     "playerDetails": [
       {
         "abilityId": "infected.character.muelsyse.tactic",
-        "effectText": "计谋·流形技艺（持续性）：获得3张流形角色，每张分别选择加入手牌或弃牌区；角色盖放阶段可额外盖放1张流形；采集阶段开始，若该流形仍盖放，可将其回到手牌。",
+        "effectText": "角色牌盖放阶段：可额外盖放1张流形角色牌；采集阶段开始时，若其仍盖放，可回手。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [],
         "includeCoverSlots": true,
-        "displayName": "缪尔赛思"
+        "displayName": "缪尔赛思",
+        "effectTextRef": {
+          "key": "core:character.infected.muelsyse.tactic.detail"
+        }
       },
       {
         "abilityId": "infected.character.muelsyse.strategy",
-        "effectText": "策略·生机勃发：放置1个并移动1个你的影响力；本回合收尾阶段再放置1个、移动1个你的影响力。来源角色离场不取消已经登记的收尾义务。",
+        "effectText": "本回合收尾阶段：部署1个影响力、调度1个影响力。",
         "displayCategory": "PlayerEffect",
         "activation": "Delayed",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "缪尔赛思"
+        "displayName": "缪尔赛思",
+        "effectTextRef": {
+          "key": "core:character.infected.muelsyse.strategy.detail"
+        }
       }
     ]
   },

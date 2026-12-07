@@ -108,7 +108,17 @@
     "luaAbilityId": "city_style_pioneer_command_hub.special",
     "luaCompletionHandlerId": "",
     "luaVersion": "1.0.0",
-    "effectScript": "lua/city_styles/city_style_pioneer_command_hub.special.lua"
+    "effectScript": "lua/city_styles/city_style_pioneer_command_hub.special.lua",
+    "layoutDescription": "3行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。",
+    "effectDescription": "本行动轮额外执行1次建设、探索或移动城市；使用角色牌时可按所选顺序执行策略和计谋。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_pioneer_command_hub.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_pioneer_command_hub.effect",
+      "arguments": []
+    }
   },
   "abilitySources": [
     {
@@ -220,5 +230,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_pioneer_command_hub.description",
+      "arguments": []
+    }
+  }
 }

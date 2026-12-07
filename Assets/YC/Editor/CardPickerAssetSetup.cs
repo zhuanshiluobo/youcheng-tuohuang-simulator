@@ -221,15 +221,10 @@ namespace YC.Editor
         }
         private static void SemanticCounter(Text source)
         {
-            var host = Node("Counter Text Runs",source.transform); Stretch(host);
-            var row = Horizontal(host,0); row.childAlignment = TextAnchor.MiddleLeft;
-            row.childForceExpandHeight = false;
-            var template = Label("Counter Fragment Template",source.transform,"",source.fontSize,false,TextAnchor.MiddleLeft);
-            template.gameObject.SetActive(false);
-            var semantic = source.gameObject.AddComponent<UiSemanticLabel>();
-            Set(semantic,"host",host); Set(semantic,"fragmentTemplate",template); Set(semantic,"fonts",fonts);
-            var data = new SerializedObject(semantic); data.FindProperty("ink").colorValue = Paper;
-            data.ApplyModifiedPropertiesWithoutUndo();
+            if (source == null || fonts == null) return;
+            source.font = fonts.Regular;
+            source.fontStyle = FontStyle.Normal;
+            source.color = Paper;
         }
         private static Rect SourceUv(Texture texture, Rect topLeft)
         { return new Rect(topLeft.x/texture.width, 1-(topLeft.y+topLeft.height)/texture.height,

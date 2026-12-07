@@ -80,7 +80,17 @@
     "luaAbilityId": "city_style_pioneer_outpost.special",
     "luaCompletionHandlerId": "",
     "luaVersion": "1.0.1",
-    "effectScript": "lua/city_styles/city_style_pioneer_outpost.special.lua"
+    "effectScript": "lua/city_styles/city_style_pioneer_outpost.special.lua",
+    "layoutDescription": "2x2局部布局：上方黄色；下方蓝色。",
+    "effectDescription": "在移动城市所在资源点放置2个影响力，再移动X个自己的影响力。X为本样式上自己的标记数。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_pioneer_outpost.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_pioneer_outpost.effect",
+      "arguments": []
+    }
   },
   "abilitySources": [
     {
@@ -184,5 +194,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_pioneer_outpost.description",
+      "arguments": []
+    }
+  }
 }

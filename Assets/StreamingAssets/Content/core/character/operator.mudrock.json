@@ -70,12 +70,15 @@
     "playerDetails": [
       {
         "abilityId": "operator.mudrock.tactic",
-        "effectText": "计谋·泥岩小队（持续性）：留在场上，每个收尾阶段一次，可支付2源岩，放置1个你的影响力。",
+        "effectText": "每收尾阶段一次：支付2源岩→部署1个影响力。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "泥岩"
+        "displayName": "泥岩",
+        "effectTextRef": {
+          "key": "core:character.operator.mudrock.tactic.detail"
+        }
       }
     ]
   },

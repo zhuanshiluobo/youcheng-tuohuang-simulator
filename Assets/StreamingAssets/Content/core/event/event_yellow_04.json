@@ -24,7 +24,11 @@
           "bottomPercent": 79.166667
         },
         "script": "lua/events/choices/event_yellow_04.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_yellow_04.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
@@ -34,17 +38,25 @@
           "bottomPercent": 85.833333
         },
         "script": "lua/events/choices/event_yellow_04.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_yellow_04.choice.choice_02.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_03",
-        "description": "别招惹这些硬茬，埋头做我们的事：获得 4 源石碎片",
+        "description": "别招惹这些硬茬，埋头做我们的事：获得 4 源石",
         "button": {
           "topPercent": 85.833333,
           "bottomPercent": 95.0
         },
         "script": "lua/events/choices/event_yellow_04.choice_03.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_yellow_04.choice.choice_03.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -54,5 +66,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_yellow_04.description",
+      "arguments": []
+    }
+  }
 }

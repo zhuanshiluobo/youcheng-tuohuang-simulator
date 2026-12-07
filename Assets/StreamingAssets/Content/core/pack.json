@@ -166,7 +166,12 @@
       "requires": [
         "core"
       ],
-      "setupRecipeRefs": [{ "packId": "core", "recipeId": "enterprise" }]
+      "setupRecipeRefs": [
+        {
+          "packId": "core",
+          "recipeId": "enterprise"
+        }
+      ]
     },
     {
       "requiredCapabilities": [
@@ -178,18 +183,38 @@
       "requires": [
         "enterprise"
       ],
-      "setupRecipeRefs": [{ "packId": "core", "recipeId": "infected" }]
+      "setupRecipeRefs": [
+        {
+          "packId": "core",
+          "recipeId": "infected"
+        }
+      ]
     }
   ],
   "mechanismDeclarations": [
     {
       "mechanismId": "entrepreneur_selection.v1",
-      "requires": ["enterprise", "infected"],
+      "requires": [
+        "enterprise",
+        "infected"
+      ],
       "requiredCapabilities": [
-        "entrepreneur_selection.v1", "card_markers.v2", "departure_claims.v2", "resource_payment.v2",
-        "cleanup_repeat.v1", "collection_queries.v1", "facility_layers.v1", "final_scoring.v2",
-        "entrepreneur_content.T.v1", "entrepreneur_content.A.v1", "entrepreneur_content.D.v1",
-        "entrepreneur_content.P.v1", "entrepreneur_content.M.v1", "entrepreneur_ui.v1", "host_recovery.v5", "room_protocol.v6"
+        "entrepreneur_selection.v1",
+        "card_markers.v2",
+        "departure_claims.v2",
+        "resource_payment.v2",
+        "cleanup_repeat.v1",
+        "collection_queries.v1",
+        "facility_layers.v1",
+        "final_scoring.v2",
+        "entrepreneur_content.T.v1",
+        "entrepreneur_content.A.v1",
+        "entrepreneur_content.D.v1",
+        "entrepreneur_content.P.v1",
+        "entrepreneur_content.M.v1",
+        "entrepreneur_ui.v1",
+        "host_recovery.v5",
+        "room_protocol.v6"
       ]
     }
   ],
@@ -203,27 +228,56 @@
     {
       "recipeId": "standard",
       "role": "base",
-      "minimumOperatorDrawByPlayerCount": { "2": 3 }
+      "minimumOperatorDrawByPlayerCount": {
+        "2": 3
+      }
     },
     {
       "recipeId": "enterprise",
       "role": "contribution",
-      "requiresExpansions": ["enterprise"],
-      "overrides": ["recipeId", "initialBasicCharacterCount", "basicCharacterKeepCount", "maxRetainedBasicCharacterCount", "cityStyleLevelOneDrawCount", "cityStyleLevelTwoDrawCount", "enterpriseEntrance"]
+      "requiresExpansions": [
+        "enterprise"
+      ],
+      "overrides": [
+        "recipeId",
+        "initialBasicCharacterCount",
+        "basicCharacterKeepCount",
+        "maxRetainedBasicCharacterCount",
+        "cityStyleLevelOneDrawCount",
+        "cityStyleLevelTwoDrawCount",
+        "enterpriseEntrance"
+      ]
     },
     {
       "recipeId": "infected",
       "role": "contribution",
-      "requiresExpansions": ["infected"],
-      "supersedes": ["enterprise"],
-      "overrides": ["recipeId", "initialBasicCharacterCount", "basicCharacterKeepCount", "maxRetainedBasicCharacterCount", "operatorDrawCount"],
-      "unconditionalZones": ["operator_deck"]
+      "requiresExpansions": [
+        "infected"
+      ],
+      "supersedes": [
+        "enterprise"
+      ],
+      "overrides": [
+        "recipeId",
+        "initialBasicCharacterCount",
+        "basicCharacterKeepCount",
+        "maxRetainedBasicCharacterCount",
+        "operatorDrawCount"
+      ],
+      "unconditionalZones": [
+        "operator_deck"
+      ]
     },
     {
       "recipeId": "entrepreneur",
       "role": "contribution",
-      "requiresExpansions": ["enterprise", "infected"],
-      "after": ["infected"]
+      "requiresExpansions": [
+        "enterprise",
+        "infected"
+      ],
+      "after": [
+        "infected"
+      ]
     }
   ],
   "presentation": {
@@ -235,7 +289,12 @@
       "presentation/entrepreneurs/D.zh-CN.json",
       "presentation/entrepreneurs/P.zh-CN.json",
       "presentation/entrepreneurs/M.zh-CN.json",
-      "presentation/stonehoove-icons.zh-CN.json"
+      "presentation/stonehoove-icons.zh-CN.json",
+      "presentation/events.zh-CN.json",
+      "presentation/city_styles.zh-CN.json",
+      "presentation/facilities.zh-CN.json",
+      "presentation/awards_contracts.zh-CN.json",
+      "presentation/character_details.zh-CN.json"
     ],
     "icons": "presentation/icons.json",
     "defaults": "presentation/defaults.json"
@@ -379,7 +438,7 @@
       "moduleId": "entrepreneur.agnes",
       "version": "1.10.0",
       "script": "lua/entrepreneurs/agnes.lua",
-      "sha256": "26b677e2d58a59e44c060a78b00ffb4d58fefceddae50341742f86c4e6be6f4d"
+      "sha256": "c53145c5a7c889427cb9f4771da467e366fa4c383165db4afe6d85c4921742e0"
     },
     {
       "moduleId": "entrepreneur.M.award_grant",
@@ -408,7 +467,7 @@
         {
           "moduleId": "entrepreneur.agnes",
           "version": "1.10.0",
-          "sha256": "26b677e2d58a59e44c060a78b00ffb4d58fefceddae50341742f86c4e6be6f4d",
+          "sha256": "c53145c5a7c889427cb9f4771da467e366fa4c383165db4afe6d85c4921742e0",
           "alias": "agnes"
         }
       ]
@@ -420,7 +479,7 @@
         {
           "moduleId": "entrepreneur.agnes",
           "version": "1.10.0",
-          "sha256": "26b677e2d58a59e44c060a78b00ffb4d58fefceddae50341742f86c4e6be6f4d",
+          "sha256": "c53145c5a7c889427cb9f4771da467e366fa4c383165db4afe6d85c4921742e0",
           "alias": "agnes"
         }
       ]
@@ -432,7 +491,7 @@
         {
           "moduleId": "entrepreneur.agnes",
           "version": "1.10.0",
-          "sha256": "26b677e2d58a59e44c060a78b00ffb4d58fefceddae50341742f86c4e6be6f4d",
+          "sha256": "c53145c5a7c889427cb9f4771da467e366fa4c383165db4afe6d85c4921742e0",
           "alias": "agnes"
         }
       ]
@@ -474,7 +533,7 @@
         {
           "moduleId": "entrepreneur.agnes",
           "version": "1.10.0",
-          "sha256": "26b677e2d58a59e44c060a78b00ffb4d58fefceddae50341742f86c4e6be6f4d",
+          "sha256": "c53145c5a7c889427cb9f4771da467e366fa4c383165db4afe6d85c4921742e0",
           "alias": "agnes"
         }
       ]
@@ -485,22 +544,37 @@
       "modeId": "standard",
       "displayName": "标准模式",
       "description": "使用标准开局规则。",
-      "requires": ["core"],
+      "requires": [
+        "core"
+      ],
       "requiredCapabilities": [],
-      "setupRecipeRefs": [{ "packId": "core", "recipeId": "standard" }]
+      "setupRecipeRefs": [
+        {
+          "packId": "core",
+          "recipeId": "standard"
+        }
+      ]
     },
     {
       "modeId": "entrepreneur",
       "displayName": "企业家",
       "description": "使用企业家开局与回合规则。",
-      "mechanisms": ["entrepreneur_selection.v1"],
+      "mechanisms": [
+        "entrepreneur_selection.v1"
+      ],
       "requires": [
         "enterprise",
         "infected"
       ],
       "setupRecipeRefs": [
-        { "packId": "core", "recipeId": "standard" },
-        { "packId": "core", "recipeId": "entrepreneur" }
+        {
+          "packId": "core",
+          "recipeId": "standard"
+        },
+        {
+          "packId": "core",
+          "recipeId": "entrepreneur"
+        }
       ],
       "requiredCapabilities": []
     }

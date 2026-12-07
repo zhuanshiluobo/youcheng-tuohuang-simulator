@@ -30,8 +30,10 @@ namespace YC.Tests.EditMode
             current["Name"] = name;
             data.Seats.Single(seat => seat.PlayerId == 2).PlayerName = seatName;
             var local = players.Single(player => (int)player["PlayerId"] == 1);
+            local["Score"] = 7;
             local["Resources"] = new JObject { ["Originium"] = 11, ["OriginiumShard"] = 12,
                 ["Iron"] = 13, ["PureOriginium"] = 14, ["GoldVoucher"] = 15 };
+            current["Score"] = 18;
             current["Resources"] = new JObject { ["Originium"] = 91, ["OriginiumShard"] = 92,
                 ["Iron"] = 93, ["PureOriginium"] = 94, ["GoldVoucher"] = 95 };
             data.ArchiveJson = archive.ToString(Formatting.None);
@@ -62,7 +64,12 @@ namespace YC.Tests.EditMode
                     Assert.That(icons[index].sprite, Is.SameAs(Field<Sprite[]>(view, "playerMarkerSprites")[(int)current["Color"]]));
                     Assert.That(icons[index].sprite, Is.Not.Null);
                     Assert.That(resources[index].text,
-                        Is.EqualTo(string.Format(Field<string>(view, "resourceFormat"), 11, 12, 13, 14, 15)));
+                        Is.EqualTo("18分　" + string.Format(Field<string>(view, "resourceFormat"), 91, 92, 93, 94, 95)));
+                    data.Mode = LaunchMode.Host;
+                    Assert.That((int)refresh.Invoke(view, new object[] { index, data }), Is.EqualTo(2));
+                    Assert.That(resources[index].text,
+                        Is.EqualTo("本机 7分　" + string.Format(Field<string>(view, "resourceFormat"), 11, 12, 13, 14, 15)));
+                    data.Mode = LaunchMode.Local;
                     Assert.That(names[index].gameObject.activeSelf && icons[index].gameObject.activeSelf && resources[index].gameObject.activeSelf, Is.True);
                     refresh.Invoke(view, new object[] { index, null });
                     Assert.That(names[index].text, Is.Empty);
@@ -72,6 +79,9 @@ namespace YC.Tests.EditMode
                 }
                 Assert.That(JsonConvert.SerializeObject(data), Is.EqualTo(before), "预览不得改变规则原包及联机确认边界");
                 Assert.That(type.GetMethod("OpenSaveFailure", BindingFlags.Public | BindingFlags.Static), Is.Not.Null);
+                type.GetMethod("EnsureRowCapacity", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(view, new object[] { 9 });
+                var widgets = (System.Collections.IList)type.GetField("rowWidgets", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(view);
+                Assert.That(widgets.Count, Is.EqualTo(9));
             }
             finally { UnityEngine.Object.DestroyImmediate(root); }
         }

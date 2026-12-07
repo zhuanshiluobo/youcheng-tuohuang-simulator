@@ -129,7 +129,8 @@ namespace YC.Presentation.Validation
                 var s = store.ReadSizeStatistics();
                 Require(s.LastPreparedSequence == 1 && s.LastCommittedSequence == 1 && s.LastFinishedSequence == 1 && s.LastFinishedPhase == MatchSaveSizePhase.Completed &&
                     s.LastPreparedArchiveChars == data.ArchiveJson.Length && s.LastPreparedContinuationChars == data.ContinuationJson.Length &&
-                    s.LastCommittedFileBytes == new FileInfo(Path.Combine(destination, "隔离保存同步", "auto-1.json")).Length, "同步保存规模或序号不符");
+                    s.LastCommittedFileBytes == new FileInfo(Path.Combine(destination, "隔离保存同步", "auto-1.save.gz")).Length +
+                        new FileInfo(Path.Combine(destination, "隔离保存同步", "auto-1.meta.json")).Length, "同步保存规模或序号不符");
                 File.WriteAllText(Path.Combine(destination, "同步保存规模.json"), JsonConvert.SerializeObject(s, Formatting.Indented));
             });
             Check("异步两笔入队及准备失败取消不串号", () => {

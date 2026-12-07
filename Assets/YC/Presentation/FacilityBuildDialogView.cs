@@ -158,9 +158,13 @@ namespace YC.Presentation
                 runs.Add(new NumberRun(counts[i], new GameplayTextRunStyle("UiNumber", "Normal", Rgba(color))));
             }
             runs.Add(new TextRun(supplyDeckFormat.Substring(marker + 3)));
-            var document = new GameplayTextDocument(runs);
+            var document = new GameplayTextDocument(runs,
+                YC.Domain.State.StableIdFactory.Create("facility-supply-deck", counts[0].ToString(), counts[1].ToString(), counts[2].ToString(), counts[3].ToString()));
             supplyDeckText.text = document.ToPlainText();
-            supplyDeckDocument.Bind(document);
+            if (GameplayHudFrame.Active != null)
+                GameplayHudFrame.Active.RenderGameplayText(supplyDeckDocument, document, false);
+            else
+                supplyDeckDocument.Bind(document);
             ownedResources.SetCost(resources);
             var ids = new[] { FacilityCardDatabase.ExtensionHubRed, FacilityCardDatabase.ExtensionHubYellow,
                 FacilityCardDatabase.ExtensionHubBlue };

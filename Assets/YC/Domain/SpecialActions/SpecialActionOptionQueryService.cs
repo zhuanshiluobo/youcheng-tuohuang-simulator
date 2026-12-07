@@ -333,7 +333,7 @@ namespace YC.Domain.SpecialActions
             {
                 if (option.PaymentOptions.Count == 0)
                 {
-                    return "无法支付 1 个源石碎片及合计 3 个源岩/异铁。";
+                    return "无法支付 1 个源石及合计 3 个源岩/异铁。";
                 }
             }
             else if (definition.FixedCost != null && !player.Resources.CanPay(definition.FixedCost))

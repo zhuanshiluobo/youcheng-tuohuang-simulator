@@ -635,7 +635,7 @@ namespace YC.Infrastructure.Multiplayer
                 var player = new PlayerSeat
                 {
                     PlayerId = playerId, SteamId = LocalMirrorIdentity.ForPlayer(playerId),
-                    PlayerName = string.IsNullOrEmpty(playerName) ? "玩家 " + playerId : playerName,
+                    PlayerName = YC.Domain.Presentation.PlayerDisplayNameResolver.Resolve(playerId, playerName),
                     LobbyMemberPresent = true, OperatorId = connection.OperatorId
                 };
                 if (!configurationService.TryOccupySeat(currentRoom, player, out _)) return -1;

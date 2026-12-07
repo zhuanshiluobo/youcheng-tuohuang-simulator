@@ -37,21 +37,28 @@ namespace YC.Presentation
             if (label == null) label = GetComponent<Text>();
             if (fonts == null) return;
             var font = fonts.Get(role);
-            if (font != null && fonts.MissingGlyphFallback != null)
+            if (font != null && (fonts.MissingGlyphBoldFallback != null || fonts.MissingGlyphFallback != null))
             {
+                bool needsBoldFallback = role == UiFontRole.Emphasis || role == UiFontRole.SpecialWord;
+                var fallback = needsBoldFallback && fonts.MissingGlyphBoldFallback != null
+                    ? fonts.MissingGlyphBoldFallback
+                    : fonts.MissingGlyphFallback;
                 for (var i = 0; i < label.text.Length; i++)
                 {
                     var glyph = label.text[i];
                     if (glyph == '\n' || glyph == '\r' || glyph == '\t') continue;
                     if (!font.HasCharacter(glyph))
                     {
-                        font = fonts.MissingGlyphFallback;
+                        if (fallback != null && fallback.HasCharacter(glyph))
+                            font = fallback;
+                        else if (fonts.MissingGlyphFallback != null)
+                            font = fonts.MissingGlyphFallback;
                         break;
                     }
                 }
             }
             if (font != null) label.font = font;
-            label.fontStyle = style;
+            label.fontStyle = FontStyle.Normal;
         }
     }
 }

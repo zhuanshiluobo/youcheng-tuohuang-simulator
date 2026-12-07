@@ -50,12 +50,16 @@
     "playerDetails": [
       {
         "abilityId": "infected.award.permanent_support.cleanup",
-        "effectText": "在剩余游戏中，每个收尾阶段一次，获得3金券和1个任选基础资源（源岩、源石碎片或异铁），并移动1个你的影响力。",
+        "effectText": "在剩余游戏中，每个收尾阶段一次，获得3金券和1个任选基础资源（源岩、源石或异铁），并移动1个你的影响力。",
         "displayCategory": "PlayerEffect",
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "梅兰德基金会—授勋卡"
+        "displayName": "梅兰德基金会—授勋卡",
+        "effectTextRef": {
+          "key": "core:award.infected.award.permanent_support.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -80,5 +84,11 @@
       "presentationRef": "infected.award.permanent_support.cleanup",
       "actions": []
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:award.infected.award.permanent_support.description",
+      "arguments": []
+    }
+  }
 }

@@ -28,6 +28,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/no_entry.lua"
+    "effectScript": "lua/facilities/no_entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.reserve_extension_hub.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.reserve_extension_hub.description",
+      "arguments": []
+    }
   }
 }

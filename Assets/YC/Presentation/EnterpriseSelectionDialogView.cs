@@ -437,6 +437,7 @@ namespace YC.Presentation
             var readOnly = draft.Projection?.ReadOnly == true;
             navigationSaved = false; navigationFocus = null;
             draft.Clear();
+            if (this == null) return;
             if (GameplayHudFrame.Active != null)
             {
                 if (readOnly && returnFromInformation) GameplayHudFrame.Active.CloseInformationPage(gameObject);

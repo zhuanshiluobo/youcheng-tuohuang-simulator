@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "core:city_style.city_style_city_construction_frontier.layout": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方黄色；下方蓝色+蓝色+红色。"
+    },
+    "core:city_style.city_style_city_construction_frontier.effect": {
+      "parameters": {},
+      "template": "失去[icon:core:resource.score|value=1][icon:core:syntax.condition]从设施卡牌堆选择1张按正常费用建设，无论建设结果均洗混设施卡牌堆。"
+    },
+    "core:city_style.city_style_city_construction_frontier.description": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方黄色；下方蓝色+蓝色+红色。失去[icon:core:resource.score|value=1][icon:core:syntax.condition]从设施卡牌堆选择1张按正常费用建设，无论建设结果均洗混设施卡牌堆。"
+    },
+    "core:city_style.city_style_composite_power_system.layout": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方黄色；下方红色+黄色。"
+    },
+    "core:city_style.city_style_composite_power_system.effect": {
+      "parameters": {},
+      "template": "支付1[icon:core:resource.originium_shard]及合计3个[icon:core:resource.orirock]/[icon:core:resource.iron][icon:core:syntax.condition]免费执行1次[icon:core:rule.city_move]，并在经过的航道放置1个己方影响力。"
+    },
+    "core:city_style.city_style_composite_power_system.description": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方黄色；下方红色+黄色。支付1[icon:core:resource.originium_shard]及合计3个[icon:core:resource.orirock]/[icon:core:resource.iron][icon:core:syntax.condition]免费执行1次[icon:core:rule.city_move]，并在经过的航道放置1个己方影响力。"
+    },
+    "core:city_style.city_style_core_commercial_area.layout": {
+      "parameters": {},
+      "template": "同一横排相邻布局：蓝色设施+蓝色设施+红色设施。"
+    },
+    "core:city_style.city_style_core_commercial_area.effect": {
+      "parameters": {},
+      "template": "选择获得4[icon:core:resource.gold_voucher]/1[icon:core:resource.orirock]/1[icon:core:resource.iron]/1[icon:core:resource.originium_shard]，立即执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]。"
+    },
+    "core:city_style.city_style_core_commercial_area.description": {
+      "parameters": {},
+      "template": "同一横排相邻布局：蓝色设施+蓝色设施+红色设施。选择获得4[icon:core:resource.gold_voucher]/1[icon:core:resource.orirock]/1[icon:core:resource.iron]/1[icon:core:resource.originium_shard]，立即执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]。"
+    },
+    "core:city_style.city_style_efficient_mobile_management_system.layout": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。"
+    },
+    "core:city_style.city_style_efficient_mobile_management_system.effect": {
+      "parameters": {},
+      "template": "支付3[icon:core:resource.originium_shard][icon:core:syntax.condition]连续免费执行[icon:core:rule.city_move][icon:core:rule.city_move]。"
+    },
+    "core:city_style.city_style_efficient_mobile_management_system.description": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。支付3[icon:core:resource.originium_shard][icon:core:syntax.condition]连续免费执行[icon:core:rule.city_move][icon:core:rule.city_move]。"
+    },
+    "core:city_style.city_style_large_enterprise_park.layout": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方蓝色；下方红色+蓝色。"
+    },
+    "core:city_style.city_style_large_enterprise_park.effect": {
+      "parameters": {},
+      "template": "选择1家企业，对其连续执行[icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_upgrade]。"
+    },
+    "core:city_style.city_style_large_enterprise_park.description": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方蓝色；下方红色+蓝色。选择1家企业，对其连续执行[icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_upgrade]。"
+    },
+    "core:city_style.city_style_material_relay_station.layout": {
+      "parameters": {},
+      "template": "同一横排相邻布局：蓝色/红色设施+黄色设施。"
+    },
+    "core:city_style.city_style_material_relay_station.effect": {
+      "parameters": {},
+      "template": "宣告时获得样式宣告奖励。"
+    },
+    "core:city_style.city_style_material_relay_station.description": {
+      "parameters": {},
+      "template": "同一横排相邻布局：蓝色/红色设施+黄色设施。宣告时获得样式宣告奖励。"
+    },
+    "core:city_style.city_style_military_industrial_area.layout": {
+      "parameters": {},
+      "template": "同一横排相邻布局：蓝色/黄色设施+红色设施。"
+    },
+    "core:city_style.city_style_military_industrial_area.effect": {
+      "parameters": {},
+      "template": "放置等同于本样式上己方标记数的己方影响力（至多3个）。"
+    },
+    "core:city_style.city_style_military_industrial_area.description": {
+      "parameters": {},
+      "template": "同一横排相邻布局：蓝色/黄色设施+红色设施。放置等同于本样式上己方标记数的己方影响力（至多3个）。"
+    },
+    "core:city_style.city_style_mobilization_support_system.layout": {
+      "parameters": {},
+      "template": "同一横排相邻布局：黄色设施+黄色设施+红色设施。"
+    },
+    "core:city_style.city_style_mobilization_support_system.effect": {
+      "parameters": {},
+      "template": "移除1个对手影响力，尽量在原位置放置1个己方影响力。"
+    },
+    "core:city_style.city_style_mobilization_support_system.description": {
+      "parameters": {},
+      "template": "同一横排相邻布局：黄色设施+黄色设施+红色设施。移除1个对手影响力，尽量在原位置放置1个己方影响力。"
+    },
+    "core:city_style.city_style_pioneer_command_hub.layout": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。"
+    },
+    "core:city_style.city_style_pioneer_command_hub.effect": {
+      "parameters": {},
+      "template": "本行动轮额外执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]；使用角色牌时可按所选顺序执行策略和计谋。"
+    },
+    "core:city_style.city_style_pioneer_command_hub.description": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。本行动轮额外执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]；使用角色牌时可按所选顺序执行策略和计谋。"
+    },
+    "core:city_style.city_style_pioneer_outpost.layout": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方黄色；下方蓝色。"
+    },
+    "core:city_style.city_style_pioneer_outpost.effect": {
+      "parameters": {},
+      "template": "在移动城市所在资源点放置2个己方影响力，移动等同于本样式上己方标记数的己方影响力。"
+    },
+    "core:city_style.city_style_pioneer_outpost.description": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方黄色；下方蓝色。在移动城市所在资源点放置2个己方影响力，移动等同于本样式上己方标记数的己方影响力。"
+    },
+    "core:city_style.city_style_security_district.layout": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方蓝色；中间红色+蓝色；下方黄色+黄色+红色。"
+    },
+    "core:city_style.city_style_security_district.effect": {
+      "parameters": {},
+      "template": "本行动轮不能使用角色牌；依次选择2次：支付2[icon:core:resource.orirock]1[icon:core:resource.iron][icon:core:syntax.condition][icon:core:rule.replace]；或[icon:core:rule.deploy]获得1[icon:core:resource.originium_shard]；或[icon:core:rule.remove]获得2[icon:core:resource.iron]。"
+    },
+    "core:city_style.city_style_security_district.description": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方蓝色；中间红色+蓝色；下方黄色+黄色+红色。本行动轮不能使用角色牌；依次选择2次：支付2[icon:core:resource.orirock]1[icon:core:resource.iron][icon:core:syntax.condition][icon:core:rule.replace]；或[icon:core:rule.deploy]获得1[icon:core:resource.originium_shard]；或[icon:core:rule.remove]获得2[icon:core:resource.iron]。"
+    },
+    "core:city_style.city_style_source_stone_industrial_hub.layout": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方蓝色；中间红色+蓝色；下方黄色+黄色+红色。"
+    },
+    "core:city_style.city_style_source_stone_industrial_hub.effect": {
+      "parameters": {},
+      "template": "支付6[icon:core:resource.gold_voucher][icon:core:syntax.condition]本玩家行动轮获得至多2次额外主要行动。"
+    },
+    "core:city_style.city_style_source_stone_industrial_hub.description": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方蓝色；中间红色+蓝色；下方黄色+黄色+红色。支付6[icon:core:resource.gold_voucher][icon:core:syntax.condition]本玩家行动轮获得至多2次额外主要行动。"
+    },
+    "core:city_style.infected.city_style.district_management.layout": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方蓝色；下方黄色+红色。"
+    },
+    "core:city_style.infected.city_style.district_management.effect": {
+      "parameters": {},
+      "template": "可将1个[lit]II[/lit]级样式上的己方标记放回供应区[icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]。"
+    },
+    "core:city_style.infected.city_style.district_management.description": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方蓝色；下方黄色+红色。可将1个[lit]II[/lit]级样式上的己方标记放回供应区[icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]。"
+    },
+    "core:city_style.infected.city_style.emerging_buildings.layout": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方蓝色/红色；下方黄色+黄色+红色。"
+    },
+    "core:city_style.infected.city_style.emerging_buildings.effect": {
+      "parameters": {},
+      "template": "立即按正常费用在空位建设1张非彩色设施卡。"
+    },
+    "core:city_style.infected.city_style.emerging_buildings.description": {
+      "parameters": {},
+      "template": "[lit]2x2[/lit]局部布局：上方蓝色/红色；下方黄色+黄色+红色。立即按正常费用在空位建设1张非彩色设施卡。"
+    },
+    "core:city_style.infected.city_style.enterprise_offices.layout": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。"
+    },
+    "core:city_style.infected.city_style.enterprise_offices.effect": {
+      "parameters": {},
+      "template": "本行动轮不能使用角色牌；选择1家企业，对其执行[icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_special]。"
+    },
+    "core:city_style.infected.city_style.enterprise_offices.description": {
+      "parameters": {},
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。本行动轮不能使用角色牌；选择1家企业，对其执行[icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_special]。"
+    }
+  }
+}

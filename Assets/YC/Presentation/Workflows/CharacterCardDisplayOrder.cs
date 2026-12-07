@@ -59,6 +59,12 @@ namespace YC.Presentation.Workflows
                 var originalValues = definitionValues.Items.ToArray();
                 definitionValues.Items = display.CandidateIds.Select(id => originalValues[request.CandidateIds.IndexOf(id)]).ToList();
             }
+            var faceValues = display.PromptParameters?.Properties.Find(value => value.Name == "candidateFaceIds")?.Value;
+            if (faceValues?.Kind == NormalizedValueKind.Array && faceValues.Items.Count == request.CandidateIds.Count)
+            {
+                var originalFaces = faceValues.Items.ToArray();
+                faceValues.Items = display.CandidateIds.Select(id => originalFaces[request.CandidateIds.IndexOf(id)]).ToList();
+            }
             return display;
         }
     }

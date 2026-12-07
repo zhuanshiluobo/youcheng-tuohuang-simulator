@@ -645,6 +645,21 @@ namespace YC.Domain.State
         public string Value = string.Empty;
     }
 
+    public static class GameLogKinds
+    {
+        public const string CharacterSettlement = "character_settlement";
+        public const string CharacterCover = "character_cover";
+        public const string BuildFacility = "build_facility";
+        public const string DeployInfluence = "deploy_influence";
+        public const string DispatchInfluence = "dispatch_influence";
+        public const string Explore = "explore";
+        public const string MoveCity = "move_city";
+        public const string CollectResource = "collect_resource";
+        public const string DeclareCityStyle = "declare_city_style";
+        public const string UseSpecialAction = "use_special_action";
+        public const string EndAction = "end_action";
+    }
+
     [Serializable]
     public sealed class GameLogEntry
     {
@@ -652,6 +667,7 @@ namespace YC.Domain.State
         public string CommandId = string.Empty;
         public int PlayerId = -1;
         public string Visibility = "public";
+        public string Kind = string.Empty;
         public string Message = string.Empty;
     }
 

@@ -24,17 +24,25 @@
           "bottomPercent": 75.833333
         },
         "script": "lua/events/choices/event_red_03.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_03.choice.choice_02.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_01",
-        "description": "用设备刨开掩埋残骸的障碍，也许有更多的幸存者：获得 4 源岩、3 源石碎片",
+        "description": "用设备刨开掩埋残骸的障碍，也许有更多的幸存者：获得 4 源岩、3 源石",
         "button": {
           "topPercent": 75.833333,
           "bottomPercent": 94.166667
         },
         "script": "lua/events/choices/event_red_03.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_03.choice.choice_01.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -44,5 +52,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_red_03.description",
+      "arguments": []
+    }
+  }
 }

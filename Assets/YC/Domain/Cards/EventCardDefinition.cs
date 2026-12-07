@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using YC.Domain.Presentation;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
@@ -238,7 +239,7 @@ namespace YC.Domain.Cards
                 case ResourceType.Originium:
                     return "源岩";
                 case ResourceType.OriginiumShard:
-                    return "源石碎片";
+                    return "源石";
                 case ResourceType.Iron:
                     return "异铁";
                 case ResourceType.PureOriginium:
@@ -263,6 +264,7 @@ namespace YC.Domain.Cards
     {
         public string ChoiceId = string.Empty;
         public string Description = string.Empty;
+        public GameplayTextRef DescriptionRef;
         public EventCardChoiceButton Button;
         public string Script = string.Empty;
         public string Version = string.Empty;
@@ -282,6 +284,7 @@ namespace YC.Domain.Cards
         public string CardId = string.Empty;
         public string Name = string.Empty;
         public string Description = string.Empty;
+        public GameplayTextRef DescriptionRef;
         public EventColor Color;
         public ResourceType ResourceType;
         public int ResourceAmount = 1;

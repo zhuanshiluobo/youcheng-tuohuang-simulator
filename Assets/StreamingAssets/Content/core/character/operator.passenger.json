@@ -94,14 +94,17 @@
     "playerDetails": [
       {
         "abilityId": "operator.passenger.tactic",
-        "effectText": "计谋·隐蔽仓库（持续性）：从你的供应在本牌上放置至多5个玩家标记。每次支付资源时，可移除此牌上至多2个标记，替代等量源岩、源石碎片或异铁；同一次整笔支付合计至多替代2个，不能替代金券或至纯源石，也不能出售。牌上没有标记时，将本角色移至角色弃牌区。",
+        "effectText": "支付资源时：可移除此牌上至多2个标记，替代等量源岩／源石／异铁。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [
           "markers"
         ],
         "includeCoverSlots": false,
-        "displayName": "异客"
+        "displayName": "异客",
+        "effectTextRef": {
+          "key": "core:character.operator.passenger.tactic.detail"
+        }
       }
     ]
   },

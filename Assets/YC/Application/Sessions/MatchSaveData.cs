@@ -15,6 +15,7 @@ namespace YC.Application.Sessions
         public int PlayerId;
         public PlayerColor Color;
         public string Name = string.Empty;
+        public int Score;
         public ResourceSet Resources = new ResourceSet();
     }
 
@@ -23,6 +24,7 @@ namespace YC.Application.Sessions
     {
         public int CurrentPlayerId = -1;
         public int ActionRound;
+        public GamePhase Phase;
         public int EventDeckSeed;
         public List<int> LaunchPlayerOrder = new List<int>();
         public GameRuleConfiguration RuleConfiguration;
@@ -280,7 +282,39 @@ namespace YC.Application.Sessions
             }).ConfigureAwait(false);
         }
 
-        public const int CurrentVersion = 3;
+        /// <summary>联机通用：只读已发布固定确认点（Host/Client 均可），序列化与Validate全部在后台完成。</summary>
+        public static Task<MatchSaveData> CreateFromOnlineSnapshotAsync(MatchSaveData header, SimulationPublishedSnapshot snapshot)
+            => CreateFromOnlineSnapshotAsync(header, snapshot, null);
+        public static async Task<MatchSaveData> CreateFromOnlineSnapshotAsync(MatchSaveData header, SimulationPublishedSnapshot snapshot, ValidationScope validation)
+        {
+            if (header == null || snapshot == null || header.Mode != LaunchMode.Host ||
+                header.LocalPlayerId != snapshot.LocalPlayerId || !string.IsNullOrEmpty(header.GameId) && header.GameId != snapshot.GameId)
+                throw new ArgumentException("published_save_identity_invalid");
+            var data = new MatchSaveData { Format = header.Format, Version = header.Version, SavedUtcTicks = header.SavedUtcTicks,
+                Mode = header.Mode, LocalTestNetwork = header.LocalTestNetwork, LocalPlayerId = header.LocalPlayerId, HostSteamId = header.HostSteamId,
+                ReplayCommandsJson = header.ReplayCommandsJson, BotStateJson = header.BotStateJson,
+                Seats = header.Seats?.Select(seat => seat?.Clone()).ToList() };
+            validation?.Point("save.checkpoint.begin");
+            SimulationRecoveryCheckpointDto checkpoint;
+            try { checkpoint = await snapshot.CreateOnlineSaveCheckpointAsync().ConfigureAwait(false); }
+            finally { validation?.Point("save.checkpoint.end"); }
+            return await Task.Run(() =>
+            {
+                validation?.Source(checkpoint.Archive.Snapshot.State.EffectRuntime?.StateRevision ?? 0);
+                using var marker = validation?.BeginStage("save.prepare.snapshot");
+                data.GameId = snapshot.GameId; data.ContentHash = snapshot.ContentHash; data.MapId = snapshot.MapId; data.Round = snapshot.Round;
+                if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
+                data.Preview = CreatePreviewFromState(checkpoint.Archive.Snapshot.State);
+                data.ArchiveJson = HostRecoveryService.SerializeArchive(checkpoint.Archive);
+                data.ContinuationJson = SimulationConfirmedRecoveryInstaller.SerializeContinuation(checkpoint.Continuation);
+                data.SimulationBaselineJson = SimulationConfirmedRecoveryInstaller.SerializeBaseline(checkpoint.Baseline);
+                data.SimulationCheckpointJson = null;
+                if (validation == null) data.Validate(); else validation.Validate(data);
+                return data;
+            }).ConfigureAwait(false);
+        }
+
+        public const int CurrentVersion = 4;
         public string Format = "YC.MatchSave";
         public int Version = CurrentVersion;
         public long SavedUtcTicks;
@@ -310,6 +344,7 @@ namespace YC.Application.Sessions
             {
                 CurrentPlayerId = state.CurrentPlayerId,
                 ActionRound = state.ActionRound,
+                Phase = state.Phase,
                 EventDeckSeed = state.EventDeckSeed,
                 LaunchPlayerOrder = state.LaunchPlayerOrder == null ? new List<int>() : new List<int>(state.LaunchPlayerOrder),
                 RuleConfiguration = state.RuleConfiguration?.Clone(),
@@ -326,6 +361,7 @@ namespace YC.Application.Sessions
                         PlayerId = player.PlayerId,
                         Color = player.Color,
                         Name = player.Name ?? string.Empty,
+                        Score = player.Score,
                         Resources = new ResourceSet
                         {
                             Originium = player.Resources?.Originium ?? 0,
@@ -352,6 +388,7 @@ namespace YC.Application.Sessions
                         ["PlayerId"] = player.PlayerId,
                         ["Color"] = (int)player.Color,
                         ["Name"] = player.Name ?? string.Empty,
+                        ["Score"] = player.Score,
                         ["Resources"] = new JObject
                         {
                             ["Originium"] = player.Resources?.Originium ?? 0,
@@ -371,6 +408,7 @@ namespace YC.Application.Sessions
                 ["Round"] = owner.Round,
                 ["CurrentPlayerId"] = preview.CurrentPlayerId,
                 ["ActionRound"] = preview.ActionRound,
+                ["Phase"] = (int)preview.Phase,
                 ["EventDeckSeed"] = preview.EventDeckSeed,
                 ["LaunchPlayerOrder"] = new JArray(preview.LaunchPlayerOrder ?? new List<int>()),
                 ["RuleConfiguration"] = preview.RuleConfiguration == null ? JValue.CreateNull() : JToken.FromObject(preview.RuleConfiguration),
@@ -413,8 +451,7 @@ namespace YC.Application.Sessions
         public MatchSaveData CreateDetachedCopy()
         {
             var copy = (MatchSaveData)MemberwiseClone();
-            copy.Seats = Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId,
-                OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToList();
+            copy.Seats = Seats?.Select(s => s?.Clone()).ToList();
             copy.Preview = Preview == null ? null : JsonConvert.DeserializeObject<MatchSavePreviewDto>(JsonConvert.SerializeObject(Preview));
             copy.previewMetadata = previewMetadata == null ? null : (JObject)previewMetadata.DeepClone();
             return copy;
@@ -430,8 +467,19 @@ namespace YC.Application.Sessions
             return new MatchSaveData { Format = Format, Version = Version, SavedUtcTicks = SavedUtcTicks,
                 Mode = Mode, LocalTestNetwork = LocalTestNetwork, LocalPlayerId = LocalPlayerId, HostSteamId = HostSteamId,
                 MapId = MapId, GameId = GameId, Round = Round, ContentHash = ContentHash,
-                Seats = Seats?.Select(s => s == null ? null : new MatchSaveSeat { PlayerId = s.PlayerId, SteamId = s.SteamId,
-                    OperatorId = s.OperatorId, PlayerName = s.PlayerName, Color = s.Color }).ToList(),
+                Seats = Seats?.Select(s => s?.Clone()).ToList(),
+                previewMetadata = metadata };
+        }
+        /// <summary>仅由已校验的轻量元数据头构建只读展示副本，不持有完整归档正文。</summary>
+        public static MatchSaveData CreateMetadataPreviewFromHeader(MatchSaveData headerSkeleton)
+        {
+            if (headerSkeleton == null || headerSkeleton.Preview == null)
+                throw new System.IO.InvalidDataException("存档元数据缺少预览摘要。");
+            var metadata = ToPreviewJObject(headerSkeleton, headerSkeleton.Preview);
+            return new MatchSaveData { Format = headerSkeleton.Format, Version = headerSkeleton.Version, SavedUtcTicks = headerSkeleton.SavedUtcTicks,
+                Mode = headerSkeleton.Mode, LocalTestNetwork = headerSkeleton.LocalTestNetwork, LocalPlayerId = headerSkeleton.LocalPlayerId, HostSteamId = headerSkeleton.HostSteamId,
+                MapId = headerSkeleton.MapId, GameId = headerSkeleton.GameId, Round = headerSkeleton.Round, ContentHash = headerSkeleton.ContentHash,
+                Seats = headerSkeleton.Seats?.Select(s => s?.Clone()).ToList(),
                 previewMetadata = metadata };
         }
         // 完整存档不缓存可变树；列表副本每次返回独立投影，不与调用方共享修改。
@@ -583,14 +631,14 @@ namespace YC.Application.Sessions
                         if (name == "SchemaVersion" || name == "ContentHash") return Shape.Full;
                         break;
                     case Shape.State:
-                        if (metadata && (name == "CurrentPlayerId" || name == "ActionRound")) return Shape.Full;
+                        if (metadata && (name == "CurrentPlayerId" || name == "ActionRound" || name == "Phase")) return Shape.Full;
                         if (name == "Players") return Shape.Players;
                         if (name == "ContentPackHash" || name == "GameId" || name == "MapId" || name == "Round" ||
                             name == "RuleConfiguration" || name == "RandomRuntime" || name == "EventDeckSeed" ||
                             name == "LaunchPlayerOrder") return Shape.Full;
                         break;
                     case Shape.Player:
-                        if (metadata && (name == "Name" || name == "Resources")) return Shape.Full;
+                        if (metadata && (name == "Name" || name == "Score" || name == "Resources")) return Shape.Full;
                         if (name == "PlayerId" || name == "Color") return Shape.Full;
                         break;
                     case Shape.Journal:
@@ -677,6 +725,7 @@ namespace YC.Application.Sessions
         {
             if (preview.CurrentPlayerId != ((int?)state["CurrentPlayerId"] ?? -1) ||
                 preview.ActionRound != ((int?)state["ActionRound"] ?? 0) ||
+                preview.Phase != (GamePhase)((int?)state["Phase"] ?? 0) ||
                 preview.EventDeckSeed != ((int?)state["EventDeckSeed"] ?? 0) ||
                 preview.LaunchPlayerOrder == null || !preview.LaunchPlayerOrder.SequenceEqual(launchOrder) ||
                 preview.RuleConfiguration == null || preview.RandomRuntime == null ||
@@ -689,6 +738,7 @@ namespace YC.Application.Sessions
                 var p = preview.Players[i];
                 var raw = rawPlayers[i];
                 if (p == null || p.PlayerId != (int)raw["PlayerId"] || (int)p.Color != (int)raw["Color"] ||
+                    p.Score != ((int?)raw["Score"] ?? 0) ||
                     !string.Equals(p.Name ?? string.Empty, (string)raw["Name"] ?? string.Empty, StringComparison.Ordinal))
                     return false;
                 var res = raw["Resources"];

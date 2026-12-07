@@ -20,11 +20,11 @@
     },
     "core:entrepreneur.M.M07.description": {
       "parameters": {},
-      "template": "[icon:core:timing.score_settlement]：每有1个有设施叠放的设施格，获得[icon:core:resource.score|value=1]，1[icon:core:resource.iron]。"
+      "template": "[icon:core:timing.score_settlement]每有1个有设施叠放的设施格，获得[icon:core:resource.score|value=1]，1[icon:core:resource.iron]。"
     },
     "core:entrepreneur.M.M08.description": {
       "parameters": {},
-      "template": "[icon:core:timing.score_settlement]：自动选择设施最多的[b]1[/b]个设施格；其中每有[b]1[/b]个设施，获得[icon:core:resource.score|value=2]。"
+      "template": "[icon:core:timing.score_settlement]自动选择设施最多的1个设施格；其中每有1个设施，获得[icon:core:resource.score|value=2]。"
     },
     "core:entrepreneur.M.urban.vouchers": {
       "parameters": {
@@ -82,7 +82,7 @@
     },
     "core:entrepreneur.M.blueprint.to_bottom": {
       "parameters": {},
-      "template": "选择1张设施供应区的设施牌，将其移至设施牌堆底。"
+      "template": "选择1张设施供应区的设施卡，将其移至设施卡牌堆底。"
     },
     "core:entrepreneur.M.M07.scored": {
       "parameters": {
@@ -107,19 +107,19 @@
     },
     "core:entrepreneur.M.M11.resources": {
       "parameters": {},
-      "template": "选择要获得的资源：合计2个[icon:core:resource.orirock]/[icon:core:resource.originium_shard]/[icon:core:resource.iron]。"
+      "template": "选择要获得的资源：合计2个[icon:core:resource.orirock]／[icon:core:resource.originium_shard]／[icon:core:resource.iron]。"
     },
     "core:entrepreneur.M.M12.condition": {
       "parameters": {},
-      "template": "[b]支付1[icon:core:resource.pure_originium][icon:core:syntax.condition][icon:core:rule.build]，[icon:core:rule.deploy]。[/b]"
+      "template": "支付1[icon:core:resource.pure_originium][icon:core:syntax.condition][icon:core:rule.build][icon:core:rule.deploy]。"
     },
     "core:entrepreneur.M.blueprint.choose_supply": {
       "parameters": {},
-      "template": "选择设施供应区中1张非彩色设施牌。"
+      "template": "选择设施供应区中1张非彩色设施卡。"
     },
     "core:entrepreneur.M.blueprint.choose_card": {
       "parameters": {},
-      "template": "从建设图纸中选择1张与所选设施牌[b]相同颜色[/b]的牌。"
+      "template": "从建设图纸中选择1张与所选设施卡[b]相同颜色[/b]的牌。"
     },
     "core:entrepreneur.M.blueprint.item": {
       "parameters": {
@@ -147,7 +147,7 @@
     },
     "core:entrepreneur.M.action.M05.description": {
       "parameters": {},
-      "template": "[icon:core:timing.special_action]进行1次探索或[icon:core:rule.deploy][icon:core:rule.deploy]。选择设施供应区中1张非彩色设施牌，将建设图纸中1张[b]相同颜色[/b]的牌与其互换。"
+      "template": "[icon:core:timing.special_action]进行1次探索或[icon:core:rule.deploy][icon:core:rule.deploy]。选择设施供应区中1张非彩色设施卡，将建设图纸中1张[b]相同颜色[/b]的牌与其互换。"
     },
     "core:entrepreneur.M.action.M06.name": {
       "parameters": {},
@@ -155,7 +155,7 @@
     },
     "core:entrepreneur.M.action.M06.description": {
       "parameters": {},
-      "template": "[icon:core:timing.special_action]支付1[icon:core:resource.originium_shard][icon:core:syntax.condition][b]免费[/b][icon:core:rule.city_move]。选择设施供应区中1张非彩色设施牌，将建设图纸中1张[b]相同颜色[/b]的牌放置于其下。"
+      "template": "[icon:core:timing.special_action]支付1[icon:core:resource.originium_shard][icon:core:syntax.condition][b]免费[/b][icon:core:rule.city_move]。选择设施供应区中1张非彩色设施卡，将建设图纸中1张[b]相同颜色[/b]的牌放置于其下。"
     },
     "core:entrepreneur.M.action.M09.name": {
       "parameters": {},
@@ -163,7 +163,7 @@
     },
     "core:entrepreneur.M.action.M09.description": {
       "parameters": {},
-      "template": "[icon:core:timing.quick_action]选择设施供应区中1张非彩色设施牌，将建设图纸中1张[b]相同颜色[/b]的牌放置于其上。之后选择1张设施供应区的设施牌，将其移至设施牌堆底。"
+      "template": "[icon:core:timing.quick_action]选择设施供应区中1张非彩色设施卡，将建设图纸中1张[b]相同颜色[/b]的牌放置于其上。之后选择1张设施供应区的设施卡，将其移至设施卡牌堆底。"
     },
     "core:entrepreneur.M.action.M10.name": {
       "parameters": {},
@@ -179,7 +179,7 @@
     },
     "core:entrepreneur.M.action.M11.description": {
       "parameters": {},
-      "template": "[icon:core:timing.quick_action]将1个设施从城市面板放回游戏盒[icon:core:syntax.condition][icon:core:rule.deploy]，获得合计2个[icon:core:resource.orirock]/[icon:core:resource.originium_shard]/[icon:core:resource.iron]。"
+      "template": "[icon:core:timing.quick_action]将1个设施从城市面板放回游戏盒[icon:core:syntax.condition][icon:core:rule.deploy]，获得合计2个[icon:core:resource.orirock]／[icon:core:resource.originium_shard]／[icon:core:resource.iron]。"
     },
     "core:entrepreneur.M.action.M12.name": {
       "parameters": {},
@@ -187,7 +187,7 @@
     },
     "core:entrepreneur.M.action.M12.description": {
       "parameters": {},
-      "template": "[icon:core:timing.quick_action]支付1[icon:core:resource.pure_originium][icon:core:syntax.condition][icon:core:rule.build]，[icon:core:rule.deploy]。"
+      "template": "[icon:core:timing.quick_action]支付1[icon:core:resource.pure_originium][icon:core:syntax.condition][icon:core:rule.build][icon:core:rule.deploy]。"
     },
     "core:entrepreneur.M.M01.name": {
       "parameters": {},
@@ -195,7 +195,7 @@
     },
     "core:entrepreneur.M.M01.description": {
       "parameters": {},
-      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]马丁·费舍尔以外的企业家建设时可以支付1[icon:core:resource.gold_voucher]以代替1[icon:core:resource.orirock]/[icon:core:resource.originium_shard]/[icon:core:resource.iron]。"
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]马丁·费舍尔以外的企业家建设时可以支付1[icon:core:resource.gold_voucher]以代替1[icon:core:resource.orirock]／[icon:core:resource.originium_shard]／[icon:core:resource.iron]。"
     },
     "core:entrepreneur.M.additional_core_tower.description": {
       "parameters": {},
@@ -215,19 +215,19 @@
     },
     "core:entrepreneur.M.M07.immediate.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]：从你的玩家供应堆建设[b]1张核心指挥塔[/b]。"
+      "template": "[icon:core:timing.immediate]从你的玩家供应堆建设1张[b]核心指挥塔[/b]。"
     },
     "core:entrepreneur.M.M08.immediate.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]：从你的玩家供应堆建设[b]1张核心指挥塔[/b]，之后从余下的[b]延伸枢纽[/b]中选择[b]1[/b]张建设。"
+      "template": "[icon:core:timing.immediate]从你的玩家供应堆建设1张[b]核心指挥塔[/b]，之后从余下的[b]延伸枢纽[/b]中选择1张建设。"
     },
     "core:entrepreneur.M.M09.immediate.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]：[icon:core:rule.deploy]，获得[b]10[/b][icon:core:resource.gold_voucher]。"
+      "template": "[icon:core:timing.immediate][icon:core:rule.deploy]，获得10[icon:core:resource.gold_voucher]。"
     },
     "core:entrepreneur.M.M10.immediate.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]：获得[b]10[/b][icon:core:resource.gold_voucher]。"
+      "template": "[icon:core:timing.immediate]获得10[icon:core:resource.gold_voucher]。"
     }
   },
   "assets": {},

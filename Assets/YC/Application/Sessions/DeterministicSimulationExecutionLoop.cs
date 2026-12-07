@@ -429,6 +429,16 @@ namespace YC.Application.Sessions
             if (!TryReadPublishedSnapshot(out var snapshot)) return FailedBackgroundCheckpoint("simulation_snapshot_not_ready");
             return snapshot.CreateSaveCheckpointAsync();
         }
+        public Task<SimulationRecoveryCheckpointDto> CreateOnlineSaveCheckpointAsync()
+        {
+            if (background == null)
+            {
+                return TryCreateOnlineSaveCheckpoint(out var checkpoint, out var result) ? Task.FromResult(checkpoint) :
+                    Task.FromException<SimulationRecoveryCheckpointDto>(new InvalidOperationException(result.ErrorCode + ":" + result.Reason));
+            }
+            if (!TryReadPublishedSnapshot(out var snapshot)) return FailedBackgroundCheckpoint("simulation_snapshot_not_ready");
+            return snapshot.CreateOnlineSaveCheckpointAsync();
+        }
         public Task<SimulationRecoveryCheckpointDto> CreateConfirmedRecoveryCheckpointAsync(long expectedConfirmedSequence, long targetEpoch)
         {
             if (background == null)
@@ -546,7 +556,7 @@ namespace YC.Application.Sessions
                 sequencer?.LastSequencedSequence ?? replica.LastAppliedSequence, validatedThrough, stopped, requiresRecovery, recoveryFrozen,
                 windows.Values.Select(Permission), backgroundFrozenBoundaries, permits.Keys, publishedHistory,
                 lastFault, queue.Values.Concat(ReadUnconfirmedWindowTail()), checkpoint, session.BackgroundCommitVersion,
-                backgroundRequestAuthorities, ReadWindowExecutionFrame(), unchangedState);
+                backgroundRequestAuthorities, ReadWindowExecutionFrame(), unchangedState, latestPermittedSaveCheckpoint);
         }
 
         private bool TryCreateBackgroundProposalCore(GameCommand command, bool isHostBot, out OperationCommandProposalDto proposal, out ValidationResult validation)

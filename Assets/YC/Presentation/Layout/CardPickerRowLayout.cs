@@ -121,6 +121,11 @@ namespace YC.Presentation
             var size = viewport.rect.size;
             var minimum = Mathf.Ceil(minimumFaceWidth / widthStep) * widthStep;
             var width = 0f;
+            if (cards.Count > 0 && HasCustomAspectCards())
+            {
+                LayoutMixedOrLandscapeCards(size, minimum);
+                return;
+            }
             if (cards.Count > 0)
             {
                 var fittingCount = Mathf.Min(cards.Count, Mathf.Max(1, visibleCardLimit));
@@ -143,6 +148,70 @@ namespace YC.Presentation
 
             foreach (var card in cards) ApplyCardInputs(card);
             // 本组件与HLG同挂一处，组件顺序可能使HLG先计算。更新输入后重测原生HLG，不自行排位。
+            row.CalculateLayoutInputHorizontal();
+        }
+
+        private bool HasCustomAspectCards()
+        {
+            for (var i = 0; i < cards.Count; i++)
+                if (cards[i].HasCustomAspect) return true;
+            return false;
+        }
+
+        private void LayoutMixedOrLandscapeCards(Vector2 size, float minimum)
+        {
+            float maxLongSide = maximumFaceWidth * faceHeightPerWidth;
+            float maxAspect = 0f;
+            bool hasLandscape = false;
+            for (var i = 0; i < cards.Count; i++)
+            {
+                float aspect = cards[i].EffectiveArtworkAspect;
+                if (aspect > maxAspect) maxAspect = aspect;
+                if (cards[i].IsLandscapeArtwork) hasLandscape = true;
+            }
+            int limit = hasLandscape ? Mathf.Max(1, Mathf.FloorToInt(visibleCardLimit / faceHeightPerWidth)) : Mathf.Max(1, visibleCardLimit);
+            int fittingCount = Mathf.Min(cards.Count, limit);
+            float capByLongSide = maxAspect > 1f ? maxLongSide / maxAspect : maxLongSide;
+            float minShortSide = Mathf.Max(60f, minimum / Mathf.Max(1f, maxAspect));
+            float viewHeight = Mathf.Max(minShortSide, Mathf.Min(referenceViewportHeight, Mathf.Max(0f, size.y)) - 2f * verticalInset);
+            float aspectSum = 0f;
+            for (var i = 0; i < fittingCount; i++) aspectSum += cards[i].EffectiveArtworkAspect;
+            float capByWidth = aspectSum > 0.001f
+                ? Mathf.Max(minShortSide, (size.x - (fittingCount - 1) * spacing - 2f * fittingCount * horizontalInset) / aspectSum)
+                : capByLongSide;
+            float rowHeight = Mathf.Min(capByLongSide, Mathf.Min(viewHeight, capByWidth));
+
+            float MeasureRowWidth(float height)
+            {
+                float total = 2f * RowSidePadding(cards.Count) + Mathf.Max(0, cards.Count - 1) * spacing;
+                for (var i = 0; i < cards.Count; i++)
+                    total += height * cards[i].EffectiveArtworkAspect + 2f * horizontalInset;
+                return total;
+            }
+
+            measuredContentWidth = MeasureRowWidth(rowHeight);
+            if (IsOverflowing)
+            {
+                float viewHeightWithBar = Mathf.Max(minShortSide,
+                    Mathf.Min(referenceViewportHeight, Mathf.Max(0f, size.y)) - 2f * verticalInset - Mathf.CeilToInt(scrollbarReservedHeight));
+                if (rowHeight > viewHeightWithBar)
+                {
+                    rowHeight = viewHeightWithBar;
+                    measuredContentWidth = MeasureRowWidth(rowHeight);
+                }
+            }
+
+            float representativeWidth = rowHeight / faceHeightPerWidth;
+            if (!Mathf.Approximately(representativeWidth, CardFaceWidth) || size != lastViewportSize)
+                revealSelection = true;
+            lastViewportSize = size;
+            CardFaceWidth = representativeWidth;
+            ApplyRowPadding();
+            var requiredHeight = rowHeight + 2f * verticalInset + (IsOverflowing ? Mathf.CeilToInt(scrollbarReservedHeight) : 0f);
+            FitsAvailableHeight = requiredHeight <= size.y + .01f;
+
+            for (var i = 0; i < cards.Count; i++)
+                ApplyCardInputs(cards[i], rowHeight * cards[i].EffectiveArtworkAspect, rowHeight);
             row.CalculateLayoutInputHorizontal();
         }
 
@@ -202,21 +271,24 @@ namespace YC.Presentation
         private float RowWidth(int count, float faceWidth) => 2f * RowSidePadding(count) +
             count * (faceWidth + 2f * horizontalInset) + Mathf.Max(0, count - 1) * spacing;
 
-        private void ApplyCardInputs(FacilityEffectCardView card)
+        private void ApplyCardInputs(FacilityEffectCardView card) => ApplyCardInputs(card, CardFaceWidth, CardFaceHeight);
+
+        private void ApplyCardInputs(FacilityEffectCardView card, float faceWidth, float faceHeight)
         {
             var item = card.GetComponent<LayoutElement>();
             var column = card.GetComponent<VerticalLayoutGroup>();
             var face = card.transform.Find("Card Face");
             var faceElement = face == null ? null : face.GetComponent<LayoutElement>();
             if (item == null || column == null || faceElement == null) return;
-            SetSizeInput(item, CardFaceWidth + 2f * horizontalInset, CardFaceHeight + 2f * verticalInset);
-            SetSizeInput(faceElement, CardFaceWidth, CardFaceHeight);
+            SetSizeInput(item, faceWidth + 2f * horizontalInset, faceHeight + 2f * verticalInset);
+            SetSizeInput(faceElement, faceWidth, faceHeight);
             SetPadding(column, horizontalInset, verticalInset);
             column.spacing = 0f;
             column.childAlignment = TextAnchor.MiddleCenter;
             column.childControlWidth = column.childControlHeight = true;
             column.childForceExpandWidth = column.childForceExpandHeight = false;
             column.childScaleWidth = column.childScaleHeight = false;
+            card.ApplySlotFrame(new Vector2(faceWidth, faceHeight));
             if (card.DetailsButton != null)
             {
                 var details = card.DetailsButton.GetComponent<LayoutElement>();

@@ -87,7 +87,17 @@
     "luaAbilityId": "city_style_large_enterprise_park.special",
     "luaCompletionHandlerId": "",
     "luaVersion": "1.0.0",
-    "effectScript": "lua/city_styles/city_style_large_enterprise_park.special.lua"
+    "effectScript": "lua/city_styles/city_style_large_enterprise_park.special.lua",
+    "layoutDescription": "2x2局部布局：上方蓝色；下方红色+蓝色。",
+    "effectDescription": "选择1家企业，连续提升2级合作等级。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_large_enterprise_park.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_large_enterprise_park.effect",
+      "arguments": []
+    }
   },
   "abilitySources": [
     {
@@ -191,5 +201,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_large_enterprise_park.description",
+      "arguments": []
+    }
+  }
 }

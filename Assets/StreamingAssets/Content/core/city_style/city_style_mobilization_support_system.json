@@ -76,7 +76,17 @@
     "luaSubscriptionId": "city-styles.mobilization",
     "luaAbilityId": "city_styles.mobilization",
     "luaCompletionHandlerId": "city-styles.mobilization.after_target",
-    "luaVersion": "1.1.0"
+    "luaVersion": "1.1.0",
+    "layoutDescription": "同一横排相邻布局：黄色设施+黄色设施+红色设施。",
+    "effectDescription": "移除 1 个对手影响力，再尽量在原槽位放置自己的影响力。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_mobilization_support_system.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_mobilization_support_system.effect",
+      "arguments": []
+    }
   },
   "expansionId": "core",
   "replaces": null,
@@ -183,5 +193,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_mobilization_support_system.description",
+      "arguments": []
+    }
+  }
 }

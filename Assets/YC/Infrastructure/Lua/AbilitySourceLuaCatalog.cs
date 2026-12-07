@@ -70,7 +70,15 @@ namespace YC.Infrastructure.Lua
                     if (pair.Name == "abilitySources" && ((Newtonsoft.Json.Linq.JObject)value).GetValue("repeatPolicy", StringComparison.OrdinalIgnoreCase) is Newtonsoft.Json.Linq.JToken repeat &&
                         (repeat.Type != Newtonsoft.Json.Linq.JTokenType.String || (string)repeat != "once" && (string)repeat != "unbounded"))
                         throw new InvalidDataException("cleanup_repeat_policy_invalid");
-                    if (pair.Name == "abilitySources") foreach (var action in value["actions"] ?? value["Actions"] ?? new Newtonsoft.Json.Linq.JArray()) Check(action, typeof(AbilityActionDeclaration));
+                    if (pair.Name == "abilitySources") foreach (var action in value["actions"] ?? value["Actions"] ?? new Newtonsoft.Json.Linq.JArray())
+                    {
+                        Check(action, typeof(AbilityActionDeclaration));
+                        var actionObj = (Newtonsoft.Json.Linq.JObject)action;
+                        foreach (string field in new[] { "cardDefinitionId", "cardFaceId", "cardArtwork" })
+                            if (actionObj.GetValue(field, StringComparison.OrdinalIgnoreCase) is Newtonsoft.Json.Linq.JToken token &&
+                                token.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                                throw new InvalidDataException("ability_action_card_binding_invalid:" + field);
+                    }
                     if (pair.Name == "abilitySources" && ((Newtonsoft.Json.Linq.JObject)value).GetValue("completedEffectTypes", StringComparison.OrdinalIgnoreCase) is Newtonsoft.Json.Linq.JToken completed &&
                         (completed is not Newtonsoft.Json.Linq.JArray types || types.Any(t => t.Type != Newtonsoft.Json.Linq.JTokenType.String || string.IsNullOrWhiteSpace((string)t))))
                         throw new InvalidDataException("ability_completion_filter_invalid");
@@ -101,6 +109,15 @@ namespace YC.Infrastructure.Lua
                 foreach (var action in source.Actions)
                 {
                     if (string.IsNullOrEmpty(action.PresentationRef) || !PresentationExists(content, action.PresentationRef)) throw new InvalidDataException("ability_action_presentation_missing:" + action.ActionId);
+                    action.CardDefinitionId ??= "";
+                    action.CardFaceId ??= "";
+                    action.CardArtwork ??= "";
+                    if (!string.IsNullOrEmpty(action.CardArtwork))
+                    {
+                        if (!string.IsNullOrEmpty(action.CardDefinitionId) || !string.IsNullOrEmpty(action.CardFaceId))
+                            throw new InvalidDataException("ability_action_card_binding_conflict:" + action.ActionId);
+                        pack.ReadArtwork(action.CardArtwork);
+                    }
                     pack.Presentation.ValidateReferences(action.Presentation);
                 }
             }
@@ -110,6 +127,28 @@ namespace YC.Infrastructure.Lua
                 if (handler == null || string.IsNullOrEmpty(handler.HandlerId) || !handlers.Add(handler.HandlerId) || string.IsNullOrEmpty(handler.Version) || string.IsNullOrEmpty(handler.Script)) throw new InvalidDataException("ability_handler_invalid:" + content.DefinitionId);
                 pack.LoadScript(handler.Script);
             }
+        }
+        public static void ValidateActionCardBindings(ExternalContentPack pack, IEnumerable<ExternalContentDefinition> definitions)
+        {
+            var all = definitions.ToList();
+            foreach (var content in all)
+            foreach (var source in content.AbilitySources)
+            foreach (var action in source.Actions)
+            {
+                if (string.IsNullOrEmpty(action.CardDefinitionId) && string.IsNullOrEmpty(action.CardFaceId)) continue;
+                string targetId = !string.IsNullOrEmpty(action.CardDefinitionId) ? action.CardDefinitionId : content.DefinitionId;
+                string faceId = action.CardFaceId ?? "";
+                if (pack.TryGetDeclaredArtwork(targetId, faceId, out _, out _)) continue;
+                if (!content.Enabled && targetId == content.DefinitionId && HasDeclaredArtworkOnDefinition(content, faceId)) continue;
+                throw new InvalidDataException("ability_action_card_binding_invalid:" + action.ActionId);
+            }
+        }
+        private static bool HasDeclaredArtworkOnDefinition(ExternalContentDefinition definition, string faceId)
+        {
+            if (definition == null) return false;
+            if (string.IsNullOrEmpty(faceId)) return !string.IsNullOrEmpty(definition.Artwork);
+            var face = definition.Data?["faces"]?.FirstOrDefault(f => (string)f["faceId"] == faceId);
+            return !string.IsNullOrEmpty((string)face?["artwork"]);
         }
         private static bool PresentationExists(ExternalContentDefinition content, string reference) => reference == content.DefinitionId ||
             content.Abilities.Any(a => a.AbilityId == reference) || content.Data["playerDetails"]?.Any(p => (string)p["abilityId"] == reference) == true;

@@ -287,6 +287,12 @@ namespace YC.Infrastructure.Lua
                 }
                 if (definition["artwork"]?.Type == JTokenType.String && !string.IsNullOrEmpty((string)definition["artwork"]))
                     DiyImageHeader.Validate(files.ReadBytes((string)definition["artwork"]), (string)definition["artwork"]);
+                if (definition["abilitySources"] is JArray rawSources)
+                    foreach (var rawSource in rawSources.OfType<JObject>())
+                        if (rawSource["actions"] is JArray rawActions)
+                            foreach (var rawAction in rawActions.OfType<JObject>())
+                                if (rawAction["cardArtwork"]?.Type == JTokenType.String && !string.IsNullOrEmpty((string)rawAction["cardArtwork"]))
+                                    DiyImageHeader.Validate(files.ReadBytes((string)rawAction["cardArtwork"]), (string)rawAction["cardArtwork"]);
                 if (type == "event")
                 {
                     DiyPackManifest.Text(definition, "artwork", path);

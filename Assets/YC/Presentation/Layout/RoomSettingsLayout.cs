@@ -53,7 +53,14 @@ namespace YC.Presentation
                 var lines = 0;
                 foreach (Transform child in item)
                 {
-                    if (!child.gameObject.activeSelf || !child.TryGetComponent<Text>(out var text)) continue;
+                    if (!child.gameObject.activeSelf) continue;
+                    if (child.TryGetComponent<GameplayTextView>(out var docView) && docView.HasDocument)
+                    {
+                        if (lines++ > 0) height += column.spacing;
+                        height += Mathf.Ceil(Mathf.Max(0f, docView.preferredHeight));
+                        continue;
+                    }
+                    if (!child.TryGetComponent<Text>(out var text)) continue;
                     if (lines++ > 0) height += column.spacing;
                     var settings = text.GetGenerationSettings(new Vector2(textWidth, 0f));
                     height += Mathf.Ceil(text.cachedTextGeneratorForLayout.GetPreferredHeight(text.text, settings) / text.pixelsPerUnit);

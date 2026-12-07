@@ -140,7 +140,7 @@ namespace YC.Presentation
             var diagnosticScope = view.GameId + ":" + view.ViewerPlayerId + ":" + target + ":" + string.Join("|", EntrepreneurPreviewDiagnostics);
             if (previewDiagnosticScope != diagnosticScope && EntrepreneurPreviewDiagnostics.Length > 0)
                 ReportEntrepreneurPreviewDiagnostic?.Invoke(string.Join("\n", slots.Where(s => !string.IsNullOrEmpty(s.PreviewDiagnostic))
-                    .Select(s => string.Format(entrepreneurUiCopy.MissingPreviewFormat, s.RoundNumber))));
+                    .Select(s => string.Format(entrepreneurUiCopy.MissingPreviewFormat, s.RoundNumber, s.PreviewDiagnostic))));
             previewDiagnosticScope = diagnosticScope;
         }
     }

@@ -550,11 +550,7 @@ namespace YC.Presentation.Workflows
         {
             var state = context.CurrentState;
             var player = state == null ? null : state.FindPlayer(playerId);
-            return player == null
-                ? playerId.ToString()
-                : string.IsNullOrEmpty(player.Name)
-                    ? "Player " + playerId
-                    : player.Name;
+            return YC.Domain.Presentation.PlayerDisplayNameResolver.Resolve(player, playerId);
         }
 
         private static ActionPanelViewModel EmptyViewModel()

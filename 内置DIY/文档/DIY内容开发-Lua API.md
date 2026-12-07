@@ -234,12 +234,13 @@ end
 | `maxSelections` | 默认等于 minSelections | 至少 1、不小于最少值且不超过候选数量的整数；大于 1 才是多选。minSelections=0 时应显式给 maxSelections=1 或合法多选上限 |
 | `promptKey` | 默认 `lua.choice.select` | 已登记提示文案键；不决定业务授权 |
 | `interactionType` | 默认 `lua.choice` | 已登记交互类型；见页面表 |
+| `cardInstanceId` | 仅 `character.card.mode` 必填 | 可见角色卡真实实例 ID（`core.character_card`），指向要展示策略／计谋的卡面 |
 | `resultContext` | 可选 | 普通对象；用于区分续接阶段，不能含 Effect／函数 |
 | `completionHandlerId` | 可选 | 已注册的完成处理器 ID；不是 Lua 函数变量 |
 
 | 参数／候选语义 | 预期 UI 操作页面顺序 |
 | --- | --- |
-| 真实卡牌候选 | 卡牌页 → 选中卡牌 → 确认；多选保留多选确认 |
+| `真实卡牌候选` | 卡牌页 → 选中卡牌 → 确认；多选保留多选确认。支持角色、设施、事件、授勋、城市样式、企业家能力牌与回合牌（含可见实例、定义 ID 及回合候选面 `candidateId`）以及物理类型为 `Card` 的自定义 `component`（含公开准备后的 `box_reserve` 储备实例）；横版卡面（如 `850×600` 事件牌模板）自动按横版比例排布与放大显示 |
 | 真实玩家候选 | 玩家选择页 → 选中玩家 → 确认；可直接用 `player:1` 等真实候选，或用 `p1` 并为该项 label 提供唯一 `Text.Player(...)` 参数来证明玩家身份。最多 4 名，回答保留原候选 ID |
 | `facility.supply.select`＋真实供应设施 | 供应设施卡牌页 → 选卡 → 确认；不执行回底／建设 |
 | `effect.influence.place.target / effect.influence.remove.target / effect.influence.move.target` | 对应地图槽位／影响力高亮 → 选中 → 确认；options 必须是对应的真实槽位／影响力候选 |
@@ -248,6 +249,7 @@ end
 | `effect.map.location.target` 且提示为 `core:interaction.token.initial.choose / core:interaction.token.adjacent.choose` | 地图地点选择 → 确认；要求正式真实地点候选，后续创建／移动 Token 另行执行 |
 | `lua.choice` 且 promptKey 为 `effect.resource.choose_type` | 已登记的资源种类页 → 选择一种资源；只返回对应资源候选，不获得／出售资源 |
 | `reward.choose`＋正式奖赏卡候选 | 奖赏卡牌页 → 选卡确认；只用 Choice 时仍不自动取得奖赏，完整取得使用 Flow.AcquireReward |
+| `character.card.mode`＋`cardInstanceId`＋`'strategy'/'tactic'` | 角色原卡面策略／计谋选择页 → 点击对应按钮选择（未列入 `options` 的一侧置灰不可点击；`minSelections=0` 时允许取消）。仅返回 `'strategy'` 或 `'tactic'`，不自动发动技能 |
 | 其他已登记业务专页 | 必须同时满足其请求身份、提示、候选及附加事实合同；仅改 interactionType 不保证能够显示，不能把内部请求类型当通用页面 API |
 | 空候选且 `minSelections=0` | 直接结束，无页面 |
 | 任意纯文本 ID／无语义菜单 | 不再有普通 `Option Row Template` 兜底，拒绝进入普通文字选项页 |
@@ -345,6 +347,8 @@ Effect.Condition({
 此接口等待所选分支子树，传播真实失败；“点击过选项”不代表支付、移动或奖励成功。卡面必须选择其他玩家、再执行业务时，可以使用纯玩家选择续接，也可将真实业务绑定到合法玩家分支。
 
 单卡双去向的专门页面：`interactionType='character.card.destination'`，branches 必须按 `hand/discard` 顺序提供两条真实移动分支，`minSelections=maxSelections=1`、不可放弃；用 WithPresentation 的 `interaction.prompt=Text.Ref('core:interaction.card.destination.choose',{card=Text.Item(真实实例ID)})` 绑定可见的 `core.generated_character_card`。页面只显示该实例一次，点击手牌／弃牌动作按钮后执行对应分支。此合同用于缪尔赛思流形，不是任意卡／任意去向的通用 UI 参数。
+
+角色卡策略／计谋选卡页面（逻辑分支）：`interactionType='character.card.mode'` 并提供可见角色卡实例 `cardInstanceId`，`branches[].id` 只能为 `'strategy'` 或 `'tactic'`（可只给 1 项或 2 项；未提供的一侧在原卡面置灰不可点击），`minSelections=0` 时允许取消，`minSelections=1` 时必选其一。玩家在原卡面点击对应技能按钮后执行对应 `branches[].effects`。若只需纯返回所选模式再由完成处理器决定后续，则用第 3.1 节的 `options` 合同。
 
 ### 4.3 `Effect.AllocateEffects`
 
@@ -778,8 +782,9 @@ Effect.MoveItem({
 | `Effect.ConsumeCharacterDoubleUseSource` | 必填 `apiVersion=1,player,useId,sourceItemId`，均为真实消费证明对应身份 | 无页面；消费明确来源及等待载物退出；不自行授予双用资格 |
 | `Effect.RecycleCharacterCover` | 必填 `apiVersion=1,player,coveredItemIds,sourceItemId`；ID 数组最多 16、无重复 | 无选牌页；回收指定盖牌及等待必要依赖 |
 | `Effect.BindCharacterToFacility` | 必填 `apiVersion=1,player,characterItemId,facilityItemId`；真实明确两张牌 | 无选择页；建立绑定；真实离场自动按生命周期解绑 |
+| `Effect.ActivateCharacterEffect` | 必填 `apiVersion=1,player,cardInstanceId,mode`（`'strategy'` 或 `'tactic'`），可选 `effectOrder`；目标须为对当前玩家可见的 `core.character_card` 实例 | 无选模页；直接触发目标角色卡对应技能的正文页面。**纯效果触发**：不要求位于盖牌区、不触发 `CharacterUseStarting`/`CharacterUseFinished`、不消耗本轮用牌次数、不自动移动该牌；支持在另一角色牌效果内嵌套调用 |
 
-普通转移不能改写使用历史、创建角色使用窗口或重置次数。`CoverCharacterCard` 无版本主链签名只属于 Host，不是 DIY 入口。
+普通转移不能改写使用历史、创建角色使用窗口或重置次数。`CoverCharacterCard` 无版本主链签名只属于 Host，不是 DIY 入口。双发使用角色牌时，在第一技能执行完成后会回到原角色卡策略／计谋选择窗口：已用技能置灰，取消按钮变为“放弃使用”（点击后经二次确认结束本次用牌），玩家可选择发动另一技能或放弃。
 
 ### 9.3 来源调用、延迟义务和奖励
 

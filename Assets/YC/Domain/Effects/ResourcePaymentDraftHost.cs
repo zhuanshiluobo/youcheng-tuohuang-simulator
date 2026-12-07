@@ -166,6 +166,7 @@ namespace YC.Domain.Effects
             request.CandidateIds.Clear(); request.CandidateIds.Add(PaymentResources.Candidate(owner.Payment.PaymentCost)); request.PromptParameters = ResourcePaymentDraftHost.Projection(work, registry, owner);
             Set(owner, "selectedPaymentOptionId", NormalizedValue.CreateString(PaymentResources.Candidate(owner.Payment.PaymentCost)));
             request.StateRevision = work.EffectRuntime.StateRevision + 1;
+            if (owner.SettlementWindow != null && !owner.SettlementWindow.IsClosed) registry.RefreshSettlementOffers(work, owner.SettlementWindow);
             CommitPreparedWork(work, commandId, new List<RuleJournalEntry> { new RuleJournalEntry { Kind = RuleJournalEntryKind.EffectNode, EntityId = ownerId, Detail = "payment_total_draft_prepared" } }, -1, -1, new[] { ownerId });
             reason = ""; return true;
         }
@@ -238,6 +239,7 @@ namespace YC.Domain.Effects
             var request = work.EffectRuntime.InteractionRequests.Single(r => r.GetStableInteractionId() == interactionId);
             ResourcePaymentDraftHost.RefreshProjection(work, registry, owner, request);
             request.StateRevision = work.EffectRuntime.StateRevision + 1;
+            if (owner.SettlementWindow != null && !owner.SettlementWindow.IsClosed) registry.RefreshSettlementOffers(work, owner.SettlementWindow);
             CommitPreparedWork(work, commandId, new List<RuleJournalEntry> { new RuleJournalEntry { Kind = RuleJournalEntryKind.EffectNode, EntityId = ownerId, Detail = operation } }, -1, -1, new[] { ownerId }); reason = ""; return true;
         }
         public bool TryChangePreparedPaymentMode(int player, string ownerId, string interactionId, string mode, int generation, int revision, string commandId, out string reason)
@@ -254,6 +256,7 @@ namespace YC.Domain.Effects
             var input = work.EffectRuntime.InteractionRequests.Single(r => r.GetStableInteractionId() == interactionId);
             ResourcePaymentDraftHost.RefreshProjection(work, registry, owner, input);
             input.StateRevision = work.EffectRuntime.StateRevision + 1;
+            if (owner.SettlementWindow != null && !owner.SettlementWindow.IsClosed) registry.RefreshSettlementOffers(work, owner.SettlementWindow);
             CommitPreparedWork(work, commandId, new List<RuleJournalEntry> { new RuleJournalEntry { Kind = RuleJournalEntryKind.EffectNode, EntityId = ownerId, Detail = "payment_mode_changed" } }, -1, -1, new[] { ownerId }); reason = ""; return true;
         }
     }

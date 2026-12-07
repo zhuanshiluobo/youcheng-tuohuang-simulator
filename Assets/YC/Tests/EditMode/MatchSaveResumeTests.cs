@@ -342,6 +342,7 @@ namespace YC.Tests.EditMode
         {
             var save = Save(); save.Version = 1; Assert.Throws<InvalidOperationException>(save.Validate);
             save.Version = 2; Assert.Throws<InvalidOperationException>(save.Validate);
+            save.Version = 3; Assert.Throws<InvalidOperationException>(save.Validate);
             save.Version = MatchSaveData.CurrentVersion; save.Seats[0].Color = save.Seats[1].Color; Assert.Throws<InvalidOperationException>(save.Validate);
             save = Save(); var baselineJson = JObject.Parse(save.SimulationBaselineJson); baselineJson["ContentPackHash"] = "混合保存点";
             save.SimulationBaselineJson = baselineJson.ToString(); Assert.Throws<InvalidOperationException>(save.Validate);
@@ -434,20 +435,155 @@ namespace YC.Tests.EditMode
         [Test]
         public void StoreRoundTripsFullCheckpointAndDetectsCorruption()
         {
-            var save = Save(); var path = Path.Combine(Directory.GetCurrentDirectory(), "Logs", "GitMergeValidation", "SaveResume-20261016", "store-tests", Guid.NewGuid().ToString("N"));
-            var type = Type.GetType("YC.Infrastructure.Persistence.MatchSaveStore, Assembly-CSharp", true);
-            var store = Activator.CreateInstance(type, path);
-            ((Task)type.GetMethod("SaveAsync").Invoke(store, new object[] { save, 0 })).GetAwaiter().GetResult();
-            var actual = (MatchSaveData)type.GetMethod("Read").Invoke(store, new object[] { 0 });
-            Assert.That(actual.SimulationCheckpointJson, Is.Null);
-            Assert.That(actual.SimulationBaselineJson, Is.EqualTo(save.SimulationBaselineJson));
-            Assert.That(actual.GetOrBuildSimulationCheckpointJson(), Is.EqualTo(save.GetOrBuildSimulationCheckpointJson()));
-            Assert.That(RuleStateDigestService.Compute(Restore(actual).State), Is.EqualTo(RuleStateDigestService.Compute(Restore(save).State)));
-            var file = Directory.GetFiles(path, "*.json").Single();
-            var text = File.ReadAllText(file); File.WriteAllText(file, text.Replace(save.GameId, "invalid-match"));
-            Assert.Throws<TargetInvocationException>(() => type.GetMethod("Read").Invoke(store, new object[] { 0 }));
-            // 产品 Delete API 仅清理本夹具明确创建的槽位。
-            ((Task)type.GetMethod("DeleteAsync").Invoke(store, new object[] { 0 })).GetAwaiter().GetResult();
+            var save = Save();
+            var path = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "SaveResume-StoreTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(path);
+            try
+            {
+                var storeType = Type.GetType("YC.Infrastructure.Persistence.MatchSaveStore, Assembly-CSharp", true);
+                var store = Activator.CreateInstance(storeType, path);
+                ((Task)storeType.GetMethod("SaveAsync").Invoke(store, new object[] { save, 0 })).GetAwaiter().GetResult();
+                var actual = (MatchSaveData)storeType.GetMethod("Read").Invoke(store, new object[] { 0 });
+                Assert.That(actual.SimulationCheckpointJson, Is.Null);
+                Assert.That(actual.SimulationBaselineJson, Is.EqualTo(save.SimulationBaselineJson));
+                Assert.That(actual.GetOrBuildSimulationCheckpointJson(), Is.EqualTo(save.GetOrBuildSimulationCheckpointJson()));
+                Assert.That(RuleStateDigestService.Compute(Restore(actual).State), Is.EqualTo(RuleStateDigestService.Compute(Restore(save).State)));
+                var metaFile = Path.Combine(path, "manual-1.meta.json");
+                var payloadFile = Path.Combine(path, "manual-1.save.gz");
+                Assert.That(File.Exists(metaFile) && File.Exists(payloadFile), Is.True);
+                var text = File.ReadAllText(metaFile);
+                File.WriteAllText(metaFile, text.Replace(save.GameId, "invalid-match"));
+                Assert.Throws<TargetInvocationException>(() => storeType.GetMethod("Read").Invoke(store, new object[] { 0 }));
+                ((Task)storeType.GetMethod("DeleteByIdAsync").Invoke(store, new object[] { "manual-1" })).GetAwaiter().GetResult();
+                Assert.That(File.Exists(metaFile) || File.Exists(payloadFile), Is.False);
+            }
+            finally
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+            }
+        }
+
+        [Test]
+        public void StorePurgesLegacyAndOutdatedSavesWhileKeepingValidCrossConfigurationSaves()
+        {
+            var save = Save();
+            var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "SaveResume-PurgeTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var storeType = Type.GetType("YC.Infrastructure.Persistence.MatchSaveStore, Assembly-CSharp", true);
+                var store = Activator.CreateInstance(storeType, root);
+                ((Task)storeType.GetMethod("SaveManualAsync").Invoke(store, new object[] { save, "manual-keep-valid" })).GetAwaiter().GetResult();
+
+                File.WriteAllText(Path.Combine(root, "manual-1.json"), "{\"Format\":\"YC.MatchSave\",\"Version\":3}");
+                File.WriteAllText(Path.Combine(root, "auto-2.json.bak"), "legacy-bak");
+                File.Copy(Path.Combine(root, "manual-keep-valid.meta.json"), Path.Combine(root, "manual-old-ver.meta.json"));
+                File.Copy(Path.Combine(root, "manual-keep-valid.save.gz"), Path.Combine(root, "manual-old-ver.save.gz"));
+                var oldVerMeta = JObject.Parse(File.ReadAllText(Path.Combine(root, "manual-old-ver.meta.json")));
+                oldVerMeta["SaveId"] = "manual-old-ver";
+                oldVerMeta["Version"] = 3;
+                File.WriteAllText(Path.Combine(root, "manual-old-ver.meta.json"), oldVerMeta.ToString(Formatting.None));
+
+                File.Copy(Path.Combine(root, "manual-keep-valid.meta.json"), Path.Combine(root, "manual-stale-hash.meta.json"));
+                File.Copy(Path.Combine(root, "manual-keep-valid.save.gz"), Path.Combine(root, "manual-stale-hash.save.gz"));
+                var staleMeta = JObject.Parse(File.ReadAllText(Path.Combine(root, "manual-stale-hash.meta.json")));
+                staleMeta["SaveId"] = "manual-stale-hash";
+                staleMeta["ContentHash"] = "outdated-content-hash";
+                File.WriteAllText(Path.Combine(root, "manual-stale-hash.meta.json"), staleMeta.ToString(Formatting.None));
+
+                Func<GameRuleConfiguration, string> resolver = _ => save.ContentHash;
+                storeType.GetMethod("PurgeOutdatedSaves").Invoke(store, new object[] { resolver });
+
+                Assert.That(File.Exists(Path.Combine(root, "manual-1.json")), Is.False);
+                Assert.That(File.Exists(Path.Combine(root, "auto-2.json.bak")), Is.False);
+                Assert.That(File.Exists(Path.Combine(root, "manual-old-ver.meta.json")), Is.False);
+                Assert.That(File.Exists(Path.Combine(root, "manual-old-ver.save.gz")), Is.False);
+                Assert.That(File.Exists(Path.Combine(root, "manual-stale-hash.meta.json")), Is.False);
+                Assert.That(File.Exists(Path.Combine(root, "manual-stale-hash.save.gz")), Is.False);
+                Assert.That(File.Exists(Path.Combine(root, "manual-keep-valid.meta.json")), Is.True);
+                Assert.That(File.Exists(Path.Combine(root, "manual-keep-valid.save.gz")), Is.True);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        [Test]
+        public void ManualSavesAllowMultiplePerGameAndAutomaticSlotsRollOverWithoutBlockingLoad()
+        {
+            var root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "SaveResume-SlotModel", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var storeType = Type.GetType("YC.Infrastructure.Persistence.MatchSaveStore, Assembly-CSharp", true);
+                var store = Activator.CreateInstance(storeType, root);
+                var baseSave = Save();
+                var saveManual = storeType.GetMethod("SaveManualAsync");
+                var saveAsync = storeType.GetMethod("SaveAsync");
+
+                for (int i = 0; i < 4; i++)
+                {
+                    baseSave.SavedUtcTicks = DateTime.UtcNow.AddMinutes(i).Ticks;
+                    ((Task)saveManual.Invoke(store, new object[] { baseSave, null })).GetAwaiter().GetResult();
+                }
+
+                for (int g = 1; g <= 7; g++)
+                {
+                    var other = CloneSaveWithGameId(baseSave, "auto-game-" + g, DateTime.UtcNow.AddHours(g).Ticks);
+                    ((Task)saveAsync.Invoke(store, new object[] { other, -1 })).GetAwaiter().GetResult();
+                }
+
+                var previews = ((System.Collections.IEnumerable)storeType.GetMethod("ListPreviews").Invoke(store, null)).Cast<object>().ToList();
+                var slotType = previews[0].GetType();
+                bool IsAuto(object s) => (bool)slotType.GetField("IsAutomatic").GetValue(s);
+                bool IsLatest(object s) => (bool)slotType.GetField("IsLatest").GetValue(s);
+                string SaveId(object s) => (string)slotType.GetField("SaveId").GetValue(s);
+                MatchSaveData Data(object s) => (MatchSaveData)slotType.GetField("Data").GetValue(s);
+
+                var autos = previews.Where(IsAuto).ToList();
+                var manuals = previews.Where(s => !IsAuto(s)).ToList();
+                int autoCount = (int)storeType.GetField("AutomaticSlotCount").GetValue(null);
+                Assert.That(autos.Count, Is.EqualTo(autoCount));
+                Assert.That(autos.Count(IsLatest), Is.EqualTo(1));
+                Assert.That(Data(autos.First(IsLatest)).GameId, Is.EqualTo("auto-game-7"));
+                Assert.That(autos.Select(s => Data(s).GameId), Is.EquivalentTo(new[] { "auto-game-3", "auto-game-4", "auto-game-5", "auto-game-6", "auto-game-7" }));
+                Assert.That(manuals.Count, Is.EqualTo(4));
+                Assert.That(manuals.All(m => Data(m).GameId == baseSave.GameId), Is.True);
+
+                var readById = storeType.GetMethod("ReadForResumeById");
+                foreach (var manual in manuals)
+                {
+                    var args = new object[] { SaveId(manual), null, null };
+                    var loaded = (MatchSaveData)readById.Invoke(store, args);
+                    Assert.That(loaded.GameId, Is.EqualTo(baseSave.GameId));
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        private static MatchSaveData CloneSaveWithGameId(MatchSaveData source, string newGameId, long savedUtcTicks)
+        {
+            var archive = JObject.Parse(source.ArchiveJson);
+            var state = archive["Snapshot"]["State"];
+            state["GameId"] = newGameId;
+            var random = state["RandomRuntime"].ToObject<GameplayRandomState>();
+            random.GameId = newGameId;
+            state["RandomRuntime"] = JToken.FromObject(random);
+
+            var copy = source.CreateDetachedCopy();
+            copy.Mode = LaunchMode.Local;
+            copy.GameId = newGameId;
+            copy.SavedUtcTicks = savedUtcTicks;
+            copy.Preview.RandomRuntime = random;
+            copy.ArchiveJson = archive.ToString(Formatting.None);
+            copy.SimulationBaselineJson = null;
+            copy.SimulationCheckpointJson = null;
+            copy.Validate();
+            return copy;
         }
         internal sealed class Capabilities : IRoomContentCapabilityProvider
         {

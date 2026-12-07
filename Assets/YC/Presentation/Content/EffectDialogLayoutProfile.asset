@@ -45,7 +45,7 @@ MonoBehaviour:
   buildUnavailableReasonFormat: "\u4E0D\u53EF\u9009\uFF1A{0}"
   buildPaymentResourcesLabel: "\u4F7F\u7528\u8D44\u6E90\u652F\u4ED8"
   buildPaymentGoldLabel: "\u4F7F\u7528\u91D1\u5238\u652F\u4ED8"
-  buildResourceCostFormat: "\u6E90\u5CA9 {0} \u00B7 \u6E90\u77F3\u788E\u7247 {1} \u00B7 \u5F02\u94C1 {2} \u00B7 \u81F3\u7EAF\u6E90\u77F3 {3}"
+  buildResourceCostFormat: "\u6E90\u5CA9 {0} \u00B7 \u6E90\u77F3 {1} \u00B7 \u5F02\u94C1 {2} \u00B7 \u81F3\u7EAF\u6E90\u77F3 {3}"
   buildPaymentQuoteFormat: "\u539F\u4EF7\u8D44\u6E90\uFF1A{0}\n\u5F53\u524D\u8D39\u7528\uFF1A{1}\n\u91D1\u5238\u8D39\u7528\uFF1A{2}"
   buildQuoteValidLabel: "\u62A5\u4EF7\u6709\u6548"
   buildQuotePendingLabel: "\u7B49\u5F85\u6B63\u5F0F\u62A5\u4EF7"

@@ -57,6 +57,7 @@ namespace YC.Presentation
                         hash = hash * 31 + FontId(fontRoles.Regular); hash = hash * 31 + FontId(fontRoles.Emphasis);
                         hash = hash * 31 + FontId(fontRoles.SpecialWord); hash = hash * 31 + FontId(fontRoles.EffectNumber);
                         hash = hash * 31 + FontId(fontRoles.UiNumber); hash = hash * 31 + FontId(fontRoles.MissingGlyphFallback);
+                        hash = hash * 31 + FontId(fontRoles.MissingGlyphBoldFallback);
                     }
                     foreach (var binding in fontBindings) if (binding != null) { hash = hash * 31 + (binding.Font != null ? binding.Font.GetInstanceID() : 0); hash = hash * 31 + (binding.MissingGlyphFallback != null ? binding.MissingGlyphFallback.GetInstanceID() : 0); }
                     return hash;
@@ -96,10 +97,11 @@ namespace YC.Presentation
             if (run == null || fontRoles == null || (run.WeightMode != "Inherit" && run.WeightMode != "Normal" && run.WeightMode != "Bold")) return false;
             var binding = Find(run.SemanticRole, run.WeightMode);
             if (binding != null) { font = binding.Font; return font != null; }
+            var effectiveHost = hostFont != null && hostFont != fontRoles.MissingGlyphFallback ? hostFont : fontRoles.Regular;
             switch (run.SemanticRole)
             {
-                case "Regular": font = run.WeightMode == "Bold" ? fontRoles.Emphasis : run.WeightMode == "Normal" ? fontRoles.Regular : hostFont != null ? hostFont : fontRoles.Regular; break;
-                case "SpecialWord": font = run.WeightMode == "Bold" ? fontRoles.Emphasis : fontRoles.SpecialWord; break;
+                case "Regular": font = run.WeightMode == "Bold" ? fontRoles.Emphasis : run.WeightMode == "Normal" ? fontRoles.Regular : effectiveHost; break;
+                case "SpecialWord": font = fontRoles.Emphasis != null ? fontRoles.Emphasis : fontRoles.SpecialWord; break;
                 case "EffectNumber": font = run.WeightMode == "Normal" ? fontRoles.UiNumber : fontRoles.EffectNumber; break;
                 case "UiNumber": font = fontRoles.UiNumber; break;
                 default: return false;
@@ -114,6 +116,8 @@ namespace YC.Presentation
             if (binding?.MissingGlyphFallback != null && Contains(binding.MissingGlyphFallback, element)) return binding.MissingGlyphFallback;
             bool bold = run.WeightMode == "Bold" || (run.WeightMode == "Inherit" && fontRoles != null &&
                 (resolvedFont == fontRoles.Emphasis || resolvedFont == fontRoles.EffectNumber));
+            if (bold && fontRoles != null && fontRoles.MissingGlyphBoldFallback != null && Contains(fontRoles.MissingGlyphBoldFallback, element))
+                return fontRoles.MissingGlyphBoldFallback;
             // 现有常规 fallback 没有粗体许可，绝不拿它冒充加粗。
             if (!bold && fontRoles != null && Contains(fontRoles.MissingGlyphFallback, element)) return fontRoles.MissingGlyphFallback;
             return null;

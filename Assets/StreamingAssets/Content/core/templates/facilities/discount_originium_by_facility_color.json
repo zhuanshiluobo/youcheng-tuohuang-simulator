@@ -19,7 +19,7 @@
     "effectId": "discount_originium_by_facility_color",
     "effectType": "discount",
     "description": "移动城市的优势既非武力，也非经济，而是可以躲避天灾的生产力。",
-    "effectText": "你的建筑面板上每有 1 种非彩色的设施，此设施的建筑花费 -1 源岩。",
+    "effectText": "你的城市面板上每有 1 种非彩色的设施，此设施的建设费用 -1 源岩。",
     "onBuiltReward": {
       "originium": 0,
       "originiumShard": 0,
@@ -36,6 +36,14 @@
       "iron": 0,
       "pureOriginium": 0,
       "goldVoucher": 0
+    },
+    "effectTextRef": {
+      "key": "core:facility.template.discount_originium_by_facility_color.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.discount_originium_by_facility_color.description",
+      "arguments": []
     }
   }
 }

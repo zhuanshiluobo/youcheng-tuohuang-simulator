@@ -210,11 +210,12 @@ namespace YC.Domain.Presentation
         public IReadOnlyList<GameplayTextRun> Runs { get; }
         public string Identity { get; }
         public string MeasurementIdentity { get; }
-        public GameplayTextDocument(IEnumerable<GameplayTextRun> runs, string identity = "", string measurementIdentity = "")
+        public GameplayTextDocument(IEnumerable<GameplayTextRun> runs, string identity = "", string measurementIdentity = null)
         {
             var copy = new List<GameplayTextRun>(runs ?? Array.Empty<GameplayTextRun>());
             if (copy.Exists(run => run == null)) throw new ArgumentException("文档不能包含空文本段。", nameof(runs));
-            Runs = copy.AsReadOnly(); Identity = identity ?? string.Empty; MeasurementIdentity = measurementIdentity ?? Identity;
+            Runs = copy.AsReadOnly(); Identity = identity ?? string.Empty;
+            MeasurementIdentity = string.IsNullOrEmpty(measurementIdentity) ? Identity : measurementIdentity;
         }
         public string ToPlainText() { var text = new StringBuilder(); foreach (var run in Runs) text.Append(run.ToPlainText()); return text.ToString(); }
     }

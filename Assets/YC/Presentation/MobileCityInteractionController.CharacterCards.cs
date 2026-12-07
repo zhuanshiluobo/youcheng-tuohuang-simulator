@@ -20,6 +20,7 @@ namespace YC.Presentation
         private string automaticSecondEffectMode = string.Empty;
         private bool submittingSecondEffectDecision;
         private CardViewer characterViewer;
+        private CardViewer quickActionViewer;
         private string characterUseCommandId = string.Empty;
         private string stoppedCharacterUseId = string.Empty;
         private string stoppedCharacterCommandId = string.Empty;
@@ -123,6 +124,8 @@ namespace YC.Presentation
             characterCardEffectInteraction.SubmitSelection = characterAbilityInteraction.TrySubmitUseSelection;
             characterAbilityInteraction.RenderUseSelection = request =>
             {
+                if (request.InteractionTypeId == YC.Domain.Effects.LuaDomainEffectTypeIds.CharacterCardModeInteraction)
+                    return OpenCharacterModeChoiceViewer(request);
                 var view = characterCardPresenter.BuildProjectedView(UiReadState(), localPlayerId, VisibleSaleState());
                 return view.CurrentUseSelection?.InteractionId == request.InteractionId && ShowCharacterUsePage(view);
             };
@@ -379,8 +382,141 @@ namespace YC.Presentation
                 model.CurrentUseSelection?.StateRevision + ":" + model.CurrentUseSelection?.CandidateSetId + ":" + model.CurrentUseSelection?.CandidateSetVersion;
         }
 
+        private void ClearQuickActionGateViewer()
+        {
+            if (quickActionViewer != null)
+            {
+                gameplayInteractionHud?.Frame.ReleasePage(quickActionViewer.gameObject);
+                quickActionViewer.Dismiss();
+            }
+        }
+
+        private void OnDeclaredQuickActionRequested(YC.Domain.Effects.AbilityActionOption option)
+        {
+            using var visibleRead = BeginVisibleRead();
+            if (option == null || !option.Enabled) return;
+            if (!CanBeginGameplayAction || !CanSubmitGameplayCommand ||
+                !string.IsNullOrEmpty(characterUseCommandId) || !string.IsNullOrEmpty(pendingEffectCommandId) ||
+                turnActionPresenter?.IsMainActionSubmissionInFlight == true) return;
+            var visible = VisibleSaleState();
+            var currentOption = visible?.AbilityActions.Find(value =>
+                value.OptionId == option.OptionId &&
+                value.EntryKind == option.EntryKind &&
+                value.Enabled &&
+                value.RequestRef != null && option.RequestRef != null &&
+                value.RequestRef.InteractionId == option.RequestRef.InteractionId &&
+                value.RequestRef.FactsDigest == option.RequestRef.FactsDigest);
+            if (currentOption == null) return;
+            // 角色牌使用入口直接进入内核角色模式选择页，不再额外套一层门禁。
+            if (currentOption.EntryKind != "quick" || currentOption.UsesCharacterModeViewer)
+            {
+                ClearQuickActionGateViewer();
+                SubmitPendingEffectCommand(YC.Application.Interactions.AbilityActionCommand.Create(localPlayerId, currentOption));
+                return;
+            }
+            if (!OpenQuickActionGateViewer(currentOption, visible))
+                SubmitPendingEffectCommand(YC.Application.Interactions.AbilityActionCommand.Create(localPlayerId, currentOption));
+        }
+
+        internal static Sprite ResolveQuickActionGateSprite(
+            CardVisualCatalog catalog,
+            GameStateView visible,
+            YC.Domain.Effects.AbilityActionOption option)
+        {
+            if (option == null) return null;
+            if (!string.IsNullOrEmpty(option.CardArtwork))
+                return ExternalContentRuntime.GetDeclaredArtworkByPath(option.CardArtwork);
+            string definitionId;
+            string faceId;
+            if (!string.IsNullOrEmpty(option.CardDefinitionId) || !string.IsNullOrEmpty(option.CardFaceId))
+            {
+                definitionId = !string.IsNullOrEmpty(option.CardDefinitionId)
+                    ? option.CardDefinitionId
+                    : option.SourceRef?.DefinitionId ?? string.Empty;
+                faceId = option.CardFaceId ?? string.Empty;
+            }
+            else
+            {
+                definitionId = option.SourceRef?.DefinitionId ?? string.Empty;
+                faceId = option.SourceRef?.ActiveFaceId ?? string.Empty;
+                if (string.IsNullOrEmpty(faceId) && !string.IsNullOrEmpty(option.SourceRef?.ItemId))
+                {
+                    var item = visible?.ItemZones?.Items.Find(value => value.ItemId == option.SourceRef.ItemId);
+                    faceId = PlayerDetailEntryProjector.SourceFaceId(item);
+                }
+            }
+            if (string.IsNullOrEmpty(definitionId)) return null;
+            if (!string.IsNullOrEmpty(faceId))
+            {
+                var faced = ExternalContentRuntime.GetDeclaredCardArtwork(definitionId, faceId);
+                if (faced != null) return faced;
+            }
+            var sprite = catalog != null
+                ? catalog.GetCardSprite(definitionId, faceId)
+                : ExternalContentRuntime.GetDeclaredCardArtwork(definitionId, faceId);
+            if (sprite == null)
+                sprite = ExternalContentRuntime.GetArtworkSprite("contract", definitionId)
+                    ?? ExternalContentRuntime.GetArtworkSprite("enterprise", definitionId)
+                    ?? ExternalContentRuntime.GetArtworkSprite("department", definitionId);
+            return sprite;
+        }
+
+        private bool OpenQuickActionGateViewer(YC.Domain.Effects.AbilityActionOption option, GameStateView visible)
+        {
+            if (gameplayInteractionHud == null || actionConfirmationDialog?.IsShowingActionConfirmation == true) return false;
+            var sprite = ResolveQuickActionGateSprite(gameplayInteractionHud.DialogRegistry.CardVisualCatalog, visible, option);
+            if (sprite == null) return false;
+            var state = UiReadState();
+            if (state == null || visible == null) return false;
+            if (quickActionViewer == null) quickActionViewer = gameplayInteractionHud.DialogRegistry.InstantiateCardViewer();
+            gameplayInteractionHud.Frame.ReleasePage(quickActionViewer.gameObject);
+            quickActionViewer.Dismiss();
+            var expectedGameId = state.GameId;
+            var expectedPlayerId = localPlayerId;
+            var expectedOptionId = option.OptionId;
+            var expectedRequestId = option.RequestRef.InteractionId;
+            var expectedFactsDigest = option.RequestRef.FactsDigest;
+            Func<bool> current = () =>
+            {
+                var currentState = UiReadState();
+                var currentVisible = VisibleSaleState();
+                if (session == null || currentState == null || currentVisible == null ||
+                    currentState.GameId != expectedGameId || localPlayerId != expectedPlayerId ||
+                    !CanBeginGameplayAction)
+                    return false;
+                var active = currentVisible.AbilityActions.Find(value => value.OptionId == expectedOptionId);
+                return active != null && active.Enabled && active.EntryKind == "quick" &&
+                       active.RequestRef != null &&
+                       active.RequestRef.InteractionId == expectedRequestId &&
+                       active.RequestRef.FactsDigest == expectedFactsDigest;
+            };
+            string cardId = !string.IsNullOrEmpty(option.CardDefinitionId)
+                ? option.CardDefinitionId
+                : option.SourceRef?.ItemId ?? option.SourceRef?.DefinitionId ?? string.Empty;
+            quickActionViewer.OpenQuickAction(cardId, sprite, current, () =>
+            {
+                using var visibleRead = BeginVisibleRead();
+                if (!current() || !CanSubmitGameplayCommand ||
+                    !string.IsNullOrEmpty(characterUseCommandId) || !string.IsNullOrEmpty(pendingEffectCommandId) ||
+                    turnActionPresenter?.IsMainActionSubmissionInFlight == true) return;
+                var latest = VisibleSaleState()?.AbilityActions.Find(value =>
+                    value.OptionId == expectedOptionId && value.Enabled && value.EntryKind == "quick" &&
+                    value.RequestRef != null && value.RequestRef.InteractionId == expectedRequestId &&
+                    value.RequestRef.FactsDigest == expectedFactsDigest);
+                if (latest == null) return;
+                SubmitPendingEffectCommand(YC.Application.Interactions.AbilityActionCommand.Create(localPlayerId, latest));
+            });
+            Func<bool> canSubmit = () => CanBeginGameplayAction && CanSubmitGameplayCommand &&
+                string.IsNullOrEmpty(characterUseCommandId) && string.IsNullOrEmpty(pendingEffectCommandId) &&
+                turnActionPresenter?.IsMainActionSubmissionInFlight != true;
+            quickActionViewer.CanSubmit = canSubmit;
+            quickActionViewer.RefreshSubmissionAvailability(canSubmit());
+            return true;
+        }
+
         private void ClearCharacterUseSelectionPage()
         {
+            ClearQuickActionGateViewer();
             characterViewerUseRequest = null; characterViewerRequestIsCurrent = null;
             if (characterViewer != null)
             {
@@ -392,7 +528,8 @@ namespace YC.Presentation
 
         private bool ShowCharacterUsePage(CharacterCardPanelViewModel model)
         {
-            if (model == null || gameplayInteractionHud == null) return false;
+            if (model == null || gameplayInteractionHud == null ||
+                actionConfirmationDialog?.IsShowingActionConfirmation == true) return false;
             if (model.UsesEntityLifecycle)
             {
                 if (!string.IsNullOrEmpty(model.CurrentUseId))
@@ -422,6 +559,7 @@ namespace YC.Presentation
 
         private bool OpenCharacterViewer(CharacterCardPanelViewModel model)
         {
+            if (actionConfirmationDialog?.IsShowingActionConfirmation == true) return false;
             if (!model.CanUse || !string.IsNullOrEmpty(characterUseCommandId)) return false;
             var selection = model.CurrentUseSelection;
             if (model.UsesEntityLifecycle && !CharacterCardPanelPresenter.UsesOriginalModeViewer(selection)) return false;
@@ -431,6 +569,7 @@ namespace YC.Presentation
             var texture = gameplayInteractionHud.DialogRegistry.CardVisualCatalog.GetCharacterFront(model.ResolveDefinitionId(model.CoveredCardId));
             if (texture == null) return false;
             if (characterViewer == null) characterViewer = gameplayInteractionHud.DialogRegistry.InstantiateCardViewer();
+            ClearQuickActionGateViewer();
             bool preserveFold = model.UsesEntityLifecycle && GameplayHudFrame.EffectInputSuspended;
             if (model.UsesEntityLifecycle)
             {
@@ -444,6 +583,7 @@ namespace YC.Presentation
             characterViewerUseRequest = selection;
             characterViewerRequestIsCurrent = current;
             characterViewer.BindGameplayText(gameplayInteractionHud.Frame.RenderGameplayText);
+            var isSecondMode = selection?.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId;
             characterViewer.OpenCharacter(model.CoveredCardId, texture, model.CanUseTactic, model.CanUseStrategy,
                 gameplayInteractionHud.ExpansionUi.ResolveGameplayText(characterCardPresenter.GetEffectUnavailableReasonText(model, false)),
                 gameplayInteractionHud.ExpansionUi.ResolveGameplayText(characterCardPresenter.GetEffectUnavailableReasonText(model, true)), current,
@@ -458,6 +598,14 @@ namespace YC.Presentation
                         ? UseCharacterCardCommandHandler.Tactic : UseCharacterCardCommandHandler.Strategy);
                 }, () =>
                 {
+                    if (isSecondMode && selection.CandidateIds.Contains(CharacterLifecycleService.FinishChoiceId))
+                    {
+                        RequestDeclineSecondCharacterModeConfirmation(selection, () =>
+                        {
+                            if (current()) OpenCharacterViewer(model);
+                        });
+                        return;
+                    }
                     if (model.UsesEntityLifecycle && !selection.CandidateIds.Contains(CharacterLifecycleService.CancelChoiceId))
                     {
                         // 消费来源后的返回不能取消用牌或退回快速入口；仍呈现同一请求的原卡面。
@@ -470,6 +618,7 @@ namespace YC.Presentation
                     if (model.UsesEntityLifecycle && selection.CandidateIds.Contains(CharacterLifecycleService.CancelChoiceId))
                         characterAbilityInteraction.TrySubmitUseSelection(selection, CharacterLifecycleService.CancelChoiceId);
                 });
+            if (isSecondMode) characterViewer.SetCancelButtonText(characterViewer.DeclineSecondModeButtonText);
             characterViewer.CanSubmit = () => CanSubmitGameplayCommand && string.IsNullOrEmpty(characterUseCommandId) &&
                 string.IsNullOrEmpty(pendingEffectCommandId);
             RefreshCharacterViewerSubmissionAvailability(CanSubmitGameplayCommand);
@@ -479,6 +628,124 @@ namespace YC.Presentation
                 if (preserveFold) gameplayInteractionHud.Frame.SuspendEffectForInformation();
             }
             return true;
+        }
+
+        private bool OpenCharacterModeChoiceViewer(InteractionRequestProjection request)
+        {
+            if (request == null || gameplayInteractionHud == null ||
+                actionConfirmationDialog?.IsShowingActionConfirmation == true) return false;
+            var visible = VisibleSaleState();
+            var state = UiReadState();
+            if (visible == null || state == null) return false;
+            var cardRef = request.PromptParameters?.Properties.Find(entry => entry.Name == "cardInstanceId")?.Value;
+            var cardId = cardRef?.Kind == NormalizedValueKind.StableReference
+                ? cardRef.ReferenceId
+                : cardRef?.Kind == NormalizedValueKind.String ? cardRef.StringValue : string.Empty;
+            var cardItem = string.IsNullOrEmpty(cardId) ? null : visible.ItemZones?.Items.Find(item => item.ItemId == cardId);
+            if (cardItem == null) return false;
+            var texture = gameplayInteractionHud.DialogRegistry.CardVisualCatalog.GetCharacterFront(cardItem.DefinitionId);
+            if (texture == null) return false;
+            if (characterViewer == null) characterViewer = gameplayInteractionHud.DialogRegistry.InstantiateCardViewer();
+            ClearQuickActionGateViewer();
+            var preserveFold = GameplayHudFrame.EffectInputSuspended;
+            var expectedGameId = state.GameId;
+            var expectedPlayerId = localPlayerId;
+            var expectedId = request.InteractionId;
+            var expectedRevision = request.StateRevision;
+            var expectedSetId = request.CandidateSetId;
+            var expectedSetVersion = request.CandidateSetVersion;
+            Func<bool> current = () =>
+            {
+                var currentState = UiReadState();
+                var currentVisible = VisibleSaleState();
+                if (session == null || currentState == null || currentVisible == null ||
+                    currentState.GameId != expectedGameId || localPlayerId != expectedPlayerId)
+                    return false;
+                var active = currentVisible.Interactions.Find(value => value.InteractionId == expectedId);
+                return active != null && active.Status == "open" && active.AnsweringPlayerId == expectedPlayerId &&
+                       active.StateRevision == expectedRevision && active.CandidateSetId == expectedSetId &&
+                       active.CandidateSetVersion == expectedSetVersion;
+            };
+            if (characterViewer != null && !string.IsNullOrEmpty(characterViewer.CardId) &&
+                characterViewerUseRequest != null && characterViewerUseRequest.InteractionId == request.InteractionId &&
+                characterViewerUseRequest.StateRevision == request.StateRevision &&
+                characterViewerUseRequest.CandidateSetId == request.CandidateSetId &&
+                characterViewerUseRequest.CandidateSetVersion == request.CandidateSetVersion &&
+                characterViewerRequestIsCurrent?.Invoke() == true)
+            {
+                RefreshCharacterViewerSubmissionAvailability(CanSubmitGameplayCommand);
+                return true;
+            }
+            gameplayInteractionHud.Frame.ReleasePage(characterViewer.gameObject);
+            characterViewer.Dismiss();
+            characterUsePageKey = "choice_mode:" + request.InteractionId + ":" + request.StateRevision + ":" +
+                request.CandidateSetId + ":" + request.CandidateSetVersion;
+            characterViewerUseRequest = request;
+            characterViewerRequestIsCurrent = current;
+            characterViewer.BindGameplayText(gameplayInteractionHud.Frame.RenderGameplayText);
+            bool canTactic = request.CandidateIds != null && request.CandidateIds.Contains(CharacterEffectModes.Tactic);
+            bool canStrategy = request.CandidateIds != null && request.CandidateIds.Contains(CharacterEffectModes.Strategy);
+            var unavailableDoc = gameplayInteractionHud.ExpansionUi.ResolveGameplayText(
+                new GameplayTextRef("core:legacy.character.unavailable.cannot_activate"));
+            characterViewer.OpenCharacter(cardId, texture, canTactic, canStrategy,
+                canTactic ? null : unavailableDoc,
+                canStrategy ? null : unavailableDoc,
+                current,
+                effect =>
+                {
+                    using var visibleRead = BeginVisibleRead();
+                    if (!current() || !CanSubmitGameplayCommand || !string.IsNullOrEmpty(characterUseCommandId) ||
+                        !string.IsNullOrEmpty(pendingEffectCommandId)) return;
+                    var mode = effect == CardViewerEffect.Plot ? CharacterEffectModes.Tactic : CharacterEffectModes.Strategy;
+                    characterAbilityInteraction.TrySubmitUseSelection(request, mode);
+                }, () =>
+                {
+                    if (request.AllowDecline)
+                    {
+                        characterUsePageKey = string.Empty;
+                        characterAbilityInteraction.TryDeclineUseSelection(request);
+                        return;
+                    }
+                    if (current()) OpenCharacterModeChoiceViewer(request);
+                });
+            characterViewer.CanSubmit = () => CanSubmitGameplayCommand && string.IsNullOrEmpty(characterUseCommandId) &&
+                string.IsNullOrEmpty(pendingEffectCommandId);
+            RefreshCharacterViewerSubmissionAvailability(CanSubmitGameplayCommand);
+            gameplayInteractionHud.Frame.ShowPage(characterViewer.gameObject, true);
+            if (preserveFold) gameplayInteractionHud.Frame.SuspendEffectForInformation();
+            return true;
+        }
+
+        private void RequestDeclineSecondCharacterModeConfirmation(InteractionRequestProjection selection, Action onCancel)
+        {
+            if (selection == null || actionConfirmationDialog == null)
+            {
+                onCancel?.Invoke();
+                return;
+            }
+
+            var copy = actionConfirmationDialog.Copy;
+            actionConfirmationDialog.ShowActionConfirmation(
+                copy.ActionConfirmationTitle,
+                copy.ConfirmDeclineSecondCharacterModeMessage,
+                () => CanSubmitGameplayCommand &&
+                      string.IsNullOrEmpty(characterUseCommandId) &&
+                      string.IsNullOrEmpty(pendingEffectCommandId) &&
+                      GetVisibleInteractionRequests()?.Any(value =>
+                          value.InteractionId == selection.InteractionId &&
+                          value.StateRevision == selection.StateRevision &&
+                          value.CandidateSetId == selection.CandidateSetId &&
+                          value.CandidateSetVersion == selection.CandidateSetVersion &&
+                          value.Status == "open" &&
+                          value.AnsweringPlayerId == localPlayerId &&
+                          value.CandidateIds.Contains(CharacterLifecycleService.FinishChoiceId)) == true,
+                () =>
+                {
+                    characterSettlementInProgress = false;
+                    characterUsePageKey = string.Empty;
+                    characterAbilityInteraction.TrySubmitUseSelection(selection, CharacterLifecycleService.FinishChoiceId);
+                },
+                onCancel);
         }
 
         private Func<bool> CreateCharacterViewerCurrentGuard(CharacterCardPanelViewModel model, string key)
@@ -540,7 +807,18 @@ namespace YC.Presentation
                 characterViewer.RefreshSubmissionAvailability(allowed && string.IsNullOrEmpty(characterUseCommandId) &&
                     string.IsNullOrEmpty(pendingEffectCommandId));
                 characterViewer.CancelButton.interactable = allowed && (characterViewerUseRequest == null ||
-                    characterViewerUseRequest.CandidateIds.Contains(CharacterLifecycleService.CancelChoiceId));
+                    characterViewerUseRequest.CandidateIds.Contains(CharacterLifecycleService.CancelChoiceId) ||
+                    (characterViewerUseRequest.InteractionTypeId == CharacterLifecycleService.SecondModeInteractionTypeId &&
+                     characterViewerUseRequest.CandidateIds.Contains(CharacterLifecycleService.FinishChoiceId)) ||
+                    (characterViewerUseRequest.InteractionTypeId == YC.Domain.Effects.LuaDomainEffectTypeIds.CharacterCardModeInteraction &&
+                     characterViewerUseRequest.AllowDecline));
+                characterViewer.CancelButton.GetComponent<UiTextureButtonState>()?.Refresh();
+            }
+            if (quickActionViewer != null && quickActionViewer.IsShowing && quickActionViewer.Mode == CardViewerMode.UseQuickAction)
+            {
+                quickActionViewer.RefreshSubmissionAvailability(allowed && CanBeginGameplayAction &&
+                    string.IsNullOrEmpty(characterUseCommandId) && string.IsNullOrEmpty(pendingEffectCommandId) &&
+                    turnActionPresenter?.IsMainActionSubmissionInFlight != true);
             }
         }
 

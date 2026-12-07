@@ -58,6 +58,7 @@ namespace YC.Presentation
         private MobileCityWorkflowViewAdapter workflowView;
         private MapInteractionRouter mapInteractionRouter;
         private EventChoiceDialog eventChoiceDialog;
+        private EventChoiceDialog actionConfirmationDialog;
         private MapViewPresenter mapView;
         private Canvas uiCanvas;
         private ActionPanelController actionPanel;
@@ -106,6 +107,7 @@ namespace YC.Presentation
             if (!CanSubmitGameplayCommand) return TraceEndGate(false, "submit.unavailable");
             if (!string.IsNullOrEmpty(pendingEffectCommandId)) return TraceEndGate(false, "effect.command_pending");
             if (GameplayHudFrame.EffectInputSuspended) return TraceEndGate(false, "effect.input_suspended");
+            if (actionConfirmationDialog?.IsShowingActionConfirmation == true) return TraceEndGate(false, "action.confirmation_open");
             var view = VisibleSaleState();
             if (!string.IsNullOrEmpty(view?.ActiveSettlementWindowId))
             {
@@ -127,19 +129,57 @@ namespace YC.Presentation
         public void EndCurrentAction()
         {
             using var latency = InteractionLatencyTrace.Begin("click.end_action");
-            if (!CanSubmitGameplayCommand || !string.IsNullOrEmpty(pendingEffectCommandId) || GameplayHudFrame.EffectInputSuspended) return;
+            if (!CanSubmitGameplayCommand || !string.IsNullOrEmpty(pendingEffectCommandId) ||
+                GameplayHudFrame.EffectInputSuspended || actionConfirmationDialog?.IsShowingActionConfirmation == true) return;
             var view = VisibleSaleState();
             if (!string.IsNullOrEmpty(view?.ActiveSettlementWindowId))
             {
                 var end = view.SettlementEndAction;
                 if (end == null || end.WindowId != view.ActiveSettlementWindowId || end.StateRevision != view.StateRevision ||
                     !(string.IsNullOrEmpty(end.CurrentNodeEffectId) ? end.CanCloseCleanupWindow : end.CanStopCurrentNode)) return;
-                var command = new GameCommand { Kind = GameCommandKind.EndAction, PlayerId = localPlayerId };
-                command.Parameters["windowId"] = end.WindowId;
-                command.Parameters["currentNodeEffectId"] = end.CurrentNodeEffectId;
-                command.Parameters["interactionId"] = end.InteractionId;
-                command.Parameters["expectedRevision"] = end.StateRevision.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                SubmitPendingEffectCommand(command); return;
+                void SubmitSettlementEnd(YC.Domain.Presentation.SettlementEndActionView target)
+                {
+                    var command = new GameCommand { Kind = GameCommandKind.EndAction, PlayerId = localPlayerId };
+                    command.Parameters["windowId"] = target.WindowId;
+                    command.Parameters["currentNodeEffectId"] = target.CurrentNodeEffectId;
+                    command.Parameters["interactionId"] = target.InteractionId;
+                    command.Parameters["expectedRevision"] = target.StateRevision.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    SubmitPendingEffectCommand(command);
+                }
+
+                bool hasAvailableNonUnbounded = ShouldConfirmCloseCleanup(view, end, localPlayerId);
+                if (hasAvailableNonUnbounded && actionConfirmationDialog != null)
+                {
+                    var expectedWindowId = end.WindowId;
+                    var expectedRevision = end.StateRevision;
+                    var copy = actionConfirmationDialog.Copy;
+                    actionConfirmationDialog.ShowActionConfirmation(
+                        copy.ActionConfirmationTitle,
+                        copy.ConfirmCloseCleanupWithAvailableSettlementsMessage,
+                        () =>
+                        {
+                            var latestView = VisibleSaleState();
+                            var latestEnd = latestView?.SettlementEndAction;
+                            return CanSubmitGameplayCommand &&
+                                   string.IsNullOrEmpty(pendingEffectCommandId) &&
+                                   !GameplayHudFrame.EffectInputSuspended &&
+                                   latestView?.ActiveSettlementWindowId == expectedWindowId &&
+                                   latestEnd != null &&
+                                   latestEnd.WindowId == expectedWindowId &&
+                                   latestEnd.StateRevision == expectedRevision &&
+                                   string.IsNullOrEmpty(latestEnd.CurrentNodeEffectId) &&
+                                   latestEnd.CanCloseCleanupWindow;
+                        },
+                        () =>
+                        {
+                            var latestEnd = VisibleSaleState()?.SettlementEndAction;
+                            if (latestEnd != null) SubmitSettlementEnd(latestEnd);
+                        },
+                        null);
+                    return;
+                }
+
+                SubmitSettlementEnd(end); return;
             }
             var request = interactionRequestRouter?.CurrentRequest;
             if (CanStopCurrentEffect)
@@ -153,8 +193,87 @@ namespace YC.Presentation
                 return;
             }
             if (CanUseSecondModeStop && TryStopPendingCharacterMode()) return;
-            if (routeResourceSelection?.IsActive == true) routeResourceSelection.Confirm();
-            else if (request == null) turnActionPresenter?.EndCurrentAction();
+            if (routeResourceSelection?.IsActive == true)
+            {
+                if (ShouldConfirmHarvest(routeResourceSelection) && actionConfirmationDialog != null)
+                {
+                    var copy = actionConfirmationDialog.Copy;
+                    actionConfirmationDialog.ShowActionConfirmation(
+                        copy.ActionConfirmationTitle,
+                        copy.ConfirmHarvestWithUnselectedLocationsMessage,
+                        () => CanSubmitGameplayCommand &&
+                              string.IsNullOrEmpty(pendingEffectCommandId) &&
+                              !GameplayHudFrame.EffectInputSuspended &&
+                              routeResourceSelection?.IsActive == true &&
+                              routeResourceSelection.CanConfirm,
+                        () =>
+                        {
+                            if (routeResourceSelection?.IsActive == true) routeResourceSelection.Confirm();
+                        },
+                        null);
+                    return;
+                }
+                routeResourceSelection.Confirm();
+            }
+            else if (request == null)
+            {
+                if (ShouldConfirmEndRoundWithCoveredCharacter(
+                        UiReadState()?.Phase ?? GamePhase.CharacterCover,
+                        turnActionPresenter?.CanEndCurrentAction() == true,
+                        view,
+                        localPlayerId) &&
+                    actionConfirmationDialog != null)
+                {
+                    var copy = actionConfirmationDialog.Copy;
+                    actionConfirmationDialog.ShowActionConfirmation(
+                        copy.ActionConfirmationTitle,
+                        copy.ConfirmEndRoundWithCoveredCharacterMessage,
+                        () => CanSubmitGameplayCommand &&
+                              string.IsNullOrEmpty(pendingEffectCommandId) &&
+                              !GameplayHudFrame.EffectInputSuspended &&
+                              UiReadState()?.Phase == GamePhase.ActionRound2 &&
+                              turnActionPresenter?.CanEndCurrentAction() == true,
+                        () => turnActionPresenter?.EndCurrentAction(),
+                        null);
+                    return;
+                }
+                turnActionPresenter?.EndCurrentAction();
+            }
+        }
+
+        internal static bool ShouldConfirmCloseCleanup(GameStateView view, YC.Domain.Presentation.SettlementEndActionView end, int playerId)
+        {
+            return end != null &&
+                   string.IsNullOrEmpty(end.CurrentNodeEffectId) &&
+                   end.CanCloseCleanupWindow &&
+                   view?.CharacterSettlementOptions != null &&
+                   view.CharacterSettlementOptions.Any(option =>
+                       option != null &&
+                       option.WindowId == end.WindowId &&
+                       option.AnsweringPlayerId == playerId &&
+                       option.SettlementState == "available" &&
+                       option.IsEnabled &&
+                       option.RepeatPolicy != "unbounded");
+        }
+
+        internal static bool ShouldConfirmHarvest(RouteResourceSelectionInteractionUiCoordinator routeSelection)
+        {
+            return routeSelection != null &&
+                   routeSelection.IsActive &&
+                   routeSelection.CanConfirm &&
+                   routeSelection.HasUnselectedAffordableLocation();
+        }
+
+        internal static bool ShouldConfirmEndRoundWithCoveredCharacter(
+            GamePhase phase,
+            bool canEndCurrentAction,
+            GameStateView view,
+            int playerId)
+        {
+            return phase == GamePhase.ActionRound2 &&
+                   canEndCurrentAction &&
+                   view?.Characters != null &&
+                   view.Characters.Any(c => c != null && c.ControllerPlayerId == playerId && c.CanUse);
         }
         private void Awake()
         {
@@ -203,6 +322,11 @@ namespace YC.Presentation
                 gameplayInteractionHud.DialogRegistry,
                 GetUiCanvasTransform);
             eventChoiceDialog.BeginReadScope = () => BeginVisibleRead();
+
+            actionConfirmationDialog = new EventChoiceDialog(
+                gameplayInteractionHud.DialogRegistry,
+                GetUiCanvasTransform);
+            actionConfirmationDialog.BeginReadScope = () => BeginVisibleRead();
 
 
             if (mapViewBinding == null)
@@ -460,7 +584,7 @@ namespace YC.Presentation
                 return;
             }
 
-            if (mapInteractionRouter != null)
+            if (mapInteractionRouter != null && lastMapButtonInputFrame != Time.frameCount)
             {
                 mapInteractionRouter.UpdateCancellation();
             }
@@ -493,6 +617,8 @@ namespace YC.Presentation
             if (styleSupplyInspectionPage != null) styleSupplyInspectionPage.Hide();
             if (characterViewer != null) characterViewer.Dismiss();
             characterViewer = null;
+            if (quickActionViewer != null) quickActionViewer.Dismiss();
+            quickActionViewer = null;
             if (interactionRouter != null)
             {
                 try
@@ -515,6 +641,8 @@ namespace YC.Presentation
             }
 
             flowCoordinator?.ResetToHidden();
+            actionConfirmationDialog?.Hide();
+            actionConfirmationDialog = null;
             characterCardInteraction = null;
             characterCardEffectInteraction = null;
             characterMapInteraction = null;
@@ -564,6 +692,7 @@ namespace YC.Presentation
         {
             if (interactionRouter == null || !interactionRouter.HasPendingMapConfirmation) return false;
             if (Input.GetKeyDown(KeyCode.Escape)) return TryHandleInteractionEscape();
+            if (MapDisplayController.SuppressMapClick || lastMapButtonInputFrame == Time.frameCount) return false;
             var cancel = false;
             if (Input.GetMouseButtonUp(0) && TabletopPointerClassifier.CanRouteMapPointer(Input.mousePosition))
             {
@@ -975,23 +1104,27 @@ namespace YC.Presentation
             try { turnActionPresenter.SynchronizeFromState(); }
             finally { completionWillBeRefreshedBySynchronization = previousCompletionRefresh; }
             // 只在联机同一观察者的普通发表刷新中保草稿；切人清理仍走原分支。
-            var preserveRequestDraft = !viewerChanged && commandSubmission?.UsesNetworkProjection == true;
-            var preserveMove = !viewerChanged && turnActionPresenter.MoveInteraction.CanResumePreparedDraft;
-            var preserveBuild = !viewerChanged && turnActionPresenter.BuildInteraction.CanResumePreparedDraft;
-            if (viewerChanged)
+            var switchedViewer = viewerChanged;
+            var preserveRequestDraft = !switchedViewer && commandSubmission?.UsesNetworkProjection == true;
+            var preserveMove = !switchedViewer && turnActionPresenter.MoveInteraction.CanResumePreparedDraft;
+            var preserveBuild = !switchedViewer && turnActionPresenter.BuildInteraction.CanResumePreparedDraft;
+            var preserveCollection = !switchedViewer && flowCoordinator.IsActive(resourceCollectionPresenter) && resourceCollectionPresenter.CanResumeDraft;
+            var preserveDeploy = !switchedViewer && flowCoordinator.IsActive(influenceActionPresenter) && influenceActionPresenter.CanResumeDeployDraft;
+            var preserveDispatch = !switchedViewer && flowCoordinator.IsActive(influenceActionPresenter) && influenceActionPresenter.CanResumeDispatchDraft;
+            if (switchedViewer)
             {
                 viewerChanged = false;
                 ClearEventCardInteraction();
+                ClearQuickActionGateViewer();
                 characterHandPanel?.CloseCharacterCardViewer();
                 characterHandPanel?.CloseDiscardPreview();
                 showCharacterUseOptions = false;
                 gameplayInteractionHud?.ExpansionUi?.Clear();
             }
-            if (!preserveMove) interactionRouter?.ClearMapConfirmation();
-            mapInteractionRouter?.ClearConfirmation(false);
-            var preserveCollection = flowCoordinator.IsActive(resourceCollectionPresenter) && resourceCollectionPresenter.CanResumeDraft;
-            var preserveDeploy = flowCoordinator.IsActive(influenceActionPresenter) && influenceActionPresenter.CanResumeDeployDraft;
-            var preserveDispatch = flowCoordinator.IsActive(influenceActionPresenter) && influenceActionPresenter.CanResumeDispatchDraft;
+            if (switchedViewer || (!preserveMove && !preserveRequestDraft && !preserveDeploy && !preserveDispatch))
+                interactionRouter?.ClearMapConfirmation();
+            if (switchedViewer || (!preserveDeploy && !preserveDispatch))
+                mapInteractionRouter?.ClearConfirmation(false);
             if (!preserveCollection && !preserveDeploy && !preserveDispatch && !preserveMove && !preserveBuild) flowCoordinator.ResetToChooseAction();
             if (!preserveCollection && !preserveDeploy && !preserveDispatch) ClearPendingDispatch();
             routeResourceSelection?.RefreshLocalPreview();
@@ -1048,9 +1181,12 @@ namespace YC.Presentation
                 }
 
                 lastPresentedGameLogSequence = Mathf.Max(lastPresentedGameLogSequence, entry.Sequence);
-                if (!string.IsNullOrEmpty(entry.Message) &&
-                    entry.Message.Contains("角色牌") &&
-                    entry.Message.Contains("结算"))
+                var isCharacterSettlement = string.Equals(entry.Kind, GameLogKinds.CharacterSettlement, StringComparison.Ordinal) ||
+                    (string.IsNullOrEmpty(entry.Kind) &&
+                     !string.IsNullOrEmpty(entry.Message) &&
+                     entry.Message.Contains("角色牌") &&
+                     entry.Message.Contains("结算"));
+                if (isCharacterSettlement && !string.IsNullOrEmpty(entry.Message))
                 {
                     settlementMessage = entry.Message;
                 }
@@ -1068,6 +1204,8 @@ namespace YC.Presentation
             if (ReadUiStateWithTrace() == null) return;
             if (SynchronizeEventCardInteraction())
             {
+                if (interactionRouter != null && interactionRouter.HasPendingMapConfirmation)
+                    RefreshRoutedMapPresentation();
                 RefreshCurrentRequestEndButton();
                 RefreshRouteSelectionConfirmation();
                 return;
@@ -1157,7 +1295,7 @@ namespace YC.Presentation
             actionPanel.CanBeginAction = () => CanBeginGameplayAction;
             actionPanel.ResolveActionText = gameplayInteractionHud.ExpansionUi.ResolveGameplayText;
             actionPanel.RenderActionText = gameplayInteractionHud.Frame.RenderGameplayText;
-            actionPanel.DeclaredActionRequested = option => SubmitPendingEffectCommand(YC.Application.Interactions.AbilityActionCommand.Create(localPlayerId, option));
+            actionPanel.DeclaredActionRequested = OnDeclaredQuickActionRequested;
             turnActionPresenter.CityStyleInteraction.GetVisibleState = () => VisibleSaleState();
             actionPanel.CanSubmitCharacter = () => CanSubmitGameplayCommand && string.IsNullOrEmpty(characterUseCommandId) &&
                 turnActionPresenter?.IsMainActionSubmissionInFlight != true &&
@@ -1399,17 +1537,18 @@ namespace YC.Presentation
         {
             using var measurement = UiRegressionMetrics.Measure("command.dispatch");
             using var visibleRead = BeginVisibleRead();
+            var commandId = command == null ? string.Empty : command.CommandId;
+            var commandGameId = ReadUiStateWithTrace()?.GameId;
             if (!CanSubmitGameplayCommand || !string.IsNullOrEmpty(pendingEffectCommandId))
             {
                 // 交叉点击底栏与页面时，解除未送出的本地锁；不产生第二条命令。
                 routeResourceSelection?.NotifyMainActionCommandNotDispatched(command);
-                interactionRouter?.NotifyCommandSettled(command.CommandId);
-                specialActionInteraction?.NotifyPaymentDraftSettled(command.CommandId, false);
-                gameplayInteractionHud.ExpansionUi.NotifyCommandSettled(command.CommandId);
+                interactionRouter?.NotifyInteractionCommandResolved(commandGameId, commandId, false, CommandErrorCode.UnknownCommand);
+                interactionRouter?.NotifyCommandSettled(commandId);
+                specialActionInteraction?.NotifyPaymentDraftSettled(commandId, false);
+                gameplayInteractionHud.ExpansionUi.NotifyCommandSettled(commandId);
                 return;
             }
-            var commandId = command == null ? string.Empty : command.CommandId;
-            var commandGameId = ReadUiStateWithTrace()?.GameId;
             pendingEffectCommandId = commandId;
             InteractionLatencyTrace.Point("gate.effect_wait_set", commandId);
             RefreshCurrentRequestEndButton();
@@ -1445,12 +1584,13 @@ namespace YC.Presentation
                 NotifyPendingEffectSettled(commandId);
                 specialActionInteraction?.NotifyPaymentDraftSettled(commandId, false);
                 gameplayInteractionHud.ExpansionUi.NotifyCommandSettled(commandId);
+                interactionRouter?.NotifyInteractionCommandResolved(commandGameId, commandId, false, CommandErrorCode.UnknownCommand);
                 interactionRouter?.NotifyCommandSettled(commandId);
                 SynchronizeEventCardInteraction();
                 RefreshCurrentRequestEndButton();
             }
             }
-            catch { NotifyPendingEffectSettled(commandId); specialActionInteraction?.NotifyPaymentDraftSettled(commandId, false); gameplayInteractionHud.ExpansionUi.NotifyCommandSettled(commandId); RefreshCurrentRequestEndButton(); throw; }
+            catch { NotifyPendingEffectSettled(commandId); specialActionInteraction?.NotifyPaymentDraftSettled(commandId, false); gameplayInteractionHud.ExpansionUi.NotifyCommandSettled(commandId); interactionRouter?.NotifyInteractionCommandResolved(commandGameId, commandId, false, CommandErrorCode.UnknownCommand); interactionRouter?.NotifyCommandSettled(commandId); RefreshCurrentRequestEndButton(); throw; }
         }
 
         private void NotifyPendingEffectSettled(string commandId)
@@ -2002,7 +2142,7 @@ namespace YC.Presentation
                 return playerId.ToString();
             }
 
-            return string.IsNullOrEmpty(player.Name) ? "Player " + playerId : player.Name;
+            return YC.Domain.Presentation.PlayerDisplayNameResolver.Resolve(player, playerId);
         }
 
         private void RefreshResourceDisplay()

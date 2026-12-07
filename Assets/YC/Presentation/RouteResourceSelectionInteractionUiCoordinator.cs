@@ -258,6 +258,7 @@ namespace YC.Presentation
         }
 
         public void Confirm() => Answer(false);
+        public bool HasUnselectedAffordableLocation() => IsActive && Presenter?.HasUnselectedAffordableLocation() == true;
 
         private void Answer(bool cancel)
         {

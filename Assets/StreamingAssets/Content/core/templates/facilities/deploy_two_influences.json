@@ -31,6 +31,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/deploy_two.lua"
+    "effectScript": "lua/facilities/deploy_two.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.deploy_two_influences.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.deploy_two_influences.description",
+      "arguments": []
+    }
   }
 }

@@ -55,6 +55,16 @@
       "pureOriginium": 0,
       "goldVoucher": 0
     },
-    "effectScript": "lua/facilities/infected.facility.rhodes_office_blue.entry.lua"
+    "effectScript": "lua/facilities/infected.facility.rhodes_office_blue.entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.infected.facility.rhodes_office_blue.description",
+      "arguments": []
+    }
+  },
+  "presentation": {
+    "description": {
+      "key": "core:facility.infected.facility.rhodes_office_blue.description",
+      "arguments": []
+    }
   }
 }

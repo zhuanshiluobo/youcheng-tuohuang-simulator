@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "core:character.infected.amiya.tactic.detail": {
+      "parameters": {},
+      "template": "[b]使用角色牌时：[/b]将此牌移至弃牌区[icon:core:syntax.condition]按希望顺序连续使用该角色的策略和计谋。"
+    },
+    "core:character.infected.gavial_the_invincible.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每收尾阶段一次：[/b]将嘉维尔指示物移至相邻资源点，移动该资源点上的1个影响力。"
+    },
+    "core:character.infected.hellagur.strategy.detail": {
+      "parameters": {},
+      "template": "[b]本回合收尾阶段：[/b][icon:core:rule.remove_own_influence][icon:core:rule.remove_own_influence]。"
+    },
+    "core:character.infected.jessica_the_liberated.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每收尾阶段一次：[/b]支付绑定设施卡面金券费用+2的[icon:core:resource.gold_voucher][icon:core:syntax.condition]获得[icon:core:resource.score|value=2]，之后将此牌移至弃牌区。"
+    },
+    "core:character.infected.lin.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:syntax.condition]从至少有20[icon:core:resource.gold_voucher]的对手处获取10[icon:core:resource.gold_voucher]。"
+    },
+    "core:character.infected.muelsyse.strategy.detail": {
+      "parameters": {},
+      "template": "[b]本回合收尾阶段：[/b][icon:core:rule.deploy][icon:core:rule.dispatch]。"
+    },
+    "core:character.infected.muelsyse.tactic.detail": {
+      "parameters": {},
+      "template": "[b]角色牌盖放阶段：[/b]可额外盖放1张流形角色牌；采集阶段开始时，若其仍盖放，可回手。"
+    },
+    "core:character.infected.swire.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker]并归还原主[icon:core:syntax.condition]获得6[icon:core:resource.gold_voucher]，你与该玩家在1家企业各[icon:core:rule.enterprise_upgrade]。"
+    },
+    "core:character.liskarm.strategy.detail": {
+      "parameters": {},
+      "template": "[b]本回合收尾阶段：[/b][icon:core:rule.remove_own_influence]。"
+    },
+    "core:character.operator.closure.tactic.detail": {
+      "parameters": {},
+      "template": "[b]建设时：[/b]可选择此牌下的设施卡建设（牌下无设施卡时移至弃牌区）。"
+    },
+    "core:character.operator.dorothy.tactic.detail": {
+      "parameters": {},
+      "template": "你的影响力被[b]移除[/b]或[b]替换[/b]时，可置于此牌上。[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "core:character.operator.mudrock.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每收尾阶段一次：[/b]支付2[icon:core:resource.orirock][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "core:character.operator.passenger.tactic.detail": {
+      "parameters": {},
+      "template": "[b]支付资源时：[/b]可移除此牌上至多2个标记，替代等量[icon:core:resource.orirock]／[icon:core:resource.originium_shard]／[icon:core:resource.iron]。"
+    },
+    "core:character.operator.w.strategy.detail": {
+      "parameters": {},
+      "template": "[b]本回合收尾阶段：[/b][icon:core:rule.remove_own_influence][icon:core:rule.remove_own_influence]。"
+    }
+  }
+}

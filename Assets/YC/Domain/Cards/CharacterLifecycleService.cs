@@ -157,7 +157,9 @@ namespace YC.Domain.Cards
         public static HashSet<string> GetModeOwnedEffects(GameState state, CharacterUseRuntimeState use, EffectNodeRuntimeState activation)
         {
             var owned = new HashSet<string>(StringComparer.Ordinal) { activation.EffectId };
-            string ability = use.Modes.Single(mode => mode.Mode == Text(activation.NormalizedArguments, "mode")).AbilityId;
+            string ability = use != null
+                ? use.Modes.Single(mode => mode.Mode == Text(activation.NormalizedArguments, "mode")).AbilityId
+                : Text(activation.NormalizedArguments, "abilityId");
             var pending = new Queue<EffectNodeRuntimeState>(); pending.Enqueue(activation);
             while (pending.Count > 0)
             {
@@ -216,7 +218,7 @@ namespace YC.Domain.Cards
         {
             var spec = CreateUseSpec(playerId, cardInstanceId, mode, order);
             spec.EffectTypeId = QuickActionTypeId;
-            SetArgument(spec, "selectionProtocolVersion", NormalizedValue.CreateInteger(3));
+            SetArgument(spec, "selectionProtocolVersion", NormalizedValue.CreateInteger(4));
             SetArgument(spec, "offerSecondEffect", NormalizedValue.CreateBoolean(offerSecondEffect));
             return spec;
         }
@@ -317,6 +319,15 @@ namespace YC.Domain.Cards
             {
                 string selected = Answer(context);
                 if (selected == CancelChoiceId) return CancelSelection(context, use);
+                if (use.SelectionProtocolVersion >= 4)
+                {
+                    if (selected != "strategy-first" && selected != "tactic-first") return EffectStepResult.Failed("character_order_invalid");
+                    use.DoubleUseGranted = true;
+                    use.CanOfferSecondEffect = true;
+                    Set(node, "canOfferSecondEffect", NormalizedValue.CreateBoolean(true));
+                    use.ModeOrder = new List<string> { selected == "strategy-first" ? "strategy" : "tactic" };
+                    return StartNextMode(context, use);
+                }
                 if (!SetOrder(use, selected)) return EffectStepResult.Failed("character_order_invalid");
                 return StartNextMode(context, use);
             }
@@ -332,7 +343,7 @@ namespace YC.Domain.Cards
             if (node.FlowStage == "resolving_modes")
             {
                 if (!use.ModeOrder.All(mode => use.CompletedModes.Contains(mode) || use.SkippedModes.Contains(mode))) return StartNextMode(context, use);
-                if (use.SelectionProtocolVersion >= 3 && use.CanOfferSecondEffect && use.ModeOrder.Count == 1)
+                if (use.SelectionProtocolVersion == 3 && use.CanOfferSecondEffect && use.ModeOrder.Count == 1)
                 {
                     use.DoubleUseGranted = true; use.ModeOrder.Add(RemainingMode(use));
                     return StartNextMode(context, use);
@@ -364,8 +375,10 @@ namespace YC.Domain.Cards
         private static bool CanSelectBoth(EffectExecutionContext context, CharacterUseRuntimeState use) =>
             Value(context.Node.ContinuationData, "doubleUseOverride")?.BooleanValue ??
             (use.DoubleUseGranted || (use.SelectionProtocolVersion >= 2 ? use.CanOfferSecondEffect : context.State.StartPlayerId == use.ExecutingPlayerId));
-        private static bool ShouldOfferSecondMode(CharacterUseRuntimeState use) => use.SelectionProtocolVersion == 2 &&
-            use.OfferSecondEffect && use.CanOfferSecondEffect && use.ModeOrder.Count == 1 && use.CompletedModes.Count == 1;
+        private static bool ShouldOfferSecondMode(CharacterUseRuntimeState use) =>
+            use.ModeOrder.Count == 1 && use.CompletedModes.Count == 1 &&
+            (use.SelectionProtocolVersion == 2 && use.OfferSecondEffect && use.CanOfferSecondEffect ||
+             use.SelectionProtocolVersion >= 4 && (use.DoubleUseGranted || use.CanOfferSecondEffect));
         private static string RemainingMode(CharacterUseRuntimeState use) => use.ModeOrder[0] == "strategy" ? "tactic" : "strategy";
         private static bool CanCancelSelection(EffectExecutionContext context, CharacterUseRuntimeState use) =>
             use.SelectionProtocolVersion >= 2 && !use.Finished && !use.SourceConsumed && use.ModeOrder.Count == 0 && use.CompletedModes.Count == 0 &&
@@ -1124,7 +1137,7 @@ namespace YC.Domain.Cards
                     use.Modes.Any(mode => mode == null || mode.Mode != "strategy" && mode.Mode != "tactic" || string.IsNullOrEmpty(mode.AbilityId) || !new[] { "normal", "persistent", "one_shot" }.Contains(mode.SkillType) || !IsCleanupKeyValid(mode.LastCleanupKey)) ||
                     use.ModeOrder.Distinct().Count() != use.ModeOrder.Count || use.ModeOrder.Any(mode => mode != "strategy" && mode != "tactic") || use.CompletedModes.Distinct().Count() != use.CompletedModes.Count || use.CompletedModes.Any(mode => !use.ModeOrder.Contains(mode)) ||
                     use.SourceConsumed && string.IsNullOrEmpty(use.DoubleUseSourceItemId) || use.Finished && !use.SelectionCancelled && (use.ModeOrder.Count == 0 || string.IsNullOrEmpty(use.FinishDestinationZoneId) || use.ModeOrder.Any(mode => !use.CompletedModes.Contains(mode) && !use.SkippedModes.Contains(mode)))) return false;
-                if (use.SelectionProtocolVersion < 1 || use.SelectionProtocolVersion > 3) return false;
+                if (use.SelectionProtocolVersion < 1 || use.SelectionProtocolVersion > 4) return false;
                 if (use.SelectionProtocolVersion == 1 && (use.OfferSecondEffect || use.CanOfferSecondEffect || use.SelectionCancelled)) return false;
                 var owner = state.EffectRuntime.EffectNodes.Single(node => node.EffectId == use.OwnerEffectId);
                 if (use.SkippedModes.Count > 1 || use.SkippedModes.Count == 0 && (!string.IsNullOrEmpty(use.StopCommandId) || !string.IsNullOrEmpty(use.StoppedActivationEffectId))) return false;

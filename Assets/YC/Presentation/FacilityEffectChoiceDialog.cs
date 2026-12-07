@@ -101,8 +101,7 @@ namespace YC.Presentation
             {
                 var definitionId = spec.ResolveCardDefinition(id);
                 return spec.IsRewardCardSelection ? cardVisualCatalog.GetAward(definitionId) :
-                    cardVisualCatalog.GetFacility(definitionId) ?? cardVisualCatalog.GetCharacterFront(definitionId) ??
-                    cardVisualCatalog.GetEvent(definitionId) ?? cardVisualCatalog.GetAward(definitionId);
+                    cardVisualCatalog.GetCardSprite(definitionId, spec.ResolveCardFace?.Invoke(id) ?? string.Empty);
             };
             var panel = PreparePage(layoutProfile.SelectionPanelSize, Vector2.zero, cardPicker: spec.ShouldUseCardPicker());
             AddHeading(panel, title, description);
@@ -130,7 +129,7 @@ namespace YC.Presentation
             var panel = PreparePage(
                 layoutProfile.ExtensionHubPanelSize,
                 Vector2.zero,
-                "\u5ef6\u4f38\u67a2\u7ebd\uff1a\u62d6\u52a8\u5361\u7247\u5230\u57ce\u5e02\u9762\u677f\u7a7a\u69fd\u4f4d\u5efa\u8bbe\u3002",
+                "延伸枢纽：拖动卡片到城市面板空槽位建设。",
                 false);
             AddHeading(
                 panel,

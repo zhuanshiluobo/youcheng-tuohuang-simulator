@@ -102,10 +102,21 @@ namespace YC.Presentation
         [SerializeField] private GameObject conditionPaymentMode;
         [SerializeField] private Button conditionPaymentExecuteButton;
         [SerializeField] private Button conditionPaymentDeclineButton;
+        [SerializeField] private Text conditionPaymentExecuteLabel;
+        [SerializeField] private Text conditionPaymentDeclineLabel;
+        [SerializeField] private string conditionPaymentExecuteText = "执行";
+        [SerializeField] private string conditionPaymentDeclineText = "放弃";
         [SerializeField] private Vector2 conditionPaymentPanelSize;
         [SerializeField] private Vector2 conditionPaymentPanelPosition;
         [SerializeField] private string conditionPaymentTitle;
         [SerializeField] private string paymentConfirmationTitle;
+        [SerializeField] private string actionConfirmationTitle = "确认操作";
+        [SerializeField] private string actionConfirmationConfirmText = "确认";
+        [SerializeField] private string actionConfirmationCancelText = "取消";
+        [SerializeField] private string confirmEndRoundWithCoveredCharacterMessage = "第二轮仍有可用的盖放角色牌，确定要结束行动吗？";
+        [SerializeField] private string confirmHarvestWithUnselectedLocationsMessage = "当前仍有未选择的可采集资源点，确定要结束采集吗？";
+        [SerializeField] private string confirmDeclineSecondCharacterModeMessage = "当前角色牌仍可发动另一个效果，确定要放弃使用吗？";
+        [SerializeField] private string confirmCloseCleanupWithAvailableSettlementsMessage = "收尾阶段仍有可用的非循环结算项，确定要结束收尾吗？";
         [SerializeField] private GameplayTextView conditionPaymentDescriptionDocument;
 
         [Header("模式内容")]
@@ -143,6 +154,12 @@ namespace YC.Presentation
         [SerializeField] private Text characterContinueLabel;
         [SerializeField] private Button characterFinishButton;
         [SerializeField] private Text characterFinishLabel;
+        [SerializeField] private string emptyEventDescriptionText = "暂无描述";
+        [SerializeField] private string characterSecondEffectFormat = "{0}的第一个效果已结算。剩余：{1}";
+        [SerializeField] private string characterSecondEffectFallbackCardName = "角色牌";
+        [SerializeField] private string characterSecondEffectContinueFormat = "发动{0}";
+        [SerializeField] private string characterSecondEffectFallbackName = "第二效果";
+        [SerializeField] private string exploreTollRouteFormat = "过路费 {0}";
 
         [Header("禁用动态模板")]
         [SerializeField] private ButtonRow choiceRowTemplate = new ButtonRow();
@@ -174,9 +191,27 @@ namespace YC.Presentation
             resourceCollectionPaymentMode, null, null, characterSecondEffectDecisionMode, conditionPaymentMode };
         public Button ConditionPaymentExecuteButton => conditionPaymentExecuteButton;
         public Button ConditionPaymentDeclineButton => conditionPaymentDeclineButton;
+        public Text ConditionPaymentExecuteLabel => conditionPaymentExecuteLabel;
+        public Text ConditionPaymentDeclineLabel => conditionPaymentDeclineLabel;
+        public string ConditionPaymentExecuteText => conditionPaymentExecuteText;
+        public string ConditionPaymentDeclineText => conditionPaymentDeclineText;
         public Vector2 ConditionPaymentPanelSize => conditionPaymentPanelSize;
         public Vector2 ConditionPaymentPanelPosition => conditionPaymentPanelPosition;
+        public string ActionConfirmationTitle => actionConfirmationTitle;
+        public string ActionConfirmationConfirmText => actionConfirmationConfirmText;
+        public string ActionConfirmationCancelText => actionConfirmationCancelText;
+        public string ConfirmEndRoundWithCoveredCharacterMessage => confirmEndRoundWithCoveredCharacterMessage;
+        public string ConfirmHarvestWithUnselectedLocationsMessage => confirmHarvestWithUnselectedLocationsMessage;
+        public string ConfirmDeclineSecondCharacterModeMessage => confirmDeclineSecondCharacterModeMessage;
+        public string ConfirmCloseCleanupWithAvailableSettlementsMessage => confirmCloseCleanupWithAvailableSettlementsMessage;
         public GameplayTextView ConditionPaymentDescriptionDocument => conditionPaymentDescriptionDocument;
+        public GameplayTextView DescriptionDocument => conditionPaymentDescriptionDocument;
+        public string EmptyEventDescriptionText => string.IsNullOrEmpty(emptyEventDescriptionText) ? "暂无描述" : emptyEventDescriptionText;
+        public string CharacterSecondEffectFormat => string.IsNullOrEmpty(characterSecondEffectFormat) ? "{0}的第一个效果已结算。剩余：{1}" : characterSecondEffectFormat;
+        public string CharacterSecondEffectFallbackCardName => string.IsNullOrEmpty(characterSecondEffectFallbackCardName) ? "角色牌" : characterSecondEffectFallbackCardName;
+        public string CharacterSecondEffectContinueFormat => string.IsNullOrEmpty(characterSecondEffectContinueFormat) ? "发动{0}" : characterSecondEffectContinueFormat;
+        public string CharacterSecondEffectFallbackName => string.IsNullOrEmpty(characterSecondEffectFallbackName) ? "第二效果" : characterSecondEffectFallbackName;
+        public string ExploreTollRouteFormat => string.IsNullOrEmpty(exploreTollRouteFormat) ? "过路费 {0}" : exploreTollRouteFormat;
         public void SetConditionPaymentTitle(bool isCondition) =>
             titleText.text = isCondition ? conditionPaymentTitle : paymentConfirmationTitle;
         public RawImage EventCardArtworkImage => eventCardArtworkImage;
@@ -242,6 +277,14 @@ namespace YC.Presentation
             }
 
             if (conditionPaymentExecuteButton == null || conditionPaymentDeclineButton == null ||
+                conditionPaymentExecuteLabel == null || conditionPaymentDeclineLabel == null ||
+                string.IsNullOrEmpty(conditionPaymentExecuteText) || string.IsNullOrEmpty(conditionPaymentDeclineText) ||
+                string.IsNullOrEmpty(actionConfirmationTitle) || string.IsNullOrEmpty(actionConfirmationConfirmText) ||
+                string.IsNullOrEmpty(actionConfirmationCancelText) ||
+                string.IsNullOrEmpty(confirmEndRoundWithCoveredCharacterMessage) ||
+                string.IsNullOrEmpty(confirmHarvestWithUnselectedLocationsMessage) ||
+                string.IsNullOrEmpty(confirmDeclineSecondCharacterModeMessage) ||
+                string.IsNullOrEmpty(confirmCloseCleanupWithAvailableSettlementsMessage) ||
                 conditionPaymentDescriptionDocument == null || conditionPaymentDescriptionDocument.GetComponent<Text>() != descriptionText ||
                 conditionPaymentPanelSize.x <= 0 || conditionPaymentPanelSize.y <= 0)
             {

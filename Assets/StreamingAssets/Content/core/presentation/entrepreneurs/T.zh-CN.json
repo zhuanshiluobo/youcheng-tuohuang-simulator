@@ -8,7 +8,7 @@
     },
     "core:entrepreneur.T.description": {
       "parameters": {},
-      "template": "当你的影响力被[b]移除[/b]或[b]替换[/b]时，可将其放置在此牌上。\n[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段任意次：[/b]移除此牌上3个标记[icon:core:syntax.condition][icon:core:rule.deploy]或获得1[icon:core:resource.pure_originium]。"
+      "template": "当你的影响力被[b]移除[/b]或[b]替换[/b]时，可将其放置在此牌上。\n[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段任意次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]或获得1[icon:core:resource.pure_originium]。"
     },
     "core:entrepreneur.T.store.description": {
       "parameters": {},
@@ -32,7 +32,7 @@
     },
     "core:entrepreneur.T.cleanup.description": {
       "parameters": {},
-      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段任意次：[/b]移除此牌上3个标记[icon:core:syntax.condition][icon:core:rule.deploy]或获得1[icon:core:resource.pure_originium]。"
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段任意次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]或获得1[icon:core:resource.pure_originium]。"
     },
     "core:entrepreneur.T.cleanup.unavailable": {
       "parameters": {},
@@ -44,7 +44,7 @@
     },
     "core:entrepreneur.T.cleanup.reward.prompt": {
       "parameters": {},
-      "template": "已移除此牌上3个标记。请选择一项：[icon:core:rule.deploy]或获得1[icon:core:resource.pure_originium]。"
+      "template": "已执行[icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker]。请选择一项：[icon:core:rule.deploy]或获得1[icon:core:resource.pure_originium]。"
     },
     "core:entrepreneur.T.cleanup.reward.place": {
       "parameters": {},
@@ -56,7 +56,7 @@
     },
     "core:entrepreneur.T.T03.remove.prompt": {
       "parameters": {},
-      "template": "选择并移除1个你的影响力。"
+      "template": "选择并执行[icon:core:rule.remove_own_influence]。"
     },
     "core:entrepreneur.T.final.result": {
       "parameters": {
@@ -82,15 +82,15 @@
     },
     "core:entrepreneur.T.T03.immediate.1.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2]，[icon:core:rule.operator_dispatch]。"
+      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2][icon:core:rule.operator_dispatch]。"
     },
     "core:entrepreneur.T.T03.immediate.2.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]移除1个你的影响力，获得2[icon:core:resource.pure_originium]。"
+      "template": "[icon:core:timing.immediate][icon:core:rule.remove_own_influence]，获得2[icon:core:resource.pure_originium]。"
     },
     "core:entrepreneur.T.T04.immediate.1.description": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2]，[icon:core:rule.operator_dispatch]。"
+      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2][icon:core:rule.operator_dispatch]。"
     },
     "core:entrepreneur.T.T04.immediate.2.description": {
       "parameters": {},

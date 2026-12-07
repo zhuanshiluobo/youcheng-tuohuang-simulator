@@ -31,6 +31,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/gain_gold_per_core_adjacent_facility.lua"
+    "effectScript": "lua/facilities/gain_gold_per_core_adjacent_facility.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.gain_gold_per_core_adjacent_facility.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.gain_gold_per_core_adjacent_facility.description",
+      "arguments": []
+    }
   }
 }

@@ -27,7 +27,7 @@
     "name": "核心商业区",
     "level": 1,
     "score": 3,
-    "description": "选择获得4金券、1源岩、1异铁或1源石碎片，再立即执行1次建设、探索或移动城市。",
+    "description": "选择获得4金券、1源岩、1异铁或1源石，再立即执行1次建设、探索或移动城市。",
     "maxDeclarationsPerPlayer": 2147483647,
     "specialActionId": "special_action.city_style.core_commercial_area",
     "declarationReward": {
@@ -67,7 +67,7 @@
       "specialActionId": "special_action.city_style.core_commercial_area",
       "cityStyleId": "city_style_core_commercial_area",
       "name": "核心商业区",
-      "description": "选择获得4金券、1源岩、1异铁或1源石碎片，再立即执行1次建设、探索或移动城市。",
+      "description": "选择获得4金券、1源岩、1异铁或1源石，再立即执行1次建设、探索或移动城市。",
       "level": 1,
       "effectKind": 3,
       "fixedCost": {
@@ -87,7 +87,17 @@
     "luaAbilityId": "city_style_core_commercial_area.special",
     "luaCompletionHandlerId": "",
     "luaVersion": "1.0.0",
-    "effectScript": "lua/city_styles/city_style_core_commercial_area.special.lua"
+    "effectScript": "lua/city_styles/city_style_core_commercial_area.special.lua",
+    "layoutDescription": "同一横排相邻布局：蓝色设施+蓝色设施+红色设施。",
+    "effectDescription": "选择获得4金券、1源岩、1异铁或1源石，再立即执行1次建设、探索或移动城市。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_core_commercial_area.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_core_commercial_area.effect",
+      "arguments": []
+    }
   },
   "abilitySources": [
     {
@@ -191,5 +201,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_core_commercial_area.description",
+      "arguments": []
+    }
+  }
 }

@@ -250,7 +250,7 @@ namespace YC.Presentation
         [SerializeField] private string buildUnavailableReasonFormat = "不可选：{0}";
         [SerializeField] private string buildPaymentResourcesLabel = "使用资源支付";
         [SerializeField] private string buildPaymentGoldLabel = "使用金券支付";
-        [SerializeField] private string buildResourceCostFormat = "源岩 {0} · 源石碎片 {1} · 异铁 {2} · 至纯源石 {3}";
+        [SerializeField] private string buildResourceCostFormat = "源岩 {0} · 源石 {1} · 异铁 {2} · 至纯源石 {3}";
         [SerializeField] private string buildPaymentQuoteFormat = "原价资源：{0}\n当前费用：{1}\n金券费用：{2}";
         [SerializeField] private string buildQuoteValidLabel = "报价有效";
         [SerializeField] private string buildQuotePendingLabel = "等待正式报价";

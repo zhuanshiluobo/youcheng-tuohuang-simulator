@@ -216,10 +216,10 @@ namespace YC.Presentation
             if (completedSessionDetached) return;
             var transport = MirrorCommandTransport.Instance;
             if (transport == null || !transport.CanDetachCompletedSession) return;
-            if (Mode == LaunchMode.Host)
+            if (Mode == LaunchMode.Host || Mode == LaunchMode.Client)
             {
                 var save = MatchSaveController.Instance;
-                string reason = "房主终局保存尚未绑定当前对局。";
+                string reason = "终局保存尚未绑定当前对局。";
                 if (save == null || !save.TryRetainCompletedHostSave(this, out reason))
                 {
                     if (completedSessionSaveFailure != reason)

@@ -46,9 +46,25 @@
       ],
       "requireSameCityBoardRow": 0
     },
-    "specialAction": null
+    "specialAction": null,
+    "layoutDescription": "同一横排相邻布局：蓝色/红色设施+黄色设施。",
+    "effectDescription": "同一横排相邻布局：蓝/红设施 + 黄色设施。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_material_relay_station.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_material_relay_station.effect",
+      "arguments": []
+    }
   },
   "expansionId": "core",
   "replaces": null,
-  "artworkSpriteId": "city_style_1_009"
+  "artworkSpriteId": "city_style_1_009",
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_material_relay_station.description",
+      "arguments": []
+    }
+  }
 }

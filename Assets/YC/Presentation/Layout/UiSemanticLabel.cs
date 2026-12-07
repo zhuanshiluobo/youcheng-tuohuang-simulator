@@ -6,6 +6,7 @@ using UnityEngine.UI;
 namespace YC.Presentation
 {
     /// <summary>保留原 Text 数据入口；动态内容按数字和特殊词分段，字体角色由资产配置。</summary>
+    [System.Obsolete("已由 GameplayTextView 取代，禁止在新预制体中使用。")]
     [RequireComponent(typeof(Text))]
     public sealed class UiSemanticLabel : MonoBehaviour
     {

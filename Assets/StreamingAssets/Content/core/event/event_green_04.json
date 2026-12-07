@@ -24,17 +24,25 @@
           "bottomPercent": 79.166667
         },
         "script": "lua/events/choices/event_green_04.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_green_04.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
-        "description": "找卖你地图的家伙弥补损失：获得 3 源石碎片",
+        "description": "找卖你地图的家伙弥补损失：获得 3 源石",
         "button": {
           "topPercent": 79.166667,
           "bottomPercent": 92.5
         },
         "script": "lua/events/choices/event_green_04.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_green_04.choice.choice_02.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -44,5 +52,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_green_04.description",
+      "arguments": []
+    }
+  }
 }

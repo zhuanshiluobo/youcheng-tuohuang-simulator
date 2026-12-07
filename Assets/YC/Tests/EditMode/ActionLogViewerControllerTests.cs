@@ -100,7 +100,7 @@ namespace YC.Tests.EditMode
 
             Assert.That(entries, Has.Count.EqualTo(1));
             Assert.That(GetProperty(entries[0], "PlayerLabel"), Is.EqualTo("Bob"));
-            Assert.That(GetProperty(entries[0], "Message"), Is.EqualTo("\u5efa\u9020\u4e86\u5efa\u7b51\u201c\u62a4\u822a\u8c03\u5ea6\u4e2d\u5fc3\u201d\u3002"));
+            Assert.That(GetProperty(entries[0], "Message"), Is.EqualTo("建设了设施卡“护航调度中心”。"));
         }
 
         [Test]
@@ -111,7 +111,7 @@ namespace YC.Tests.EditMode
             {
                 Sequence = 1,
                 PlayerId = 1,
-                Message = "\u5efa\u9020\u4e86\u5efa\u7b51\u201c\u62a4\u822a\u8c03\u5ea6\u4e2d\u5fc3\u201d\u3002"
+                Message = "建设了设施卡“护航调度中心”。"
             });
             var viewer = CreateViewer(new GameSession(state));
 
@@ -122,7 +122,7 @@ namespace YC.Tests.EditMode
             Assert.That(scroll.scrollSensitivity, Is.GreaterThan(0f));
             Assert.That(scroll.verticalScrollbar, Is.Not.Null);
             Assert.That(scroll.verticalScrollbar.direction, Is.EqualTo(Scrollbar.Direction.BottomToTop));
-            Assert.That(rowText.text, Is.EqualTo("Alice \u5efa\u9020\u4e86\u5efa\u7b51\u201c\u62a4\u822a\u8c03\u5ea6\u4e2d\u5fc3\u201d\u3002"));
+            Assert.That(rowText.text, Is.EqualTo("Alice 建设了设施卡“护航调度中心”。"));
             Assert.That(rowText.text, Does.Not.Contain("\n"));
         }
 

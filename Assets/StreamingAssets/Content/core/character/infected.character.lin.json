@@ -91,14 +91,17 @@
     "playerDetails": [
       {
         "abilityId": "infected.character.lin.tactic",
-        "effectText": "计谋·劫富济贫（持续性）：从你的供应在本牌上放置至多2个玩家标记。每个收尾阶段一次，移除本牌上1个标记，选择当前至少拥有20金券的对手，从其处获取10金券。没有合格对手时仍可移除标记，随后不获取金券。牌上无标记时，将本角色移至角色弃牌区。",
+        "effectText": "每收尾阶段一次：移除1个卡牌标记→从至少有20金券的对手处获取10金券。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [
           "markers"
         ],
         "includeCoverSlots": false,
-        "displayName": "林"
+        "displayName": "林",
+        "effectTextRef": {
+          "key": "core:character.infected.lin.tactic.detail"
+        }
       }
     ]
   },

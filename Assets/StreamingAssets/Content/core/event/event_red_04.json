@@ -18,13 +18,17 @@
     "choices": [
       {
         "choiceId": "choice_01",
-        "description": "恳求赞助商协助建设矿区：获得 2 源岩、2 源石碎片、2 异铁",
+        "description": "恳求赞助商协助建设矿区：获得 2 源岩、2 源石、2 异铁",
         "button": {
           "topPercent": 64.166667,
           "bottomPercent": 72.5
         },
         "script": "lua/events/choices/event_red_04.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_04.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
@@ -34,7 +38,11 @@
           "bottomPercent": 81.333333
         },
         "script": "lua/events/choices/event_red_04.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_04.choice.choice_02.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_03",
@@ -44,7 +52,11 @@
           "bottomPercent": 92.5
         },
         "script": "lua/events/choices/event_red_04.choice_03.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_red_04.choice.choice_03.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -54,5 +66,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_red_04.description",
+      "arguments": []
+    }
+  }
 }

@@ -973,6 +973,7 @@ namespace YC.Infrastructure.Lua
                 { "SellResource", LuaDomainEffectTypeIds.ResourceSell },
                 { "MoveFacilityCard", LuaDomainEffectTypeIds.MoveFacilityCard },
                 { "MoveCharacterCard", LuaDomainEffectTypeIds.MoveCharacterCard },
+                { "ActivateCharacterEffect", LuaDomainEffectTypeIds.ActivateCharacterEffect },
                 { "GainResource", GainResourceEffectType },
                 { "PayResource", PayResourceEffectType },
                 { "GainScore", GainScoreEffectType },
@@ -1137,7 +1138,7 @@ namespace YC.Infrastructure.Lua
             if (effectTypeId == AbilityActionExecutor.DirectTypeId) return new HashSet<string>(new[] { "apiVersion", "player", "itemId", "actionId", "omitEntryCost", "omitEntryAfterEffects", "omitMainAction" }, StringComparer.Ordinal);
             var fields = CreateBaseAllowedFields(effectTypeId);
             if (effectTypeId == LuaDomainEffectTypeIds.Choice)
-                fields.UnionWith(new[] { "resultContext", "amountRange", "completionHandlerId" });
+                fields.UnionWith(new[] { "resultContext", "amountRange", "completionHandlerId", "cardInstanceId" });
             if (effectTypeId == ResourceLossEffectExecutor.TypeId) fields.Add("completionHandlerId");
             if (effectTypeId == EffectTypeIds.Condition) fields.UnionWith(new[] { "ruleCondition", "apiVersion" });
             if (effectTypeId == PayResourceEffectType) fields.UnionWith(new[] { "allowSubstitution", "apiVersion", "allowedResourceTypes" });
@@ -1163,6 +1164,7 @@ namespace YC.Infrastructure.Lua
             if (effectTypeId == OperatorDispatchFlow.ReplaceTypeId) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "allowDeclineForScore" };
             if (effectTypeId == LuaDomainEffectTypeIds.RotateFacilityCard) return new HashSet<string>(StringComparer.Ordinal) { "player", "itemId" };
             if (effectTypeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "scope", "useId", "sourceItemId", "expiresActionRoundSequence", "enabled" };
+            if (effectTypeId == LuaDomainEffectTypeIds.ActivateCharacterEffect) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "cardInstanceId", "mode", "effectOrder" };
             if (effectTypeId == LuaDomainEffectTypeIds.PlaceRoad) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "routeId" };
             if (effectTypeId == LuaDomainEffectTypeIds.OperateToken) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "tokenItemId", "operation", "destinationLocationId", "operationProfileId" };
             if (YC.Domain.Enterprises.EnterpriseEffectExecutor.IsEnterpriseType(effectTypeId))
@@ -2030,6 +2032,12 @@ namespace YC.Infrastructure.Lua
                 arguments.Properties.Add(new NormalizedValueEntry { Name = "resultContext", Value = resultContext });
                 arguments.Properties.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
             }
+            if (HasField(table, "cardInstanceId"))
+            {
+                if (!TryReadStringValue(table.Get("cardInstanceId"), "cardInstanceId", out string cardId, out code, out diagnostic)) return false;
+                arguments.Properties.Add(new NormalizedValueEntry { Name = "cardInstanceId", Value = NormalizedValue.CreateString(cardId) });
+                arguments.Properties.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+            }
             string argumentError = GenericLuaEffectExecutor.ValidateChoiceArguments(arguments);
             if (argumentError.Length > 0) { code = LuaFailureCode.InvalidEffectSpec; diagnostic = argumentError; return false; }
             effect = LuaEffectSpec.FromEffectGroups(LuaDomainEffectTypeIds.Choice, arguments, groups.ToArray());
@@ -2396,6 +2404,7 @@ namespace YC.Infrastructure.Lua
                    effectTypeId == LuaDomainEffectTypeIds.RevealCharacterCard ||
                    effectTypeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule ||
                    effectTypeId == LuaDomainEffectTypeIds.MoveCharacterCard ||
+                   effectTypeId == LuaDomainEffectTypeIds.ActivateCharacterEffect ||
                    effectTypeId == LuaDomainEffectTypeIds.DispatchOperator ||
                    effectTypeId == LuaDomainEffectTypeIds.UpgradeEnterprise ||
                    effectTypeId == LuaDomainEffectTypeIds.ActivateEnterpriseSpecial ||
@@ -2600,8 +2609,30 @@ namespace YC.Infrastructure.Lua
                     else actorEntry.Value = actorValue;
                     raw.Properties.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
                 }
+                if (HasField(table, "cardInstanceId"))
+                {
+                    if (!TryReadStringValue(table.Get("cardInstanceId"), "cardInstanceId", out string cardId, out code, out diagnostic)) return false;
+                    var cardEntry = raw.Properties.Find(entry => entry.Name == "cardInstanceId");
+                    if (cardEntry != null) cardEntry.Value = NormalizedValue.CreateString(cardId);
+                }
                 string choiceError = GenericLuaEffectExecutor.ValidateChoiceArguments(raw);
                 if (choiceError.Length > 0) { code = LuaFailureCode.InvalidEffectSpec; diagnostic = choiceError; return false; }
+            }
+            if (effectTypeId == LuaDomainEffectTypeIds.ActivateCharacterEffect)
+            {
+                if (!TryReadPlayerReference(table.Get("player"), "player", out string actor, out _, out code, out diagnostic)) return false;
+                int actorId = ParsePlayerKey(actor);
+                if (actorId < 1 || actorId != ParsePlayerKey(context.PlayerId))
+                { code = LuaFailureCode.InvalidTarget; diagnostic = "activate_character_effect_player_invalid"; return false; }
+                raw.Properties.Single(property => property.Name == "player").Value = NormalizedValue.CreateString(actorId.ToString(CultureInfo.InvariantCulture));
+                if (HasField(table, "cardInstanceId"))
+                {
+                    if (!TryReadStringValue(table.Get("cardInstanceId"), "cardInstanceId", out string cardId, out code, out diagnostic)) return false;
+                    var cardEntry = raw.Properties.Find(entry => entry.Name == "cardInstanceId");
+                    if (cardEntry != null) cardEntry.Value = NormalizedValue.CreateString(cardId);
+                }
+                diagnostic = CharacterAbilityEffectExecutor.ValidateStandaloneArguments(raw);
+                if (diagnostic.Length > 0) { code = LuaFailureCode.InvalidEffectSpec; return false; }
             }
             if (effectTypeId == FacilitySelectionEffectExecutor.PanelTypeId)
             {

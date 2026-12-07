@@ -1,9 +1,9 @@
--- QY-013 / 1.4.0。名称由R6固定动作名冻结；候选ID及正文入口不变。
+-- QY-013 / 1.4.0。通过独立文案键引用固定动作名，避免在 Lua 中硬编码中文。
 local tactics={
-    ['entrepreneur.A09.tactic.quick']='1A·集中驻扎',
-    ['entrepreneur.A08.tactic.quick']='1B·分遣部署',
-    ['entrepreneur.A06.tactic.quick']='3A·后勤保障',
-    ['entrepreneur.A07.tactic.quick']='3B·合作战略',
-    ['entrepreneur.A05.tactic.quick']='5B·特勤小组'
+    ['entrepreneur.A09.tactic.quick']='core:entrepreneur.A.quick.condition.A09',
+    ['entrepreneur.A08.tactic.quick']='core:entrepreneur.A.quick.condition.A08',
+    ['entrepreneur.A06.tactic.quick']='core:entrepreneur.A.quick.condition.A06',
+    ['entrepreneur.A07.tactic.quick']='core:entrepreneur.A.quick.condition.A07',
+    ['entrepreneur.A05.tactic.quick']='core:entrepreneur.A.quick.condition.A05'
 }
 return function(ctx) return Shared.agnes.quickEntryCondition(ctx,tactics[ctx.payload.actionId]) end

@@ -464,7 +464,7 @@ namespace YC.Presentation
                 seats.Add(new PlayerSeat
                 {
                     PlayerId = i + 1,
-                    PlayerName = "玩家 " + (i + 1),
+                    PlayerName = YC.Domain.Presentation.PlayerDisplayNameResolver.FormatDefault(i + 1),
                     Color = colors[i],
                     LobbyMemberPresent = true,
                     TransportConnected = true,
@@ -521,13 +521,16 @@ namespace YC.Presentation
             try
             {
                 var room = await roomService.CreateRoomAsync(
-                    LocalMirrorTestMode.IsEnabled ? LocalMirrorTestMode.PlayerName : "房主",
+                    LocalMirrorTestMode.IsEnabled ? LocalMirrorTestMode.PlayerName : YC.Domain.Presentation.PlayerDisplayNameResolver.FallbackHostLabel,
                     selectedRoomPlayerCount);
                 GameRuleConfiguration preference = null;
                 string preferenceError = null;
                 try { preference = LocalDiyConfiguration().LoadNewGamePreference(); }
                 catch (Exception error) when (error is InvalidDataException || error is IOException || error is UnauthorizedAccessException)
-                { preferenceError = error.Message; }
+                {
+                    Debug.LogWarning("[StartMenu] 加载新局玩法偏好失败：" + error);
+                    preferenceError = YC.Domain.Presentation.LocalizedErrorCatalog.FormatExceptionForPlayer(null, error);
+                }
                 if (preference != null && selectedRoomPlayerCount == 4 && preference.MapId != YC.Domain.Maps.StaticMapDefinitions.FourPlayerMapId)
                 { preferenceError = savedGameplayFourPlayerMapReason; preference = null; }
                 var configured = await roomService.ChangeConfigurationAsync(new ChangeRoomConfigurationRequest
@@ -874,7 +877,7 @@ namespace YC.Presentation
             {
                 var room = await roomService.JoinRoomAsync(
                     roomCode,
-                    LocalMirrorTestMode.IsEnabled ? LocalMirrorTestMode.PlayerName : "Player 2");
+                    LocalMirrorTestMode.IsEnabled ? LocalMirrorTestMode.PlayerName : YC.Domain.Presentation.PlayerDisplayNameResolver.FormatDefault(2));
                 if (this == null) return;
                 joiningRoom = false;
                 ShowRoomPanel(room, false);
@@ -883,10 +886,8 @@ namespace YC.Presentation
             {
                 if (this == null) return;
                 joiningRoom = false;
-                SetRoomStatus("加入房间失败：" + ex.Message);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
-                Debug.LogWarning(ex.ToString());
-#endif
+                SetRoomStatus(YC.Domain.Presentation.LocalizedErrorCatalog.FormatExceptionForPlayer("加入房间失败", ex));
+                Debug.LogWarning("[StartMenu] 加入房间失败：" + ex);
             }
         }
 
@@ -902,7 +903,7 @@ namespace YC.Presentation
             var defer = loadingGame || joiningRoom;
             if (defer)
             {
-                await lobbyJoinRequestFlow.ProcessPendingAsync(true, "Player 2");
+                await lobbyJoinRequestFlow.ProcessPendingAsync(true, YC.Domain.Presentation.PlayerDisplayNameResolver.FormatDefault(2));
                 return;
             }
 
@@ -1343,8 +1344,18 @@ namespace YC.Presentation
 
         private string ResolveRoomReasonCaption(string code)
         {
+            if (roomPanel != null)
+            {
+                var panelView = roomPanel.GetComponent<StartMenuRoomPanelView>();
+                if (panelView != null)
+                {
+                    var fromView = panelView.ResolveReason(code);
+                    if (!string.IsNullOrEmpty(fromView) && !string.Equals(fromView, code, StringComparison.Ordinal))
+                        return fromView;
+                }
+            }
             var caption = roomReasonCaptions.Find(item => item != null && item.ReasonCode == code);
-            return caption == null ? code : caption.Caption;
+            return caption != null ? caption.Caption : YC.Domain.Presentation.LocalizedErrorCatalog.ResolveRoomReason(code);
         }
 
         private void CopyRoomCodeToClipboard(string roomCode)

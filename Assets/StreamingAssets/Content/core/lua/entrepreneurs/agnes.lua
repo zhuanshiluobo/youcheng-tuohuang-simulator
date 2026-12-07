@@ -459,8 +459,8 @@ function M.quickEntryCondition(ctx,tactic)
     local abilityId=ctx.payload.abilityId
     if ctx.eventType~='AbilityInvoked' or type(abilityId)~='string' or ctx.payload.actionId~=abilityId..'.quick' or type(tactic)~='string' or tactic=='' then error('agnes_quick_condition_entry_invalid') end
     -- 仅确认及费用门；正文仍由原BodyHandlerRef在真实激活后构造，成本入口无Lua续接。
-    -- tactic由薄入口冻结为回合面·动作名；text参数为字符串，不嵌套Text.Ref。
-    local prompt=Text.Ref('core:entrepreneur.A.quick.condition',{tactic=tactic})
+    -- tactic支持直接传完整文案键（core:...），并向下兼容旧纯文本参数。
+    local prompt=string.sub(tactic,1,5)=='core:' and Text.Ref(tactic) or Text.Ref('core:entrepreneur.A.quick.condition',{tactic=tactic})
     return {Effect.WithPresentation(Effect.Condition({decisionPlayer=ctx.playerId,ruleCondition=true,
         leftEffects=M.quickCost(ctx),rightEffects={}}),
         {started=prompt,interaction={prompt=prompt}})}

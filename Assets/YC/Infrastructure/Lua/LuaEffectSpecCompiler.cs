@@ -184,6 +184,7 @@ namespace YC.Infrastructure.Lua
                 LuaDomainEffectTypeIds.RevealCharacterCard,
                 LuaDomainEffectTypeIds.SetCharacterDoubleUseRule,
                 LuaDomainEffectTypeIds.MoveCharacterCard,
+                LuaDomainEffectTypeIds.ActivateCharacterEffect,
                 LuaDomainEffectTypeIds.DispatchOperator,
                 LuaDomainEffectTypeIds.UpgradeEnterprise,
                 LuaDomainEffectTypeIds.ActivateEnterpriseSpecial,
@@ -241,6 +242,7 @@ namespace YC.Infrastructure.Lua
             if (typeId == LuaDomainEffectTypeIds.ResourceSell && ItemTransferEffectExecutor.Value(spec.RawArguments, "apiVersion") != null) return ContentPrimitiveEffectExecutor.ValidateSaleArguments(spec.RawArguments);
             if (typeId == OperatorDispatchFlow.TypeId || typeId == OperatorDispatchFlow.ReplaceTypeId) return OperatorDispatchFlow.ValidateArguments(typeId, spec.RawArguments);
             if (typeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule) return CharacterLifecycleService.ValidateArguments(typeId, spec.RawArguments);
+            if (typeId == LuaDomainEffectTypeIds.ActivateCharacterEffect) return CharacterAbilityEffectExecutor.ValidateStandaloneArguments(spec.RawArguments);
             if (typeId == LuaDomainEffectTypeIds.PlaceRoad || typeId == LuaDomainEffectTypeIds.OperateToken)
                 return YC.Domain.Movement.MapOperationEffectExecutor.ValidateArguments(typeId, spec.RawArguments);
             if (YC.Domain.Enterprises.EnterpriseEffectExecutor.IsEnterpriseType(typeId))

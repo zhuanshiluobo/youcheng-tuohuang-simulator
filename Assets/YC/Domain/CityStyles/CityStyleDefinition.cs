@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using YC.Domain.Presentation;
 using YC.Domain.Rules;
 using YC.Domain.State;
 
@@ -13,6 +14,11 @@ namespace YC.Domain.CityStyles
         public int Level;
         public int Score;
         public string Description = string.Empty;
+        public string LayoutDescription = string.Empty;
+        public string EffectDescription = string.Empty;
+        public GameplayTextRef DescriptionRef;
+        public GameplayTextRef LayoutDescriptionRef;
+        public GameplayTextRef EffectDescriptionRef;
         public int MaxDeclarationsPerPlayer = 1;
         public string SpecialActionId = string.Empty;
         public ResourceSet DeclarationReward = new ResourceSet();

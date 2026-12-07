@@ -70,7 +70,17 @@
     "luaSubscriptionId": "city-styles.military",
     "luaAbilityId": "city_styles.military",
     "luaCompletionHandlerId": "",
-    "luaVersion": "1.1.0"
+    "luaVersion": "1.1.0",
+    "layoutDescription": "同一横排相邻布局：蓝色/黄色设施+红色设施。",
+    "effectDescription": "放置尽可能多的影响力；数量等于本方在该样式上的标记数，最多 3 个。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_military_industrial_area.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_military_industrial_area.effect",
+      "arguments": []
+    }
   },
   "expansionId": "core",
   "replaces": null,
@@ -177,5 +187,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_military_industrial_area.description",
+      "arguments": []
+    }
+  }
 }

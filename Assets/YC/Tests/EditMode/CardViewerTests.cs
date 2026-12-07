@@ -15,7 +15,21 @@ namespace YC.Tests.EditMode
         private Texture2D texture;
         private Sprite sprite;
         private static Type Runtime(string name) => Type.GetType("YC.Presentation." + name + ", Assembly-CSharp", true);
-        private object Call(string name, params object[] args) => viewer.GetType().GetMethod(name).Invoke(viewer, args);
+        private object Call(string name, params object[] args)
+        {
+            var methods = Array.FindAll(viewer.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public), m =>
+            {
+                if (m.Name != name) return false;
+                var parameters = m.GetParameters();
+                if (parameters.Length != args.Length) return false;
+                for (int i = 0; i < parameters.Length; i++)
+                    if (args[i] != null && !parameters[i].ParameterType.IsInstanceOfType(args[i])) return false;
+                return true;
+            });
+            return methods.Length == 1
+                ? methods[0].Invoke(viewer, args)
+                : viewer.GetType().GetMethod(name).Invoke(viewer, args);
+        }
         private T Get<T>(string name) => (T)viewer.GetType().GetProperty(name).GetValue(viewer);
 
         [SetUp] public void SetUp()
@@ -153,6 +167,7 @@ namespace YC.Tests.EditMode
             ((RectTransform)root.transform).sizeDelta = new Vector2(width, height);
             Inspect(); Layout();
             var card = Get<RawImage>("CardImage").rectTransform;
+            var portraitHeight = card.rect.height;
             var before = new Vector3[4]; card.GetWorldCorners(before);
             Use(true, true, () => true, () => {}); Layout();
             var after = new Vector3[4]; card.GetWorldCorners(after);
@@ -164,11 +179,56 @@ namespace YC.Tests.EditMode
             {
                 Call("OpenInspect", landscapeSprite, null, null); Layout();
                 Assert.That(card.rect.width / card.rect.height, Is.EqualTo(850f / 600).Within(.001f));
+                Assert.That(card.rect.height, Is.EqualTo(portraitHeight).Within(1f),
+                    "查看850x600横版卡时应突破原520宽度上限，按视口高度完整放大。");
                 var parent = (RectTransform)card.parent;
                 Assert.That(card.rect.width, Is.LessThanOrEqualTo(parent.rect.width + .1f));
                 Assert.That(card.rect.height, Is.LessThanOrEqualTo(parent.rect.height + .1f));
+
+                Inspect(); Layout();
+                var restored = new Vector3[4]; card.GetWorldCorners(restored);
+                for (var i = 0; i < 4; i++) Assert.That(Vector3.Distance(before[i], restored[i]), Is.LessThan(.1f));
             }
             finally { UnityEngine.Object.DestroyImmediate(landscapeSprite); UnityEngine.Object.DestroyImmediate(landscape); }
+        }
+
+        [Test] public void QuickActionGate_ShowsConfirmAndDeclineOnly_AndRestoresCharacterLabelsAfterward()
+        {
+            var confirms = 0; var closes = 0; var current = true;
+            Call("OpenQuickAction", "award-card", sprite, (Func<bool>)(() => current), (Action)(() => confirms++), (Action)(() => closes++));
+            Assert.That(Get<bool>("IsShowing"), Is.True);
+            Assert.That(Get<string>("CardId"), Is.EqualTo("award-card"));
+            Assert.That(Get<Sprite>("DisplayedSprite"), Is.SameAs(sprite));
+            var plot = Get<Button>("PlotButton");
+            var confirm = Get<Button>("ConfirmQuickActionButton");
+            var cancel = Get<Button>("CancelButton");
+            Assert.That(plot.gameObject.activeInHierarchy, Is.False);
+            Assert.That(confirm.gameObject.activeInHierarchy, Is.True);
+            Assert.That(cancel.gameObject.activeInHierarchy, Is.True);
+            Assert.That(confirm.GetComponentInChildren<Text>(true).text, Is.EqualTo("确认使用"));
+            Assert.That(cancel.GetComponentInChildren<Text>(true).text, Is.EqualTo("放弃"));
+            cancel.onClick.Invoke();
+            Assert.That(confirms, Is.Zero);
+            Assert.That(closes, Is.EqualTo(1));
+            Assert.That(Get<bool>("IsShowing"), Is.False);
+
+            Call("OpenQuickAction", "award-card", sprite, (Func<bool>)(() => current), (Action)(() => confirms++), (Action)(() => closes++));
+            confirm.onClick.Invoke(); confirm.onClick.Invoke();
+            Assert.That(confirms, Is.EqualTo(1));
+            Assert.That(closes, Is.EqualTo(1));
+            Assert.That(Get<bool>("IsShowing"), Is.False);
+
+            current = false;
+            Call("OpenQuickAction", "award-card", sprite, (Func<bool>)(() => current), (Action)(() => confirms++), (Action)(() => closes++));
+            confirm.onClick.Invoke();
+            Assert.That(confirms, Is.EqualTo(1));
+            Assert.That(Get<bool>("IsShowing"), Is.False);
+
+            current = true;
+            Use(true, true, () => true, () => {});
+            Assert.That(plot.gameObject.activeInHierarchy, Is.True);
+            Assert.That(confirm.GetComponentInChildren<Text>(true).text, Is.EqualTo("策略"));
+            Assert.That(cancel.GetComponentInChildren<Text>(true).text, Is.EqualTo("取消"));
         }
     }
 }

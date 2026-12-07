@@ -74,14 +74,17 @@
     "playerDetails": [
       {
         "abilityId": "operator.closure.tactic",
-        "effectText": "计谋·工程订单（持续性）：从设施供应区选择至多2张名称不同的设施置于本牌下，每取走一张立即补原供应槽。之后建设时可选择牌下设施，仍须支付正常费用；牌下无设施时，将本角色移至角色弃牌区。",
+        "effectText": "建设时：可选择此牌下的设施卡建设（牌下无设施卡时移至弃牌区）。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [
           "orders"
         ],
         "includeCoverSlots": false,
-        "displayName": "可露希尔"
+        "displayName": "可露希尔",
+        "effectTextRef": {
+          "key": "core:character.operator.closure.tactic.detail"
+        }
       }
     ]
   },

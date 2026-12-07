@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using YC.Domain.Presentation;
 using YC.Domain.State;
 
 namespace YC.Domain.Facilities
@@ -22,6 +23,8 @@ namespace YC.Domain.Facilities
         public string EffectType = string.Empty;
         public string Description = string.Empty;
         public string EffectText = string.Empty;
+        public GameplayTextRef DescriptionRef;
+        public GameplayTextRef EffectTextRef;
         public string ManifestId = string.Empty;
         public bool ReserveOnly;
         public int DefaultSupply = 1;

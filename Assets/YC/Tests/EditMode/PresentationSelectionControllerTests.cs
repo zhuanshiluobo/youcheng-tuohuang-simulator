@@ -1039,7 +1039,7 @@ namespace YC.Tests.EditMode
                 Assert.That(artwork.rect.width, Is.GreaterThan(0f), "拖放夹具需要已完成布局的有效城市底图。");
                 Assert.That(artwork.rect.height, Is.GreaterThan(0f));
                 Assert.That(droppedSlotIndex, Is.EqualTo(11));
-                Assert.That(GameObject.Find("建设卡拖动虚影"), Is.Null);
+                Assert.That(GameObject.Find("设施卡拖动虚影"), Is.Null);
                 Assert.That(FindButtonByName(canvasObject.GetComponentsInChildren<Button>(true), "BuildSlot_1"), Is.SameAs(sourceButton));
 
                 droppedSlotIndex = int.MinValue;
@@ -1553,7 +1553,7 @@ namespace YC.Tests.EditMode
                 "Missing begin-drag handler: " + sourceButton.name);
             ExecuteEvents.Execute(sourceButton.gameObject, pointer, ExecuteEvents.dragHandler);
 
-            var ghost = GameObject.Find("建设卡拖动虚影");
+            var ghost = GameObject.Find("设施卡拖动虚影");
             if (ghost != null)
             {
                 Assert.That(ghost.GetComponent<RawImage>().raycastTarget, Is.False);

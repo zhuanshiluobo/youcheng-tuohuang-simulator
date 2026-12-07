@@ -18,7 +18,7 @@ MonoBehaviour:
   useDefaultSemanticKeywords: 1
   numberOverlays:
   - Key: core:score_number_overlay
-    OverlayRect: {serializedVersion: 2, x: 0.22, y: 0.25, width: 0.54, height: 0.56}
+    OverlayRect: {serializedVersion: 2, x: 0.14, y: 0.18, width: 0.72, height: 0.64}
     Ink: {r: 1, g: 1, b: 1, a: 1}
     FontSizeRatio: 0.8
   lineSpacing: 2

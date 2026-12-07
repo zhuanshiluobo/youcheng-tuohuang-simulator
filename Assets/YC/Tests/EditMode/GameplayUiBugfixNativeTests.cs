@@ -888,8 +888,8 @@ namespace YC.Tests.EditMode
             Assert.That(hits, Is.Not.Empty);
             Assert.That(hits[0].gameObject.transform == chip.transform || hits[0].gameObject.transform.IsChildOf(chip.transform), Is.True,
                 "原宿主不能以全屏命中层遮挡底栏：" + hits[0].gameObject.name);
-            Assert.That(((GameObject)Read(native.Frame, "longSummary")).activeInHierarchy, Is.False);
-            Assert.That(((GameObject)Read(native.Frame, "shortSummary")).activeInHierarchy, Is.False);
+            Assert.That(((GameObject)Read(native.Frame, "longSummary")).activeInHierarchy, Is.True);
+            Assert.That(((UnityEngine.UI.Text)Read(native.Frame, "summaryText")).alignment, Is.EqualTo(TextAnchor.MiddleRight));
             try
             {
                 Call(chip, "OnPointerDown", pointer); Call(chip, "OnPointerUp", pointer); Call(chip, "OnPointerClick", pointer);

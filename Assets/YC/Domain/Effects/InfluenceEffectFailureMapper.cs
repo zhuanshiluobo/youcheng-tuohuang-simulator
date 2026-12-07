@@ -17,8 +17,8 @@ namespace YC.Domain.Effects
 
             var code = ToCommandErrorCode(node.FailureReason);
             var reason = string.IsNullOrEmpty(node.FailureReason)
-                ? "影响力 Effect 执行失败。"
-                : node.FailureReason;
+                ? "影响力操作执行失败。"
+                : YC.Domain.Presentation.LocalizedErrorCatalog.ResolveInfluenceFailure(node.FailureReason);
             return ValidationResult.Failure(code, reason);
         }
 

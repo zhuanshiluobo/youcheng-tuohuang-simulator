@@ -23,6 +23,55 @@ namespace YC.Presentation
         [SerializeField] private RectTransform face;
         [SerializeField] private Vector2 referenceFaceSize = new Vector2(180f, 255f);
         private bool fitCell;
+        private float artworkAspect;
+        private bool hasSavedSlotFrame;
+        private Vector2 savedSlotAnchorMin, savedSlotAnchorMax, savedSlotAnchoredPosition, savedSlotSizeDelta;
+        private Quaternion savedSlotLocalRotation;
+
+        public float DefaultAspect => referenceFaceSize.x / Mathf.Max(0.001f, referenceFaceSize.y);
+        public float EffectiveArtworkAspect => artworkAspect > 0.01f ? artworkAspect : DefaultAspect;
+        public bool HasCustomAspect => artworkAspect > 0.01f && Mathf.Abs(artworkAspect - DefaultAspect) > 0.01f;
+        public bool IsLandscapeArtwork => EffectiveArtworkAspect > 1.001f;
+
+        public void SetArtworkAspect(float aspect)
+        {
+            float normalized = float.IsNaN(aspect) || float.IsInfinity(aspect) || aspect <= 0f ? 0f : aspect;
+            if (Mathf.Approximately(artworkAspect, normalized)) return;
+            artworkAspect = normalized;
+            if (!fitCell) GetComponentInParent<CardPickerRowLayout>()?.Refresh();
+        }
+
+        /// <summary>按卡面宽高自适应金属底框：竖版沿用原锚点，横版旋转90度以保四角与边框比例。</summary>
+        public void ApplySlotFrame(Vector2 faceSize)
+        {
+            if (background == null) return;
+            var slot = background.rectTransform;
+            if (!hasSavedSlotFrame)
+            {
+                hasSavedSlotFrame = true;
+                savedSlotAnchorMin = slot.anchorMin;
+                savedSlotAnchorMax = slot.anchorMax;
+                savedSlotAnchoredPosition = slot.anchoredPosition;
+                savedSlotSizeDelta = slot.sizeDelta;
+                savedSlotLocalRotation = slot.localRotation;
+            }
+            if (faceSize.x > faceSize.y + 0.01f)
+            {
+                float shortSpan = Mathf.Max(1f, savedSlotAnchorMax.x - savedSlotAnchorMin.x);
+                float longSpan = Mathf.Max(1f, savedSlotAnchorMax.y - savedSlotAnchorMin.y);
+                slot.anchorMin = new Vector2(0.5f, 0.5f);
+                slot.anchorMax = new Vector2(0.5f, 0.5f);
+                slot.anchoredPosition = Vector2.zero;
+                slot.localRotation = Quaternion.Euler(0f, 0f, 90f);
+                slot.sizeDelta = new Vector2(faceSize.y * shortSpan + savedSlotSizeDelta.x, faceSize.x * longSpan + savedSlotSizeDelta.y);
+                return;
+            }
+            slot.anchorMin = savedSlotAnchorMin;
+            slot.anchorMax = savedSlotAnchorMax;
+            slot.anchoredPosition = savedSlotAnchoredPosition;
+            slot.sizeDelta = savedSlotSizeDelta;
+            slot.localRotation = savedSlotLocalRotation;
+        }
 
         public void FitIntoCell()
         {

@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 28eeeab463604fd4a2516c08bd2fdb5a, type: 3}
   m_Name: EventCharacterCardCatalog
   m_EditorClassIdentifier: 
-  sourceSha256: 881C7BF30F28D930C39D4664BDFABDB6ED9A020C2CD781C5D9876AB216DB0379
+  sourceSha256: DCB915622BD17E7ECC283E3630BAF958ECF7B7C8C3287893E19D412D37606E06
   eventDefinitions:
   - cardId: event_green_01
     name: "\u4E2D\u7ACB\u91C7\u77F3\u573A"
@@ -24,7 +24,7 @@ MonoBehaviour:
     representativeResourceAmount: 1
     choices:
     - description: "\u201C\u6211\u4EEC\u53EA\u662F\u8FC7\u6765\u5151\u6362\u4E00\u4E9B\u71C3\u6599\uFF0C\u5E76\u8C08\u8C08\u751F\u610F\u201D\uFF1A\u83B7\u5F97
-        3 \u6E90\u77F3\u788E\u7247"
+        3 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 3
@@ -60,7 +60,7 @@ MonoBehaviour:
         goldVoucher: 7
       pendingEffects: []
     - description: "\u9644\u8FD1\u805A\u843D\u5C45\u6C11\u5411\u4F60\u8868\u8FBE\u611F\u8C22\uFF1A\u83B7\u5F97
-        3 \u6E90\u77F3\u788E\u7247"
+        3 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 3
@@ -87,7 +87,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u628A\u6210\u5806\u7684\u7C97\u52A3\u6E90\u77F3\u5E26\u56DE\u57CE\uFF1A\u83B7\u5F97
-        3 \u6E90\u77F3\u788E\u7247"
+        3 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 3
@@ -114,7 +114,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u627E\u5356\u4F60\u5730\u56FE\u7684\u5BB6\u4F19\u5F25\u8865\u635F\u5931\uFF1A\u83B7\u5F97
-        3 \u6E90\u77F3\u788E\u7247"
+        3 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 3
@@ -132,7 +132,7 @@ MonoBehaviour:
     representativeResourceAmount: 1
     choices:
     - description: "\u7528\u7EA6\u7FF0\u8001\u5988\u63D0\u4F9B\u7684\u6291\u5236\u5242\u6362\u53D6\u5F00\u91C7\u5408\u540C\uFF1A\u83B7\u5F97
-        3 \u6E90\u77F3\u788E\u7247"
+        3 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 3
@@ -195,7 +195,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u5728\u66F4\u591A\u4EBA\u9047\u5BB3\u524D\u5F00\u59CB\u6E05\u7406\u6E90\u77F3\uFF1A\u83B7\u5F97
-        6 \u6E90\u77F3\u788E\u7247"
+        6 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 6
@@ -237,8 +237,8 @@ MonoBehaviour:
         pureOriginium: 1
         goldVoucher: 0
       pendingEffects: []
-    - description: "\u6536\u96C6\u88C2\u9699\u5C42\u7684\u6E90\u77F3\u788E\u7247\uFF1A\u83B7\u5F97
-        3 \u6E90\u5CA9\u30013 \u6E90\u77F3\u788E\u7247"
+    - description: "\u6536\u96C6\u88C2\u9699\u5C42\u7684\u6E90\u77F3\uFF1A\u83B7\u5F97
+        3 \u6E90\u5CA9\u30013 \u6E90\u77F3"
       reward:
         originium: 3
         originiumShard: 3
@@ -256,7 +256,7 @@ MonoBehaviour:
     representativeResourceAmount: 1
     choices:
     - description: "\u7528\u8BBE\u5907\u5228\u5F00\u63A9\u57CB\u6B8B\u9AB8\u7684\u969C\u788D\uFF0C\u4E5F\u8BB8\u6709\u66F4\u591A\u7684\u5E78\u5B58\u8005\uFF1A\u83B7\u5F97
-        4 \u6E90\u5CA9\u30013 \u6E90\u77F3\u788E\u7247"
+        4 \u6E90\u5CA9\u30013 \u6E90\u77F3"
       reward:
         originium: 4
         originiumShard: 3
@@ -283,7 +283,7 @@ MonoBehaviour:
     representativeResourceAmount: 2
     choices:
     - description: "\u6073\u6C42\u8D5E\u52A9\u5546\u534F\u52A9\u5EFA\u8BBE\u77FF\u533A\uFF1A\u83B7\u5F97
-        2 \u6E90\u5CA9\u30012 \u6E90\u77F3\u788E\u7247\u30012 \u5F02\u94C1"
+        2 \u6E90\u5CA9\u30012 \u6E90\u77F3\u30012 \u5F02\u94C1"
       reward:
         originium: 2
         originiumShard: 2
@@ -328,7 +328,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u8BA9\u77FF\u4E1A\u673A\u68B0\u9010\u6B65\u6316\u5F00\u575A\u786C\u5CA9\u5C42\uFF1A\u83B7\u5F97
-        3 \u6E90\u77F3\u788E\u7247\u30012 \u5F02\u94C1"
+        3 \u6E90\u77F3\u30012 \u5F02\u94C1"
       reward:
         originium: 0
         originiumShard: 3
@@ -361,7 +361,7 @@ MonoBehaviour:
     representativeResourceAmount: 1
     choices:
     - description: "\u4F55\u5FC5\u591A\u60F3\uFF0C\u8FD9\u91CC\u7684\u5B9D\u8D1D\u8DB3\u591F\u5E2E\u4F60\u89E3\u51B3\u773C\u524D\u66F4\u68D8\u624B\u7684\u95EE\u9898\uFF1A\u83B7\u5F97
-        1 \u6E90\u77F3\u788E\u7247\u30011 \u81F3\u7EAF\u6E90\u77F3"
+        1 \u6E90\u77F3\u30011 \u81F3\u7EAF\u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 1
@@ -457,7 +457,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u4F60\u627E\u5230\u7684\u6E90\u77F3\u77FF\u50A8\u91CF\u4E0D\u591A\uFF0C\u4E0D\u8FC7\u591A\u5C11\u6709\u70B9\u6536\u83B7\uFF1A\u83B7\u5F97
-        4 \u6E90\u77F3\u788E\u7247"
+        4 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 4
@@ -499,7 +499,7 @@ MonoBehaviour:
         goldVoucher: 10
       pendingEffects: []
     - description: "\u522B\u62DB\u60F9\u8FD9\u4E9B\u786C\u832C\uFF0C\u57CB\u5934\u505A\u6211\u4EEC\u7684\u4E8B\uFF1A\u83B7\u5F97
-        4 \u6E90\u77F3\u788E\u7247"
+        4 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 4
@@ -532,7 +532,7 @@ MonoBehaviour:
         costResourceType: 4
         costAmount: 0
     - description: "\u6E90\u77F3\u77FF\u8109\u7684\u4F4D\u7F6E\u53EF\u6BD4\u7F8E\u9152\u548C\u4F19\u8BA1\u91CD\u8981\uFF1A\u83B7\u5F97
-        1 \u6E90\u5CA9\u30013 \u6E90\u77F3\u788E\u7247"
+        1 \u6E90\u5CA9\u30013 \u6E90\u77F3"
       reward:
         originium: 1
         originiumShard: 3
@@ -568,7 +568,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u53EB\u4F60\u7684\u624B\u4E0B\u5F00\u59CB\u642D\u5EFA\u77FF\u4E95\uFF0C\u4ED6\u4EEC\u4E4B\u540E\u4F1A\u6709\u5F88\u957F\u7684\u5047\u671F\uFF1A\u83B7\u5F97
-        4 \u6E90\u77F3\u788E\u7247"
+        4 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 4
@@ -661,7 +661,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u5411\u8352\u5730\u4EBA\u6751\u843D\u7D22\u8981\u8D54\u507F\u91D1\uFF1A\u83B7\u5F97
-        2 \u6E90\u77F3\u788E\u7247\u30015 \u91D1\u5238"
+        2 \u6E90\u77F3\u30015 \u91D1\u5238"
       reward:
         originium: 0
         originiumShard: 2
@@ -688,7 +688,7 @@ MonoBehaviour:
         goldVoucher: 0
       pendingEffects: []
     - description: "\u6062\u590D\u77FF\u573A\u7684\u8FD0\u884C\uFF1A\u83B7\u5F97
-        4 \u6E90\u77F3\u788E\u7247"
+        4 \u6E90\u77F3"
       reward:
         originium: 0
         originiumShard: 4

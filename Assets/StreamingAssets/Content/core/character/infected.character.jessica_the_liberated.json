@@ -72,12 +72,15 @@
     "playerDetails": [
       {
         "abilityId": "infected.character.jessica_the_liberated.tactic",
-        "effectText": "计谋·不义之财（持续性）：支付2分，免费建设1个设施，将本角色放在该设施之中。每个收尾阶段一次，支付该设施卡面金券费用加2的金券，获得2分后将本角色移至角色弃牌区。金券不足时保留本角色和绑定；绑定设施回盒时，本角色一同回盒。",
+        "effectText": "每收尾阶段一次：支付绑定设施卡面金券费用+2的金券→获得2分，之后将此牌移至弃牌区。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "涤火杰西卡"
+        "displayName": "涤火杰西卡",
+        "effectTextRef": {
+          "key": "core:character.infected.jessica_the_liberated.tactic.detail"
+        }
       }
     ]
   },

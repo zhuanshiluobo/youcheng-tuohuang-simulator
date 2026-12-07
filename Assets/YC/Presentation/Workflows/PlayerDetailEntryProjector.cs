@@ -14,8 +14,10 @@ namespace YC.Presentation.Workflows
         // 业务载体仍由SourceItemId绑定；只读看卡可以来自实际授予该条规则的实例。
         public string InspectionSourceItemId, InspectionDefinitionId, InspectionFaceId;
         public YC.Domain.Presentation.GameplayTextRef EffectTextRef;
+        public List<YC.Domain.Presentation.GameplayTextRef> AppendedTextRefs = new List<YC.Domain.Presentation.GameplayTextRef>();
         public int DetailPlayerId;
         public bool HasCoverArea, CanInspectCoverContents;
+        public bool IncludeSupplyMarkers = true;
         public PlayerDetailEntryKind EntryKind;
         public List<string> StorageZoneIds = new List<string>(), CoverSlotIds = new List<string>();
     }
@@ -74,13 +76,20 @@ namespace YC.Presentation.Workflows
             }
             string[] identity = { fact.DetailPlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture), fact.FactId, fact.AbilityId };
             if (!string.IsNullOrEmpty(definition.RequiredRuleRef)) identity = identity.Concat(new[] { definition.RequiredRuleRef, definition.RequiredRuleBinding }).ToArray();
+            if (!string.IsNullOrEmpty(definition.DetailSlot)) identity = identity.Concat(new[] { "slot", definition.DetailSlot }).ToArray();
+            var resolvedDisplayName = definition.DisplayName;
+            var resolvedTextRef = definition.EffectTextRef?.Clone();
+            var appendedTextRefs = new List<YC.Domain.Presentation.GameplayTextRef>();
+            if (definition.RuleAggregation != null)
+                ApplyRuleAggregation(view, definition.RuleAggregation, fact, rules, ref resolvedDisplayName, ref resolvedTextRef, appendedTextRefs);
             var entry = new PlayerDetailEntry { EntryId = StableIdFactory.Create("player_detail", identity),
                 SourceItemId = fact.SourceItemId, SourceEffectId = fact.SourceEffectId, AbilityId = fact.AbilityId,
                 InspectionSourceItemId = inspection?.ItemId ?? string.Empty,
                 InspectionDefinitionId = inspection?.DefinitionId ?? string.Empty,
                 InspectionFaceId = SourceFaceId(inspection),
-                DetailPlayerId = fact.DetailPlayerId, DisplayName = definition.DisplayName, EffectText = definition.EffectText,
-                EffectTextRef = definition.EffectTextRef?.Clone(),
+                DetailPlayerId = fact.DetailPlayerId, DisplayName = resolvedDisplayName, EffectText = definition.EffectText,
+                EffectTextRef = resolvedTextRef, AppendedTextRefs = appendedTextRefs,
+                IncludeSupplyMarkers = definition.IncludeSupplyMarkers ?? true,
                 EntryKind = definition.DisplayCategory == PlayerDetailDisplayCategory.StorageArea ? PlayerDetailEntryKind.StorageArea : PlayerDetailEntryKind.Effect,
                 BindingId = fact.BindingId };
             if (fact.Activation == PlayerDetailActivation.Subscription || view.HasAbilityActionCatalog && fact.Activation == PlayerDetailActivation.Held)
@@ -101,6 +110,92 @@ namespace YC.Presentation.Workflows
             return rules[definition.RequiredRuleRef].Any(rule => rule.DetailPlayerId == fact.DetailPlayerId &&
                 (definition.RequiredRuleBinding == "grant" ? rule.RuleOwnerItemId == fact.SourceItemId && fact.GrantingRuleFactIds?.Contains(rule.FactId) == true :
                     rule.SourceItemId == fact.SourceItemId || rule.RuleOwnerItemId == fact.SourceItemId));
+        }
+
+        private static void ApplyRuleAggregation(GameStateView view, PlayerDetailRuleAggregation aggregation, PlayerEffectFactView fact,
+            ILookup<string, PlayerRuleFactView> rules, ref string displayName, ref YC.Domain.Presentation.GameplayTextRef textRef,
+            List<YC.Domain.Presentation.GameplayTextRef> appendedTextRefs)
+        {
+            string scopeOwnerId = fact.SourceItemId;
+            if (aggregation.RuleScope == "entrepreneur")
+            {
+                var abilityId = view.Entrepreneurs?.Players?.FirstOrDefault(p => p.PlayerId == fact.DetailPlayerId)?.AbilityItemId;
+                if (!string.IsNullOrEmpty(abilityId)) scopeOwnerId = abilityId;
+            }
+            bool HasRule(string ruleRef) => !string.IsNullOrEmpty(ruleRef) && rules[ruleRef].Any(rule =>
+                rule.DetailPlayerId == fact.DetailPlayerId &&
+                (rule.RuleOwnerItemId == scopeOwnerId || rule.SourceItemId == fact.SourceItemId));
+
+            var integers = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (aggregation.BaseIntegers != null)
+                foreach (var pair in aggregation.BaseIntegers) integers[pair.Key] = pair.Value;
+
+            var appliedKeys = new HashSet<string>(StringComparer.Ordinal);
+            bool anyAdjustmentApplied = false;
+            foreach (var adj in aggregation.Adjustments ?? Enumerable.Empty<PlayerDetailParameterAdjustment>())
+            {
+                if (adj == null || !HasRule(adj.RuleRef)) continue;
+                string dedupeKey = adj.RuleRef + "|" + adj.Parameter;
+                if (!appliedKeys.Add(dedupeKey)) continue;
+                int current = integers.TryGetValue(adj.Parameter, out var existing) ? existing : 0;
+                integers[adj.Parameter] = adj.OverrideValue.HasValue ? adj.OverrideValue.Value : current + adj.Delta;
+                anyAdjustmentApplied = true;
+            }
+
+            string selectedKey = anyAdjustmentApplied && !string.IsNullOrEmpty(aggregation.BaseTemplateKey)
+                ? aggregation.BaseTemplateKey
+                : textRef?.Key ?? string.Empty;
+            List<string> selectedParams = anyAdjustmentApplied && !string.IsNullOrEmpty(aggregation.BaseTemplateKey) &&
+                aggregation.BaseParameterNames != null && aggregation.BaseParameterNames.Count > 0
+                ? aggregation.BaseParameterNames
+                : null;
+
+            foreach (var variant in aggregation.TemplateVariants ?? Enumerable.Empty<PlayerDetailRuleVariant>())
+            {
+                if (variant == null) continue;
+                if (variant.AllRuleRefs != null && variant.AllRuleRefs.Any(r => !HasRule(r))) continue;
+                if (variant.AnyRuleRefs != null && variant.AnyRuleRefs.Count > 0 && !variant.AnyRuleRefs.Any(HasRule)) continue;
+                if (variant.ExcludedRuleRefs != null && variant.ExcludedRuleRefs.Any(HasRule)) continue;
+                if (variant.MinIntegers != null && variant.MinIntegers.Any(kv => (!integers.TryGetValue(kv.Key, out var v) ? 0 : v) < kv.Value)) continue;
+                if (variant.MaxIntegers != null && variant.MaxIntegers.Any(kv => (!integers.TryGetValue(kv.Key, out var v) ? 0 : v) > kv.Value)) continue;
+                selectedKey = variant.TemplateKey;
+                selectedParams = variant.ParameterNames;
+                if (!string.IsNullOrWhiteSpace(variant.DisplayName)) displayName = variant.DisplayName;
+                break;
+            }
+
+            if (!string.IsNullOrEmpty(selectedKey))
+            {
+                if (selectedParams != null && selectedParams.Count > 0)
+                {
+                    var nextRef = new YC.Domain.Presentation.GameplayTextRef(selectedKey);
+                    foreach (var paramName in selectedParams)
+                    {
+                        int val = integers.TryGetValue(paramName, out var found) ? found : 0;
+                        nextRef.Arguments.Add(new YC.Domain.Presentation.GameplayTextArgument
+                        {
+                            Name = paramName,
+                            Kind = "integer",
+                            Value = NormalizedValue.CreateInteger(val)
+                        });
+                    }
+                    textRef = nextRef;
+                }
+                else if (textRef != null && string.Equals(selectedKey, textRef.Key, StringComparison.Ordinal))
+                {
+                    textRef = textRef.Clone();
+                }
+                else
+                {
+                    textRef = new YC.Domain.Presentation.GameplayTextRef(selectedKey);
+                }
+            }
+
+            foreach (var clause in aggregation.AppendedClauses ?? Enumerable.Empty<PlayerDetailRuleAppend>())
+            {
+                if (clause == null || clause.TextRef == null || !HasRule(clause.RuleRef)) continue;
+                appendedTextRefs.Add(clause.TextRef.Clone());
+            }
         }
 
         public static string SourceFaceId(ItemInstanceState item) =>

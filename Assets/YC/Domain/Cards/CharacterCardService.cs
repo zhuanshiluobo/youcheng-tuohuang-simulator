@@ -554,7 +554,7 @@ namespace YC.Domain.Cards
                 {
                     if (player.Resources.OriginiumShard < 3)
                     {
-                        return Failure(CommandErrorCode.InsufficientResource, "极境计谋需要支付3源石碎片。");
+                        return Failure(CommandErrorCode.InsufficientResource, "极境计谋需要支付3源石。");
                     }
 
                     var targetLocationId = GetParameter(parameters, CharacterEffectParameterKeys.TargetLocationId);
@@ -796,7 +796,7 @@ namespace YC.Domain.Cards
             ResourceType selected;
             if (!TryParseRequisitionResource(GetParameter(parameters, CharacterEffectParameterKeys.ResourceType), out selected))
             {
-                return Failure(CommandErrorCode.InvalidTarget, "极境只能选择源岩、源石碎片或异铁。");
+                return Failure(CommandErrorCode.InvalidTarget, "极境只能选择源岩、源石或异铁。");
             }
 
             var held = resources[playerId];
@@ -1391,7 +1391,7 @@ namespace YC.Domain.Cards
             ResourceType resourceType;
             if (!TryParseRequisitionResource(GetParameter(parameters, CharacterEffectParameterKeys.ResourceType), out resourceType))
             {
-                return Failure(CommandErrorCode.InvalidTarget, "征收物资只能选择源岩、源石碎片或异铁。");
+                return Failure(CommandErrorCode.InvalidTarget, "征收物资只能选择源岩、源石或异铁。");
             }
 
             for (var i = 0; i < state.Players.Count; i++)

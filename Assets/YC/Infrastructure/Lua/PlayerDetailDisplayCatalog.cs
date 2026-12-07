@@ -41,6 +41,9 @@ namespace YC.Infrastructure.Lua
                                 definition.EffectTextRef.Arguments.Select(a => a.Name + ":" + a.Kind).OrderBy(v => v, StringComparer.Ordinal))))
                             throw new InvalidOperationException("player_detail_text_ref_missing_or_mismatched:" + source.DefinitionId);
                     }
+                    if (definition.RuleAggregation != null)
+                        ValidateAggregation(source.DefinitionId, definition.RuleAggregation, textCatalog);
+                    definition.DetailSlot ??= string.Empty;
                     if (string.IsNullOrWhiteSpace(definition.DisplayName) || !typed && string.IsNullOrWhiteSpace(definition.EffectText) ||
                         !Enum.IsDefined(typeof(PlayerDetailDisplayCategory), definition.DisplayCategory) ||
                         !Enum.IsDefined(typeof(PlayerDetailActivation), definition.Activation) ||
@@ -49,12 +52,50 @@ namespace YC.Infrastructure.Lua
                         definition.StorageLocalZoneIds == null ||
                         definition.StorageLocalZoneIds.Any(id => !source.CardZones.Any(zone => zone.LocalZoneId == id)) ||
                         result.Any(existing => existing.DefinitionId == definition.DefinitionId && existing.AbilityId == definition.AbilityId && existing.Activation == definition.Activation &&
-                            existing.RequiredRuleRef == definition.RequiredRuleRef && existing.RequiredRuleBinding == definition.RequiredRuleBinding))
+                            existing.RequiredRuleRef == definition.RequiredRuleRef && existing.RequiredRuleBinding == definition.RequiredRuleBinding &&
+                            existing.DetailSlot == definition.DetailSlot))
                         throw new InvalidOperationException("player_detail_definition_invalid: " + source.DefinitionId);
                     result.Add(definition);
                 }
             }
             return result;
+        }
+
+        private static void ValidateAggregation(string definitionId, PlayerDetailRuleAggregation aggregation, IGameplayTextCatalog textCatalog)
+        {
+            if (aggregation.RuleScope != "owner" && aggregation.RuleScope != "entrepreneur")
+                throw new InvalidOperationException("player_detail_aggregation_invalid:" + definitionId);
+            void CheckKeyWithIntParams(string key, IEnumerable<string> paramNames)
+            {
+                var names = (paramNames ?? Enumerable.Empty<string>()).ToList();
+                if (string.IsNullOrWhiteSpace(key))
+                    throw new InvalidOperationException("player_detail_aggregation_invalid:" + definitionId);
+                if (textCatalog == null) return;
+                if (!textCatalog.TryGetTemplate(key, out var tpl) ||
+                    !tpl.Parameters.Select(p => p.Name + ":" + p.Kind).OrderBy(v => v, StringComparer.Ordinal).SequenceEqual(
+                        names.Select(n => n + ":integer").OrderBy(v => v, StringComparer.Ordinal)))
+                    throw new InvalidOperationException("player_detail_text_ref_missing_or_mismatched:" + definitionId + ":" + key);
+            }
+            if (!string.IsNullOrEmpty(aggregation.BaseTemplateKey))
+                CheckKeyWithIntParams(aggregation.BaseTemplateKey, aggregation.BaseParameterNames);
+            foreach (var adj in aggregation.Adjustments ?? Enumerable.Empty<PlayerDetailParameterAdjustment>())
+                if (adj == null || string.IsNullOrWhiteSpace(adj.RuleRef) || string.IsNullOrWhiteSpace(adj.Parameter))
+                    throw new InvalidOperationException("player_detail_aggregation_invalid:" + definitionId);
+            foreach (var variant in aggregation.TemplateVariants ?? Enumerable.Empty<PlayerDetailRuleVariant>())
+            {
+                if (variant == null) throw new InvalidOperationException("player_detail_aggregation_invalid:" + definitionId);
+                CheckKeyWithIntParams(variant.TemplateKey, variant.ParameterNames);
+            }
+            foreach (var clause in aggregation.AppendedClauses ?? Enumerable.Empty<PlayerDetailRuleAppend>())
+            {
+                if (clause == null || string.IsNullOrWhiteSpace(clause.RuleRef) || clause.TextRef == null ||
+                    !GameplayPresentationNormalizer.TryValidate(clause.TextRef, out _))
+                    throw new InvalidOperationException("player_detail_aggregation_invalid:" + definitionId);
+                if (textCatalog != null && (!textCatalog.TryGetTemplate(clause.TextRef.Key, out var tpl) ||
+                    !tpl.Parameters.Select(p => p.Name + ":" + p.Kind).OrderBy(v => v, StringComparer.Ordinal).SequenceEqual(
+                        clause.TextRef.Arguments.Select(a => a.Name + ":" + a.Kind).OrderBy(v => v, StringComparer.Ordinal))))
+                    throw new InvalidOperationException("player_detail_text_ref_missing_or_mismatched:" + definitionId + ":" + clause.TextRef.Key);
+            }
         }
     }
 }

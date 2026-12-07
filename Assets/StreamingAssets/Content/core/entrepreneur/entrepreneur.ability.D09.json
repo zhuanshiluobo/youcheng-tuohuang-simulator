@@ -8,7 +8,9 @@
   "expansionId": "infected",
   "replaces": null,
   "itemTypeId": "entrepreneur.ability_card",
-  "requiredMechanisms": ["entrepreneur_selection.v1"],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
   "requiredCapabilities": [
     "entrepreneur_selection.v1",
     "ability_sources.v1",
@@ -258,7 +260,97 @@
         "storageLocalZoneIds": [
           "reputation"
         ],
-        "includeCoverSlots": false
+        "includeCoverSlots": false,
+        "ruleAggregation": {
+          "ruleScope": "owner",
+          "baseTemplateKey": "core:entrepreneur.D.investment.detail.gold_only",
+          "baseParameterNames": [
+            "gold",
+            "dice",
+            "reputation"
+          ],
+          "baseIntegers": {
+            "gold": 4,
+            "total": 0,
+            "dice": 2,
+            "reputation": 1
+          },
+          "adjustments": [
+            {
+              "ruleRef": "entrepreneur.face.D01",
+              "parameter": "gold",
+              "delta": -2
+            },
+            {
+              "ruleRef": "entrepreneur.face.D03",
+              "parameter": "gold",
+              "delta": 4
+            },
+            {
+              "ruleRef": "entrepreneur.face.D03",
+              "parameter": "reputation",
+              "delta": 2
+            },
+            {
+              "ruleRef": "entrepreneur.face.D04",
+              "parameter": "total",
+              "delta": 1
+            },
+            {
+              "ruleRef": "entrepreneur.face.D04",
+              "parameter": "reputation",
+              "delta": 1
+            },
+            {
+              "ruleRef": "entrepreneur.face.D05",
+              "parameter": "total",
+              "delta": 1
+            },
+            {
+              "ruleRef": "entrepreneur.face.D06",
+              "parameter": "gold",
+              "delta": 4
+            },
+            {
+              "ruleRef": "entrepreneur.face.D06",
+              "parameter": "reputation",
+              "delta": 1
+            },
+            {
+              "ruleRef": "entrepreneur.face.D06",
+              "parameter": "dice",
+              "overrideValue": 3
+            }
+          ],
+          "templateVariants": [
+            {
+              "minIntegers": {
+                "total": 1
+              },
+              "templateKey": "core:entrepreneur.D.investment.detail.with_basic",
+              "parameterNames": [
+                "gold",
+                "total",
+                "dice",
+                "reputation"
+              ]
+            }
+          ],
+          "appendedClauses": [
+            {
+              "ruleRef": "entrepreneur.face.D03",
+              "textRef": {
+                "key": "core:entrepreneur.D.investment.clause.D03"
+              }
+            },
+            {
+              "ruleRef": "entrepreneur.face.D04",
+              "textRef": {
+                "key": "core:entrepreneur.D.investment.clause.D04"
+              }
+            }
+          ]
+        }
       }
     ]
   },

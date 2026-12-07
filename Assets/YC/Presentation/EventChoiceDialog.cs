@@ -17,6 +17,7 @@ namespace YC.Presentation
         private readonly Func<RectTransform> getParent;
         private EventChoiceDialogView view;
         private bool callbackDispatched;
+        private bool showingActionConfirmation;
         private Color choiceHighlightColor;
         public Func<IDisposable> BeginReadScope { private get; set; }
 
@@ -38,6 +39,11 @@ namespace YC.Presentation
         public bool IsShowing
         {
             get { return view != null; }
+        }
+
+        public bool IsShowingActionConfirmation
+        {
+            get { return view != null && showingActionConfirmation; }
         }
 
         public EventChoiceDialogView Copy => view != null ? view : dialogRegistry.EventChoiceDialogPrefab;
@@ -127,7 +133,8 @@ namespace YC.Presentation
                 description,
                 layout.EventCardDescriptionFontSize,
                 layout.EventCardPanelWidth * layout.EventCardDescriptionWidthRatio,
-                layout.EventCardDescriptionMinHeight);
+                layout.EventCardDescriptionMinHeight,
+                dialogRegistry.EventChoiceDialogPrefab?.DescriptionText);
             var descriptionCenterY = -(descriptionTop + descriptionHeight * 0.5f);
             var descriptionBottom = descriptionTop + descriptionHeight;
             var firstChoiceCenterOffset = CalculateFirstChoiceCenterOffset(
@@ -155,7 +162,7 @@ namespace YC.Presentation
             view.MetadataText.gameObject.SetActive(true);
             view.MetadataText.text = metadataLabel ?? string.Empty;
             view.DescriptionText.gameObject.SetActive(true);
-            view.DescriptionText.text = string.IsNullOrEmpty(card.Description) ? "暂无描述" : card.Description;
+            BindDescriptionContent(string.IsNullOrEmpty(card.Description) ? view.EmptyEventDescriptionText : card.Description, card.DescriptionRef);
             view.EventPaymentRouteHost.gameObject.SetActive(paymentChoiceCount > 0);
 
             CreateExplorePaymentRecipientControls(
@@ -176,7 +183,7 @@ namespace YC.Presentation
                 row.Root.gameObject.name = "Choice " + (i + 1);
                 YC.PlayerJourney.PlayerAutomationId.Attach(row.Button.gameObject,
                     "event.choice." + choiceId);
-                row.Label.text = card.Choices[i].Description;
+                BindChoiceRowLabel(row.Label, card.Choices[i]);
                 BindInput(row.Button,() => InvokeStep(
                     () => onChoiceSelected?.Invoke(capturedIndex, choiceId)));
             }
@@ -371,6 +378,8 @@ namespace YC.Presentation
             view.ConditionPaymentDescriptionDocument.SetFontSizeOverride(view.DescriptionText.resizeTextForBestFit
                 ? view.DescriptionText.resizeTextMinSize : view.DescriptionText.fontSize);
             renderText(view.ConditionPaymentDescriptionDocument, description, false);
+            view.ConditionPaymentExecuteLabel.text = copy.ConditionPaymentExecuteText;
+            view.ConditionPaymentDeclineLabel.text = copy.ConditionPaymentDeclineText;
             var canPay = request.PromptParameters?.Properties.Find(entry => entry.Name == "canPay")?.Value;
             view.ConditionPaymentExecuteButton.interactable = execute != null &&
                 (canPay?.Kind != NormalizedValueKind.Boolean || canPay.BooleanValue);
@@ -383,6 +392,44 @@ namespace YC.Presentation
             if (decline != null) BindInput(view.ConditionPaymentDeclineButton,() =>
             {
                 if (isCurrent()) InvokeTerminal(decline);
+            });
+        }
+
+        public void ShowActionConfirmation(
+            string title,
+            string message,
+            Func<bool> isCurrent,
+            Action confirm,
+            Action cancel,
+            string confirmLabel = null,
+            string cancelLabel = null)
+        {
+            var copy = dialogRegistry.EventChoiceDialogPrefab;
+            if (!PrepareView(EventChoiceDialogMode.ConditionPayment,
+                    "Action Confirmation Overlay", "Action Confirmation Panel",
+                    copy.ConditionPaymentPanelSize, copy.ConditionPaymentPanelPosition, true)) return;
+            showingActionConfirmation = true;
+            view.TitleText.text = string.IsNullOrEmpty(title) ? copy.ActionConfirmationTitle : title;
+            view.DescriptionText.gameObject.SetActive(true);
+            BindDescriptionContent(message ?? string.Empty, null);
+            view.ConditionPaymentExecuteLabel.text = string.IsNullOrEmpty(confirmLabel)
+                ? copy.ActionConfirmationConfirmText : confirmLabel;
+            view.ConditionPaymentDeclineLabel.text = string.IsNullOrEmpty(cancelLabel)
+                ? copy.ActionConfirmationCancelText : cancelLabel;
+            view.ConditionPaymentExecuteButton.interactable = confirm != null;
+            view.ConditionPaymentDeclineButton.gameObject.SetActive(true);
+            BindInput(view.ConditionPaymentExecuteButton, () =>
+            {
+                if (isCurrent != null && !isCurrent())
+                {
+                    Hide();
+                    return;
+                }
+                InvokeTerminal(confirm);
+            });
+            BindInput(view.ConditionPaymentDeclineButton, () =>
+            {
+                InvokeTerminal(cancel);
             });
         }
 
@@ -533,16 +580,21 @@ namespace YC.Presentation
             }
 
             view.DescriptionText.gameObject.SetActive(true);
-            view.DescriptionText.text =
-                (cardName ?? "角色牌") + "的第一个效果已结算。剩余：" +
-                (remainingEffectName ?? string.Empty);
-            view.CharacterContinueLabel.text = "发动" + (remainingEffectName ?? "第二效果");
+            var secondEffectDesc = string.Format(
+                view.CharacterSecondEffectFormat,
+                string.IsNullOrEmpty(cardName) ? view.CharacterSecondEffectFallbackCardName : cardName,
+                remainingEffectName ?? string.Empty);
+            BindDescriptionContent(secondEffectDesc, null);
+            view.CharacterContinueLabel.text = string.Format(
+                view.CharacterSecondEffectContinueFormat,
+                string.IsNullOrEmpty(remainingEffectName) ? view.CharacterSecondEffectFallbackName : remainingEffectName);
             BindInput(view.CharacterContinueButton,() => InvokeTerminal(onContinue));
             BindInput(view.CharacterFinishButton,() => InvokeTerminal(onFinish));
         }
 
         public void Hide()
         {
+            showingActionConfirmation = false;
             if (view == null)
             {
                 return;
@@ -594,6 +646,7 @@ namespace YC.Presentation
             }
 
             callbackDispatched = false;
+            showingActionConfirmation = false;
             view.PrepareForUse(mode, overlayName, panelName, panelSize, panelPosition, blockBackgroundInput);
             return true;
         }
@@ -656,7 +709,7 @@ namespace YC.Presentation
                 var rowY = -firstRowOffset - i * rowStep;
                 var route = view.CreatePaymentRouteRow(parent);
                 route.Root.gameObject.name = "Payment " + choice.RouteId;
-                route.Label.text = "过路费 " + choice.RouteId;
+                route.Label.text = string.Format(view.ExploreTollRouteFormat, FormatRouteDisplayLabel(choice.RouteId));
 
                 for (var ownerIndex = 0; ownerIndex < choice.RecipientPlayerIds.Count; ownerIndex++)
                 {
@@ -703,13 +756,94 @@ namespace YC.Presentation
                    layout.ChoiceRowTemplateLayout.SizeDelta.y * 0.5f;
         }
 
+        private void BindDescriptionContent(string fallbackText, GameplayTextRef textRef)
+        {
+            var plain = fallbackText ?? string.Empty;
+            var docView = view.DescriptionDocument;
+            var frame = GameplayHudFrame.Active;
+            if (docView != null && frame != null && textRef != null && !string.IsNullOrEmpty(textRef.Key))
+            {
+                try
+                {
+                    var doc = frame.ResolveGameplayText(textRef);
+                    if (doc != null)
+                    {
+                        view.DescriptionText.text = doc.ToPlainText();
+                        docView.enabled = true;
+                        docView.SetFontSizeOverride(null);
+                        frame.RenderGameplayText(docView, doc, false);
+                        return;
+                    }
+                }
+                catch (Exception)
+                {
+                    // 目录未载入或孤立单测上下文时平滑回退纯文本
+                }
+            }
+            if (docView != null)
+            {
+                docView.ClearBinding();
+                docView.enabled = false;
+            }
+            view.DescriptionText.text = plain;
+        }
+
+        private static void BindChoiceRowLabel(Text label, EventCardChoice choice)
+        {
+            if (label == null || choice == null) return;
+            var frame = GameplayHudFrame.Active;
+            if (frame != null && choice.DescriptionRef != null && !string.IsNullOrEmpty(choice.DescriptionRef.Key))
+            {
+                try
+                {
+                    var doc = frame.ResolveGameplayText(choice.DescriptionRef);
+                    if (doc != null)
+                    {
+                        label.text = doc.ToPlainText();
+                        var docView = label.GetComponent<GameplayTextView>() ?? label.gameObject.AddComponent<GameplayTextView>();
+                        docView.enabled = true;
+                        frame.RenderGameplayText(docView, doc, false);
+                        return;
+                    }
+                }
+                catch (Exception)
+                {
+                    // 孤立单测或目录缺失时平滑回退纯文本
+                }
+            }
+            label.text = choice.Description ?? string.Empty;
+        }
+
+        private static string FormatRouteDisplayLabel(string routeId)
+        {
+            if (string.IsNullOrEmpty(routeId)) return string.Empty;
+            var parts = routeId.Split(new[] { "__", "-", ":" }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 2) return parts[0] + "—" + parts[1];
+            return routeId;
+        }
+
         private static float EstimateEventCardTextHeight(
             EventChoiceDialogLayoutProfile layout,
             string value,
             int fontSize,
             float width,
-            float minHeight)
+            float minHeight,
+            Text referenceText = null)
         {
+            if (referenceText != null && referenceText.font != null && !string.IsNullOrEmpty(value))
+            {
+                var settings = referenceText.GetGenerationSettings(new Vector2(Mathf.Max(1f, width), 0f));
+                settings.font = referenceText.font;
+                settings.fontSize = fontSize;
+                settings.fontStyle = FontStyle.Normal;
+                settings.resizeTextForBestFit = false;
+                settings.horizontalOverflow = HorizontalWrapMode.Wrap;
+                settings.verticalOverflow = VerticalWrapMode.Overflow;
+                var ppu = referenceText.pixelsPerUnit > 0f ? referenceText.pixelsPerUnit : 1f;
+                var preferred = referenceText.cachedTextGeneratorForLayout.GetPreferredHeight(value, settings) / ppu;
+                if (preferred > 0f && !float.IsNaN(preferred) && !float.IsInfinity(preferred))
+                    return Mathf.Max(minHeight, Mathf.Ceil(preferred + layout.TextExtraHeight));
+            }
             var lineCapacity = Mathf.Max(
                 1f,
                 width / (fontSize * layout.TextCharacterWidthScale));

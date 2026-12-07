@@ -155,11 +155,14 @@ namespace YC.Infrastructure.Lua
         public bool TryGetDeclaredArtwork(string definitionId,string faceId,out string artwork,out ExternalArtworkSlice slice)
         {
             artwork=null;slice=null;
-            var definition=definitions.Find(d=>d.Enabled && d.DefinitionId==definitionId);
+            if(string.IsNullOrEmpty(definitionId))return false;
+            var definition=definitions.Find(d=>d.Enabled && d.DefinitionId==definitionId)
+                ?? activeDefinitions.Find(d=>d.Enabled && d.RuntimeId==definitionId)
+                ?? definitions.Find(d=>d.Enabled && d.RuntimeId==definitionId);
             if(definition==null)return false;
             if(string.IsNullOrEmpty(faceId))
             {
-                artwork=definition.Artwork;slice=CloneSlice(definition.ArtworkSlice);return true;
+                artwork=definition.Artwork;slice=CloneSlice(definition.ArtworkSlice);return !string.IsNullOrEmpty(artwork);
             }
             var face=definition.Data["faces"]?.FirstOrDefault(f=>(string)f["faceId"]==faceId);
             artwork=(string)face?["artwork"];
@@ -434,6 +437,7 @@ namespace YC.Infrastructure.Lua
             }
             EntrepreneurContentCatalog.ValidateInstalled(pack.definitions);
             AbilitySourceLuaCatalog.ValidateCarrierPermissions(pack.definitions);
+            AbilitySourceLuaCatalog.ValidateActionCardBindings(pack, pack.definitions);
             if (manifest["diyRuleBindings"] != null)
             {
                 if (snapshotInput == null || !(manifest["diyRuleBindings"] is JArray ruleBindings))
@@ -726,12 +730,13 @@ namespace YC.Infrastructure.Lua
         {
             return JObject.Parse(Encoding.UTF8.GetString(ReadFile(relative)), new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
         }
-        private void ReadArtwork(string relative)
+        internal void ReadArtwork(string relative)
         {
             string ext = Path.GetExtension(relative ?? "").ToLowerInvariant();
             if (ext != ".png" && ext != ".jpg" && ext != ".jpeg") throw new InvalidDataException("贴图必须为 PNG 或 JPEG：" + relative);
             ReadFile(relative);
         }
+        public bool HasArtworkFile(string relative) => !string.IsNullOrEmpty(relative) && files.ContainsKey(relative);
 
         internal static ExternalContentDefinition ReadDefinition(JObject json)
         {
@@ -898,16 +903,21 @@ namespace YC.Infrastructure.Lua
         }).ToList().AsReadOnly();
         public IReadOnlyList<EventCardDefinition> CreateEvents() => activeDefinitions.Where(d => d.ContentType == "event").Select(d =>
         {
-            var value = d.Data.ToObject<EventCardDefinition>(); value.CardId = UseDefinitionIds ? d.DefinitionId : d.RuntimeId; value.Name = d.DisplayName; return value;
+            var value = d.Data.ToObject<EventCardDefinition>(); value.CardId = UseDefinitionIds ? d.DefinitionId : d.RuntimeId; value.Name = d.DisplayName;
+            if (value.DescriptionRef == null && d.Presentation?.Description != null) value.DescriptionRef = d.Presentation.Description.Clone();
+            return value;
         }).ToList().AsReadOnly();
         public IReadOnlyList<FacilityCardDefinition> CreateFacilities() => activeDefinitions.Where(d => d.ContentType == "facility").Select(d =>
         {
-            var value = d.Data.ToObject<FacilityCardDefinition>(); value.FacilityId = UseDefinitionIds ? d.DefinitionId : d.RuntimeId; value.ManifestId = value.FacilityId; value.Name = d.DisplayName; return value;
+            var value = d.Data.ToObject<FacilityCardDefinition>(); value.FacilityId = UseDefinitionIds ? d.DefinitionId : d.RuntimeId; value.ManifestId = value.FacilityId; value.Name = d.DisplayName;
+            if (value.DescriptionRef == null && d.Presentation?.Description != null) value.DescriptionRef = d.Presentation.Description.Clone();
+            return value;
         }).ToList().AsReadOnly();
         public IReadOnlyList<CityStyleDefinition> CreateCityStyles() => activeDefinitions.Where(d => d.ContentType == "city_style").Select(d =>
         {
             var value = d.Data.ToObject<CityStyleDefinition>(); value.CityStyleId = UseDefinitionIds ? d.DefinitionId : d.RuntimeId; value.Name = d.DisplayName;
             value.SpecialActionId = (string)definitions.Single(r => r.DefinitionId == d.RuntimeId).Data["specialActionId"] ?? "";
+            if (value.DescriptionRef == null && d.Presentation?.Description != null) value.DescriptionRef = d.Presentation.Description.Clone();
             return value;
         }).ToList().AsReadOnly();
         public IReadOnlyList<SpecialActionDefinition> CreateSpecialActions() => activeDefinitions.Where(d => d.ContentType == "city_style" && d.Data["specialAction"]?.Type == JTokenType.Object).Select(d =>

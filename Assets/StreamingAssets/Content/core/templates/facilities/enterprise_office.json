@@ -29,6 +29,10 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/no_entry.lua"
+    "effectScript": "lua/facilities/no_entry.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.enterprise_office.effect",
+      "arguments": []
+    }
   }
 }

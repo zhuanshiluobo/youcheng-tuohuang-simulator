@@ -1,7 +1,25 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using YC.Application.Interactions;
+using YC.Application.Sessions;
+using YC.Domain.Cards;
+using YC.Domain.Commands;
 using YC.Domain.Effects;
+using YC.Domain.Enterprises;
+using YC.Domain.Facilities;
+using YC.Domain.Influence;
+using YC.Domain.Interactions;
+using YC.Domain.Items;
+using YC.Domain.Maps;
+using YC.Domain.Movement;
+using YC.Domain.Rules;
 using YC.Domain.State;
+using YC.Domain.Travel;
+using YC.Infrastructure.Lua;
 using YC.Presentation.Workflows;
 
 namespace YC.Tests.EditMode
@@ -323,6 +341,332 @@ namespace YC.Tests.EditMode
             Assert.That(state.EffectRuntime.RuleEvents[0].Payload.Properties.Find(field => field.Name == "outcome").Value.StringValue,
                 Is.EqualTo("failed"));
             Assert.That(state.Players,Is.Empty);
+        }
+
+        [Test]
+        public void MountainStrategyThenTacticContinueOpensEnterpriseSpecialDialogThroughRouter()
+        {
+            var state = CreateMountainEnterpriseTestState(out var pack, out var registry, out var definitions);
+            RunMountainLua(state, registry, pack, "lua/characters/mountain.strategy.lua");
+            var strategyReq = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
+            AnswerEffectRequest(state, registry, strategyReq, strategyReq.CandidateIds[0]);
+            Assert.That(state.ItemZones.Items.Any(i => i.TypeId == "core.road_token"), Is.True);
+
+            RunMountainLua(state, registry, pack, "lua/characters/mountain.tactic.lua");
+            var confirmReq = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
+            AnswerEffectRequest(state, registry, confirmReq, "continue");
+
+            var specialReq = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
+            Assert.That(specialReq.InteractionTypeId, Is.EqualTo("enterprise.special"));
+            Assert.That(specialReq.CandidateIds, Is.Not.Empty);
+
+            WithEnterpriseHudRouter(state, pack, definitions, new Dictionary<string, YC.Domain.Cards.CharacterModeContract>(),
+                _ => { }, (router, coordinator, _, getDialog) =>
+                {
+                    var visible = VisibleInteractionRequestSource.Read(null, YC.Domain.State.GameStateViewProjector.ProjectForPlayer(state, 1), 1);
+                    Assert.That(router.RouteOpen(visible, 1), Is.True);
+                    var dialog = getDialog();
+                    Assert.That(dialog, Is.Not.Null);
+                    Assert.That((bool)dialog.GetType().GetProperty("IsShowing").GetValue(dialog), Is.True);
+                    var draft = (EnterpriseSelectionDraft)dialog.GetType().GetProperty("Draft").GetValue(dialog);
+                    Assert.That(draft.Projection.Mode, Is.EqualTo(EnterpriseSelectionMode.Effect));
+                    Assert.That(draft.Projection.Targets, Is.Not.Empty);
+                });
+        }
+
+        [Test]
+        public void StaleEnterpriseIntentAndEarlyRejectDoNotBlockMountainEnterpriseSpecialDialog()
+        {
+            var state = CreateMountainEnterpriseTestState(out var pack, out var registry, out var definitions);
+            var oldUpgrade = new InteractionRequest
+            {
+                InteractionId = "stale-upgrade-req", SourceNodeId = "stale-node", OwnerEffectId = "stale-owner",
+                InteractionTypeId = "enterprise.upgrade", PromptKey = "enterprise.upgrade.choose",
+                AnsweringPlayerId = 1, Visibility = "owner", Status = "open",
+                StateRevision = state.EffectRuntime.StateRevision, CandidateSetId = "stale-set",
+                CandidateSetVersion = 1, MinSelections = 1, MaxSelections = 1, AnswerSchema = "candidate_id",
+                CandidateIds = new System.Collections.Generic.List<string> { state.ItemZones.Items.First(i => i.DefinitionId == "enterprise.rhodes_island").ItemId }
+            };
+            state.EffectRuntime.InteractionRequests.Add(oldUpgrade);
+            var specialReq = new InteractionRequest
+            {
+                InteractionId = "mountain-special-req", SourceNodeId = "mountain-node", OwnerEffectId = "mountain-owner",
+                InteractionTypeId = "enterprise.special", PromptKey = "enterprise.special.choose",
+                AnsweringPlayerId = 1, Visibility = "owner", Status = "open",
+                StateRevision = state.EffectRuntime.StateRevision + 1, CandidateSetId = "special-set",
+                CandidateSetVersion = 1, MinSelections = 1, MaxSelections = 1, AnswerSchema = "candidate_id",
+                CandidateIds = new List<string> { StableIdFactory.Create("candidate",
+                    state.ItemZones.Items.First(i => i.DefinitionId == "enterprise.rhodes_island").ItemId,
+                    "enterprise.rhodes_island.level_1.special") },
+                PromptParameters = NormalizedValue.CreateObject(new[]
+                {
+                    new NormalizedValueEntry { Name = "candidateEnterpriseItemIds", Value = NormalizedValue.CreateArray(new System.Collections.Generic.List<NormalizedValue> { NormalizedValue.CreateString(state.ItemZones.Items.First(i => i.DefinitionId == "enterprise.rhodes_island").ItemId) }) },
+                    new NormalizedValueEntry { Name = "candidateSpecialIds", Value = NormalizedValue.CreateArray(new System.Collections.Generic.List<NormalizedValue> { NormalizedValue.CreateString("enterprise.rhodes_island.level_1.special") }) },
+                    new NormalizedValueEntry { Name = "candidateLevelCeilings", Value = NormalizedValue.CreateArray(new System.Collections.Generic.List<NormalizedValue> { NormalizedValue.CreateInteger(1) }) },
+                    new NormalizedValueEntry { Name = "candidateCurrentLevels", Value = NormalizedValue.CreateArray(new System.Collections.Generic.List<NormalizedValue> { NormalizedValue.CreateInteger(1) }) },
+                    new NormalizedValueEntry { Name = "candidateDisplayNameKeys", Value = NormalizedValue.CreateArray(new System.Collections.Generic.List<NormalizedValue> { NormalizedValue.CreateString("core:enterprise.rhodes_island.level_1.special") }) }
+                })
+            };
+
+            bool throwOnSubmit = true;
+            var submitted = new System.Collections.Generic.List<YC.Domain.Commands.GameCommand>();
+            WithEnterpriseHudRouter(state, pack, definitions, new Dictionary<string, YC.Domain.Cards.CharacterModeContract>(),
+                cmd => { if (throwOnSubmit) throw new InvalidOperationException("simulated submit error"); submitted.Add(cmd); },
+                (router, coordinator, flags, getDialog) =>
+                {
+                    // 1) Dispatch 抛异常后不应残留 confirmedIntent / inFlight 锁
+                    var oldProjected = YC.Domain.Interactions.InteractionRequestProjector.ProjectForPlayer(oldUpgrade, 1);
+                    Assert.That(router.Route(oldUpgrade, 1), Is.True);
+                    var dialog = getDialog();
+                    var draft = (EnterpriseSelectionDraft)dialog.GetType().GetProperty("Draft").GetValue(dialog);
+                    Assert.That(draft.Select(oldUpgrade.CandidateIds[0]), Is.True);
+                    Assert.That(draft.TryBeginSubmit(out var firstIntent), Is.True);
+                    var sendMethod = coordinator.GetType().GetMethod("Send", flags);
+                    var intentField = coordinator.GetType().GetField("confirmedIntent", flags);
+                    coordinator.GetType().GetField("submittedIntent", flags).SetValue(coordinator, firstIntent);
+                    coordinator.GetType().GetField("submittedDialog", flags).SetValue(coordinator, dialog);
+                    Assert.Throws<System.Reflection.TargetInvocationException>(() =>
+                        sendMethod.Invoke(coordinator, new object[] { oldProjected, EffectInteractionCommands.Answer(oldProjected, 1, new[] { oldUpgrade.CandidateIds[0] }) }));
+                    var confirmedIntent = (InteractionCommandIntent)intentField.GetValue(coordinator);
+                    Assert.That(confirmedIntent.IsBusy, Is.False);
+
+                    // 2) 若遗留了旧请求的 confirmedIntent.IsBusy，切到山计谋 enterprise.special 时仍必须清掉旧锁并打开选择框
+                    throwOnSubmit = false;
+                    var staleCommand = EffectInteractionCommands.Answer(oldProjected, 1, new[] { oldUpgrade.CandidateIds[0] });
+                    Assert.That(confirmedIntent.Begin(state.GameId, oldProjected, staleCommand, false), Is.True);
+                    Assert.That(confirmedIntent.IsBusy, Is.True);
+
+                    state.EffectRuntime.InteractionRequests.Remove(oldUpgrade);
+                    state.EffectRuntime.InteractionRequests.Add(specialReq);
+                    Assert.That(router.Route(specialReq, 1), Is.True);
+                    dialog = getDialog();
+                    Assert.That(dialog, Is.Not.Null);
+                    Assert.That((bool)dialog.GetType().GetProperty("IsShowing").GetValue(dialog), Is.True);
+                    draft = (EnterpriseSelectionDraft)dialog.GetType().GetProperty("Draft").GetValue(dialog);
+                    Assert.That(draft.Projection.RequestId, Is.EqualTo(specialReq.InteractionId));
+                    Assert.That(confirmedIntent.IsBusy, Is.False);
+
+                    // 3) 停用状态的 CommandSubmissionController 早退时也必须回调 interactionCommandResolved 解锁
+                    var session = new YC.Application.Sessions.GameSession(state);
+                    var submissionType = Type.GetType("YC.Presentation.CommandSubmissionController, Assembly-CSharp", true);
+                    var resolved = new System.Collections.Generic.List<string>();
+                    var submission = Activator.CreateInstance(submissionType, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null,
+                        new object[]
+                        {
+                            session, null, 1, null, (Action)(() => { }), (Action<string>)(_ => { }), (Action<string>)(_ => { }), null,
+                            (Action<string, string, bool, CommandErrorCode>)((gameId, cmdId, ok, err) =>
+                            {
+                                resolved.Add(cmdId);
+                                coordinator.GetType().GetMethod("NotifyInteractionCommandResolved").Invoke(coordinator, new object[] { gameId, cmdId, ok, err });
+                            })
+                        }, null);
+                    var specialProjected = InteractionRequestProjector.ProjectForPlayer(specialReq, 1);
+                    var nextCmd = EffectInteractionCommands.Answer(specialProjected, 1, new[] { specialReq.CandidateIds[0] });
+                    Assert.That(confirmedIntent.Begin(state.GameId, specialProjected, nextCmd, false), Is.True);
+                    submissionType.GetMethod("Dispose").Invoke(submission, null);
+                    submissionType.GetMethod("Submit").Invoke(submission, new object[] { nextCmd, false });
+                    Assert.That(resolved, Does.Contain(nextCmd.CommandId));
+                    Assert.That(confirmedIntent.IsBusy, Is.False);
+                });
+        }
+
+        private static GameState CreateMountainEnterpriseTestState(
+            out ExternalContentPack pack,
+            out EffectRegistry registry,
+            out EnterpriseDefinitions definitions)
+        {
+            var root = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "Assets", "StreamingAssets", "Content", "core");
+            var core = ExternalContentPack.Load(root);
+            var manifest = core.Manifest;
+            manifest["definitions"] = new JArray(new[] {
+                "enterprise/enterprise.rhodes_island.json",
+                "enterprise/enterprise.fussen_bank.json",
+                "department/enterprise.department.structural.json",
+                "component/enterprise.component.road.json",
+                "character/mountain.json"
+            });
+            manifest["enabledExpansionIds"] = new JArray("core", "enterprise");
+            manifest["setupRecipes"] = new JArray();
+            manifest["scriptDependencies"] = new JArray();
+            manifest["luaModules"] = new JArray();
+            pack = core.CreateWithOverrides(new Dictionary<string, string> { ["pack.json"] = manifest.ToString() });
+
+            var map = StaticMapDefinitions.CreateThreePlayerMap();
+            registry = new EffectRegistry { ContentPackHash = pack.ContentHash };
+            ResourceEffectExecutor.Register(registry);
+            GenericLuaEffectExecutor.Register(registry);
+            ItemTransferEffectExecutor.Register(registry);
+            DeckShuffleEffectExecutor.Register(registry);
+            var query = new MapQueryService(map);
+            var influence = new InfluenceService(query);
+            InfluenceEffectExecutor.Register(registry, influence);
+            MapOperationEffectExecutor.Register(registry, query);
+            ContentPrimitiveEffectExecutor.Register(registry, query, influence);
+            FacilityEntryEffectExecutor.Register(registry);
+            var travel = new TravelCostService(query);
+            CityMoveEffectExecutor.Register(registry, query, influence, new CityMovementService(query, influence, travel), travel, new ResourceTokenService());
+            ResourceCollectionEffectExecutor.Register(registry);
+            CharacterCoverEffectExecutor.Register(registry);
+            CharacterLifecycleService.Register(registry);
+            CharacterCardLuaCatalog.Register(registry, pack);
+            definitions = LuaContentCatalog.CreateEnterpriseDefinitions(registry, pack.ActiveDefinitions, pack.GetScript);
+            EnterpriseEffectExecutor.Register(registry, definitions);
+            EnterpriseSpecialSelectionExecutor.Register(registry);
+
+            var contentDefinitions = new GameContentDefinitions
+            {
+                Components = pack.ActiveDefinitions.Where(d => d.ContentType == "component")
+                    .Select(d => new ComponentContentDefinition { DefinitionId = d.DefinitionId, TypeId = d.ItemTypeId, QuantityPolicy = (string)d.Data["quantityPolicy"] }).ToList(),
+                Characters = pack.CreateCharacters().ToList(),
+                Facilities = core.CreateFacilities().ToList(),
+                Events = core.CreateEvents().ToList(),
+                CityStyles = core.CreateCityStyles().ToList()
+            };
+            var source = new GameState
+            {
+                GameId = "mountain-ui-repro",
+                MapId = map.MapId,
+                ContentPackHash = pack.ContentHash,
+                Round = 1, ActionRound = 1, StartPlayerId = 1, CurrentPlayerId = 1, Phase = GamePhase.ActionRound1,
+                ContentDefinitions = contentDefinitions,
+                RuleConfiguration = new GameRuleConfiguration
+                {
+                    MapId = map.MapId, PlayerCount = 2, ContentPackHash = pack.ContentHash,
+                    EnabledExpansionIds = new List<string> { "core", "enterprise" }
+                }
+            };
+            source.RandomRuntime = GameplayRandomRuntime.Create(source.GameId);
+            for (int p = 1; p <= 2; p++)
+                source.Players.Add(new PlayerState { PlayerId = p, Resources = new ResourceSet { GoldVoucher = 80, Originium = 10, OriginiumShard = 10, Iron = 10 } });
+            var entries = new List<ItemRecipeEntry>
+            {
+                new ItemRecipeEntry { EntryId = "supply", DefinitionId = "core.player_marker", TypeId = "core.player_marker", Quantity = 29, PerPlayer = true, InitialZoneRole = "supply" }
+            };
+            foreach (string id in new[] { "enterprise.rhodes_island", "enterprise.fussen_bank", "mountain" })
+            {
+                var def = pack.ActiveDefinitions.Single(d => d.DefinitionId == id);
+                bool isChar = def.ContentType == "character";
+                entries.Add(new ItemRecipeEntry
+                {
+                    EntryId = id, DefinitionId = id, TypeId = def.ItemTypeId, Quantity = 1,
+                    PerPlayer = isChar, InitialZoneRole = isChar ? "hand" : "enterprises"
+                });
+            }
+            var state = new ItemZoneStateFactory().CreateForSetup(source, map, entries,
+                pack.ActiveDefinitions.Select(d => new ItemCardZoneDeclaration { DefinitionId = d.DefinitionId, CardZones = d.CardZones }).ToList());
+            state.EffectRuntime.PlayerOrderSnapshot = new List<int> { 1, 2 };
+            state.Map.OpenLocationIds.AddRange(map.Locations.Where(l => !l.IsRedZone).Select(l => l.LocationId));
+            foreach (string enterpriseId in new[] { "enterprise.rhodes_island", "enterprise.fussen_bank" })
+            {
+                var board = state.ItemZones.Items.Single(i => i.DefinitionId == enterpriseId);
+                var zoneDecl = new CardZoneDefinition
+                {
+                    LocalZoneId = "cooperation_1", ZoneTemplateId = "core.zone.board_marker_track",
+                    AcceptedItemKinds = new List<ItemPhysicalKind> { ItemPhysicalKind.Cube },
+                    AcceptedTypeIds = new List<string> { "core.player_marker" },
+                    CapacityPolicy = "bounded", Capacity = 1, OrderingKind = ZoneOrderingKind.Track,
+                    VisibilityPolicyId = ItemZoneVisibility.Public,
+                    EntryPolicyId = "core.explicit_transfer", ExitPolicyId = "core.explicit_transfer",
+                    CarrierExitPolicyId = "core.preserve_contents"
+                };
+                Assert.That(new ItemZoneStateFactory().TryCreateCardZone(state, board.ItemId, zoneDecl, out string zoneId, out string err), Is.True, err);
+                var supplyZone = state.ItemZones.Zones.Single(z => z.TemplateId == "core.zone.player_supply" && z.OwnerPlayerId == 1);
+                var marker = state.ItemZones.Items.First(i => i.ZoneId == supplyZone.ZoneId);
+                foreach (var order in state.ItemZones.Orders) if (order.ItemIds.Remove(marker.ItemId)) order.OrderRevision++;
+                marker.ZoneId = zoneId;
+                marker.SlotId = "level_1";
+                var destinationOrder = state.ItemZones.Orders.SingleOrDefault(o => o.ZoneId == zoneId);
+                if (destinationOrder != null) { destinationOrder.ItemIds.Add(marker.ItemId); destinationOrder.OrderRevision++; }
+            }
+            return state;
+        }
+
+        private static void RunMountainLua(GameState state, EffectRegistry registry, ExternalContentPack pack, string scriptPath)
+        {
+            string source = pack.GetScript(scriptPath);
+            var result = new MoonSharpLuaRuntimeHost().Invoke(
+                new LuaScriptDefinition(scriptPath, scriptPath, scriptPath, "1.0.0", source, LuaContentHasher.ComputeSha256(source)),
+                new LuaInvocationContext(scriptPath, scriptPath, "p1", 1, "1.0.0", 2, state.Round, state.ActionRound));
+            Assert.That(result.IsSuccess, Is.True, result.Diagnostic);
+            Assert.That(new LuaEffectSpecCompiler().TryCompile(result, new LuaEffectCompilationContext { PlayerId = 1 }, out var specs, out var fault), Is.True, fault?.Diagnostic);
+            var engine = new EffectTreeExecutor(state, registry);
+            foreach (var spec in specs) engine.CreateRoot(spec);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+        }
+
+        private static void AnswerEffectRequest(GameState state, EffectRegistry registry, InteractionRequest request, string optionId)
+        {
+            var engine = new EffectTreeExecutor(state, registry);
+            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), request.AnsweringPlayerId, request.StateRevision,
+                NormalizedValue.CreateString(optionId), out string reason), Is.True, reason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+        }
+
+        private static void WithEnterpriseHudRouter(
+            GameState state,
+            ExternalContentPack pack,
+            EnterpriseDefinitions definitions,
+            Dictionary<string, CharacterModeContract> contracts,
+            Action<GameCommand> submit,
+            Action<InteractionRequestRouter, object, BindingFlags, Func<object>> body)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            Type Runtime(string name) => Type.GetType("YC.Presentation." + name + ", Assembly-CSharp", true);
+            object Read(object target, string name) => target.GetType().GetField(name, flags)?.GetValue(target) ?? target.GetType().GetProperty(name, flags)?.GetValue(target);
+            object Call(object target, string name, params object[] args) => target.GetType().GetMethods(flags)
+                .Single(m => m.Name == name && m.GetParameters().Length == args.Length).Invoke(target, args);
+
+            var runtimeType = Runtime("ExternalContentRuntime");
+            var packField = runtimeType.GetField("pack", flags);
+            var previousPack = packField.GetValue(null);
+            var prefab = UnityEditor.AssetDatabase.LoadAssetAtPath<UnityEngine.GameObject>("Assets/YC/Presentation/Prefabs/Gameplay/GameplayInteractionHud.prefab");
+            Assert.That(prefab, Is.Not.Null);
+            var root = new UnityEngine.GameObject("MountainEnterpriseUiTestRoot", typeof(UnityEngine.RectTransform));
+            root.SetActive(false);
+            var hud = UnityEngine.Object.Instantiate(prefab, root.transform, false);
+            var cityController = hud.GetComponentInChildren(Runtime("MobileCityInteractionController"), true);
+            if (cityController != null) UnityEngine.Object.DestroyImmediate(cityController);
+            root.SetActive(true);
+            object coordinator = null, frame = null, adapter = null;
+            try
+            {
+                packField.SetValue(null, pack);
+                var hudView = hud.GetComponent(Runtime("GameplayInteractionHudView"));
+                frame = Read(hudView, "Frame");
+                Call(frame, "Awake");
+                var textCatalog = Call(pack.Presentation, "WithContentHash", state.ContentPackHash);
+                Call(frame, "ConfigureGameplayPresentation", textCatalog, new Dictionary<string, string>());
+                adapter = hud.GetComponent(Runtime("GameplayExpansionUi"));
+                Func<GameStateView> visibleView = () => GameStateViewProjector.ProjectForPlayer(state, 1);
+                Func<IReadOnlyList<InteractionRequest>> visibleRequests = () => VisibleInteractionRequestSource.Read(null, visibleView(), 1);
+                Call(adapter, "Configure", visibleView, (Func<int>)(() => 1), definitions, contracts, submit);
+                coordinator = Activator.CreateInstance(Runtime("EnterpriseInteractionUiCoordinator"), flags, null,
+                    new object[] { adapter, hudView, visibleRequests, (Func<int>)(() => 1), submit }, null);
+                coordinator.GetType().GetProperty("CanSubmit", flags).SetValue(coordinator, (Func<bool>)(() => true));
+                var router = new InteractionRequestRouter();
+                router.Register((IInteractionRequestRenderer)coordinator);
+                body(router, coordinator, flags, () => Read(coordinator, "enterprise"));
+            }
+            finally
+            {
+                if (coordinator != null)
+                {
+                    foreach (string fieldName in new[] { "enterprise", "department" })
+                    {
+                        var field = coordinator.GetType().GetField(fieldName, flags);
+                        if (field?.GetValue(coordinator) is UnityEngine.Component dialogComp && dialogComp != null)
+                        {
+                            UnityEngine.Object.DestroyImmediate(dialogComp.gameObject);
+                            field.SetValue(coordinator, null);
+                        }
+                    }
+                    if (coordinator is IDisposable d) d.Dispose();
+                }
+                if (frame != null) Call(frame, "OnDestroy");
+                if (adapter != null) Call(adapter, "OnDestroy");
+                packField.SetValue(null, previousPack);
+                UnityEngine.Object.DestroyImmediate(root);
+            }
         }
     }
 }

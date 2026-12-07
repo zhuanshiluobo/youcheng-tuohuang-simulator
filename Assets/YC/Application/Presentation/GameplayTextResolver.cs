@@ -260,9 +260,18 @@ namespace YC.Application.Presentation
             }
             var styles = new Stack<KeyValuePair<string, GameplayTextRunStyle>>();
             var current = new GameplayTextRunStyle();
+            int literalDepth = 0;
             string text = definition.Template;
             var literal = new StringBuilder();
-            Action flush = () => { EmitLiteral(template.Tokens, literal.ToString(), current, key); literal.Clear(); };
+            Action flush = () =>
+            {
+                if (literal.Length == 0) return;
+                if (literalDepth > 0)
+                    template.Tokens.Add(new Token { Kind = TokenKind.Text, Text = literal.ToString(), Style = current });
+                else
+                    EmitLiteral(template.Tokens, literal.ToString(), current, key);
+                literal.Clear();
+            };
             for (int i = 0; i < text.Length;)
             {
                 char ch = text[i];
@@ -283,7 +292,7 @@ namespace YC.Application.Presentation
                 {
                     int end = text.IndexOf(']', i + 1);
                     string tag = end < 0 ? text.Substring(i + 1) : text.Substring(i + 1, end - i - 1);
-                    bool known = tag == "b" || tag == "normal" || tag == "/b" || tag == "/normal" || tag == "/color" ||
+                    bool known = tag == "b" || tag == "normal" || tag == "lit" || tag == "/b" || tag == "/normal" || tag == "/lit" || tag == "/color" ||
                         tag.StartsWith("color:", StringComparison.Ordinal) || tag.StartsWith("icon:", StringComparison.Ordinal);
                     if (known)
                     {
@@ -291,15 +300,24 @@ namespace YC.Application.Presentation
                         if (tag.StartsWith("icon:", StringComparison.Ordinal)) template.Tokens.Add(ParseIcon(tag.Substring(5), current, template, key, i));
                         else if (tag[0] == '/')
                         {
-                            if (styles.Count == 0 || styles.Peek().Key != tag.Substring(1)) throw Error(key, i, "格式标记交叉或未闭合。");
+                            var closing = tag.Substring(1);
+                            if (styles.Count == 0 || styles.Peek().Key != closing) throw Error(key, i, "格式标记交叉或未闭合。");
                             current = styles.Pop().Value;
+                            if (closing == "lit") literalDepth--;
                         }
                         else
                         {
                             string name = tag.StartsWith("color:", StringComparison.Ordinal) ? "color" : tag;
                             styles.Push(new KeyValuePair<string, GameplayTextRunStyle>(name, current));
-                            current = new GameplayTextRunStyle(current.SemanticRole, name == "b" ? "Bold" : name == "normal" ? "Normal" : current.WeightMode,
-                                name == "color" ? ParseColor(tag.Substring(6), key, i) : current.ColorRgba);
+                            if (name == "lit")
+                            {
+                                literalDepth++;
+                            }
+                            else
+                            {
+                                current = new GameplayTextRunStyle(current.SemanticRole, name == "b" ? "Bold" : name == "normal" ? "Normal" : current.WeightMode,
+                                    name == "color" ? ParseColor(tag.Substring(6), key, i) : current.ColorRgba);
+                            }
                         }
                         i = end + 1; continue;
                     }
@@ -355,7 +373,14 @@ namespace YC.Application.Presentation
                 { flush(); tokens.Add(new Token { Kind = TokenKind.Text, Text = match.Value.Key, Style = Role(style, match.Value.Value) }); i += match.Value.Key.Length; continue; }
                 if (text[i] >= '0' && text[i] <= '9')
                 {
-                    flush(); int end = i + 1; while (end < text.Length && text[end] >= '0' && text[end] <= '9') end++;
+                    int end = i + 1; while (end < text.Length && text[end] >= '0' && text[end] <= '9') end++;
+                    if (IsNonEffectNumericLiteral(text, i, end))
+                    {
+                        ordinary.Append(text, i, end - i);
+                        i = end;
+                        continue;
+                    }
+                    flush();
                     long number; bool numeric = long.TryParse(text.Substring(i, end - i), NumberStyles.None, CultureInfo.InvariantCulture, out number);
                     var digits = text.Substring(i, end - i);
                     tokens.Add(!numeric || (digits.Length > 1 && digits[0] == '0') ? new Token { Kind = TokenKind.Text, Text = digits, Style = Role(style, "EffectNumber") } :
@@ -365,6 +390,19 @@ namespace YC.Application.Presentation
             }
             flush();
         }
+
+        private static bool IsNonEffectNumericLiteral(string text, int start, int end)
+        {
+            char prev = start > 0 ? text[start - 1] : '\0';
+            char next = end < text.Length ? text[end] : '\0';
+            if (IsAsciiLetter(prev) || IsAsciiLetter(next)) return true;
+            if (next == '°' || next == '%') return true;
+            if (next == '-' && end + 1 < text.Length && text[end + 1] >= '0' && text[end + 1] <= '9') return true;
+            if (prev == '-' && start >= 2 && text[start - 2] >= '0' && text[start - 2] <= '9') return true;
+            return false;
+        }
+
+        private static bool IsAsciiLetter(char ch) => (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
 
         private static uint ParseColor(string value, string key, int position)
         {

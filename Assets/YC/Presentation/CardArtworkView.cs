@@ -14,6 +14,9 @@ namespace YC.Presentation
             var eventLayout = image.GetComponentInParent<UiEventArtworkLayoutGroup>();
             if (eventLayout != null) eventLayout.SetArtworkSize(image.rectTransform,
                 sprite == null || sprite.texture == null ? Vector2.zero : sprite.textureRect.size);
+            var selectionCard = image.GetComponentInParent<FacilityEffectCardView>();
+            if (selectionCard != null && selectionCard.CardImage == image)
+                selectionCard.SetArtworkAspect(AspectRatio(sprite));
             var fitter = image.GetComponent<AspectRatioFitter>();
             if (fitter != null && sprite != null) fitter.aspectRatio = AspectRatio(sprite);
             image.texture = sprite == null ? null : sprite.texture;
@@ -41,6 +44,9 @@ namespace YC.Presentation
             var eventLayout = image.GetComponentInParent<UiEventArtworkLayoutGroup>();
             if (eventLayout != null) eventLayout.SetArtworkSize(image.rectTransform,
                 texture == null ? Vector2.zero : new Vector2(texture.width, texture.height));
+            var selectionCard = image.GetComponentInParent<FacilityEffectCardView>();
+            if (selectionCard != null && selectionCard.CardImage == image)
+                selectionCard.SetArtworkAspect(texture == null || texture.height <= 0 ? 0f : (float)texture.width / texture.height);
             image.texture = texture;
             image.uvRect = new Rect(0f, 0f, 1f, 1f);
         }

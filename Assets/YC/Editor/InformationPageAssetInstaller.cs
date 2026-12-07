@@ -68,7 +68,7 @@ namespace YC.Editor
             var label=Rect(name,parent,x,y,w,h).gameObject.AddComponent<Text>();label.font=font;label.fontSize=size;
             label.text=text;label.color=color;label.raycastTarget=false;label.alignment=alignment;
             label.horizontalOverflow=HorizontalWrapMode.Wrap;label.verticalOverflow=VerticalWrapMode.Truncate;
-            label.resizeTextForBestFit=true;label.resizeTextMinSize=Mathf.Min(16,size);label.resizeTextMaxSize=size;return label;
+            label.fontStyle=FontStyle.Normal;label.resizeTextForBestFit=false;label.resizeTextMinSize=Mathf.Min(16,size);label.resizeTextMaxSize=size;return label;
         }
         private static GameObject Root(string name,string package,Rect window)
         {

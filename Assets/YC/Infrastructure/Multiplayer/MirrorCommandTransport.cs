@@ -892,7 +892,7 @@ namespace YC.Infrastructure.Multiplayer
             observedExecutionFailure = null;
             initialReadyPending = initialReady;
             Action<SimulationCommandAppliedDto> applied = value => { if (simulationCoordinator == coordinator) OnSimulationApplied(value); };
-            Action<SimulationWindowSavePoint> autoSave = value => { if (simulationCoordinator == coordinator && mode == LaunchMode.Host) AutomaticSavePointConfirmed?.Invoke(value); };
+            Action<SimulationWindowSavePoint> autoSave = value => { if (simulationCoordinator == coordinator && (mode == LaunchMode.Host || mode == LaunchMode.Client)) AutomaticSavePointConfirmed?.Invoke(value); };
             Action<CommandValidationPrefixDto> validated = value => { if (simulationCoordinator == coordinator) OnSimulationValidated(value); };
             Action<SimulationWindowPermissionDto> permission = value => { if (simulationCoordinator == coordinator) OnSimulationPermission(value); };
             Action<SimulationProtocolFaultDto> fault = value => { if (simulationCoordinator == coordinator) OnSimulationFault(value); };

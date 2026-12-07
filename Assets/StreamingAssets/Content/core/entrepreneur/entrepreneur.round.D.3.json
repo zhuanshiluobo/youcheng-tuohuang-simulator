@@ -8,7 +8,9 @@
   "expansionId": "infected",
   "replaces": null,
   "itemTypeId": "entrepreneur.round_card",
-  "requiredMechanisms": ["entrepreneur_selection.v1"],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
   "requiredCapabilities": [
     "entrepreneur_selection.v1",
     "ability_sources.v1"
@@ -124,7 +126,7 @@
         "effectTextRef": {
           "key": "core:entrepreneur.D.D03.description"
         },
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false
@@ -135,7 +137,7 @@
         "effectTextRef": {
           "key": "core:entrepreneur.D.D04.description"
         },
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "activation": "Held",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false

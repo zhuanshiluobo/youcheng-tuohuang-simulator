@@ -33,17 +33,25 @@
           "bottomPercent": 75.0
         },
         "script": "lua/events/choices/enterprise.event.collection_platform.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.enterprise.event.collection_platform.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
-        "description": "搜寻更多幸存者：获得4源岩、3源石碎片",
+        "description": "搜寻更多幸存者：获得4源岩、3源石",
         "button": {
           "topPercent": 75.0,
           "bottomPercent": 84.166667
         },
         "script": "lua/events/choices/enterprise.event.collection_platform.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.enterprise.event.collection_platform.choice.choice_02.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_03",
@@ -53,12 +61,22 @@
           "bottomPercent": 95.0
         },
         "script": "lua/events/choices/enterprise.event.collection_platform.choice_03.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.enterprise.event.collection_platform.choice.choice_03.description",
+          "arguments": []
+        }
       }
     ]
   },
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.enterprise.event.collection_platform.description",
+      "arguments": []
+    }
+  }
 }

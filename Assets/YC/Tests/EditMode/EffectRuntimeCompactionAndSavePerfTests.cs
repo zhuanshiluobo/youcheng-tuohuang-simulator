@@ -227,7 +227,7 @@ namespace YC.Tests.EditMode
         public void V3HostSaveReconstructsTransferCheckpointWithoutDuplicationAndRejectsCorruptionOrV2()
         {
             var save = MatchSaveResumeTests.Save(3);
-            Assert.That(save.Version, Is.EqualTo(3));
+            Assert.That(save.Version, Is.EqualTo(MatchSaveData.CurrentVersion));
             Assert.That(save.SimulationCheckpointJson, Is.Null);
             Assert.That(save.SimulationBaselineJson, Is.Not.Null.And.Not.Empty);
             Assert.That(save.Preview, Is.Not.Null);
@@ -270,48 +270,40 @@ namespace YC.Tests.EditMode
             tamperedPreview.Preview.ActionRound += 99;
             Assert.Throws<InvalidOperationException>(tamperedPreview.Validate);
 
-            // 拒绝 v2 信封与损坏结构
-            string root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "V3StoreSuite-" + Guid.NewGuid().ToString("N"));
+            // 拒绝旧版本元文件与损坏结构
+            string root = Path.Combine(Directory.GetCurrentDirectory(), "TestResults", "V4StoreSuite-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
                 var store = Activator.CreateInstance(StoreType, root);
                 ((Task)StoreType.GetMethod("SaveAsync").Invoke(store, new object[] { save, 0 })).GetAwaiter().GetResult();
-                string file = Path.Combine(root, "manual-1.json");
-                string envelopeText = File.ReadAllText(file);
-                Assert.That(envelopeText, Does.Not.Contain("\\\"SimulationCheckpointJson\\\":\\\"{"), "磁盘文件不得重复保存整份检查点。");
-                var outerPayload = JObject.Parse((string)JObject.Parse(envelopeText)["Payload"]);
-                Assert.That(outerPayload["SimulationCheckpointJson"]?.Type ?? JTokenType.Null, Is.EqualTo(JTokenType.Null));
+                string metaFile = Path.Combine(root, "manual-1.meta.json");
+                string payloadFile = Path.Combine(root, "manual-1.save.gz");
+                string metaText = File.ReadAllText(metaFile);
+                Assert.That(File.Exists(payloadFile), Is.True);
 
                 string ReadTextError(Action<JObject, string> mutateFile)
                 {
-                    string copy = Path.Combine(root, "corrupt-" + Guid.NewGuid().ToString("N") + ".json");
-                    var obj = JObject.Parse(envelopeText);
-                    mutateFile(obj, copy);
-                    if (!File.Exists(copy)) File.WriteAllText(copy, obj.ToString(Formatting.None));
                     string slotDir = Path.Combine(root, "slot-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(slotDir);
-                    File.Move(copy, Path.Combine(slotDir, "manual-1.json"));
+                    string targetMeta = Path.Combine(slotDir, "manual-1.meta.json");
+                    string targetPayload = Path.Combine(slotDir, "manual-1.save.gz");
+                    File.Copy(payloadFile, targetPayload);
+                    var obj = JObject.Parse(metaText);
+                    mutateFile(obj, targetMeta);
+                    if (!File.Exists(targetMeta)) File.WriteAllText(targetMeta, obj.ToString(Formatting.None));
                     var badStore = Activator.CreateInstance(StoreType, slotDir);
                     var ex = Assert.Throws<TargetInvocationException>(() => StoreType.GetMethod("Read").Invoke(badStore, new object[] { 0 }));
                     return ex.InnerException?.Message ?? string.Empty;
                 }
 
-                // v2 被拒绝
-                ReadTextError((obj, _) => {
-                    var inner = JObject.Parse((string)obj["Payload"]);
-                    inner["Version"] = 2;
-                    string payload = inner.ToString(Formatting.None);
-                    obj["Version"] = 2;
-                    obj["Payload"] = payload;
-                    using var sha = SHA256.Create();
-                    obj["Checksum"] = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(payload)));
-                });
+                // 旧版本被拒绝
+                ReadTextError((obj, _) => obj["Version"] = 3);
 
                 // 尾随内容、截断与坏校验和被拒绝
-                ReadTextError((_, path) => File.WriteAllText(path, envelopeText + "{}"));
-                ReadTextError((_, path) => File.WriteAllText(path, envelopeText.Substring(0, envelopeText.Length - 2)));
-                ReadTextError((obj, _) => obj["Checksum"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+                ReadTextError((_, path) => File.WriteAllText(path, metaText + "{}"));
+                ReadTextError((_, path) => File.WriteAllText(path, metaText.Substring(0, metaText.Length - 2)));
+                ReadTextError((obj, _) => obj["PayloadSha256"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
             }
             finally
             {
@@ -374,8 +366,8 @@ namespace YC.Tests.EditMode
                 var slots = (System.Collections.IList)previewTask.GetType().GetProperty("Result").GetValue(previewTask);
                 listWatch.Stop();
 
-                Assert.That(slots.Count, Is.EqualTo(6));
-                foreach (int i in new[] { 0, 1, 3, 4 })
+                Assert.That(slots.Count, Is.EqualTo(4));
+                for (int i = 0; i < slots.Count; i++)
                 {
                     var slot = slots[i];
                     Assert.That((bool)slot.GetType().GetField("Exists").GetValue(slot), Is.True, $"slot {i}");
@@ -393,8 +385,8 @@ namespace YC.Tests.EditMode
                 var hostWatch = Stopwatch.StartNew();
                 using (var hostScope = new MatchSaveData.ValidationScope())
                 {
-                    var hostMethod = ControllerType.GetMethod("ReadForMenuLoadAsync", AnyInstance);
-                    var hostTask = (Task<MatchSaveData>)hostMethod.Invoke(controller, new object[] { 1, hostScope });
+                    var hostMethod = ControllerType.GetMethod("ReadForMenuLoadByIdAsync", AnyInstance);
+                    var hostTask = (Task<MatchSaveData>)hostMethod.Invoke(controller, new object[] { "manual-2", hostScope });
                     while (!hostTask.IsCompleted) { Assert.That(hostWatch.Elapsed.TotalSeconds, Is.LessThan(30)); yield return null; }
                     var loadedHost = hostTask.GetAwaiter().GetResult();
                     Assert.That(loadedHost.GameId, Is.EqualTo(hostSave.GameId));
@@ -406,8 +398,8 @@ namespace YC.Tests.EditMode
                 var localWatch = Stopwatch.StartNew();
                 using (var localScope = new MatchSaveData.ValidationScope())
                 {
-                    var localMethod = ControllerType.GetMethod("ReadForMenuLoadAsync", AnyInstance);
-                    var localTask = (Task<MatchSaveData>)localMethod.Invoke(controller, new object[] { 0, localScope });
+                    var localMethod = ControllerType.GetMethod("ReadForMenuLoadByIdAsync", AnyInstance);
+                    var localTask = (Task<MatchSaveData>)localMethod.Invoke(controller, new object[] { "manual-1", localScope });
                     while (!localTask.IsCompleted) { Assert.That(localWatch.Elapsed.TotalSeconds, Is.LessThan(30)); yield return null; }
                     var loadedLocal = localTask.GetAwaiter().GetResult();
                     Assert.That(loadedLocal.GameId, Is.EqualTo(localSave.GameId));
@@ -416,8 +408,8 @@ namespace YC.Tests.EditMode
                 }
                 localWatch.Stop();
 
-                long manual1Bytes = new FileInfo(Path.Combine(root, "manual-1.json")).Length;
-                long manual2Bytes = new FileInfo(Path.Combine(root, "manual-2.json")).Length;
+                long manual1Bytes = new FileInfo(Path.Combine(root, "manual-1.save.gz")).Length;
+                long manual2Bytes = new FileInfo(Path.Combine(root, "manual-2.save.gz")).Length;
                 TestContext.WriteLine(
                     $"存档性能指标: ListPreviewsAsync(4非空槽)={listWatch.ElapsedMilliseconds}ms, " +
                     $"ReadForMenuLoadAsync(Host预检)={hostWatch.ElapsedMilliseconds}ms ({manual2Bytes} bytes), " +

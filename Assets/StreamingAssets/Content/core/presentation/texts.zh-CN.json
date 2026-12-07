@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "locale": "zh-CN",
   "messages": {
     "core:interaction.trade.allocate": {
@@ -54,7 +54,7 @@
     },
     "core:interaction.character.cannot.tactic.resource.prompt": {
       "parameters": {},
-      "template": "从[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]中选择1种\n[b]所有玩家[/b]以2[icon:core:resource.gold_voucher]的单价[b]出售[/b]所有所选资源"
+      "template": "从[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]中选择1种，[b]所有玩家[/b]以2[icon:core:resource.gold_voucher]的单价[b]出售[/b]所有所选资源。"
     },
     "core:interaction.tin_man.purchase": {
       "parameters": {
@@ -189,7 +189,7 @@
         "pureOriginium": "integer",
         "goldVoucher": "integer"
       },
-      "template": "原费用：{originium}[icon:core:resource.orirock]，{originiumShard}[icon:core:resource.originium_shard]，{iron}[icon:core:resource.iron]，{pureOriginium}[icon:core:resource.pure_originium]，{goldVoucher}[icon:core:resource.gold_voucher]。执行时按当前支付方案付款，再继续本次效果；放弃则不支付，也不执行该条件的后续效果。"
+      "template": "原费用：{originium}[icon:core:resource.orirock]，{originiumShard}[icon:core:resource.originium_shard]，{iron}[icon:core:resource.iron]，{pureOriginium}[icon:core:resource.pure_originium]，{goldVoucher}[icon:core:resource.gold_voucher]。执行时按当前支付方案付款后继续本次效果；放弃则不支付，也不执行该条件的后续效果。"
     },
     "core:resource.payment.confirmation.pay": {
       "parameters": {},
@@ -225,7 +225,7 @@
       "parameters": {
         "value": "integer"
       },
-      "template": "{value} 分"
+      "template": "{value}分"
     },
     "core:effect.waiting": {
       "parameters": {},
@@ -305,7 +305,7 @@
     },
     "core:resource.originium_shard.alt": {
       "parameters": {},
-      "template": "源石碎片"
+      "template": "源石"
     },
     "core:timing.special_action.alt": {
       "parameters": {},
@@ -361,7 +361,7 @@
     },
     "core:settlement.operator.passenger.tactic.description": {
       "parameters": {},
-      "template": "本笔资源费用确认前，可用此牌上的标记合计替代至多2个[icon:core:resource.orirock]、[icon:core:resource.originium_shard]或[icon:core:resource.iron]。"
+      "template": "本笔资源费用确认前，可用此牌上的标记合计替代至多2个[icon:core:resource.orirock]/[icon:core:resource.originium_shard]/[icon:core:resource.iron]。"
     },
     "core:settlement.operator.dorothy.tactic.label": {
       "parameters": {},
@@ -369,7 +369,7 @@
     },
     "core:settlement.operator.dorothy.tactic.description": {
       "parameters": {},
-      "template": "[b]每个收尾阶段一次：[/b]移除此牌上2个标记[icon:core:syntax.condition][icon:core:rule.deploy]"
+      "template": "[b]每个收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
     },
     "core:settlement.operator.mudrock.tactic.label": {
       "parameters": {},
@@ -417,7 +417,7 @@
     },
     "core:settlement.infected.award.permanent_support.cleanup.description": {
       "parameters": {},
-      "template": "梅兰德基金会—授勋卡：[b]每个收尾阶段一次：[/b]获得3[icon:core:resource.gold_voucher]、合计1个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]，[icon:core:rule.dispatch]"
+      "template": "梅兰德基金会—授勋卡：[b]每个收尾阶段一次：[/b]获得3[icon:core:resource.gold_voucher]，合计1个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron][icon:core:rule.dispatch]。"
     },
     "core:settlement.infected.character.muelsyse.strategy.label": {
       "parameters": {},
@@ -513,7 +513,7 @@
     },
     "core:enterprise.fussen_bank.level_4.description": {
       "parameters": {},
-      "template": "4级：本人先获得[icon:core:resource.score|value=1]，再选择一名对手失去[icon:core:resource.score|value=1]"
+      "template": "4级：本人先获得[icon:core:resource.score|value=1]，之后选择1名对手失去[icon:core:resource.score|value=1]。"
     },
     "core:enterprise.fussen_bank.level_5.description": {
       "parameters": {},
@@ -533,7 +533,7 @@
     },
     "core:enterprise.hyde_brothers.level_4.description": {
       "parameters": {},
-      "template": "4级：支付6[icon:core:resource.orirock][icon:core:syntax.condition]将设施供应区中所有设施牌洗回设施牌堆，之后补充公共供应区，然后你可以执行1次[b]免费[/b]建造。"
+      "template": "4级：支付6[icon:core:resource.orirock][icon:core:syntax.condition]将设施供应区中所有设施卡洗回设施卡牌堆，之后补充设施供应区，然后你可以执行1次[b]免费[/b][icon:core:rule.build]。"
     },
     "core:enterprise.hyde_brothers.level_5.description": {
       "parameters": {},
@@ -577,27 +577,27 @@
     },
     "core:enterprise.raythean.level_5.description": {
       "parameters": {},
-      "template": "5级：从设施牌堆中[icon:core:rule.build]建设一张设施，按原建设费用自动付款，可放弃建设；随后洗牌，取消、资源不足或没有空位也继续洗牌。"
+      "template": "5级：从设施卡牌堆中[icon:core:rule.build]1张设施卡，按原建设费用自动付款，可放弃建设；随后洗牌，取消、资源不足或没有空位也继续洗牌。"
     },
     "core:enterprise.rhodes_island.level_1.description": {
       "parameters": {},
-      "template": "1级：选择另一家企业[icon:core:rule.enterprise_upgrade]升级1级，不能选择罗德岛自身。"
+      "template": "1级：选择另一家企业，[icon:core:rule.enterprise_upgrade]（不能选择罗德岛自身）。"
     },
     "core:enterprise.rhodes_island.level_2.description": {
       "parameters": {},
-      "template": "2级：先在航道上放置本人供给中的1个影响力，再获得等于所有航道上本人影响力总数的[icon:core:resource.gold_voucher]（包含本次放置）。"
+      "template": "2级：在航道上放置1个自己的影响力，之后获得等于所有航道上自己影响力总数的[icon:core:resource.gold_voucher]（包含本次放置）。"
     },
     "core:enterprise.rhodes_island.level_3.description": {
       "parameters": {},
-      "template": "3级：特派[icon:core:rule.operator_dispatch]2张干员；2人局改为3张，干员来自共享牌堆。"
+      "template": "3级：[icon:core:rule.operator_dispatch][icon:core:rule.operator_dispatch]（2人局改为3次，干员来自共享牌堆）。"
     },
     "core:enterprise.rhodes_island.level_4.description": {
       "parameters": {},
-      "template": "4级：从本人弃牌区公开回收1张角色牌到手牌，再公开弃置该牌以外的其余手牌[icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]；没有可回收弃牌时不能使用。"
+      "template": "4级：从本人弃牌区公开回收1张角色牌到手牌，公开弃置该牌以外的其余手牌[icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]（没有可回收弃牌时不能使用）。"
     },
     "core:enterprise.rhodes_island.level_5.description": {
       "parameters": {},
-      "template": "5级：特派[icon:core:rule.operator_dispatch]2张干员；2人局改为3张，干员来自共享牌堆。"
+      "template": "5级：[icon:core:rule.operator_dispatch][icon:core:rule.operator_dispatch]（2人局改为3次，干员来自共享牌堆）。"
     },
     "core:enterprise.rim_billiton.level_1.description": {
       "parameters": {},
@@ -653,7 +653,7 @@
     },
     "core:enterprise.department.engineering.level_5.description": {
       "parameters": {},
-      "template": "5级：支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]从设施供应区中选择1张金券价值23或以下的设施进行[b]免费[/b]建造"
+      "template": "5级：支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]从设施供应区中选择1张金券价值23或以下的设施卡[b]免费[/b][icon:core:rule.build]。"
     },
     "core:enterprise.department.structural.level_2.description": {
       "parameters": {},
@@ -684,15 +684,15 @@
     },
     "core:infected.enterprise.rhodes_island.level_1.description": {
       "parameters": {},
-      "template": "1级：选择另一家企业[icon:core:rule.enterprise_upgrade]升级1级，不能选择罗德岛自身。"
+      "template": "1级：选择另一家企业，[icon:core:rule.enterprise_upgrade]（不能选择罗德岛自身）。"
     },
     "core:infected.enterprise.rhodes_island.level_2.description": {
       "parameters": {},
-      "template": "2级：先在航道上放置本人供给中的1个影响力，再获得等于所有航道上本人影响力总数的[icon:core:resource.gold_voucher]（包含本次放置）。"
+      "template": "2级：在航道上放置1个自己的影响力，之后获得等于所有航道上自己影响力总数的[icon:core:resource.gold_voucher]（包含本次放置）。"
     },
     "core:infected.enterprise.rhodes_island.level_3.description": {
       "parameters": {},
-      "template": "3级：从本人弃牌区公开回收1张角色牌到手牌，再公开弃置该牌以外的其余手牌[icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]；没有可回收弃牌时不能使用。"
+      "template": "3级：从本人弃牌区公开回收1张角色牌到手牌，公开弃置该牌以外的其余手牌[icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]（没有可回收弃牌时不能使用）。"
     },
     "core:infected.enterprise.rhodes_island.level_4.description": {
       "parameters": {},
@@ -704,11 +704,11 @@
     },
     "core:infected.enterprise.maylander_foundation.level_1.description": {
       "parameters": {},
-      "template": "1级：先获得4[icon:core:resource.gold_voucher]，再一次分配合计2个基础资源，可任意组合[icon:core:resource.orirock]、[icon:core:resource.originium_shard]与[icon:core:resource.iron]"
+      "template": "1级：获得4[icon:core:resource.gold_voucher]，一次分配获得合计2个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。"
     },
     "core:infected.enterprise.maylander_foundation.level_2.description": {
       "parameters": {},
-      "template": "2级：按正常探索费用执行一次探索，之后至多移除自己的1个影响力。"
+      "template": "2级：按正常探索费用执行1次探索，之后至多[icon:core:rule.remove_own_influence]。"
     },
     "core:infected.enterprise.maylander_foundation.level_3.description": {
       "parameters": {},
@@ -728,7 +728,7 @@
     },
     "core:infected.enterprise.stonehoove_security.level_2.description": {
       "parameters": {},
-      "template": "2级：[icon:core:rule.stonehoove_security_place][icon:core:rule.stonehoove_security_place]。移除自己的1个影响力[icon:core:syntax.condition]提升该企业1合作等级"
+      "template": "2级：[icon:core:rule.stonehoove_security_place][icon:core:rule.stonehoove_security_place]。[icon:core:rule.remove_own_influence][icon:core:syntax.condition]提升该企业1合作等级。"
     },
     "core:infected.enterprise.stonehoove_security.level_3.description": {
       "parameters": {},
@@ -740,7 +740,7 @@
     },
     "core:infected.enterprise.stonehoove_security.level_5.description": {
       "parameters": {},
-      "template": "5级：获得1[icon:core:resource.pure_originium][icon:core:rule.stonehoove_security_place]获得[b]终身安保合约[/b]。"
+      "template": "5级：获得1[icon:core:resource.pure_originium]，[icon:core:rule.stonehoove_security_place]，获得[b]终身安保合约[/b]。"
     },
     "core:enterprise.blacksteel.level_1.choice.prompt": {
       "parameters": {},
@@ -896,7 +896,7 @@
     },
     "core:condition.enterprise.department.engineering.level_5.reward": {
       "parameters": {},
-      "template": "支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]从设施供应区中选择1张金券价值23或以下的设施进行[b]免费[/b]建造"
+      "template": "支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]从设施供应区中选择1张金券价值23或以下的设施卡[b]免费[/b][icon:core:rule.build]。"
     },
     "core:condition.enterprise.department.structural.level_4.reward": {
       "parameters": {},
@@ -908,7 +908,7 @@
     },
     "core:condition.enterprise.hyde_brothers.level_4.special": {
       "parameters": {},
-      "template": "支付6[icon:core:resource.orirock][icon:core:syntax.condition]将设施供应区中所有设施牌洗回设施牌堆，之后补充公共供应区，然后你可以执行1次[b]免费[/b]建造。"
+      "template": "支付6[icon:core:resource.orirock][icon:core:syntax.condition]将设施供应区中所有设施卡洗回设施卡牌堆，之后补充设施供应区，然后你可以执行1次[b]免费[/b][icon:core:rule.build]。"
     },
     "core:condition.enterprise.mama_johns.level_2.special": {
       "parameters": {},
@@ -924,7 +924,7 @@
     },
     "core:condition.enterprise.rhodes_island.level_4.special": {
       "parameters": {},
-      "template": "从你的弃牌区1张角色牌加入手牌[icon:core:syntax.condition]将该角色牌以外的手牌[icon:core:syntax.condition]放入弃牌区，获得10[icon:core:resource.gold_voucher]"
+      "template": "从你的弃牌区选择1张角色牌加入手牌，将该角色牌以外的手牌放入弃牌区[icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]。"
     },
     "core:condition.enterprise.rim_billiton.level_2.special": {
       "parameters": {},
@@ -936,7 +936,7 @@
     },
     "core:condition.infected.enterprise.rhodes_island.level_3.special": {
       "parameters": {},
-      "template": "从角色牌弃牌区选择1张角色牌加入手牌[icon:core:syntax.condition]将该角色牌以外的手牌[icon:core:syntax.condition]放入弃牌区，获得10[icon:core:resource.gold_voucher]"
+      "template": "从角色牌弃牌区选择1张角色牌加入手牌，将该角色牌以外的手牌放入弃牌区[icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]。"
     },
     "core:condition.infected.enterprise.maylander_foundation.level_3.special": {
       "parameters": {},
@@ -1035,7 +1035,7 @@
     },
     "core:interaction.map.influence.move": {
       "parameters": {},
-      "template": "[icon:core:rule.dispatch]：选择影响力，再选择地图上其他影响力空格。"
+      "template": "[icon:core:rule.dispatch]：选择影响力并移动至地图上其他影响力空格。"
     },
     "core:interaction.elysium.least_resource": {
       "parameters": {},
@@ -1205,7 +1205,7 @@
     },
     "core:interaction.facility.take.choose": {
       "parameters": {},
-      "template": "从设施供应区选择1张[b]名称不同[/b]的设施牌，或结束行动。"
+      "template": "从设施供应区选择1张[b]名称不同[/b]的设施卡，或结束行动。"
     },
     "core:interaction.hellagur.cover": {
       "parameters": {},
@@ -1521,7 +1521,7 @@
         "selected": "integer",
         "required": "integer"
       },
-      "template": "替代合计{units}份；已选标记{selected}／需要{required}枚"
+      "template": "替代合计{units}份；已选标记{selected}/{required}枚"
     },
     "core:payment.sources.save": {
       "parameters": {},
@@ -1603,6 +1603,22 @@
         "second": "item"
       },
       "template": "返还{first}与{second}"
+    },
+    "core:settlement.marker_redeem.alt": {
+      "parameters": {},
+      "template": "企业家·移除3个卡牌标记"
+    },
+    "core:settlement.reputation_score.alt": {
+      "parameters": {},
+      "template": "企业家·声望换分"
+    },
+    "core:settlement.tactical_dispatch.alt": {
+      "parameters": {},
+      "template": "特勤小组"
+    },
+    "core:interaction.facility.extension_hub.choose": {
+      "parameters": {},
+      "template": "选择要建设的延伸枢纽。"
     }
   }
 }

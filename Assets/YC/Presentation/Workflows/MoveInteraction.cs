@@ -279,9 +279,9 @@ namespace YC.Presentation.Workflows
             return new InteractionPresentation(
                 highlights,
                 IsSubmissionInFlight
-                    ? CommandGateway.BuildWaitingForHostPrompt("\u79fb\u52a8\u547d\u4ee4")
+                    ? CommandGateway.BuildWaitingForHostPrompt("移动命令")
                     : !string.IsNullOrEmpty(destinationQueryError) ? "无法计算城市移动目标：" + destinationQueryError
-                    : "城市移动：预计花费" + new TravelCostService(mapQuery).GetCityMoveBaseCost().OriginiumShard + "源石碎片",
+                    : "城市移动：预计花费" + new TravelCostService(mapQuery).GetCityMoveBaseCost().OriginiumShard + "源石",
                 InteractionMode.Busy);
         }
 
@@ -365,14 +365,14 @@ namespace YC.Presentation.Workflows
             var player = state == null ? null : state.FindPlayer(context.LocalPlayerId);
             if (player == null || string.IsNullOrEmpty(player.CityLocationId))
             {
-                view.ShowPrompt("\u73a9\u5bb6\u57ce\u5e02\u4e0d\u5728\u573a\u4e0a\u3002");
+                view.ShowPrompt("玩家城市不在场上。");
                 return;
             }
 
             activateWorkflowOwner();
             view.RefreshActionPanel();
             view.ShowPrompt(
-                "\u57ce\u5e02\u79fb\u52a8\uff1a\u9009\u62e9\u4e00\u4e2a\u9ad8\u4eae\u8d44\u6e90\u70b9\u3002");
+                "城市移动：选择一个高亮资源点。");
         }
 
         public void Move(string locationId)
@@ -393,7 +393,7 @@ namespace YC.Presentation.Workflows
                 command,
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u79fb\u52a8\u547d\u4ee4"))
+                    CommandGateway.BuildWaitingForHostPrompt("移动命令"))
                 {
                     BeforeRejectedPrompt = _ => NotifyCommandSettled(command.CommandId),
                     OnAppliedLocally = result => CompleteAppliedMove(command.CommandId)
@@ -431,7 +431,7 @@ namespace YC.Presentation.Workflows
                 view.ShowPendingChoice();
                 return;
             }
-            completeAction("\u57ce\u5e02\u79fb\u52a8");
+            completeAction("城市移动");
         }
         private int CurrentRevision() => ObservedStateRevision?.Invoke() ?? context.CurrentState?.EffectRuntime?.StateRevision ?? 0;
         private bool IsDraftCurrent()
@@ -481,7 +481,7 @@ namespace YC.Presentation.Workflows
                 },
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u5165\u573a\u547d\u4ee4"))
+                    CommandGateway.BuildWaitingForHostPrompt("入场命令"))
                 {
                     OnAppliedLocally = result => view.RefreshFromState()
                 });

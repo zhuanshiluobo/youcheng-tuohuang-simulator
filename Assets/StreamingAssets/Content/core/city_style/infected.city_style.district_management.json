@@ -44,24 +44,40 @@
           "rowOffset": 0,
           "columnOffset": 0,
           "allowedFacilityColors": [
-            "yellow"
-          ]
-        },
-        {
-          "rowOffset": 0,
-          "columnOffset": 1,
-          "allowedFacilityColors": [
-            "red"
+            "blue"
           ]
         },
         {
           "rowOffset": 1,
           "columnOffset": 0,
           "allowedFacilityColors": [
-            "blue"
+            "yellow"
+          ]
+        },
+        {
+          "rowOffset": 1,
+          "columnOffset": 1,
+          "allowedFacilityColors": [
+            "red"
           ]
         }
       ]
+    },
+    "layoutDescription": "2x2局部布局：上方蓝色；下方黄色+红色。",
+    "effectDescription": "可将一个II级样式上的己方标记放回供应区，获得1至纯源石。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.infected.city_style.district_management.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.infected.city_style.district_management.effect",
+      "arguments": []
+    }
+  },
+  "presentation": {
+    "description": {
+      "key": "core:city_style.infected.city_style.district_management.description",
+      "arguments": []
     }
   }
 }

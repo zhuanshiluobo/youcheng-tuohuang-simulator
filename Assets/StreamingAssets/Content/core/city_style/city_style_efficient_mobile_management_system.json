@@ -77,7 +77,7 @@
       "specialActionId": "special_action.city_style.efficient_mobile_management_system",
       "cityStyleId": "city_style_efficient_mobile_management_system",
       "name": "高效移动管理体系",
-      "description": "支付 3 源石碎片，连续执行 2 次免费移动城市。",
+      "description": "支付 3 源石，连续执行 2 次免费移动城市。",
       "level": 2,
       "effectKind": 4,
       "fixedCost": {
@@ -97,7 +97,17 @@
     "luaSubscriptionId": "city-styles.efficient",
     "luaAbilityId": "city_styles.efficient",
     "luaCompletionHandlerId": "",
-    "luaVersion": "1.1.0"
+    "luaVersion": "1.1.0",
+    "layoutDescription": "3行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。",
+    "effectDescription": "支付 3 源石，连续执行 2 次免费移动城市。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.city_style_efficient_mobile_management_system.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.city_style_efficient_mobile_management_system.effect",
+      "arguments": []
+    }
   },
   "expansionId": "core",
   "replaces": null,
@@ -218,5 +228,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.city_style_efficient_mobile_management_system.description",
+      "arguments": []
+    }
+  }
 }

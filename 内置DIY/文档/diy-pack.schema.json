@@ -39,20 +39,20 @@
       "then": {"required": ["requiredCapabilities"], "properties": {"requiredCapabilities": {"contains": {"const": "diy.rule_bindings.completed.v1"}}}}
     },
     "text": {"type": "string", "minLength": 1, "pattern": "\\S"},
-    "packId": {"type": "string", "maxLength": 128, "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$", "not": {"const": "core"}},
+    "packId": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$", "not": {"const": "core"}},
     "identity": {"type": "string", "maxLength": 192, "pattern": "^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$"},
     "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
     "strings": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
     "dependency": {
       "type": "object", "additionalProperties": false, "required": ["packId", "versionRange"],
       "properties": {
-        "packId": {"type": "string", "maxLength": 128, "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"},
+        "packId": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"},
         "versionRange": {"type": "string", "pattern": "^(=[0-9]+\\.[0-9]+\\.[0-9]+|>=[0-9]+\\.[0-9]+\\.[0-9]+ <[0-9]+\\.[0-9]+\\.[0-9]+)$"}
       }
     },
     "recipeRef": {
       "type": "object", "additionalProperties": false, "required": ["packId", "recipeId"],
-      "properties": {"packId": {"type": "string", "maxLength": 128, "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"}, "recipeId": {"$ref": "#/$defs/identity"}}
+      "properties": {"packId": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"}, "recipeId": {"$ref": "#/$defs/identity"}}
     },
     "preparationValue": {
       "oneOf": [
@@ -74,7 +74,7 @@
       "required": ["stepId", "sourcePackId", "sourcePackVersion", "kind", "handlerId", "handlerVersion", "execution"],
       "properties": {
         "stepId": {"$ref": "#/$defs/identity"},
-        "sourcePackId": {"type": "string", "maxLength": 128, "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"},
+        "sourcePackId": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"},
         "sourcePackVersion": {"$ref": "#/$defs/version"}, "kind": {"enum": ["builtin", "lua"]},
         "handlerId": {"$ref": "#/$defs/identity"}, "handlerVersion": {"$ref": "#/$defs/version"},
         "execution": {"enum": ["once", "eachInOrder", "eachIndependent"]},

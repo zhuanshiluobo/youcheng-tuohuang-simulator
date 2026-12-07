@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: e0486d526f1bea840843ac2000b4e808, type: 3}
   m_Name: FacilityCardCatalog
   m_EditorClassIdentifier: 
-  sourceSha256: 5EBE296AD99FD1A9B0FFC34F50ADF074B7669117211CCBD5096679E2E38E991F
+  sourceSha256: 8A993E5D20AA1E78186D2431B239BB95B8E6AD011AAFDDE0EA7C7E8A119099BF
   definitions:
   - facilityId: building_001
     manifestId: building_001
@@ -397,7 +397,7 @@ MonoBehaviour:
     effectId: gain_originium_shard_6
     effectType: entry
     description: "\u73B0\u5728\uFF0C\u79FB\u52A8\u57CE\u5E02\u6709\u4E86\u8DF3\u52A8\u7684\u5FC3\u810F\u3002"
-    effectText: "\u83B7\u5F97 6 \u6E90\u77F3\u788E\u7247\u3002"
+    effectText: "\u83B7\u5F97 6 \u6E90\u77F3\u3002"
     onBuiltReward:
       originium: 0
       originiumShard: 6
@@ -536,7 +536,7 @@ MonoBehaviour:
     effectType: special_action
     description: "\u201C\u5728\u8FD9\u4E0D\u4E00\u5B9A\u80FD\u5BFB\u5230\u6700\u597D\u7684\u4EF7\u683C\uFF0C\u4F46\u4E00\u5B9A\u53EF\u4EE5\u89E3\u4F60\u71C3\u7709\u4E4B\u6025\u3002\u201D"
     effectText: "\u4F60\u53EF\u4EE5\u5C06\u4EFB\u4F55\u8D44\u6E90\u7528\u4EE5\u4E0B\u5355\u4EF7\u51FA\u552E\uFF1A\u6E90\u5CA9
-      3 \u91D1\u5238\u3001\u6E90\u77F3\u788E\u7247 3 \u91D1\u5238\u3001\u5F02\u94C1
+      3 \u91D1\u5238\u3001\u6E90\u77F3 3 \u91D1\u5238\u3001\u5F02\u94C1
       4 \u91D1\u5238\u3001\u81F3\u7EAF\u6E90\u77F3 15 \u91D1\u5238\u3002"
     onBuiltReward:
       originium: 0
@@ -565,7 +565,7 @@ MonoBehaviour:
     effectType: special_action
     description: "\u201C\u5728\u8FD9\u4E0D\u4E00\u5B9A\u80FD\u5BFB\u5230\u6700\u597D\u7684\u4EF7\u683C\uFF0C\u4F46\u4E00\u5B9A\u53EF\u4EE5\u89E3\u4F60\u71C3\u7709\u4E4B\u6025\u3002\u201D"
     effectText: "\u4F60\u53EF\u4EE5\u5C06\u4EFB\u4F55\u8D44\u6E90\u7528\u4EE5\u4E0B\u5355\u4EF7\u51FA\u552E\uFF1A\u6E90\u5CA9
-      3 \u91D1\u5238\u3001\u6E90\u77F3\u788E\u7247 3 \u91D1\u5238\u3001\u5F02\u94C1
+      3 \u91D1\u5238\u3001\u6E90\u77F3 3 \u91D1\u5238\u3001\u5F02\u94C1
       4 \u91D1\u5238\u3001\u81F3\u7EAF\u6E90\u77F3 15 \u91D1\u5238\u3002"
     onBuiltReward:
       originium: 0
@@ -594,7 +594,7 @@ MonoBehaviour:
     effectType: special_action
     description: "\u201C\u5728\u8FD9\u4E0D\u4E00\u5B9A\u80FD\u5BFB\u5230\u6700\u597D\u7684\u4EF7\u683C\uFF0C\u4F46\u4E00\u5B9A\u53EF\u4EE5\u89E3\u4F60\u71C3\u7709\u4E4B\u6025\u3002\u201D"
     effectText: "\u4F60\u53EF\u4EE5\u5C06\u4EFB\u4F55\u8D44\u6E90\u7528\u4EE5\u4E0B\u5355\u4EF7\u51FA\u552E\uFF1A\u6E90\u5CA9
-      3 \u91D1\u5238\u3001\u6E90\u77F3\u788E\u7247 3 \u91D1\u5238\u3001\u5F02\u94C1
+      3 \u91D1\u5238\u3001\u6E90\u77F3 3 \u91D1\u5238\u3001\u5F02\u94C1
       4 \u91D1\u5238\u3001\u81F3\u7EAF\u6E90\u77F3 15 \u91D1\u5238\u3002"
     onBuiltReward:
       originium: 0
@@ -788,7 +788,7 @@ MonoBehaviour:
     effectId: gain_originium_shard_6
     effectType: entry
     description: "\u73B0\u5728\uFF0C\u79FB\u52A8\u57CE\u5E02\u6709\u4E86\u8DF3\u52A8\u7684\u5FC3\u810F\u3002"
-    effectText: "\u83B7\u5F97 6 \u6E90\u77F3\u788E\u7247\u3002"
+    effectText: "\u83B7\u5F97 6 \u6E90\u77F3\u3002"
     onBuiltReward:
       originium: 0
       originiumShard: 6
@@ -815,7 +815,7 @@ MonoBehaviour:
     effectId: choose_five_basic_resources
     effectType: entry_choice
     description: "\u5F53\u5F00\u91C7\u5E73\u53F0\u53D1\u5C55\u4E3A\u79FB\u52A8\u57CE\u5E02\uFF0C\u4F1A\u6709\u4EBA\u60F3\u8D77\u5B83\u7B80\u964B\u7684\u8FC7\u5F80\u5417\uFF1F"
-    effectText: "\u5408\u8BA1\u83B7\u5F97 5 \u4E2A\u6E90\u5CA9\u3001\u6E90\u77F3\u788E\u7247\u6216\u5F02\u94C1\u3002"
+    effectText: "\u5408\u8BA1\u83B7\u5F97 5 \u4E2A\u6E90\u5CA9\u3001\u6E90\u77F3\u6216\u5F02\u94C1\u3002"
     onBuiltReward:
       originium: 0
       originiumShard: 0
@@ -842,7 +842,7 @@ MonoBehaviour:
     effectId: choose_five_basic_resources
     effectType: entry_choice
     description: "\u5F53\u5F00\u91C7\u5E73\u53F0\u53D1\u5C55\u4E3A\u79FB\u52A8\u57CE\u5E02\uFF0C\u4F1A\u6709\u4EBA\u60F3\u8D77\u5B83\u7B80\u964B\u7684\u8FC7\u5F80\u5417\uFF1F"
-    effectText: "\u5408\u8BA1\u83B7\u5F97 5 \u4E2A\u6E90\u5CA9\u3001\u6E90\u77F3\u788E\u7247\u6216\u5F02\u94C1\u3002"
+    effectText: "\u5408\u8BA1\u83B7\u5F97 5 \u4E2A\u6E90\u5CA9\u3001\u6E90\u77F3\u6216\u5F02\u94C1\u3002"
     onBuiltReward:
       originium: 0
       originiumShard: 0
@@ -869,7 +869,7 @@ MonoBehaviour:
     effectId: choose_five_basic_resources
     effectType: entry_choice
     description: "\u5F53\u5F00\u91C7\u5E73\u53F0\u53D1\u5C55\u4E3A\u79FB\u52A8\u57CE\u5E02\uFF0C\u4F1A\u6709\u4EBA\u60F3\u8D77\u5B83\u7B80\u964B\u7684\u8FC7\u5F80\u5417\uFF1F"
-    effectText: "\u5408\u8BA1\u83B7\u5F97 5 \u4E2A\u6E90\u5CA9\u3001\u6E90\u77F3\u788E\u7247\u6216\u5F02\u94C1\u3002"
+    effectText: "\u5408\u8BA1\u83B7\u5F97 5 \u4E2A\u6E90\u5CA9\u3001\u6E90\u77F3\u6216\u5F02\u94C1\u3002"
     onBuiltReward:
       originium: 0
       originiumShard: 0

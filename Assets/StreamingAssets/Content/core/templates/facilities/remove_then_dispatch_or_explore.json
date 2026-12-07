@@ -31,6 +31,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/remove_then_dispatch_or_explore.lua"
+    "effectScript": "lua/facilities/remove_then_dispatch_or_explore.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.remove_then_dispatch_or_explore.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.remove_then_dispatch_or_explore.description",
+      "arguments": []
+    }
   }
 }

@@ -29,6 +29,8 @@ namespace YC.Presentation.Workflows
         public bool CanConfirm => Projection != null && Projection.Validation.IsValid &&
             (Projection.Preview != null && Projection.Preview.FinalizationValidation.IsValid ||
              Session.MinimumLocations == 0 && Draft.SelectedLocationIds.Count == 0);
+        public bool HasUnselectedAffordableLocation() =>
+            IsActive && Draft != null && service.HasUnselectedAffordableLocation(state(), Session, Draft, selectableLocations);
 
         public void BeginLocalPreview(RouteSelectionSession session, RouteSelectionDraft draft, RouteSelectionProjection projection)
         {

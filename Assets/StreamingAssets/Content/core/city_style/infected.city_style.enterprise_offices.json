@@ -44,21 +44,7 @@
           "rowOffset": 0,
           "columnOffset": 0,
           "allowedFacilityColors": [
-            "blue"
-          ]
-        },
-        {
-          "rowOffset": 0,
-          "columnOffset": 1,
-          "allowedFacilityColors": [
-            "blue"
-          ]
-        },
-        {
-          "rowOffset": 0,
-          "columnOffset": 2,
-          "allowedFacilityColors": [
-            "red"
+            "yellow"
           ]
         },
         {
@@ -79,7 +65,21 @@
           "rowOffset": 2,
           "columnOffset": 0,
           "allowedFacilityColors": [
-            "yellow"
+            "blue"
+          ]
+        },
+        {
+          "rowOffset": 2,
+          "columnOffset": 1,
+          "allowedFacilityColors": [
+            "blue"
+          ]
+        },
+        {
+          "rowOffset": 2,
+          "columnOffset": 2,
+          "allowedFacilityColors": [
+            "red"
           ]
         }
       ]
@@ -108,7 +108,17 @@
     "luaAbilityId": "infected.city_style.enterprise_offices.special",
     "luaCompletionHandlerId": "",
     "luaVersion": "1.0.0",
-    "effectScript": "lua/city_styles/infected.city_style.enterprise_offices.special.lua"
+    "effectScript": "lua/city_styles/infected.city_style.enterprise_offices.special.lua",
+    "layoutDescription": "3行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。",
+    "effectDescription": "本行动轮不能使用角色牌；同一家企业升2级，再执行该企业一项已解锁特效。",
+    "layoutDescriptionRef": {
+      "key": "core:city_style.infected.city_style.enterprise_offices.layout",
+      "arguments": []
+    },
+    "effectDescriptionRef": {
+      "key": "core:city_style.infected.city_style.enterprise_offices.effect",
+      "arguments": []
+    }
   },
   "abilitySources": [
     {
@@ -220,5 +230,11 @@
       "visibilityPolicyId": "core.public_items",
       "carrierExitPolicyId": "core.preserve_contents"
     }
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:city_style.infected.city_style.enterprise_offices.description",
+      "arguments": []
+    }
+  }
 }

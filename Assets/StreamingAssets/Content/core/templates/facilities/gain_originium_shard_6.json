@@ -20,7 +20,7 @@
     "effectId": "gain_originium_shard_6",
     "effectType": "entry",
     "description": "现在，移动城市有了跳动的心脏。",
-    "effectText": "获得 6 源石碎片。",
+    "effectText": "获得 6 源石。",
     "onBuiltReward": {
       "originium": 0,
       "originiumShard": 6,
@@ -30,6 +30,14 @@
     },
     "unique": false,
     "uniqueGroupId": "",
-    "effectScript": "lua/facilities/resource_reward.lua"
+    "effectScript": "lua/facilities/resource_reward.lua",
+    "effectTextRef": {
+      "key": "core:facility.template.gain_originium_shard_6.effect",
+      "arguments": []
+    },
+    "descriptionRef": {
+      "key": "core:facility.template.gain_originium_shard_6.description",
+      "arguments": []
+    }
   }
 }

@@ -24,7 +24,11 @@
           "bottomPercent": 75.833333
         },
         "script": "lua/events/choices/event_green_06.choice_01.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_green_06.choice.choice_01.description",
+          "arguments": []
+        }
       },
       {
         "choiceId": "choice_02",
@@ -34,7 +38,11 @@
           "bottomPercent": 94.166667
         },
         "script": "lua/events/choices/event_green_06.choice_02.lua",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "descriptionRef": {
+          "key": "core:event.event_green_06.choice.choice_02.description",
+          "arguments": []
+        }
       }
     ]
   },
@@ -44,5 +52,11 @@
   "requiredCapabilities": [
     "event.artwork_buttons.v1",
     "event.choices.v1"
-  ]
+  ],
+  "presentation": {
+    "description": {
+      "key": "core:event.event_green_06.description",
+      "arguments": []
+    }
+  }
 }

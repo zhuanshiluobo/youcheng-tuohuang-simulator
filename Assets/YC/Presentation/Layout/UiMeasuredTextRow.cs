@@ -25,6 +25,8 @@ namespace YC.Presentation
         {
             get
             {
+                if (measurementRoots.Count == 0 && texts != null && texts.Length > 0 && isActiveAndEnabled)
+                    ObserveLayoutInputs();
                 var height = ConfiguredMinimum;
                 foreach (var root in measurementRoots)
                 {

@@ -2498,11 +2498,11 @@ namespace YC.AI.Adapters
         }
 
         private static readonly Regex EventAssetTokenRegex = new Regex(
-            @"(?<qty>\d+)\s*(?:个|枚|点|张|颗)?\s*(?:你的|自己的|己方|任意)?\s*(?<asset>至纯源石|源石碎片|源岩|异铁|金券|分|影响力|手牌|指令|声望|骰子)",
+            @"(?<qty>\d+)\s*(?:个|枚|点|张|颗)?\s*(?:你的|自己的|己方|任意)?\s*(?<asset>至纯源石|源石碎片|源石|源岩|异铁|金券|分|影响力|手牌|指令|声望|骰子)",
             RegexOptions.Compiled);
 
         private static readonly Regex CombinedBasicCostRegex = new Regex(
-            @"合计\s*(?<qty>\d+)\s*(?:个|枚)?\s*(?:源岩|源石碎片|异铁)",
+            @"合计\s*(?<qty>\d+)\s*(?:个|枚)?\s*(?:源岩|源石碎片|源石|异铁)",
             RegexOptions.Compiled);
 
         private static readonly Regex UpgradeLevelsRegex = new Regex(
@@ -2739,7 +2739,8 @@ namespace YC.AI.Adapters
 
             // 2. 角色使用模式/顺序（杜绝选 cancel/finish，优先 both，并对称评估策略与计谋两面）
             if (request.Kind == CharacterLifecycleService.ModeInteractionTypeId ||
-                request.Kind == CharacterLifecycleService.SecondModeInteractionTypeId)
+                request.Kind == CharacterLifecycleService.SecondModeInteractionTypeId ||
+                request.Kind == YC.Domain.Effects.LuaDomainEffectTypeIds.CharacterCardModeInteraction)
             {
                 string cardDefId = ResolveActiveCharacterDefinitionId(view, request, playerId);
                 double stratVal = EstimateCharacterModeValue(view, playerId, cardDefId, "strategy", request);
@@ -3702,6 +3703,13 @@ namespace YC.AI.Adapters
 
         private static string ResolveActiveCharacterDefinitionId(GameStateView view, InteractionView request, int playerId)
         {
+            var cardParam = request?.PromptParameters?.Properties?.FirstOrDefault(p => p.Name == "cardInstanceId")?.Value;
+            string paramCardId = cardParam?.Kind == NormalizedValueKind.StableReference
+                ? cardParam.ReferenceId
+                : cardParam?.Kind == NormalizedValueKind.String ? cardParam.StringValue : string.Empty;
+            if (!string.IsNullOrEmpty(paramCardId))
+                return ResolveItemDefinitionId(view, paramCardId);
+
             var use = view?.CharacterUses?.FirstOrDefault(u => u != null && u.OwnerEffectId == request.OwnerEffectId)
                    ?? view?.CharacterUses?.LastOrDefault(u => u != null && u.ExecutingPlayerId == playerId && !u.Finished);
             if (use == null || string.IsNullOrEmpty(use.CardInstanceId)) return string.Empty;
@@ -3797,7 +3805,7 @@ namespace YC.AI.Adapters
                     string txt = NormalizeIconMarkupToChinese(raw);
                     bool mentionsSub = txt.Contains("替代") || txt.Contains("代替") || txt.Contains("减免") || txt.Contains("少支付") || txt.Contains("改为支付");
                     if (!mentionsSub) continue;
-                    if (!isMoveCity || txt.Contains("移动城市") || txt.Contains("源石碎片") || txt.Contains("支付资源") || txt.Contains("任何费用") || txt.Contains("资源费用"))
+                    if (!isMoveCity || txt.Contains("移动城市") || Regex.IsMatch(txt, @"(?<!至纯)源石") || txt.Contains("支付资源") || txt.Contains("任何费用") || txt.Contains("资源费用"))
                         return true;
                 }
             }
@@ -4206,12 +4214,13 @@ namespace YC.AI.Adapters
             string s = raw;
             if (s.IndexOf('[') >= 0)
             {
-                s = s.Replace("[b]", string.Empty).Replace("[/b]", string.Empty);
+                s = s.Replace("[b]", string.Empty).Replace("[/b]", string.Empty)
+                     .Replace("[lit]", string.Empty).Replace("[/lit]", string.Empty);
                 s = ScoreIconRegex.Replace(s, m => m.Groups["val"].Value + "分");
                 s = s.Replace("[icon:core:resource.score]", "1分");
                 s = s.Replace("[icon:core:resource.gold_voucher]", "金券");
                 s = s.Replace("[icon:core:resource.orirock]", "源岩");
-                s = s.Replace("[icon:core:resource.originium_shard]", "源石碎片");
+                s = s.Replace("[icon:core:resource.originium_shard]", "源石");
                 s = s.Replace("[icon:core:resource.iron]", "异铁");
                 s = s.Replace("[icon:core:resource.pure_originium]", "至纯源石");
                 s = s.Replace("[icon:core:syntax.condition]", "条件式");
@@ -4220,6 +4229,7 @@ namespace YC.AI.Adapters
                 s = s.Replace("[icon:core:rule.replace]", "替换1个影响力");
                 s = s.Replace("[icon:core:rule.dispatch]", "调度1个影响力");
                 s = s.Replace("[icon:core:rule.remove_own_influence]", "移除1个你的影响力");
+                s = s.Replace("[icon:core:rule.remove_card_marker]", "移除1个卡牌标记");
                 s = s.Replace("[icon:core:rule.enterprise_upgrade]", "升级企业1级");
                 s = s.Replace("[icon:core:rule.enterprise_special]", "触发企业特效");
                 s = s.Replace("[icon:core:rule.build]", "进行1次建设");
@@ -4413,7 +4423,7 @@ namespace YC.AI.Adapters
                         }
                         continue;
                     }
-                    if (clause.Contains("在源岩／源石碎片／异铁中") || clause.Contains("从源岩") && clause.Contains("异铁") || clause.Contains("补资源") || clause.Contains("补满"))
+                    if (clause.Contains("在源岩／源石／异铁中") || clause.Contains("在源岩／源石碎片／异铁中") || clause.Contains("从源岩") && clause.Contains("异铁") || clause.Contains("补资源") || clause.Contains("补满"))
                     {
                         summary.SelfDelta.Iron += 1;
                         extractedAny = true;
@@ -4663,6 +4673,7 @@ namespace YC.AI.Adapters
                     switch (asset)
                     {
                         case "源岩": summary.SelfDelta.Originium += sign * qty; extractedAny = true; break;
+                        case "源石":
                         case "源石碎片": summary.SelfDelta.OriginiumShard += sign * qty; extractedAny = true; break;
                         case "异铁": summary.SelfDelta.Iron += sign * qty; extractedAny = true; break;
                         case "至纯源石": summary.SelfDelta.PureOriginium += sign * qty; extractedAny = true; break;

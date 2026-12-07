@@ -366,6 +366,100 @@ namespace YC.Domain.Travel
         internal static ValidationResult Invalid(string reason) { return ValidationResult.Failure(CommandErrorCode.InvalidTarget, reason); }
         private static RouteSelectionProjection Failed(RouteSelectionProjection result, string reason) { result.Validation = Invalid(reason); return result; }
 
+        public bool HasUnselectedAffordableLocation(GameState state, RouteSelectionSession session, RouteSelectionDraft draft, IReadOnlyList<string> selectableLocationIds)
+        {
+            if (state == null || session == null || draft == null || selectableLocationIds == null ||
+                session.Purpose == RouteSelectionPurpose.Exploration ||
+                draft.SelectedLocationIds.Count >= session.MaximumLocations)
+            {
+                return false;
+            }
+
+            var projection = Query(state, session, draft, selectableLocationIds);
+            if (!projection.Validation.IsValid || projection.LocationOptions == null)
+            {
+                return false;
+            }
+
+            foreach (var loc in projection.LocationOptions)
+            {
+                if (!loc.IsSelected && (loc.IsFreeCollection || loc.IsReachableInOriginalDraft))
+                {
+                    return true;
+                }
+            }
+
+            var alreadyPaid = new HashSet<string>(projection.Preview?.ChargeRouteIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+            int currentCost = projection.Preview?.PaymentPlan?.TotalGoldVoucherAmount ?? 0;
+            int remainingBudget = Math.Max(0, (projection.Budget?.AvailableSelectionGoldVoucherAmount ?? 0) - currentCost);
+
+            var dist = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(session.StartLocationId))
+            {
+                dist[session.StartLocationId] = 0;
+            }
+
+            foreach (var loc in projection.LocationOptions)
+            {
+                if (loc.IsReachableInPreview)
+                {
+                    dist[loc.LocationId] = 0;
+                }
+            }
+
+            var routes = projection.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>();
+            bool updated = true;
+            while (updated)
+            {
+                updated = false;
+                for (int i = 0; i < routes.Count; i++)
+                {
+                    var fact = routes[i];
+                    if (fact == null || fact.CoveredLocationIds == null || fact.CoveredLocationIds.Count == 0)
+                        continue;
+                    if (fact.FreeReason == RouteFreeReason.None && (fact.EligibleRecipients == null || fact.EligibleRecipients.Count == 0))
+                        continue;
+
+                    int cost = (fact.FreeReason != RouteFreeReason.None || alreadyPaid.Contains(fact.RouteId))
+                        ? 0
+                        : fact.TollGoldVoucherAmount;
+
+                    int bestSource = int.MaxValue;
+                    for (int j = 0; j < fact.CoveredLocationIds.Count; j++)
+                    {
+                        if (dist.TryGetValue(fact.CoveredLocationIds[j], out int d) && d < bestSource)
+                        {
+                            bestSource = d;
+                        }
+                    }
+
+                    if (bestSource == int.MaxValue || bestSource + cost > remainingBudget)
+                        continue;
+
+                    int candidateDist = bestSource + cost;
+                    for (int j = 0; j < fact.CoveredLocationIds.Count; j++)
+                    {
+                        string target = fact.CoveredLocationIds[j];
+                        if (!dist.TryGetValue(target, out int existing) || candidateDist < existing)
+                        {
+                            dist[target] = candidateDist;
+                            updated = true;
+                        }
+                    }
+                }
+            }
+
+            foreach (var loc in projection.LocationOptions)
+            {
+                if (!loc.IsSelected && dist.TryGetValue(loc.LocationId, out int needed) && needed <= remainingBudget)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static IReadOnlyList<RouteConnectivityLink> Witness(IMapQueryService map, IReadOnlyList<RouteSelectionRouteOption> facts, IReadOnlyList<string> effective, string start)
         {
             if (string.IsNullOrEmpty(start))

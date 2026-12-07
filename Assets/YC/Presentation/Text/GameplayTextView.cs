@@ -16,9 +16,12 @@ namespace YC.Presentation
         [SerializeField] private GameplayIconCatalog icons;
         private IGameplayTextCatalog catalog;
         private GameplayTextDocument document;
+        private const int MetricCacheCapacity = 4096;
+        private const int MaxRetainedTextPool = 128;
         private readonly List<Text> textPool = new List<Text>();
         private readonly List<IconSlot> iconPool = new List<IconSlot>();
-        private readonly Dictionary<MetricKey, Metric> metrics = new Dictionary<MetricKey, Metric>();
+        private readonly Dictionary<MetricKey, LinkedListNode<MetricCacheEntry>> metrics = new Dictionary<MetricKey, LinkedListNode<MetricCacheEntry>>();
+        private readonly LinkedList<MetricCacheEntry> metricLru = new LinkedList<MetricCacheEntry>();
         private readonly HashSet<string> diagnosticKeys = new HashSet<string>(StringComparer.Ordinal);
         private readonly TextGenerator measurer = new TextGenerator();
         private readonly List<Group> groups = new List<Group>();
@@ -44,11 +47,16 @@ namespace YC.Presentation
         private string boundSourceText;
         private GameplayTextHostStandard hostStandard;
         private Func<bool> visibilityBindingIsCurrent;
+#pragma warning disable CS0618
         private UiSemanticLabel legacyLabel;
+#pragma warning restore CS0618
+        private UiSemanticText legacySemanticText;
         private UiContentHeightLayout legacyHeight;
         private bool legacyHeightWasEnabled;
+        private bool legacySemanticTextWasEnabled;
         private bool legacySuspended, legacyWasEnabled;
         private readonly List<LegacyVisual> legacyVisuals = new List<LegacyVisual>();
+        private readonly List<LegacyComponent> legacyComponents = new List<LegacyComponent>();
         public event Action<string> Diagnostic;
         public event Action<Text, GameplayTextRunStyle> TextFragmentRendered;
         internal event Action LayoutInputChanged;
@@ -120,7 +128,7 @@ namespace YC.Presentation
             if (host == null) throw new ArgumentNullException(nameof(host));
             ClearBinding(); source = host; style = textStyle; icons = iconCatalog; catalog = textCatalog;
             reparentPool = true;
-            metrics.Clear(); metricStyleRevision = -1; diagnosticKeys.Clear(); lastStyleRevision = -1; lastIconRevision = -1;
+            ClearMetricCache(); metricStyleRevision = -1; diagnosticKeys.Clear(); lastStyleRevision = -1; lastIconRevision = -1;
             QueueVisualApply();
         }
         internal void UseHostStandard(GameplayTextHostStandard standard)
@@ -152,7 +160,9 @@ namespace YC.Presentation
                 float height = size * style.IconHeightRatio;
                 float width = height * group.Sprite.rect.width / Math.Max(1f, group.Sprite.rect.height);
                 OverlayMeasurement overlay;
-                if (!TryMeasureOverlay(group, size, width, height, out overlay) || !overlay.Fits) return false;
+                if (!TryMeasureOverlay(group, size, width, height, out overlay)) return false;
+                // 图标高度随正文字号线性缩小：若叠数在当前字号已退化至 1px 仍偏紧，继续缩小正文只会更差，避免级联拖垮整行字号。
+                if (!overlay.Fits && overlay.Size > 1) return false;
             }
             return true;
         }
@@ -231,7 +241,14 @@ namespace YC.Presentation
         }
         private void OnDestroy()
         { visibilityBindingIsCurrent = null; RemoveCanvasCallback(); RestoreSource(); RestoreLegacy(); DisposeMeasurer(); }
-        private void OnRectTransformDimensionsChange() { if (document != null) dirty = true; }
+        private void OnRectTransformDimensionsChange()
+        {
+            if (document == null || source == null) return;
+            var rect = source.rectTransform.rect;
+            if (lastWidth == rect.width && lastHeight == rect.height) return;
+            dirty = true;
+            RequestLayoutUpdate();
+        }
         private void LateUpdate() => ApplyPendingVisuals();
         public void CalculateLayoutInputHorizontal() => UpdateMeasurement();
         public void CalculateLayoutInputVertical() => UpdateMeasurement();
@@ -303,6 +320,7 @@ namespace YC.Presentation
                 else
                 {
                     ClearVisuals();
+                    TrimExcessTextPool();
                     RestoreLegacy();
                 }
                 RenderCount++;
@@ -436,16 +454,45 @@ namespace YC.Presentation
             int identity = style.FontConfigurationIdentity;
             if (metricStyleRevision != style.Revision || metricFontIdentity != identity || metricHostFont != source.font || metricPixelsPerUnit != source.pixelsPerUnit)
             {
-                metrics.Clear(); metricStyleRevision = style.Revision; metricFontIdentity = identity;
+                ClearMetricCache(); metricStyleRevision = style.Revision; metricFontIdentity = identity;
                 metricHostFont = source.font; metricPixelsPerUnit = source.pixelsPerUnit;
+            }
+        }
+
+        private void ClearMetricCache()
+        {
+            metrics.Clear();
+            metricLru.Clear();
+        }
+
+        private void TrimExcessTextPool()
+        {
+            if (textPool.Count <= MaxRetainedTextPool) return;
+            for (int i = textPool.Count - 1; i >= MaxRetainedTextPool; i--)
+            {
+                var item = textPool[i];
+                textPool.RemoveAt(i);
+                if (item == null) continue;
+                if (UnityEngine.Application.isPlaying) UnityEngine.Object.Destroy(item.gameObject);
+                else UnityEngine.Object.DestroyImmediate(item.gameObject);
             }
         }
 
         private Metric Measure(string text, Font font, int size)
         {
             float pixelsPerUnit = font.dynamic ? CanvasScale : (font.fontSize > 0 ? font.fontSize / (float)size : 1);
-            var key = new MetricKey { Text = text, Font = font.GetInstanceID(), Size = size, PixelsPerUnit = pixelsPerUnit }; Metric metric;
-            if (metrics.TryGetValue(key, out metric)) return metric;
+            var key = new MetricKey { Text = text, Font = font.GetInstanceID(), Size = size, PixelsPerUnit = pixelsPerUnit };
+            LinkedListNode<MetricCacheEntry> cachedNode;
+            if (metrics.TryGetValue(key, out cachedNode))
+            {
+                if (cachedNode != metricLru.First)
+                {
+                    metricLru.Remove(cachedNode);
+                    metricLru.AddFirst(cachedNode);
+                }
+                return cachedNode.Value.Value;
+            }
+            Metric metric = default(Metric);
             var settings = source.GetGenerationSettings(Vector2.zero); settings.font = font; settings.fontSize = size;
             settings.scaleFactor = pixelsPerUnit; settings.textAnchor = TextAnchor.UpperLeft; settings.pivot = new Vector2(0, 1);
             settings.alignByGeometry = false; settings.lineSpacing = 1;
@@ -482,10 +529,37 @@ namespace YC.Presentation
             metric.BaselineFromTop = baseline;
             metric.Ascent = Math.Max(0, Math.Max(baseline, hasInk ? metric.Ink.yMax + baseline : 0));
             metric.Descent = Math.Max(0, Math.Max(lineHeight - baseline, hasInk ? -metric.Ink.yMin - baseline : 0));
-            if (metrics.Count >= 4096) metrics.Clear(); metrics.Add(key, metric); return metric;
+            if (metrics.Count >= MetricCacheCapacity && metricLru.Last != null)
+            {
+                var evicted = metricLru.Last;
+                metricLru.RemoveLast();
+                metrics.Remove(evicted.Value.Key);
+            }
+            var node = new LinkedListNode<MetricCacheEntry>(new MetricCacheEntry { Key = key, Value = metric });
+            metricLru.AddFirst(node);
+            metrics.Add(key, node);
+            return metric;
         }
 
-        private float CanvasScale => source != null && source.canvas != null ? source.canvas.scaleFactor : 1;
+        private float HierarchyScale
+        {
+            get
+            {
+                if (source == null) return 1f;
+                var canvasTransform = source.canvas != null ? source.canvas.transform : null;
+                float sx = 1f, sy = 1f;
+                for (var current = source.transform; current != null && current != canvasTransform; current = current.parent)
+                {
+                    var local = current.localScale;
+                    sx *= Mathf.Abs(local.x);
+                    sy *= Mathf.Abs(local.y);
+                }
+                float scale = Mathf.Max(sx, sy);
+                return scale > 0.01f ? Mathf.Clamp(scale, 0.25f, 4f) : 1f;
+            }
+        }
+
+        private float CanvasScale => (source != null && source.canvas != null ? source.canvas.scaleFactor : 1f) * HierarchyScale;
 
         private void Render(GameplayTextLayout.Result layout, int size, Rect rect)
         {
@@ -548,23 +622,37 @@ namespace YC.Presentation
             var fitted = Measure(value, font, overlaySize);
             result = new OverlayMeasurement { Area = area, Font = font, Value = value, Size = overlaySize, Metric = fitted, Ink = overlay.Ink,
                 Fits = Math.Max(fitted.Width, fitted.Ink.width) <= width + .01f && fitted.Ink.height <= height + .01f };
+            if (!result.Fits || overlaySize < 8) Report("number_overlay_tight:" + group.Definition.NumberOverlayStyleKey + ":" + value + ":" + overlaySize);
             return true;
         }
         private void SuspendLegacy()
         {
             if (legacySuspended || source == null) return;
+#pragma warning disable CS0618
             legacyLabel = source.GetComponent<UiSemanticLabel>();
-            if (legacyLabel == null) return;
-            legacySuspended = true; legacyWasEnabled = legacyLabel.enabled; legacyLabel.enabled = false;
+#pragma warning restore CS0618
+            legacySemanticText = source.GetComponent<UiSemanticText>();
             legacyHeight = source.GetComponent<UiContentHeightLayout>();
-            if (legacyHeight != null) { legacyHeightWasEnabled = legacyHeight.enabled; legacyHeight.enabled = false; }
+            var hasAny = false;
+            if (legacyLabel != null) { legacyWasEnabled = legacyLabel.enabled; legacyLabel.enabled = false; hasAny = true; }
+            if (legacySemanticText != null) { legacySemanticTextWasEnabled = legacySemanticText.enabled; legacySemanticText.enabled = false; hasAny = true; }
+            if (legacyHeight != null) { legacyHeightWasEnabled = legacyHeight.enabled; legacyHeight.enabled = false; hasAny = true; }
             foreach (var layout in source.GetComponentsInChildren<LayoutGroup>(true))
             {
                 if (!(layout is UiInlineTextLayout) && !(layout is UiFlowLayoutGroup)) continue;
-                if (layout.gameObject == source.gameObject) continue;
+                if (layout.gameObject == source.gameObject)
+                {
+                    legacyComponents.Add(new LegacyComponent { Component = layout, Enabled = layout.enabled });
+                    layout.enabled = false;
+                    hasAny = true;
+                    continue;
+                }
                 legacyVisuals.Add(new LegacyVisual { Node = layout.gameObject, Active = layout.gameObject.activeSelf });
                 layout.gameObject.SetActive(false);
+                hasAny = true;
             }
+            if (!hasAny) return;
+            legacySuspended = true;
             RequestLayoutUpdate();
         }
         private void RestoreLegacy()
@@ -572,9 +660,13 @@ namespace YC.Presentation
             if (!legacySuspended) return;
             foreach (var visual in legacyVisuals) if (visual.Node != null) visual.Node.SetActive(visual.Active);
             legacyVisuals.Clear();
+            foreach (var item in legacyComponents) if (item.Component != null) item.Component.enabled = item.Enabled;
+            legacyComponents.Clear();
             if (legacyLabel != null) legacyLabel.enabled = legacyWasEnabled;
+            if (legacySemanticText != null) legacySemanticText.enabled = legacySemanticTextWasEnabled;
             if (legacyHeight != null) legacyHeight.enabled = legacyHeightWasEnabled;
             legacyHeight = null;
+            legacySemanticText = null;
             legacyLabel = null; legacySuspended = false;
             RequestLayoutUpdate();
         }
@@ -616,6 +708,8 @@ namespace YC.Presentation
         private struct Metric { public float Width, Ascent, Descent, BaselineFromTop; public Rect Ink; }
         private struct OverlayMeasurement { public Rect Area; public Font Font; public string Value; public int Size; public Metric Metric; public Color Ink; public bool Fits; }
         private struct LegacyVisual { public GameObject Node; public bool Active; }
+        private struct LegacyComponent { public Behaviour Component; public bool Enabled; }
+        private struct MetricCacheEntry { public MetricKey Key; public Metric Value; }
         private struct MetricKey : IEquatable<MetricKey>
         { public string Text; public int Font, Size; public float PixelsPerUnit; public bool Equals(MetricKey other) => Font == other.Font && Size == other.Size && PixelsPerUnit == other.PixelsPerUnit && Text == other.Text; public override bool Equals(object other) => other is MetricKey && Equals((MetricKey)other); public override int GetHashCode() => Text.GetHashCode() ^ Font ^ Size ^ PixelsPerUnit.GetHashCode(); }
     }

@@ -313,7 +313,7 @@ namespace YC.Presentation.Editor
             var serialized = new SerializedObject(roles);
             Set(serialized, "regular", FontRoot + "/FangZhengHeiTiJianTi-1.ttf");
             Set(serialized, "emphasis", FontRoot + "/HanYiCuHeiJian-1.ttf");
-            Set(serialized, "specialWord", FontRoot + "/MicrosoftYaHei-Regular-face0.ttf");
+            Set(serialized, "specialWord", FontRoot + "/HanYiCuHeiJian-1.ttf");
             Set(serialized, "effectNumber", FontRoot + "/Novecento NarrowBold.otf");
             Set(serialized, "uiNumber", FontRoot + "/Novecento wide Normal Regular.ttf");
             Set(serialized, "missingGlyphFallback", "Assets/YC/Resources/Fonts/CJK/NotoSansCJKsc-Regular.otf");

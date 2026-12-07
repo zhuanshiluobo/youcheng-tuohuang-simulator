@@ -36,7 +36,7 @@
     },
     "core:entrepreneur.P.P08.description": {
       "parameters": {},
-      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]有帮派影响力的区块的分数[b]+[/b]1。"
+      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]有帮派影响力的区块的分数+1。"
     },
     "core:entrepreneur.P.round.1.title": {
       "parameters": {},
@@ -113,7 +113,7 @@
     },
     "core:entrepreneur.P.action.P01.description": {
       "parameters": {},
-      "template": "[icon:core:timing.quick_action]可[icon:core:rule.dispatch]，移除1个你的影响力，[icon:core:rule.dispatch]。"
+      "template": "[icon:core:timing.quick_action]可[icon:core:rule.dispatch][icon:core:rule.remove_own_influence][icon:core:rule.dispatch]。"
     },
     "core:entrepreneur.P.action.P02.name": {
       "parameters": {},
@@ -137,7 +137,7 @@
     },
     "core:entrepreneur.P.effect.P06.immediate": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2]，获得1[icon:core:resource.pure_originium]和15[icon:core:resource.gold_voucher]，[icon:core:rule.operator_dispatch]。"
+      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2]，获得1[icon:core:resource.pure_originium]和15[icon:core:resource.gold_voucher][icon:core:rule.operator_dispatch]。"
     },
     "core:entrepreneur.P.effect.P08.bonus": {
       "parameters": {},

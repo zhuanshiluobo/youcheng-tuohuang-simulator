@@ -91,14 +91,17 @@
     "playerDetails": [
       {
         "abilityId": "infected.character.swire.tactic",
-        "effectText": "计谋·和气生财（持续性）：选至多2位不同对手，各将其供应中的1枚玩家标记放在本牌上，保留原所有者。每个收尾阶段一次，移除此牌上1枚标记并归还其所有者，获得6金券；选择1家企业，你和该标记所有者各提升1级合作等级。牌上无标记时，将本角色移至角色弃牌区。",
+        "effectText": "每收尾阶段一次：移除1个卡牌标记并归还原主→获得6金券，你与该玩家在1家企业各企业升级。",
         "displayCategory": "PlayerEffect",
         "activation": "Subscription",
         "storageLocalZoneIds": [
           "markers"
         ],
         "includeCoverSlots": false,
-        "displayName": "诗怀雅"
+        "displayName": "诗怀雅",
+        "effectTextRef": {
+          "key": "core:character.infected.swire.tactic.detail"
+        }
       }
     ]
   },

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "locale": "zh-CN",
   "messages": {
     "core:rule.stonehoove_security_place.alt": {

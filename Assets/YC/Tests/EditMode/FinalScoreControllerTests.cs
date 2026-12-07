@@ -101,7 +101,7 @@ namespace YC.Tests.EditMode
             Assert.That(FindChild(owner.transform, "Final Score Header"), Is.Not.Null);
             Assert.That(FindChild(owner.transform, "Final Score Row P1"), Is.Not.Null);
             Assert.That(FindChild(owner.transform, "Final Score Row P2"), Is.Not.Null);
-            Assert.That(FindChild(owner.transform, "Final Score Winner").GetComponent<Text>().text, Does.Contain("P1"));
+            Assert.That(FindChild(owner.transform, "Final Score Winner").GetComponent<Text>().text, Does.Contain("甲"));
         }
 
         [Test]

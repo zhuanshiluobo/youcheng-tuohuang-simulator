@@ -127,15 +127,15 @@ namespace YC.Presentation.Workflows
                 switch (stage)
                 {
                     case ExplorationStage.SelectingTarget:
-                        return "\u63a2\u7d22\uff1a\u9009\u62e9\u4e00\u4e2a\u9ad8\u4eae\u8d44\u6e90\u70b9\u3002";
+                        return "探索：选择一个高亮资源点。";
                     case ExplorationStage.ChoosingPath:
-                        return "\u5b58\u5728\u591a\u6761\u8def\u8d39\u63a5\u6536\u65b9\u4e0d\u540c\u7684\u6700\u4f18\u8def\u7ebf\uff0c\u8bf7\u9009\u62e9\u3002";
+                        return "存在多条路费接收方不同的最优路线，请选择。";
                     case ExplorationStage.ChoosingPaymentRecipient:
-                        return "\u9009\u62e9\u6bcf\u6761\u8def\u7ebf\u7684\u8fc7\u8def\u8d39\u63a5\u6536\u8005\uff0c\u7136\u540e\u786e\u8ba4\u63a2\u7d22\u3002";
+                        return "选择每条路线的过路费接收者，然后确认探索。";
                     case ExplorationStage.ChoosingEventOption:
-                        return "\u8bf7\u9009\u62e9\u4e8b\u4ef6\u724c\u7684\u4e00\u4e2a\u9009\u9879\u3002";
+                        return "请选择事件牌的一个选项。";
                     case ExplorationStage.SelectingInfluenceTarget:
-                        return "\u8bf7\u9009\u62e9\u4e8b\u4ef6\u6548\u679c\u8981\u653e\u7f6e\u5f71\u54cd\u529b\u7684\u69fd\u4f4d\u3002";
+                        return "请选择事件效果要放置影响力的槽位。";
                     default:
                         return string.Empty;
                 }
@@ -209,8 +209,8 @@ namespace YC.Presentation.Workflows
             view.SetHighlights(highlights);
             view.RefreshActionPanel();
             view.ShowPrompt(highlights.Count == 0
-                ? "\u5f53\u524d\u6ca1\u6709\u53ef\u63a2\u7d22\u8d44\u6e90\u70b9\u3002"
-                : "\u63a2\u7d22\uff1a\u9009\u62e9\u4e00\u4e2a\u9ad8\u4eae\u8d44\u6e90\u70b9\u3002");
+                ? "当前没有可探索资源点。"
+                : "探索：选择一个高亮资源点。");
         }
 
         public bool TryEstimateGoldVoucherCost(
@@ -224,7 +224,7 @@ namespace YC.Presentation.Workflows
             IReadOnlyList<MapPath> paths;
             if (!TryFindPaths(locationId, out paths))
             {
-                errorPrompt = "\u6ca1\u6709\u53ef\u5230\u8fbe\u8be5\u63a2\u7d22\u76ee\u6807\u7684\u8def\u7ebf\u3002";
+                errorPrompt = "没有可到达该探索目标的路线。";
                 return false;
             }
 
@@ -238,14 +238,14 @@ namespace YC.Presentation.Workflows
             var player = state == null ? null : state.FindPlayer(context.LocalPlayerId);
             if (player == null || string.IsNullOrEmpty(player.CityLocationId))
             {
-                view.ShowPrompt("\u73a9\u5bb6\u57ce\u5e02\u4e0d\u5728\u573a\u4e0a\u3002");
+                view.ShowPrompt("玩家城市不在场上。");
                 return;
             }
 
             IReadOnlyList<MapPath> paths;
             if (!TryFindPaths(locationId, out paths))
             {
-                view.ShowPrompt("\u6ca1\u6709\u53ef\u5230\u8fbe\u8be5\u63a2\u7d22\u76ee\u6807\u7684\u8def\u7ebf\u3002");
+                view.ShowPrompt("没有可到达该探索目标的路线。");
                 return;
             }
 
@@ -281,7 +281,7 @@ namespace YC.Presentation.Workflows
         {
             if (!pathSelection.TrySelectPathChoice(choiceIndex))
             {
-                view.ShowPrompt("\u63a2\u7d22\u8def\u7ebf\u9009\u9879\u65e0\u6548\u3002");
+                view.ShowPrompt("探索路线选项无效。");
                 return;
             }
 
@@ -292,7 +292,7 @@ namespace YC.Presentation.Workflows
         {
             if (!paymentSelection.SelectRecipient(routeId, recipientPlayerId))
             {
-                view.ShowPrompt("\u8fc7\u8def\u8d39\u63a5\u6536\u65b9\u65e0\u6548\u3002");
+                view.ShowPrompt("过路费接收方无效。");
                 return;
             }
 
@@ -315,7 +315,7 @@ namespace YC.Presentation.Workflows
             var card = EventCardDatabase.Get(pendingChoice.CardId);
             if (card == null)
             {
-                view.ShowPrompt("\u5f85\u5904\u7406\u4e8b\u4ef6\u5361\u4e0d\u5b58\u5728\u3002");
+                view.ShowPrompt("待处理事件卡不存在。");
                 return;
             }
 
@@ -327,7 +327,7 @@ namespace YC.Presentation.Workflows
             EventOptionSelection selection;
             if (!optionSelection.TrySelectChoice(choiceIndex, out selection))
             {
-                view.ShowPrompt("\u4e8b\u4ef6\u9009\u9879\u65e0\u6548\u3002");
+                view.ShowPrompt("事件选项无效。");
                 return;
             }
 
@@ -392,7 +392,7 @@ namespace YC.Presentation.Workflows
                 }
             }
 
-            view.ShowPrompt("\u8bf7\u9009\u62e9\u9ad8\u4eae\u7684\u5f71\u54cd\u529b\u69fd\u4f4d\u3002");
+            view.ShowPrompt("请选择高亮的影响力槽位。");
             return false;
         }
 
@@ -522,7 +522,7 @@ namespace YC.Presentation.Workflows
             selectableInfluenceSlotIds.Clear();
             SetStage(ExplorationStage.ChoosingEventOption);
             ShowEventCard(card);
-            view.ShowPrompt("\u6ca1\u6709\u53ef\u7528\u4e8e\u8be5\u4e8b\u4ef6\u6548\u679c\u7684\u5f71\u54cd\u529b\u69fd\u4f4d\u3002");
+            view.ShowPrompt("没有可用于该事件效果的影响力槽位。");
         }
 
         private bool SelectInfluenceSlotCore(string slotId)
@@ -530,19 +530,19 @@ namespace YC.Presentation.Workflows
             var card = GetPendingEventCardForTargetSelection();
             if (card == null || !influenceTargetSelection.IsSelecting)
             {
-                view.ShowPrompt("\u5f53\u524d\u6ca1\u6709\u5f85\u5904\u7406\u7684\u4e8b\u4ef6\u5f71\u54cd\u529b\u76ee\u6807\u3002");
+                view.ShowPrompt("当前没有待处理的事件影响力目标。");
                 return false;
             }
 
             if (influenceTargetSelection.ContainsSlot(slotId))
             {
-                view.ShowPrompt("\u4e0d\u80fd\u91cd\u590d\u9009\u62e9\u540c\u4e00\u4e2a\u5f71\u54cd\u529b\u69fd\u4f4d\u3002");
+                view.ShowPrompt("不能重复选择同一个影响力槽位。");
                 return false;
             }
 
             if (!selectableInfluenceSlotIds.Contains(slotId))
             {
-                view.ShowPrompt("\u8bf7\u9009\u62e9\u9ad8\u4eae\u7684\u5f71\u54cd\u529b\u69fd\u4f4d\u3002");
+                view.ShowPrompt("请选择高亮的影响力槽位。");
                 return false;
             }
 
@@ -562,7 +562,7 @@ namespace YC.Presentation.Workflows
                 view.ClearHighlights();
                 PresentInfluenceTargets();
                 view.RefreshActionPanel();
-                view.ShowPrompt("\u7ee7\u7eed\u9009\u62e9\u4e8b\u4ef6\u6548\u679c\u7684\u5f71\u54cd\u529b\u69fd\u4f4d\u3002");
+                view.ShowPrompt("继续选择事件效果的影响力槽位。");
                 return true;
             }
 
@@ -579,8 +579,8 @@ namespace YC.Presentation.Workflows
                 SubmitResolvePendingChoice(
                     choiceIndex,
                     ExploreLocationCommandHandler.EventInfluenceSlotIdsParameter,
-                    "\u63a2\u7d22\u4e8b\u4ef6\u9009\u62e9\u5df2\u53d1\u9001\u7ed9\u4e3b\u673a\uff0c\u7b49\u5f85\u786e\u8ba4\u3002",
-                    "\u63a2\u7d22");
+                    "探索事件选择已发送给主机，等待确认。",
+                    "探索");
                 return;
             }
 
@@ -590,8 +590,8 @@ namespace YC.Presentation.Workflows
                 SubmitResolvePendingChoice(
                     choiceIndex,
                     MoveCityCommandHandler.EventInfluenceSlotIdsParameter,
-                    "\u57ce\u5e02\u79fb\u52a8\u4e8b\u4ef6\u9009\u62e9\u5df2\u53d1\u9001\u7ed9\u4e3b\u673a\uff0c\u7b49\u5f85\u786e\u8ba4\u3002",
-                    "\u57ce\u5e02\u79fb\u52a8");
+                    "城市移动事件选择已发送给主机，等待确认。",
+                    "城市移动");
                 return;
             }
 
@@ -608,7 +608,7 @@ namespace YC.Presentation.Workflows
         {
             if (pathSelection.SelectedPath == null)
             {
-                view.ShowPrompt("\u7f3a\u5c11\u63a2\u7d22\u8def\u7ebf\u3002");
+                view.ShowPrompt("缺少探索路线。");
                 return;
             }
 
@@ -616,7 +616,7 @@ namespace YC.Presentation.Workflows
                 BuildExploreCommand(),
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u63a2\u7d22\u547d\u4ee4"))
+                    CommandGateway.BuildWaitingForHostPrompt("探索命令"))
                 {
                     OnAppliedLocally = result =>
                     {
@@ -633,7 +633,7 @@ namespace YC.Presentation.Workflows
 
                         SetStage(ExplorationStage.Inactive);
                         view.RefreshActionPanel();
-                        view.ShowPrompt("\u63a2\u7d22\u5df2\u5f00\u59cb\u3002");
+                        view.ShowPrompt("探索已开始。");
                     }
                 });
         }
@@ -669,7 +669,7 @@ namespace YC.Presentation.Workflows
         {
             if (pathSelection.SelectedPath == null)
             {
-                view.ShowPrompt("\u7f3a\u5c11\u63a2\u7d22\u8def\u7ebf\u3002");
+                view.ShowPrompt("缺少探索路线。");
                 return;
             }
 
@@ -682,9 +682,9 @@ namespace YC.Presentation.Workflows
                 command,
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u63a2\u7d22\u547d\u4ee4"))
+                    CommandGateway.BuildWaitingForHostPrompt("探索命令"))
                 {
-                    OnAppliedLocally = result => CompleteAppliedAction("\u63a2\u7d22")
+                    OnAppliedLocally = result => CompleteAppliedAction("探索")
                 });
         }
 
@@ -713,7 +713,7 @@ namespace YC.Presentation.Workflows
                 command,
                 new SubmitCallbacks(
                     view.ShowPrompt,
-                    CommandGateway.BuildWaitingForHostPrompt("\u4e8b\u4ef6\u9009\u62e9"))
+                    CommandGateway.BuildWaitingForHostPrompt("事件选择"))
                 {
                     OnAppliedLocally = result =>
                     {
@@ -1014,8 +1014,8 @@ namespace YC.Presentation.Workflows
 
         private string BuildPathChoiceLabel(MapPath path, int index)
         {
-            return "\u8def\u7ebf " + (index + 1) + "\uff1a" + EncodeIds(path.LocationIds) +
-                   "\uff1b\u8def\u8d39\uff1a" + BuildPathPaymentLabel(path);
+            return "路线 " + (index + 1) + "：" + EncodeIds(path.LocationIds) +
+                   "；路费：" + BuildPathPaymentLabel(path);
         }
 
         private string BuildPathPaymentLabel(MapPath path)
@@ -1066,10 +1066,10 @@ namespace YC.Presentation.Workflows
 
             if (systemTollCount > 0)
             {
-                recipientNames.Add("\u7cfb\u7edf");
+                recipientNames.Add("系统");
             }
 
-            return recipientNames.Count == 0 ? "\u65e0" : string.Join("\u3001", recipientNames);
+            return recipientNames.Count == 0 ? "无" : string.Join("、", recipientNames);
         }
 
         public bool HasPendingInfluenceConfirmation => !string.IsNullOrEmpty(influenceTargetSelection.PendingSlotId);
@@ -1300,7 +1300,7 @@ namespace YC.Presentation.Workflows
                   GetResourceTypeDisplayName(card.ResourceType) + " * " + card.ResourceAmount;
             return string.IsNullOrEmpty(targetId)
                 ? cardInfo
-                : "\u6240\u5c5e\u8d44\u6e90\u70b9\uff1a" + targetId + "    " + cardInfo;
+                : "所属资源点：" + targetId + "    " + cardInfo;
         }
 
         private static string GetEventColorDisplayName(EventColor color)
@@ -1308,11 +1308,11 @@ namespace YC.Presentation.Workflows
             switch (color)
             {
                 case EventColor.Green:
-                    return "\u7eff\u8272\u533a\u57df";
+                    return "绿色区域";
                 case EventColor.Yellow:
-                    return "\u9ec4\u8272\u533a\u57df";
+                    return "黄色区域";
                 case EventColor.Red:
-                    return "\u7ea2\u8272\u533a\u57df";
+                    return "红色区域";
                 default:
                     return color.ToString();
             }
@@ -1323,15 +1323,15 @@ namespace YC.Presentation.Workflows
             switch (resourceType)
             {
                 case ResourceType.Originium:
-                    return "\u6e90\u5ca9";
+                    return "源岩";
                 case ResourceType.OriginiumShard:
-                    return "\u6e90\u77f3\u788e\u7247";
+                    return "源石";
                 case ResourceType.Iron:
-                    return "\u5f02\u94c1";
+                    return "异铁";
                 case ResourceType.PureOriginium:
-                    return "\u81f3\u7eaf\u6e90\u77f3";
+                    return "至纯源石";
                 case ResourceType.GoldVoucher:
-                    return "\u91d1\u5238";
+                    return "金券";
                 default:
                     return resourceType.ToString();
             }

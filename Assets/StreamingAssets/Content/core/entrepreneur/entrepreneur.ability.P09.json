@@ -8,7 +8,9 @@
   "expansionId": "infected",
   "replaces": null,
   "itemTypeId": "entrepreneur.ability_card",
-  "requiredMechanisms": ["entrepreneur_selection.v1"],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
   "requiredCapabilities": [],
   "tags": [
     "entrepreneur-official"
@@ -262,7 +264,21 @@
           "key": "core:entrepreneur.P.place.type"
         },
         "displayCategory": "PlayerEffect",
-        "activation": "Held"
+        "activation": "Held",
+        "includeSupplyMarkers": true,
+        "ruleAggregation": {
+          "ruleScope": "owner",
+          "templateVariants": [
+            {
+              "anyRuleRefs": [
+                "entrepreneur.face.P03",
+                "entrepreneur.face.P04"
+              ],
+              "templateKey": "core:entrepreneur.P.detail.P03_P04.gang_only",
+              "displayName": "保罗·蒂尔曼：帮派影响力"
+            }
+          ]
+        }
       },
       {
         "abilityId": "entrepreneur.P09.departure",
@@ -273,7 +289,8 @@
         "displayCategory": "PlayerEffect",
         "activation": "Held",
         "requiredRuleRef": "entrepreneur.face.P01",
-        "requiredRuleBinding": "grant"
+        "requiredRuleBinding": "grant",
+        "includeSupplyMarkers": false
       },
       {
         "abilityId": "entrepreneur.P09.departure",
@@ -284,7 +301,8 @@
         "displayCategory": "PlayerEffect",
         "activation": "Held",
         "requiredRuleRef": "entrepreneur.face.P02",
-        "requiredRuleBinding": "grant"
+        "requiredRuleBinding": "grant",
+        "includeSupplyMarkers": false
       },
       {
         "abilityId": "entrepreneur.P09.place",
@@ -292,10 +310,11 @@
         "effectTextRef": {
           "key": "core:entrepreneur.P.detail.P03_P04.gang_only"
         },
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "activation": "Held",
         "requiredRuleRef": "entrepreneur.face.P03",
-        "requiredRuleBinding": "grant"
+        "requiredRuleBinding": "grant",
+        "includeSupplyMarkers": false
       },
       {
         "abilityId": "entrepreneur.P09.place",
@@ -303,10 +322,11 @@
         "effectTextRef": {
           "key": "core:entrepreneur.P.detail.P03_P04.gang_only"
         },
-        "displayCategory": "PlayerEffect",
+        "displayCategory": "Public",
         "activation": "Held",
         "requiredRuleRef": "entrepreneur.face.P04",
-        "requiredRuleBinding": "grant"
+        "requiredRuleBinding": "grant",
+        "includeSupplyMarkers": false
       }
     ]
   },

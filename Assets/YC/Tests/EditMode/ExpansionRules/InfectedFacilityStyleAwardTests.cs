@@ -185,9 +185,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             SetPosition(state, item, zoneId);
         }
         private static readonly string[][] Patterns = {
-            new[] { "0,0:yellow", "1,0:yellow", "2,0:red", "1,1:blue" },
-            new[] { "0,0:yellow", "1,0:red", "0,1:blue" },
-            new[] { "0,0:blue", "1,0:blue", "2,0:red", "0,1:red", "1,1:yellow", "0,2:yellow" } };
+            new[] { "1,0:blue", "0,1:yellow", "1,1:yellow", "2,1:red" },
+            new[] { "0,0:blue", "0,1:yellow", "1,1:red" },
+            new[] { "0,0:yellow", "0,1:red", "1,1:yellow", "0,2:blue", "1,2:blue", "2,2:red" } };
         private List<int> Layout(GameState state, int style, int rotation = 0, bool mirror = false, bool settlement = false)
         {
             foreach (var placed in state.Map.Facilities.Where(f => f.PlayerId == 1 && f.CityBoardSlotIndex != 11).ToList())
@@ -534,6 +534,54 @@ namespace YC.Tests.EditMode.ExpansionRules
                 Assert.That(state.ItemZones.Items.Count(i => i.ZoneId == zone.ZoneId), Is.EqualTo(1)); Assert.That(new ItemZoneQuery().IsInfluence(state, road.ItemId), Is.False);
                 Assert.That(state.Map.RoadRouteIds, Does.Contain(state.ItemZones.Zones.Single(z => z.ZoneId == zone.ParentId).LocalZoneId));
             }
+        }
+
+        [Test]
+        public void EnterpriseOfficesMatchesRoundSixScreenshotLayoutWhenBottomRowUsed()
+        {
+            var state = State(out var registry);
+            foreach (var placed in state.Map.Facilities.Where(f => f.PlayerId == 1 && f.CityBoardSlotIndex != 11).ToList())
+                Position(state, placed.ContentInstanceId, "facility_deck");
+
+            var slotColors = new (int slot, string color)[]
+            {
+                (0, "yellow"),
+                (3, "red"), (4, "yellow"), (5, "yellow"),
+                (6, "blue"), (7, "blue"), (8, "red"),
+                (9, "blue"), (10, "blue")
+            };
+            var usedIds = new HashSet<string>();
+            var bottomRowIds = new List<string>();
+            var rowEleven = state.Map.Facilities.SingleOrDefault(f => f.PlayerId == 1 && f.CityBoardSlotIndex == 11);
+            if (rowEleven != null)
+            {
+                usedIds.Add(rowEleven.ContentInstanceId);
+                bottomRowIds.Add(rowEleven.ContentInstanceId);
+            }
+            foreach (var entry in slotColors)
+            {
+                var item = state.ItemZones.Items.First(i => !usedIds.Contains(i.ItemId) && i.TypeId == "core.facility_card" &&
+                    FacilityCardDatabase.Get(state, i.DefinitionId).Color == entry.color && !OfficeIds.Contains(i.DefinitionId));
+                Position(state, item.ItemId, "city_cell_" + entry.slot, 1);
+                item.ControllerSubject = ItemSubjectRef.Player(1);
+                usedIds.Add(item.ItemId);
+                if (entry.slot >= 9) bottomRowIds.Add(item.ItemId);
+            }
+            state.FindPlayer(1).DeclaredCityStyles.Add(new CityStyleDeclarationState
+            {
+                InfluenceMarkerId = StyleIds[0] + ":1:1",
+                CityStyleId = StyleIds[0],
+                MarkerArea = CityStyleMarkerAreas.UsesTwo,
+                UsedFacilityIds = bottomRowIds,
+                UsedCityBoardSlotIndexes = new List<int> { 9, 10, 11 }
+            });
+
+            var expectedSlots = new List<int> { 0, 3, 4, 6, 7, 8 };
+            var canDeclare = new DeclareCityStyleService().Validate(state, 1, StyleIds[2], expectedSlots);
+            Assert.That(canDeclare.IsValid, Is.True, canDeclare.Reason);
+
+            Run(state, registry, CityStyleDeclarationEffectExecutor.Create(1, StyleIds[2], expectedSlots));
+            Assert.That(state.FindPlayer(1).DeclaredCityStyles.Any(d => d.CityStyleId == StyleIds[2]), Is.True);
         }
     }
 }

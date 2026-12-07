@@ -409,7 +409,7 @@ namespace YC.Tests.PlayMode.ExpansionRules
                 Assert.That(card, Is.Not.Null);
                 // 只依据已公开的选项文案与正式候选排序，不读取未选奖励脚本。
                 return card.Choices.Where(choice => request.CandidateIds.Contains(EventCardOptionIdFactory.CreateChoice(card.CardId, choice.ChoiceId)))
-                    .OrderByDescending(choice => (choice.Description ?? "").Contains("源石碎片"))
+                    .OrderByDescending(choice => System.Text.RegularExpressions.Regex.IsMatch(choice.Description ?? "", @"(?<!至纯)源石"))
                     .Select(choice => EventCardOptionIdFactory.CreateChoice(card.CardId, choice.ChoiceId)).Take(1).ToArray();
             }
             if (request.InteractionTypeId == EventCardEffectExecutor.InfluenceInteractionTypeId || request.InteractionTypeId == "setup.influence.optional")

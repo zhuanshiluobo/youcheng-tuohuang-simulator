@@ -123,7 +123,7 @@
     },
     "core:entrepreneur.A.action.A08.description": {
       "parameters": {},
-      "template": "[icon:core:rule.deploy][icon:core:rule.deploy]。[b]收尾阶段：[/b]移除1个你的影响力。"
+      "template": "[icon:core:rule.deploy][icon:core:rule.deploy]。[b]收尾阶段：[/b][icon:core:rule.remove_own_influence]。"
     },
     "core:entrepreneur.A.action.A06.name": {
       "parameters": {},
@@ -175,7 +175,7 @@
     },
     "core:entrepreneur.A.cleanup.obligation.description": {
       "parameters": {},
-      "template": "[b]收尾阶段：[/b]移除1个你的影响力。"
+      "template": "[b]收尾阶段：[/b][icon:core:rule.remove_own_influence]。"
     },
     "core:entrepreneur.A.quick.condition": {
       "parameters": {
@@ -197,7 +197,7 @@
     },
     "core:entrepreneur.A.detail.dispatch.immediate": {
       "parameters": {},
-      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=1]，[icon:core:rule.operator_dispatch]。"
+      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=1][icon:core:rule.operator_dispatch]。"
     },
     "core:entrepreneur.A.detail.A07.immediate.2": {
       "parameters": {},
@@ -217,7 +217,7 @@
     },
     "core:entrepreneur.A.detail.A04.city_move": {
       "parameters": {},
-      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]城市移动后：获得2[icon:core:resource.originium_shard]，[icon:core:rule.dispatch]。"
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]城市移动后：[/b]获得2[icon:core:resource.originium_shard][icon:core:rule.dispatch]。"
     },
     "core:entrepreneur.A.detail.A05.cleanup": {
       "parameters": {},
@@ -225,7 +225,7 @@
     },
     "core:entrepreneur.A.detail.A02.scoring": {
       "parameters": {},
-      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]若你与其他玩家在区块内同时拥有最多影响力，则由你控制这些区块，这些区块的分数−2。"
+      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]若你与其他玩家在区块内同时拥有最多影响力，则由你控制这些区块，这些区块的分数-2。"
     },
     "core:entrepreneur.A.detail.A02.final": {
       "parameters": {},
@@ -233,11 +233,31 @@
     },
     "core:entrepreneur.A.detail.A03.scoring": {
       "parameters": {},
-      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]你的移动城市视为的影响力数量＋2。"
+      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]你的移动城市视为的影响力数量+2。"
     },
     "core:entrepreneur.A.detail.command_price": {
       "parameters": {},
       "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每个获得的指令：[/b]支付2[icon:core:resource.gold_voucher]，否则无法获得。"
+    },
+    "core:entrepreneur.A.quick.condition.A09": {
+      "parameters": {},
+      "template": "支付2指令[icon:core:syntax.condition]1A·集中驻扎。"
+    },
+    "core:entrepreneur.A.quick.condition.A08": {
+      "parameters": {},
+      "template": "支付2指令[icon:core:syntax.condition]1B·分遣部署。"
+    },
+    "core:entrepreneur.A.quick.condition.A06": {
+      "parameters": {},
+      "template": "支付2指令[icon:core:syntax.condition]3A·后勤保障。"
+    },
+    "core:entrepreneur.A.quick.condition.A07": {
+      "parameters": {},
+      "template": "支付2指令[icon:core:syntax.condition]3B·合作战略。"
+    },
+    "core:entrepreneur.A.quick.condition.A05": {
+      "parameters": {},
+      "template": "支付2指令[icon:core:syntax.condition]5B·特勤小组。"
     }
   },
   "assets": {},

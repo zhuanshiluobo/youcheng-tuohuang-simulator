@@ -62,12 +62,15 @@
     "playerDetails": [
       {
         "abilityId": "character.liskarm.strategy",
-        "effectText": "策略·安保协议：放置2个你的影响力；本回合收尾阶段移除自己的1个影响力。",
+        "effectText": "本回合收尾阶段：移除1个自己的影响力。",
         "displayCategory": "PlayerEffect",
         "activation": "Delayed",
         "storageLocalZoneIds": [],
         "includeCoverSlots": false,
-        "displayName": "雷蛇"
+        "displayName": "雷蛇",
+        "effectTextRef": {
+          "key": "core:character.liskarm.strategy.detail"
+        }
       }
     ]
   },
