@@ -48,10 +48,21 @@ def matches_applied(original, actual):
                          re.fullmatch(r'[0-9a-f]{64}', actual_params['expectedRequestContractDigest']) is not None)
 
 
-roles = ('host', 'client2', 'client3', 'client4')
+all_roles = ('host', 'client2', 'client3', 'client4')
+launch_path = cohort / '四实例启动记录.json'
+if launch_path.exists():
+    launch_data = read(launch_path)
+    if isinstance(launch_data, dict):
+        launch_data = [launch_data]
+    roles = tuple(item['Role'] for item in launch_data)
+    if not roles or 'host' not in roles or any(r not in all_roles for r in roles) or len(set(roles)) != len(roles):
+        raise ValueError('启动记录中的角色集合无效：' + str(roles))
+else:
+    roles = all_roles
 exits = read(cohort / '实际退出记录.json')
-states, boundaries, global_rows, role_results, exceptions = {}, {}, {}, {}, []
+states, boundaries, global_rows, role_results, initial_sequences, exceptions = {}, {}, {}, {}, {}, []
 game_id = content_hash = None
+expected_bot_count = 4 - len(roles)
 for role in roles:
     directory = cohort / role
     identity = read(directory / '联机运行身份.json')
@@ -70,14 +81,18 @@ for role in roles:
             report['DeferredContentDifferences'] != 0 or report['RuntimeErrors'] or
             exits[role]['ExitCode'] != 0 or not exits[role]['NaturalExit']):
         raise ValueError('终局、身份、运行报告或正常退出不符：' + role)
-    if (tail['GameId'] != game_id or tail['ContentHash'] != content_hash or tail['InitialSequence'] != 0 or
+    initial_seq = tail['InitialSequence']
+    max_initial_seq = expected_bot_count if expected_bot_count > 0 else 0
+    if (tail['GameId'] != game_id or tail['ContentHash'] != content_hash or
+            not isinstance(initial_seq, int) or initial_seq < 0 or initial_seq > max_initial_seq or
             not tail['Complete'] or not tail['OriginalPayloadsValid'] or not tail['CompetitionContinuationsComplete'] or
             tail['MissingSequences'] or tail['DuplicateSequences'] or tail['UnresolvedOriginalCommands'] or
             tail['BusinessRejectedCommands'] or tail['UnexpectedRejectedCommands'] or
             tail['FinalSequence'] != boundary['GlobalFenceSequence']):
         raise ValueError('终局原回执清单不完整：' + role)
+    initial_sequences[role] = initial_seq
     applied = [row['Applied'] for row in lines(directory / '四端全局应用回执.jsonl')]
-    if applied != tail['Receipts'] or [row['GlobalCommandSequence'] for row in applied] != list(range(1, tail['FinalSequence'] + 1)):
+    if applied != tail['Receipts'] or [row['GlobalCommandSequence'] for row in applied] != list(range(initial_seq + 1, tail['FinalSequence'] + 1)):
         raise ValueError('全局原回执缺失或不连续：' + role)
     proposals = lines(directory / '本机原控件提案.jsonl')
     local = lines(directory / '命令与准确回执.jsonl')
@@ -167,12 +182,25 @@ for role in roles:
     global_rows[role] = applied
     role_results[role] = {'player': identity['LocalPlayer'], 'assembly': run['Assembly'],
                           'finalSequence': tail['FinalSequence'], 'digest': boundary['RuleStateDigest'],
-                          'proposals': len(proposals), 'reconsidered': len(seen_rejections)}
-if ({v['player'] for v in role_results.values()} != {1, 2, 3, 4} or
+                          'proposals': len(proposals), 'reconsidered': len(seen_rejections),
+                          'botSeatCount': identity.get('BotSeatCount', 0),
+                          'botPlayerIds': identity.get('BotPlayerIds', [])}
+active_players = {v['player'] for v in role_results.values()}
+declared_bot_sets = {tuple(sorted(v['botPlayerIds'])) for v in role_results.values()}
+if len(declared_bot_sets) != 1:
+    raise ValueError('各端声明的人机席位不一致。')
+bot_players = set(next(iter(declared_bot_sets)))
+if (len(set(initial_sequences.values())) != 1 or
+        len(active_players) != len(roles) or len(bot_players) != expected_bot_count or
+        (active_players & bot_players) or (active_players | bot_players) != {1, 2, 3, 4} or
         len({v['assembly'] for v in role_results.values()}) != 1 or len(set(states.values())) != 1 or
         any(global_rows[role] != global_rows['host'] or boundaries[role] != boundaries['host'] for role in roles)):
-    raise ValueError('四端程序集、状态、回执或终局边界不一致。')
-result = {'passed': True, 'gameId': game_id, 'contentHash': content_hash, 'roles': role_results,
+    raise ValueError('各端玩家集合、初始序列、人机席位、程序集、状态、回执或终局边界不一致。')
+bot_command_counts = {pid: sum(1 for row in global_rows['host'] if row['Command']['PlayerId'] == pid) for pid in sorted(bot_players)}
+if any(count <= 0 for count in bot_command_counts.values()):
+    raise ValueError('存在未实际参与出招的人机席位：' + str(bot_command_counts))
+result = {'passed': True, 'gameId': game_id, 'contentHash': content_hash, 'activeRoles': list(roles),
+          'roles': role_results, 'botPlayers': sorted(bot_players), 'botGlobalCommandCounts': bot_command_counts,
           'globalReceipts': len(global_rows['host']), 'terminalStateSha256': states['host'],
           'reconsideredStaleProposals': exceptions,
           'scope': '严格保留并核对旧提案的真实拒绝、前缀变化、当前原候选重新选择及成功回执；不将拒绝伪装成成功。',
@@ -180,4 +208,4 @@ result = {'passed': True, 'gameId': game_id, 'contentHash': content_hash, 'roles
                             else '旧汇总器不支持竞争拒绝；此目录没有旧汇总文件。')}
 with output.open('x', encoding='utf-8') as stream:
     json.dump(result, stream, ensure_ascii=False, indent=2)
-print(f"四端竞争及终局核验通过：{len(global_rows['host'])} 条全局回执，{len(exceptions)} 次旧前缀拒绝后重新选择。")
+print(f"联机竞争及终局核验通过（{len(roles)}端夹具+{len(bot_players)}人机）：{len(global_rows['host'])} 条全局回执，{len(exceptions)} 次旧前缀拒绝后重新选择，人机出招 {bot_command_counts}。")

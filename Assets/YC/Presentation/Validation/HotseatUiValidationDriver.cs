@@ -1019,6 +1019,20 @@ namespace YC.Presentation.Validation
                 string mode = preparation.PaymentMode;
                 if (mode != BuildFacilityService.PaymentModeResources && mode != BuildFacilityService.PaymentModeGold)
                     throw new DriverContinuationPendingException("权威建设PaymentMode未落入当前准备；不从费用数字猜模式");
+                if (UseTrainedAiPolicy &&
+                    !string.IsNullOrEmpty(trainedAiPlannedBuildPaymentMode) &&
+                    action.TargetId == trainedAiPlannedBuildFacilityId &&
+                    trainedAiPlannedBuildPaymentMode != mode)
+                {
+                    var aiPayButton = CurrentBuildPaymentButton(trainedAiPlannedBuildPaymentMode);
+                    if (aiPayButton != null && aiPayButton.IsActive() && aiPayButton.IsInteractable())
+                    {
+                        string chosenMode = trainedAiPlannedBuildPaymentMode;
+                        trainedAiPlannedBuildPaymentMode = null;
+                        yield return ConfirmPreparedBuild(aiPayButton, chosenMode, preparation);
+                        yield break;
+                    }
+                }
                 var button = CurrentBuildPaymentButton(mode);
                 if (NetworkPaymentRegressionTurn && networkPaymentRegressionMode == BuildFacilityService.PaymentModeGold &&
                     action.TargetId == networkPaymentRegressionTarget && mode != BuildFacilityService.PaymentModeGold)
@@ -1066,8 +1080,15 @@ namespace YC.Presentation.Validation
             if (!action.TargetPreselected)
             {
                 var candidates = FindObjectsOfType<MapButtonView>().Where(value =>
-                    value.TargetKind == WorkflowHighlightTargetKind.Location && value.IsInteractive);
-                var target = CampaignMode || SaveResumeMode ? ChooseCampaignMoveTarget(candidates) : PreferVisibleMapTarget(candidates);
+                    value.TargetKind == WorkflowHighlightTargetKind.Location && value.IsInteractive).ToArray();
+                MapButtonView target = null;
+                if (UseTrainedAiPolicy && !string.IsNullOrEmpty(trainedAiPlannedMoveTarget))
+                {
+                    target = candidates.FirstOrDefault(value => value.TargetId == trainedAiPlannedMoveTarget);
+                    trainedAiPlannedMoveTarget = null;
+                }
+                if (target == null)
+                    target = CampaignMode || SaveResumeMode ? ChooseCampaignMoveTarget(candidates) : PreferVisibleMapTarget(candidates);
                 if (target == null)
                     throw new DriverContinuationPendingException("正常移城入口准备后没有恢复实际合法地图高亮；不直接查询目标后提交");
                 action.TargetId = target.TargetId;
@@ -1244,6 +1265,13 @@ namespace YC.Presentation.Validation
             bool investmentPriority = LuaApiAcceptanceMode && LuaApiPreferInvestmentExecution(request, sourceKind,
                 ResolveSaleSource(request) == "tiago-sale", canExecute, CoverageCount("page:tiago-sale") > 0);
             bool chooseDecline = !investmentPriority && sourceKind == "condition" && DeclineActionCoverageCondition(conditionSource, canExecute, canDecline);
+            if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(request, out var aiConditionOpts, out var aiConditionChosen))
+            {
+                bool aiWantsDecline = aiConditionChosen.EffectSummary?.IsDeclineOrEnd == true ||
+                    aiConditionOpts.Any(id => string.Equals(id, "decline", StringComparison.OrdinalIgnoreCase) ||
+                                              string.Equals(id, "false", StringComparison.OrdinalIgnoreCase));
+                chooseDecline = aiWantsDecline && canDecline;
+            }
             bool chooseExecute = canExecute && !chooseDecline;
             string decision = chooseExecute ? "执行" : "放弃";
             var conditionCoverage = conditionVisible == null ? null : BeginCoverageAttempt(CoverageRow(conditionVisible, "条件式", conditionSource,
@@ -1264,14 +1292,20 @@ namespace YC.Presentation.Validation
             {
                 yield return new WaitForEndOfFrame();
                 SaveCapture("原条件窗口首次" + decision + "前");
+                if (view == null) view = FindConditionPaymentView();
+                if (view != null)
+                {
+                    execute = view.ConditionPaymentExecuteButton;
+                    decline = view.ConditionPaymentDeclineButton;
+                }
                 Write("原条件窗口-" + request.InteractionId + ".json", new { State.GameId, State.Round,
                     Request = request, Decision = decision, State = Observe(),
-                    Execute = ButtonInfo(execute), Decline = decline == null ? null : ButtonInfo(decline),
+                    Execute = ButtonInfo(execute), Decline = ButtonInfo(decline),
                     BeforeInfluenceIds = beforeInfluenceIds,
-                    Text = view.GetComponentsInChildren<Text>().Where(value => value.gameObject.activeInHierarchy)
+                    Text = view == null ? Array.Empty<object>() : view.GetComponentsInChildren<Text>().Where(value => value.gameObject.activeInHierarchy)
                         .Select(value => new { value.name, value.text, Font = value.font?.name, value.fontSize,
                             Rect = UiRectDetails(value.rectTransform) }).ToArray(),
-                    Images = view.GetComponentsInChildren<Image>().Where(value => value.gameObject.activeInHierarchy)
+                    Images = view == null ? Array.Empty<object>() : view.GetComponentsInChildren<Image>().Where(value => value.gameObject.activeInHierarchy)
                         .Select(value => new { value.name, Sprite = value.sprite?.name,
                             Rect = UiRectDetails(value.rectTransform) }).ToArray(),
                     ForcedShow = false, ForcedRefresh = false, EndActionUsed = false });
@@ -1286,7 +1320,16 @@ namespace YC.Presentation.Validation
                 yield return new WaitForEndOfFrame();
                 SaveCapture("正常条件与付款小窗");
             }
-            yield return Press(chooseExecute ? execute : decline, "正常条件与付款小窗首次" + decision);
+            if (view == null) view = FindConditionPaymentView();
+            if (view != null)
+            {
+                execute = view.ConditionPaymentExecuteButton;
+                decline = view.ConditionPaymentDeclineButton;
+            }
+            var targetButton = chooseExecute ? execute : decline;
+            Require(targetButton != null && targetButton.IsActive() && targetButton.IsInteractable(),
+                "条件/付款小窗原" + decision + "按钮在点击前不可用或已失效");
+            yield return Press(targetButton, "正常条件与付款小窗首次" + decision);
             Require(commands.Count == beforeCommands + 1 && State.EffectRuntime.StateRevision > beforeRevision,
                 "条件/付款小窗首次选择未取得一次正式提交与revision推进，不能补点或直接代答");
             var command = Read(commands[beforeCommands], "Command") as GameCommand;
@@ -1472,8 +1515,12 @@ namespace YC.Presentation.Validation
                 PageRevision = enterprise.Draft.Projection.Revision, enterprise.Draft.Projection.Mode,
                 Route = "本人当前企业页原目标与原确认，不退回地图" });
             var available = enterprise.Draft.Projection.Targets.Where(t => enterprise.Draft.IsAvailable(t)).ToArray();
+            List<string> aiEnterpriseChoices = null;
+            if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(request, out var aiEntOpts, out _))
+                aiEnterpriseChoices = aiEntOpts;
             var chosen = available
-                .OrderBy(t => CampaignMode ? CampaignEnterprisePriority(t, enterprise.Draft.Projection) : 0)
+                .OrderBy(t => aiEnterpriseChoices != null && aiEnterpriseChoices.Contains(t.Id) ? aiEnterpriseChoices.IndexOf(t.Id) : int.MaxValue)
+                .ThenBy(t => CampaignMode ? CampaignEnterprisePriority(t, enterprise.Draft.Projection) : 0)
                 .ThenBy(t => CampaignMode ? EnterprisePlayerCoverageOrder(t, enterprise.Draft.Projection) : 0)
                 .ThenBy(t => t.BoardId).ThenBy(t => t.Id)
                 .Take(Math.Max(1, enterprise.Draft.Projection.MinSelections)).Select(t => t.Id).ToArray();
@@ -1566,6 +1613,23 @@ namespace YC.Presentation.Validation
                 var card = EventCardDatabase.Get(State, PaymentField(request, "cardId")?.StringValue ?? "");
                 bool needsFuel = CampaignMode && State.Round <= 3 && NeedsMoveFuel(PlayProgress(LocalPlayer));
                 string preferred = PreferredEventControl(card, request, State.Phase == GamePhase.Entrance || needsFuel);
+                if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(request, out var aiEventOpts, out _) && aiEventOpts.Count > 0)
+                {
+                    string aiOpt = aiEventOpts[0];
+                    string aiChoiceSuffix = aiOpt;
+                    if (card != null && card.Choices != null)
+                    {
+                        var matchedChoice = card.Choices.FirstOrDefault(ch =>
+                            ch != null && !string.IsNullOrEmpty(ch.ChoiceId) &&
+                            (aiOpt == ch.ChoiceId || aiOpt == "event.choice." + ch.ChoiceId ||
+                             aiOpt.EndsWith(":" + ch.ChoiceId, StringComparison.Ordinal) ||
+                             aiOpt == EventCardOptionIdFactory.CreateChoice(card.CardId, ch.ChoiceId)));
+                        if (matchedChoice != null) aiChoiceSuffix = "event.choice." + matchedChoice.ChoiceId;
+                    }
+                    if (!aiChoiceSuffix.StartsWith("event.choice.", StringComparison.Ordinal))
+                        aiChoiceSuffix = "event.choice." + aiChoiceSuffix;
+                    preferred = aiChoiceSuffix;
+                }
                 var option = FindObjectsOfType<PlayerAutomationId>().Where(v =>
                         v.Id.StartsWith("event.choice.", StringComparison.Ordinal) &&
                         v.GetComponent<Button>()?.IsInteractable() == true)
@@ -1609,11 +1673,15 @@ namespace YC.Presentation.Validation
                 Write("玩家选择输入-" + request.InteractionId + ".json", new { State.GameId, State.Round,
                     OriginalRequest = request, config.RequestId, config.Revision, config.Min, config.Max, config.Mode,
                     EligiblePlayers = available.Select(option => option.Option.Id).ToArray(), SelectedPlayers = playerPage.Draft.SelectedIds.ToArray(), State = Observe() });
+                List<string> aiPlayerOpts = null;
+                if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(request, out var aiPOpts, out _))
+                    aiPlayerOpts = aiPOpts;
                 while (playerPage.Draft.SelectedIds.Count < wanted)
                 {
                     var next = playerPage.Options.Where(option => option.isActiveAndEnabled && option.Option.Eligible &&
                         option.Button.IsInteractable() && !playerPage.Draft.SelectedIds.Contains(option.Option.Id))
-                        .OrderBy(option => option.Option.Id).FirstOrDefault();
+                        .OrderBy(option => aiPlayerOpts != null && aiPlayerOpts.Any(id => id == option.Option.Id.ToString() || id == "p" + option.Option.Id) ? 0 : 1)
+                        .ThenBy(option => option.Option.Id).FirstOrDefault();
                     Require(next != null, "原玩家选择页缺少未选的合法玩家");
                     yield return Press(next.Button, "正常原玩家选择目标" + next.Option.Id);
                     if (commands.Count != before)
@@ -1666,6 +1734,8 @@ namespace YC.Presentation.Validation
                     value.GetComponent<Button>()?.IsInteractable() == true).ToArray();
                 Require(actions.Length == 2 && request.CandidateIds.SequenceEqual(new[] { "hand", "discard" }), "流形去向页缺少完整合法动作");
                 string destination = request.CandidateIds[0];
+                if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(request, out var aiDestOpts, out _))
+                    destination = aiDestOpts.FirstOrDefault(id => request.CandidateIds.Contains(id)) ?? destination;
                 int before = commands.Count;
                 Write("流形去向输入-" + request.InteractionId + ".json", new { State.GameId, State.Round, OriginalRequest = request,
                     CardItemId = subject.Value.ReferenceId, Destination = destination, State = Observe() });
@@ -1707,6 +1777,20 @@ namespace YC.Presentation.Validation
                         .ThenBy(id => discard ? CampaignDefinitionMissing(Definition(id)) : -CampaignDefinitionMissing(Definition(id))).ThenBy(id => Definition(id)).ToArray();
                     ids = ids.OrderBy(id => CampaignMode ? (discard ? -RequestedCharacterPriority(Definition(id)) : RequestedCharacterPriority(Definition(id))) : 0)
                         .ThenBy(id => IsUiTargetVisible(cards.Single(card => card.Id == "selection.card." + id).gameObject) ? 0 : 1).ToArray();
+                    if (UseTrainedAiPolicy && request != null && TryTrainedAiRequestOptions(request, out var aiCardOpts, out _) && aiCardOpts.Count > 0)
+                    {
+                        var aiPreferred = aiCardOpts.Where(id => ids.Contains(id)).Distinct().ToList();
+                        if (aiPreferred.Count > 0)
+                            ids = aiPreferred.Concat(ids.Where(id => !aiPreferred.Contains(id))).ToArray();
+                    }
+                    else if (UseTrainedAiPolicy && request == null && State.Phase == GamePhase.CharacterCover &&
+                        TryTrainedAiDecide(false, out var aiCoverChosen, out _, c => c.CommandKind == GameCommandKind.CoverCharacterCard, "cover_character"))
+                    {
+                        string coverId = aiCoverChosen.Command?.Parameters != null &&
+                            aiCoverChosen.Command.Parameters.TryGetValue("cardId", out var cid) ? cid : aiCoverChosen.SourceId;
+                        if (!string.IsNullOrEmpty(coverId) && ids.Contains(coverId))
+                            ids = new[] { coverId }.Concat(ids.Where(id => id != coverId)).ToArray();
+                    }
                     int count = request == null ? 1 : Math.Max(1, request.MinSelections);
                     if (request?.InteractionTypeId == "operator.dispatch.return")
                     {
@@ -1799,6 +1883,19 @@ namespace YC.Presentation.Validation
                     var target = influenceTargets.Length > 0
                         ? SelectInfluencePlacementTarget(request, influenceTargets)
                         : PreferVisibleMapTarget(candidates.Where(IsMapTargetVisible).Concat(candidates.OrderBy(b => b.TargetId)));
+                    if (UseTrainedAiPolicy && request != null && TryTrainedAiRequestOptions(request, out var aiMapOpts, out _) && aiMapOpts.Count > 0)
+                    {
+                        string aiAnswer = aiMapOpts[0];
+                        var aiDirect = candidates.FirstOrDefault(b => b.TargetId == aiAnswer);
+                        if (aiDirect == null && aiAnswer.StartsWith("item_", StringComparison.Ordinal))
+                        {
+                            string slotForItem = new ItemZoneQuery().FindItem(State, aiAnswer)?.SlotId ??
+                                State.Map.Influences.FirstOrDefault(inf => inf.InfluenceId == aiAnswer)?.SlotId;
+                            if (!string.IsNullOrEmpty(slotForItem))
+                                aiDirect = candidates.FirstOrDefault(b => b.TargetId == slotForItem);
+                        }
+                        if (aiDirect != null) target = aiDirect;
+                    }
                     if (target == null) throw new DriverContinuationPendingException("当前正常请求未找到对应真实候选控件：" + request?.InteractionTypeId);
                     string location = target.TargetId;
                     var kind = target.TargetKind;
@@ -1895,10 +1992,21 @@ namespace YC.Presentation.Validation
             var coordinator = Read(mobile, "characterAbilityInteraction");
             string sourceId = Read(coordinator, "influenceMoveSourceId") as string;
             string sourceSlot = Read(coordinator, "influenceMoveSourceSlotId") as string;
+            string aiMoveAnswer = null;
+            if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(request, out var aiMoveOpts, out _) && aiMoveOpts.Count > 0)
+                aiMoveAnswer = aiMoveOpts.FirstOrDefault(opt => pairs.Any(p => p.Id == opt));
+            string aiMoveSourceId = null, aiMoveTargetSlot = null;
+            if (!string.IsNullOrEmpty(aiMoveAnswer))
+            {
+                var p = aiMoveAnswer.Split('|');
+                if (p.Length == 3) { aiMoveSourceId = p[1]; aiMoveTargetSlot = p[2]; }
+            }
             if (string.IsNullOrEmpty(sourceId))
             {
                 var source = FindObjectsOfType<MapButtonView>().Where(button => button.TargetKind == WorkflowHighlightTargetKind.InfluenceSlot &&
-                    button.IsInteractive && sources.Values.Contains(button.TargetId)).OrderBy(button => IsMapTargetVisible(button) ? 0 : 1)
+                    button.IsInteractive && sources.Values.Contains(button.TargetId))
+                    .OrderBy(button => !string.IsNullOrEmpty(aiMoveSourceId) && sources.TryGetValue(aiMoveSourceId, out var aiSrcSlot) && button.TargetId == aiSrcSlot ? 0 : 1)
+                    .ThenBy(button => IsMapTargetVisible(button) ? 0 : 1)
                     .ThenBy(button => button.TargetId).FirstOrDefault();
                 if (source == null) throw new DriverContinuationPendingException("角色移动当前来源阶段没有原候选对应地图高亮");
                 sourceSlot = source.TargetId; sourceId = sources.Single(pair => pair.Value == sourceSlot).Key;
@@ -1927,6 +2035,9 @@ namespace YC.Presentation.Validation
             bool mandatoryCurrent = request.MinSelections > 0 && !request.AllowDecline && !mobile.CanEndCurrentAction() &&
                 Request?.InteractionId == request.InteractionId && State.EffectRuntime.StateRevision == request.StateRevision;
             string targetId = ChooseVisibleMoveTarget(preferred, visible.Select(button => button.TargetId), mandatoryCurrent);
+            if (!string.IsNullOrEmpty(aiMoveTargetSlot) && sourceId == aiMoveSourceId &&
+                visible.Any(button => button.TargetId == aiMoveTargetSlot))
+                targetId = aiMoveTargetSlot;
             var target = visible.FirstOrDefault(button => button.TargetId == targetId);
             if (target == null) throw new DriverContinuationPendingException("来源已选，目标阶段未形成正式候选对应地图高亮");
             if (!preferred.Contains(targetId))
@@ -2251,6 +2362,12 @@ namespace YC.Presentation.Validation
                 .OrderBy(c => CampaignPriorityCount("character:" + definition + ":" + c.Mode) == 0 ? 0 : 1)
                 .ThenBy(c => EnterpriseCharacterPriority(definition) < 0 && definition == "mountain" && c.Mode == "tactic" ? -1 : 0)
                 .ThenBy(c => CampaignCount("character:" + definition + ":" + c.Mode)).ToArray();
+            if (UseTrainedAiPolicy && TryTrainedAiRequestOptions(modeRequest, out var aiModeOpts, out _) && aiModeOpts.Count > 0)
+            {
+                var aiModePreferred = choices.Where(c => aiModeOpts.Contains(CharacterCardPanelPresenter.ModeSelectionCandidate(modeRequest, c.Mode))).ToArray();
+                if (aiModePreferred.Length > 0)
+                    choices = aiModePreferred.Concat(choices.Where(c => !aiModePreferred.Contains(c))).ToArray();
+            }
             Require(choices.Length > 0, "角色原卡面没有正式可用策略/计谋按钮");
             Append("决策变化.jsonl", new { State.GameId, State.Round, Action = "原角色卡模式选择", Definition = definition,
                 Request = Request, Mode = choices[0].Mode, PriorCompleted = CampaignCount("character:" + definition + ":" + choices[0].Mode),
@@ -2282,6 +2399,39 @@ namespace YC.Presentation.Validation
                 Request = Request, Page = page, Owner = owner == null ? null : new {
                     owner.EffectId, owner.ParentEffectId, owner.SourceId, owner.ContinuationContentId,
                     owner.ContinuationContentInstanceId, owner.ContinuationAbilityId } });
+            if (UseTrainedAiPolicy && TryTrainedAiSalePlan(Request, out var aiSaleAmounts, out var aiPreferFinish))
+            {
+                if (aiPreferFinish && SaleFinish() != null)
+                {
+                    yield return Press(SaleFinish(), "训练人机评估不出售资源并结束");
+                    yield break;
+                }
+                if (aiSaleAmounts != null)
+                {
+                    var aiRows = FindObjectsOfType<EffectDialogResourceRowView>().OrderBy(r => r.name).ToArray();
+                    bool addedAny = false;
+                    for (int idx = 0; idx < aiRows.Length && idx < aiSaleAmounts.Length; idx++)
+                    {
+                        for (int n = 0; n < aiSaleAmounts[idx] && aiRows[idx].IncreaseButton.IsInteractable(); n++)
+                        {
+                            yield return Press(aiRows[idx].IncreaseButton, "训练人机增加出售数量");
+                            addedAny = true;
+                        }
+                    }
+                    if (addedAny && SaleConfirm() != null && SaleConfirm().IsInteractable())
+                    {
+                        yield return Press(SaleConfirm(), "训练人机确认出售");
+                        if (SaleFinish() != null && SaleFinish().IsInteractable())
+                            yield return Press(SaleFinish(), "训练人机结束出售");
+                        yield break;
+                    }
+                    if (SaleFinish() != null && SaleFinish().IsInteractable())
+                    {
+                        yield return Press(SaleFinish(), "训练人机结束出售");
+                        yield break;
+                    }
+                }
+            }
             if (page != "other-sale" && SalePageNeedsCoverage(page))
             { yield return SalePage(); yield break; }
             var before = State.FindPlayer(LocalPlayer).Resources;
@@ -2488,6 +2638,11 @@ namespace YC.Presentation.Validation
         }
         private IEnumerator CampaignAction()
         {
+            if (UseTrainedAiPolicy)
+            {
+                yield return TrainedAiCampaignAction();
+                yield break;
+            }
             int actor = LocalPlayer;
             string actionWindow = State.Round + ":" + State.ActionRound + ":" + actor;
             yield return TryVisibleQuickAction();
@@ -2696,8 +2851,18 @@ namespace YC.Presentation.Validation
                 FacilityCardDatabase.Get(State, s.FacilityId)?.FacilityId == "infected.facility.temporary_settlement")
                 .Select(s => s.SlotIndex).ToArray();
             string chosen = null; int[] selected = null;
+            if (UseTrainedAiPolicy && !string.IsNullOrEmpty(trainedAiPlannedDeclareStyleId) &&
+                trainedAiPlannedDeclareSlots != null && trainedAiPlannedDeclareSlots.Length > 0 &&
+                model.Options.Any(o => o.CityStyleId == trainedAiPlannedDeclareStyleId && o.CanDeclare) &&
+                trainedAiPlannedDeclareSlots.All(s => available.Contains(s)) &&
+                model.ValidateSelection?.Invoke(trainedAiPlannedDeclareStyleId, trainedAiPlannedDeclareSlots)?.CanConfirm == true)
+            {
+                chosen = trainedAiPlannedDeclareStyleId;
+                selected = trainedAiPlannedDeclareSlots;
+            }
             playerStyleTargets.TryGetValue(LocalPlayer, out string plannedStyle);
             playerStyleLayouts.TryGetValue(LocalPlayer, out var reservedSlots);
+            if (chosen == null)
             foreach (bool includeTemporary in TemporaryChoiceNeeded && temporarySlots.Length > 0 ? new[] { true, false } : new[] { false })
             {
                 foreach (var option in model.Options.Where(o => o.CanDeclare)
@@ -3012,11 +3177,19 @@ namespace YC.Presentation.Validation
             throw new DriverContinuationPendingException("效果建设尚无可点支付或合法结束控件，保留正式页面等待");
         }
         private Button MarkedButton(string id) => FindObjectsOfType<PlayerAutomationId>().FirstOrDefault(v => v.Id == id)?.GetComponent<Button>();
-        private Button ChoiceExecuteButton() => FindObjectsOfType<UiEffectRowView>()
-            .Where(v => v.GetComponentInParent<EffectDialogShellView>() != null && Read(v, "mode") is UiEffectRowView.Mode mode && mode == UiEffectRowView.Mode.ChoiceExecute)
-            .OrderBy(v => v.ItemId == "continue" ? -1 : v.ItemId == "decline" ? 1 : 0)
-            .ThenBy(v => CampaignMode ? CampaignChoicePriority(v.ItemId) : 0)
-            .Select(v => Read(v, "statusButton") as Button).FirstOrDefault(b => b != null && b.IsActive() && b.IsInteractable());
+        private Button ChoiceExecuteButton()
+        {
+            List<string> aiChoiceOpts = null;
+            if (UseTrainedAiPolicy && Request != null && TryTrainedAiRequestOptions(Request, out var aiOpts, out _))
+                aiChoiceOpts = aiOpts;
+            return FindObjectsOfType<UiEffectRowView>()
+                .Where(v => v.GetComponentInParent<EffectDialogShellView>() != null && Read(v, "mode") is UiEffectRowView.Mode mode && mode == UiEffectRowView.Mode.ChoiceExecute)
+                .OrderBy(v => aiChoiceOpts != null && aiChoiceOpts.Contains(v.ItemId) ? aiChoiceOpts.IndexOf(v.ItemId) : int.MaxValue)
+                .ThenBy(v => !string.IsNullOrEmpty(trainedAiPlannedSpecialActionId) && v.ItemId != null && v.ItemId.Contains(trainedAiPlannedSpecialActionId) ? -2 : 0)
+                .ThenBy(v => v.ItemId == "continue" ? -1 : v.ItemId == "decline" ? 1 : 0)
+                .ThenBy(v => CampaignMode ? CampaignChoicePriority(v.ItemId) : 0)
+                .Select(v => Read(v, "statusButton") as Button).FirstOrDefault(b => b != null && b.IsActive() && b.IsInteractable());
+        }
         private int CampaignChoicePriority(string id)
         {
             if (LuaApiAcceptanceMode && LuaApiPreferSalePoint(Request, id)) return -10000;
@@ -3300,8 +3473,11 @@ namespace YC.Presentation.Validation
                 if (lastBuildDefinition == "infected.facility.temporary_settlement") yield return Capture("临时聚居点实际放置名称");
             }
             var marker = CurrentBuildMarkers(page).Where(v => v.Id.StartsWith("build.slot.") && v.GetComponent<Button>()?.IsInteractable() == true)
-                .OrderByDescending(v => CampaignMode && int.TryParse(v.Id.Substring("build.slot.".Length), out int slot) ? PlanStylePlacement(lastBuildItem, slot).Score : 0)
+                .OrderBy(v => UseTrainedAiPolicy && trainedAiPlannedBuildSlot >= 0 && lastBuildItem == trainedAiPlannedBuildFacilityId && v.Id == "build.slot." + trainedAiPlannedBuildSlot ? 0 : 1)
+                .ThenByDescending(v => CampaignMode && int.TryParse(v.Id.Substring("build.slot.".Length), out int slot) ? PlanStylePlacement(lastBuildItem, slot).Score : 0)
                 .ThenBy(v => v.Id).FirstOrDefault();
+            if (UseTrainedAiPolicy && lastBuildItem == trainedAiPlannedBuildFacilityId)
+            { trainedAiPlannedBuildFacilityId = null; trainedAiPlannedBuildPaymentMode = null; trainedAiPlannedBuildSlot = -1; }
             Require(marker != null, "正式建设放置请求没有对应合法城市槽");
             if (CampaignMode && int.TryParse(marker.Id.Substring("build.slot.".Length), out int actualSlot))
             {
@@ -3801,10 +3977,23 @@ namespace YC.Presentation.Validation
             bool exploration = presenter.Session.Purpose == RouteSelectionPurpose.Exploration;
             bool planSelection = (CampaignMode || SaveResumeMode) && exploration;
             int actor = LocalPlayer;
-            if (planSelection)
+            if (planSelection && UseTrainedAiPolicy && !string.IsNullOrEmpty(trainedAiPlannedExploreTarget))
+            {
+                var aiBudget = Math.Min(presenter.Session.StartGoldVoucherAmount, presenter.Projection.Budget.AvailableSelectionGoldVoucherAmount);
+                explorationPlayPlan = NearestAffordableExploration(presenter.Session.StartLocationId,
+                    presenter.Projection.RouteOptions, new[] { trainedAiPlannedExploreTarget }, aiBudget);
+                if (explorationPlayPlan != null && trainedAiPlannedExploreRoutes != null && trainedAiPlannedExploreRoutes.Count > 0)
+                {
+                    explorationPlayPlan.Routes = new List<string>(trainedAiPlannedExploreRoutes);
+                }
+            }
+            else if (planSelection)
                 explorationPlayPlan = PlanExploration(presenter.Session, presenter.Projection, State.Round >= 4 && !PlayProgress(actor).RedZoneReached);
-            if (planSelection && explorationPlayPlan == null && State.Round >= 4)
+            if (planSelection && explorationPlayPlan == null)
                 explorationPlayPlan = PlanExploration(presenter.Session, presenter.Projection, false);
+            trainedAiPlannedExploreTarget = null;
+            trainedAiPlannedExploreRoutes = null;
+            trainedAiPlannedExploreRecipients = null;
             if (planSelection)
                 Append("决策变化.jsonl", new { State.GameId, State.Round, PlayerId = actor, Action = "正常探索路线计划",
                     Policy = PlayPolicyVersion, Plan = explorationPlayPlan,
@@ -4015,17 +4204,72 @@ namespace YC.Presentation.Validation
                 }
                 initial = presenter.Draft.SelectedLocationIds.ToArray();
             }
-            var target = PreferVisibleMapTarget(FindObjectsOfType<MapButtonView>().Where(b =>
-                b.TargetKind == WorkflowHighlightTargetKind.Location && b.IsInteractive && initial.Contains(b.TargetId)));
-            bool edited = target != null;
-            if (target != null)
+            bool edited = false;
+            if (UseTrainedAiPolicy && TryTrainedAiHarvestPlan(presenter.Session, presenter.RequestBinding, out var aiHarvestLocs, out var aiHarvestRoutes))
             {
-                string id = target.TargetId;
-                yield return MapPress(WorkflowHighlightTargetKind.Location, id, "正常采集取消默认点");
-                Require(!presenter.Draft.SelectedLocationIds.Contains(id), "正常采集取消输入未更新草稿");
-                // 正常开局可能只有一个资源点，恢复它仍是实际编辑，不造点、不造资源。
-                if (initial.Length == 1)
-                    yield return MapPress(WorkflowHighlightTargetKind.Location, id, "正常采集重新选中唯一资源点");
+                // 1. 取消训练人机不选的默认点
+                foreach (var locId in presenter.Draft.SelectedLocationIds.ToArray())
+                {
+                    if (aiHarvestLocs.Contains(locId)) continue;
+                    var btn = FindObjectsOfType<MapButtonView>().FirstOrDefault(b =>
+                        b.TargetKind == WorkflowHighlightTargetKind.Location && b.TargetId == locId && b.IsInteractive);
+                    if (btn != null)
+                    {
+                        yield return MapPress(WorkflowHighlightTargetKind.Location, locId, "训练人机采集取消未选资源点");
+                        edited = true;
+                    }
+                }
+                // 2. 按训练人机规划选择付费航道及收款人
+                foreach (var rr in aiHarvestRoutes)
+                {
+                    if (presenter.Draft.ConfirmedRouteIds.Contains(rr.RouteId)) continue;
+                    var routeOpt = presenter.Projection.RouteOptions.FirstOrDefault(o =>
+                        o.RouteId == rr.RouteId && o.CanAffordIfCharged && o.IsFrontier && !o.IsOriginallyConfirmed);
+                    var routeBtn = FindObjectsOfType<MapButtonView>().FirstOrDefault(b =>
+                        b.TargetKind == WorkflowHighlightTargetKind.Route && b.TargetId == rr.RouteId && b.IsInteractive);
+                    if (routeOpt == null || routeBtn == null) continue;
+                    yield return MapPress(WorkflowHighlightTargetKind.Route, rr.RouteId, "训练人机采集选择付费航道");
+                    edited = true;
+                    var recipient = routeOpt.EligibleRecipients.FirstOrDefault(r =>
+                        !string.IsNullOrEmpty(rr.ReceiverSubjectKey) && r.SubjectKey == rr.ReceiverSubjectKey)
+                        ?? routeOpt.EligibleRecipients.OrderBy(r => r.Kind.ToString() == "Bank" ? 0 : 1).FirstOrDefault();
+                    if (recipient != null)
+                    {
+                        var paymentView = FindObjectsOfType<EventChoiceDialogView>().FirstOrDefault(v => v.gameObject.activeInHierarchy);
+                        var recipientButton = recipient.Kind.ToString() == "Bank" ? paymentView?.ResourcePaymentBankButton :
+                            FindObjectsOfType<Button>().FirstOrDefault(b => b.IsActive() && b.IsInteractable() &&
+                                ComponentPath(b).Contains("Route Recipient " + recipient.SubjectKey));
+                        if (recipientButton != null && recipientButton.IsActive() && recipientButton.IsInteractable())
+                            yield return Press(recipientButton, "训练人机采集选择航道路费收款对象");
+                    }
+                }
+                // 3. 补选训练人机期望的资源点
+                foreach (var locId in aiHarvestLocs)
+                {
+                    if (presenter.Draft.SelectedLocationIds.Contains(locId)) continue;
+                    var locBtn = FindObjectsOfType<MapButtonView>().FirstOrDefault(b =>
+                        b.TargetKind == WorkflowHighlightTargetKind.Location && b.TargetId == locId && b.IsInteractive);
+                    if (locBtn != null && presenter.Draft.SelectedLocationIds.Count < presenter.Session.MaximumLocations)
+                    {
+                        yield return MapPress(WorkflowHighlightTargetKind.Location, locId, "训练人机采集选择目标资源点");
+                        edited = true;
+                    }
+                }
+            }
+            else
+            {
+                var target = PreferVisibleMapTarget(FindObjectsOfType<MapButtonView>().Where(b =>
+                    b.TargetKind == WorkflowHighlightTargetKind.Location && b.IsInteractive && initial.Contains(b.TargetId)));
+                edited = target != null;
+                if (target != null)
+                {
+                    string id = target.TargetId;
+                    yield return MapPress(WorkflowHighlightTargetKind.Location, id, "正常采集取消默认点");
+                    Require(!presenter.Draft.SelectedLocationIds.Contains(id), "正常采集取消输入未更新草稿");
+                    // 正常开局可能只有一个资源点，恢复它仍是实际编辑，不造点、不造资源。
+                    if (initial.Length == 1)
+                        yield return MapPress(WorkflowHighlightTargetKind.Location, id, "正常采集重新选中唯一资源点");
+                }
             }
             var selected = presenter.Draft.SelectedLocationIds.ToArray();
             var beforeResources = JsonConvert.SerializeObject(State.FindPlayer(actor).Resources);
@@ -4530,8 +4774,8 @@ namespace YC.Presentation.Validation
                 ActiveButtons = FindObjectsOfType<Button>().Select(ButtonInfo).ToArray(),
                 VisibleText = FindObjectsOfType<Text>().Where(t => t.isActiveAndEnabled).Select(t => t.text).ToArray() };
         }
-        private static object ButtonInfo(Button b) => new { Path = ComponentPath(b), Active = b != null && b.IsActive(),
-            Interactable = b != null && b.IsInteractable(), Text = b?.GetComponentInChildren<Text>()?.text };
+        private static object ButtonInfo(Button b) => b == null ? null : new { Path = ComponentPath(b), Active = b.IsActive(),
+            Interactable = b.IsInteractable(), Text = b.GetComponentInChildren<Text>() is Text t && t != null ? t.text : null };
         private void ObserveGateway(object owner)
         {
             var gateway = Read(owner, "commandGateway") as CommandGateway;

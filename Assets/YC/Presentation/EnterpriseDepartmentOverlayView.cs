@@ -15,6 +15,7 @@ namespace YC.Presentation
         public void Bind(EnterpriseDepartmentProjection department, EnterpriseBoardCatalog catalog,
             Action inspect = null, Action preview = null, Func<bool> isCurrent = null)
         {
+            if (previewButton == null || artwork == null) return;
             previewButton.onClick.RemoveAllListeners();
             previewButton.ConfigurePreview(preview, isCurrent);
             var image = department == null ? null : catalog.Find(department.VisualKey);

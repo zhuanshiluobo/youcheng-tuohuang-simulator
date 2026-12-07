@@ -34,10 +34,28 @@ namespace YC.Domain.Rules
                 cause.WindowFacts.WindowGeneration != cause.WindowGeneration ||
                 cause.MainWindowPlayerIdAtCreation != main.PlayerId ||
                 cause.OperationWindowId == window.OperationWindowId && cause.WindowGeneration != window.WindowGeneration) return false;
+            var facts = GameStateCloneService.DeepClone(window);
+            if (cause.OperationWindowId != window.OperationWindowId ||
+                !facts.AuthorizedPlayerIds.Contains(cause.ActingPlayerId) ||
+                !facts.AvailablePlayerIds.Contains(cause.ActingPlayerId))
+            {
+                // 事件由主操作窗口下的子响应窗口（如另一名玩家的 required_response）触发时，
+                // 不能把其他玩家的 ActingPlayerId 硬拼到已暂停的单人主窗快照上；
+                // 直接复用已锚定同一主窗且通过校验的原因果上下文快照。
+                if (cause.SourceMainNodeId != main.NodeId ||
+                    cause.OriginMainOperationWindowId != window.OperationWindowId ||
+                    cause.MainWindowPlayerIdAtCreation != main.PlayerId ||
+                    !ValidOperationContext(work.EffectRuntime, cause))
+                {
+                    return false;
+                }
+                mainContext = cause.Clone();
+                return true;
+            }
             mainContext = new OperationCommandContext { OperationWindowId = window.OperationWindowId, WindowGeneration = window.WindowGeneration,
                 WindowKind = window.WindowKind, SourceMainNodeId = main.NodeId, SourceEffectId = window.SourceEffectId,
                 OriginMainOperationWindowId = window.OperationWindowId, MainWindowPlayerIdAtCreation = main.PlayerId,
-                ActingPlayerId = cause.ActingPlayerId, SourceCommandId = cause.SourceCommandId, WindowFacts = GameStateCloneService.DeepClone(window) };
+                ActingPlayerId = cause.ActingPlayerId, SourceCommandId = cause.SourceCommandId, WindowFacts = facts };
             return true;
         }
 

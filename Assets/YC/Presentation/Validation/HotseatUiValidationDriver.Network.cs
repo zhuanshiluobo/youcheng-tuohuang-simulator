@@ -26,7 +26,9 @@ namespace YC.Presentation.Validation
     {
         private bool NetworkMode => selectedCase == "network-full-game";
         private string networkRoot, networkRole;
-        private readonly string[] networkRoles = { "host", "client2", "client3", "client4" };
+        private static readonly string[] AllNetworkRoles = { "host", "client2", "client3", "client4" };
+        private string[] networkRoles = { "host", "client2", "client3", "client4" };
+        private int networkBotCount;
         private MirrorCommandTransport networkTransport;
         private CommandSubmissionController networkSubmissionObserver;
         private DeterministicSimulationCoordinator networkAdmissionObserver;
@@ -62,6 +64,13 @@ namespace YC.Presentation.Validation
 
         private void NetworkConfigureShortRun()
         {
+            string botCountArg = Argument("--yc-network-bot-count=");
+            if (!string.IsNullOrEmpty(botCountArg))
+            {
+                Require(int.TryParse(botCountArg, out networkBotCount) && networkBotCount >= 0 && networkBotCount <= 2,
+                    "联机人机席位数参数无效，仅支持 0 到 2");
+                networkRoles = AllNetworkRoles.Take(4 - networkBotCount).ToArray();
+            }
             networkPaymentRegressionTarget = Argument("--yc-network-payment-regression-target=");
             string regressionPlayer = Argument("--yc-network-payment-regression-player=");
             string regressionRound = Argument("--yc-network-payment-regression-round=");
@@ -852,10 +861,12 @@ namespace YC.Presentation.Validation
                 Require(room.DisplayedRoom?.Configuration.MapId == "map-four-players" &&
                     room.DisplayedRoom.Configuration.RuleModeId == RequestedUiRuleMode &&
                     requestedExpansions.SetEquals(room.DisplayedRoom.Configuration.EnabledExpansionIds), "原菜单房间地图、模式或扩展与请求不符");
+                if (networkBotCount > 0) yield return NetworkAddRoomBots(room, networkBotCount);
                 yield return Capture("联机房主真实房间及玩法配置");
                 File.WriteAllText(NetworkPath("正式房间号.json"), JsonConvert.SerializeObject(new NetworkRoomCode { RoomCode = room.DisplayedRoom.RoomId }));
                 yield return NetworkUntil(() => room.DisplayedRoom.PlayerCount == 4 && room.CanStartCurrentRoom && room.StartButton.IsInteractable(), "四名真实成员连接、身份验证及准备", 180f);
                 Require(room.DisplayedRoom.PlayerCount == 4 && room.DisplayedRoom.Seats.Count == 4, "房间未到齐四名真实成员");
+                Require(room.DisplayedRoom.Seats.Count(seat => seat.IsBot) == networkBotCount, "房间人机席位数与请求不符");
                 Require(room.DisplayedRoom.Configuration.RuleModeId == RequestedUiRuleMode, "联机房间模式在准备时变化");
                 yield return Capture("四名联机成员原房间准备完成");
                 yield return Press(room.StartButton, "房主原开始游戏按钮");
@@ -885,6 +896,49 @@ namespace YC.Presentation.Validation
                 yield return Press(menu.RoomPanel.StartButton, "成员原准备按钮");
                 yield return NetworkUntil(() => FindObjectOfType<MobileCityInteractionController>() != null, "等待房主原按钮开局", 180f);
             }
+        }
+        private IEnumerator NetworkAddRoomBots(StartMenuRoomPanelView room, int targetBotCount)
+        {
+            stage = "联机房主原按钮添加房间人机";
+            var seats = (StartMenuRoomPanelView.SeatBinding[])Read(room, "seats");
+            Require(seats != null && seats.Length == 4, "房间席位控件缺失");
+            for (int expected = 1; expected <= targetBotCount; expected++)
+            {
+                int seatIndex = -1;
+                yield return NetworkUntil(() => {
+                    var displayed = room.DisplayedRoom;
+                    if (displayed == null || displayed.SeatSlots == null) return false;
+                    for (int i = seats.Length - 1; i >= 0; i--)
+                    {
+                        var slot = displayed.SeatSlots[i];
+                        var btn = seats[i]?.BotButton;
+                        if (slot.Occupant == null && slot.Status == "open" &&
+                            btn != null && btn.gameObject.activeInHierarchy && btn.IsInteractable() && IsUiTargetVisible(btn.gameObject))
+                        {
+                            seatIndex = i;
+                            return true;
+                        }
+                    }
+                    return false;
+                }, "等待可点击的房间添加人机按钮", 30f);
+                yield return Press(seats[seatIndex].BotButton, "联机房主原添加人机按钮-座位" + (seatIndex + 1));
+                RoomBotSettingsDialog dialog = null;
+                Button acceptButton = null;
+                yield return NetworkUntil(() => {
+                    dialog = Read(room, "botSettingsDialog") as RoomBotSettingsDialog ?? FindObjectOfType<RoomBotSettingsDialog>();
+                    acceptButton = dialog != null ? Read(dialog, "acceptButton") as Button : null;
+                    return dialog != null && dialog.IsVisible && acceptButton != null &&
+                        acceptButton.gameObject.activeInHierarchy && acceptButton.IsInteractable() && IsUiTargetVisible(acceptButton.gameObject);
+                }, "等待人机设置弹窗及确认按钮出现", 30f);
+                yield return Capture("联机房主添加人机设置弹窗-" + expected);
+                yield return Press(acceptButton, "人机设置弹窗原确认添加按钮-座位" + (seatIndex + 1));
+                yield return NetworkUntil(() => !dialog.IsVisible && room.DisplayedRoom != null &&
+                    room.DisplayedRoom.Seats.Count(seat => seat.IsBot) == expected, "等待房间人机席位生效", 30f);
+                Append("房间人机添加记录.jsonl", new { AtUtc = DateTime.UtcNow.ToString("o"), SeatIndex = seatIndex,
+                    BotCount = room.DisplayedRoom.Seats.Count(seat => seat.IsBot),
+                    BotSeats = room.DisplayedRoom.Seats.Where(seat => seat.IsBot).Select(seat => new { seat.PlayerId, seat.PlayerName, seat.BotProfile }).ToArray() });
+            }
+            Require(room.DisplayedRoom.Seats.Count(seat => seat.IsBot) == targetBotCount, "房间人机添加数量不符");
         }
         private IEnumerator NetworkBindGameplay()
         {
@@ -918,8 +972,10 @@ namespace YC.Presentation.Validation
             yield return NetworkUntil(() => networkRoles.All(role => NetworkRead<NetworkPeerStatus>("状态-" + role + ".json")?.GameId == networkBoundGameId), "四个独立实例进入同一正式GameId");
             Write("联机运行身份.json", new { Role = networkRole, LocalPlayer, State.GameId, State.ContentPackHash,
                 RuleModeId = State.RuleConfiguration.RuleModeId, RequestedRuleMode = RequestedUiRuleMode,
-                Mode = GameLaunchContext.Instance.Mode.ToString(), ExpectedPlayers = 4, NormalMenuFlow = true,
-                FixtureState = false, DirectServiceCalls = false, DirectSubmission = false });
+                Mode = GameLaunchContext.Instance.Mode.ToString(), ExpectedPlayers = 4, BotSeatCount = networkBotCount,
+                ActiveNetworkRoles = networkRoles,
+                BotPlayerIds = ((IEnumerable<PlayerSeat>)GameLaunchContext.Instance?.Players ?? Array.Empty<PlayerSeat>()).Where(seat => seat != null && seat.IsBot).Select(seat => seat.PlayerId).OrderBy(id => id).ToArray(),
+                NormalMenuFlow = true, FixtureState = false, DirectServiceCalls = false, DirectSubmission = false });
         }
         private void NetworkPublish()
         {
@@ -1577,12 +1633,18 @@ namespace YC.Presentation.Validation
             // 与短局一致，原回执只按JSON比对；CommandResult没有JSON构造器，不还原成运行时领域对象。
             var peers = networkRoles.ToDictionary(role => role,
                 role => NetworkRead<JObject>(Path.Combine(role, "联机终局原回执清单.json")));
+            var peerPlayerIds = peers.Values.Where(peer => peer != null && peer["PlayerId"]?.Type == JTokenType.Integer)
+                .Select(peer => (int)peer["PlayerId"]).OrderBy(id => id).ToArray();
+            var botPlayerIds = ((IEnumerable<PlayerSeat>)GameLaunchContext.Instance?.Players ?? Array.Empty<PlayerSeat>())
+                .Where(seat => seat != null && seat.IsBot).Select(seat => seat.PlayerId).OrderBy(id => id).ToArray();
+            bool playerSetMatches = peerPlayerIds.Distinct().Count() == networkRoles.Length &&
+                botPlayerIds.Length == networkBotCount &&
+                peerPlayerIds.Concat(botPlayerIds).OrderBy(id => id)
+                    .SequenceEqual(networkInitialConfirmation.Session.FrozenPlayerIds.OrderBy(id => id));
             bool identitiesMatch = peers.Values.All(peer => peer != null && (string)peer["GameId"] == networkBoundGameId &&
                 (string)peer["ContentHash"] == networkBoundContentHash && peer["PlayerId"]?.Type == JTokenType.Integer &&
                 (long?)peer["InitialSequence"] == receiptEvidence.InitialSequence &&
-                (long?)peer["FinalSequence"] == receiptEvidence.FinalSequence) &&
-                peers.Values.Select(peer => (int)peer["PlayerId"]).OrderBy(id => id)
-                    .SequenceEqual(networkInitialConfirmation.Session.FrozenPlayerIds.OrderBy(id => id));
+                (long?)peer["FinalSequence"] == receiptEvidence.FinalSequence) && playerSetMatches;
             bool boundariesEqual = identitiesMatch && peers.Values.All(peer => peer["Boundary"] is JObject && JToken.DeepEquals(
                 peer["Boundary"], JToken.FromObject(receiptEvidence.Boundary)));
             bool receiptsEqual = identitiesMatch && peers.Values.All(peer => peer["Receipts"] is JArray && JToken.DeepEquals(
