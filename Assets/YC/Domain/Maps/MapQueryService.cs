@@ -100,18 +100,30 @@ namespace YC.Domain.Maps
 
         public MapRouteDefinition FindRoute(string fromLocationId, string toLocationId)
         {
+            var routes = FindRoutes(fromLocationId, toLocationId);
+            if (routes.Count > 0)
+            {
+                return routes[0];
+            }
+
+            throw new ArgumentException("No route exists between the supplied locations.");
+        }
+
+        public IReadOnlyList<MapRouteDefinition> FindRoutes(string fromLocationId, string toLocationId)
+        {
             GetLocation(fromLocationId);
             GetLocation(toLocationId);
 
+            var matched = new List<MapRouteDefinition>();
             foreach (var route in Map.Routes)
             {
                 if (IsRouteBetween(route, fromLocationId, toLocationId))
                 {
-                    return route;
+                    matched.Add(route);
                 }
             }
 
-            throw new ArgumentException("No route exists between the supplied locations.");
+            return matched.AsReadOnly();
         }
 
         public IReadOnlyList<MapLocationDefinition> GetAdjacentLocations(string locationId)

@@ -292,21 +292,21 @@ namespace YC.Tests.PlayMode.ExpansionRules
                 input.Record("按钮无合法样本", new { name = "ExploreButton", reason = "当前真实状态下不可用，不强制启用" });
                 yield break;
             }
-            var explore = Read(Presenter, "explorationEventPresenter");
-            Assert.That((bool)Read(explore, "IsActive"), Is.False);
+            var routeSelection = Read(f.Gameplay, "routeResourceSelection");
+            Assert.That((bool)Read(routeSelection, "IsActive"), Is.False);
             var originalHash = FormalStateHash();
             for (var operation = 0; operation < 4; operation++)
             {
                 var entering = operation % 2 == 0;
                 var label = new[] { "探索首次进入", "探索首次取消", "探索同状态再次进入", "探索再次取消恢复" }[operation];
                 var beforeHash = FormalStateHash(); var beforeKey = StateKey;
-                var beforeStage = Read(explore, "stage").ToString();
+                var beforeActive = (bool)Read(routeSelection, "IsActive");
                 Assert.That(beforeHash, Is.EqualTo(originalHash), "探索重复进入前正式状态已变化，不得冒充同状态");
                 yield return input.Click(() => button.gameObject, label,
-                    () => (bool)Read(explore, entering ? "IsSelectingExploreTarget" : "IsActive") == entering ? MainReady(button) : null, label);
+                    () => (bool)Read(routeSelection, entering ? "HasUnsubmittedMainActionDraft" : "IsActive") == entering ? MainReady(button) : null, label);
                 var afterHash = FormalStateHash();
                 input.Record("探索同状态进入取消分离", new { operation, label, entering, beforeHash, afterHash,
-                    beforeKey, afterKey = StateKey, beforeStage, afterStage = Read(explore, "stage").ToString(),
+                    beforeKey, afterKey = StateKey, beforeActive, afterActive = (bool)Read(routeSelection, "IsActive"),
                     note = "状态哈希在点击计时窗口外计算；两次进入相互比较，取消单列；第二次取消仅恢复其余按钮采样起点" });
                 Assert.That(afterHash, Is.EqualTo(originalHash));
                 Assert.That(f.Request, Is.Null, "只进入/取消探索不得制造正式请求");

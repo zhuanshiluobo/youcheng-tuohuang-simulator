@@ -87,10 +87,6 @@ namespace YC.Presentation.Workflows
     {
         void SetInteractionMode(InteractionMode mode);
 
-        void ShowExplorePathOptions(ExplorePathOptionsViewModel viewModel);
-
-        void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel viewModel);
-
         void ShowEventCardOptions(EventCardOptionsViewModel viewModel);
 
         void CollapseEventOptions();
@@ -355,75 +351,23 @@ namespace YC.Presentation.Workflows
         public int MaximumIronPayment { get; private set; }
     }
 
-    public sealed class ExplorePathOptionsViewModel
-    {
-        public ExplorePathOptionsViewModel(
-            IReadOnlyList<ExplorePathChoice> choices,
-            Action<int> selectPath)
-        {
-            Choices = choices ?? new List<ExplorePathChoice>().AsReadOnly();
-            SelectPath = selectPath;
-        }
-
-        public IReadOnlyList<ExplorePathChoice> Choices { get; private set; }
-
-        public Action<int> SelectPath { get; private set; }
-    }
-
-    public sealed class ExplorePaymentOptionsViewModel
-    {
-        public ExplorePaymentOptionsViewModel(
-            IReadOnlyList<ExplorePaymentChoice> choices,
-            IReadOnlyDictionary<string, int> recipientsByRouteId,
-            Action<string, int> selectRecipient,
-            Action confirm)
-        {
-            Choices = choices ?? new List<ExplorePaymentChoice>().AsReadOnly();
-            RecipientsByRouteId = recipientsByRouteId ??
-                                  new Dictionary<string, int>();
-            SelectRecipient = selectRecipient;
-            Confirm = confirm;
-        }
-
-        public IReadOnlyList<ExplorePaymentChoice> Choices { get; private set; }
-
-        public IReadOnlyDictionary<string, int> RecipientsByRouteId { get; private set; }
-
-        public Action<string, int> SelectRecipient { get; private set; }
-
-        public Action Confirm { get; private set; }
-    }
-
     public sealed class EventCardOptionsViewModel
     {
         public EventCardOptionsViewModel(
             EventCardDefinition card,
             string metadataLabel,
-            IReadOnlyList<ExplorePaymentChoice> paymentChoices,
-            IReadOnlyDictionary<string, int> recipientsByRouteId,
-            Action<int> selectChoice,
-            Action<string, int> selectRecipient)
+            Action<int> selectChoice)
         {
             Card = card;
             MetadataLabel = metadataLabel ?? string.Empty;
-            PaymentChoices = paymentChoices ?? new List<ExplorePaymentChoice>().AsReadOnly();
-            RecipientsByRouteId = recipientsByRouteId ??
-                                  new Dictionary<string, int>();
             SelectChoice = selectChoice;
-            SelectRecipient = selectRecipient;
         }
 
         public EventCardDefinition Card { get; private set; }
 
         public string MetadataLabel { get; private set; }
 
-        public IReadOnlyList<ExplorePaymentChoice> PaymentChoices { get; private set; }
-
-        public IReadOnlyDictionary<string, int> RecipientsByRouteId { get; private set; }
-
         public Action<int> SelectChoice { get; private set; }
-
-        public Action<string, int> SelectRecipient { get; private set; }
     }
 
     public sealed class DispatchDecisionViewModel

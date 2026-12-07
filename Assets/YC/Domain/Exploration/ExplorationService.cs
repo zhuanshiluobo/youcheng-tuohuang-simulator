@@ -806,17 +806,20 @@ namespace YC.Domain.Exploration
                         continue;
                     }
 
-                    var route = mapQuery.FindRoute(node.LocationId, nextLocationId);
-                    var nextNode = BuildNextPathSearchNode(state, playerId, node, nextLocationId, route.RouteId);
-                    var stateKey = BuildPathSearchStateKey(nextNode.LocationId, nextNode.PaidPaymentKeys);
-                    if (bestScoresByState.TryGetValue(stateKey, out var existingScore) &&
-                        !IsBetterDefaultPathScore(nextNode.Score, existingScore))
+                    var routes = mapQuery.FindRoutes(node.LocationId, nextLocationId);
+                    for (var routeIndex = 0; routeIndex < routes.Count; routeIndex++)
                     {
-                        continue;
-                    }
+                        var nextNode = BuildNextPathSearchNode(state, playerId, node, nextLocationId, routes[routeIndex].RouteId);
+                        var stateKey = BuildPathSearchStateKey(nextNode.LocationId, nextNode.PaidPaymentKeys);
+                        if (bestScoresByState.TryGetValue(stateKey, out var existingScore) &&
+                            !IsBetterDefaultPathScore(nextNode.Score, existingScore))
+                        {
+                            continue;
+                        }
 
-                    bestScoresByState[stateKey] = nextNode.Score;
-                    open.Add(nextNode);
+                        bestScoresByState[stateKey] = nextNode.Score;
+                        open.Add(nextNode);
+                    }
                 }
             }
 

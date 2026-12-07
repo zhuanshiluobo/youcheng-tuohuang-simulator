@@ -77,6 +77,7 @@ namespace YC.Domain.Effects
     {
         public const string DefinitionVersion = "1.2.0";
         public const string TargetInteractionTypeId = "effect.city.move.target";
+        public const string RouteInteractionTypeId = "effect.route.choose";
 
         private readonly IMapQueryService mapQuery;
         private readonly InfluenceService influenceService;
@@ -215,12 +216,34 @@ namespace YC.Domain.Effects
                 }
 
                 PlayerState player = context.State.FindPlayer(context.Node.PlayerId);
-                MapRouteDefinition route = mapQuery.FindRoute(player.CityLocationId, targetLocationId);
+                var routes = QueryRoutes(player.CityLocationId, targetLocationId);
+                if (routes.Count == 0) return EffectStepResult.Failed("city_move_route_invalid");
+                InfluenceIdentity.Ensure(context.State);
+                if (routes.Count > 1)
+                {
+                    context.Node.NormalizedResult = ResultObject(
+                        "sourceLocationId", player.CityLocationId,
+                        "targetLocationId", targetLocationId,
+                        "routeId", string.Empty);
+                    if (!waiveBaseCost && prepared == null)
+                    {
+                        ResourceSet cost = travelCostService.GetCityMoveBaseCost();
+                        return EffectStepResult.Continue("base_cost_paid").AddChild(
+                            ResourceEffectSpecFactory.Pay(
+                                context.Node.PlayerId,
+                                cost,
+                                "city_move.base_cost"));
+                    }
+
+                    return EffectStepResult.Continue("awaiting_route")
+                        .AddInteraction(CreateRouteInteraction(context, routes));
+                }
+
+                MapRouteDefinition route = routes[0];
                 context.Node.NormalizedResult = ResultObject(
                     "sourceLocationId", player.CityLocationId,
                     "targetLocationId", targetLocationId,
                     "routeId", route.RouteId);
-                InfluenceIdentity.Ensure(context.State);
                 var children = new List<EffectSpec>();
                 if (!waiveBaseCost && prepared == null)
                 {
@@ -238,6 +261,55 @@ namespace YC.Domain.Effects
                     route.RouteId, waiveBaseCost ? "free" : "specified", policy, context.Node.EffectId));
 
                 return EffectStepResult.Continue("position_committed").AddChildren(children);
+            }
+
+            if (stage == "base_cost_paid")
+            {
+                if (HasNonTerminalChild(context)) return EffectStepResult.NoProgress("等待城市移动基础费用支付完成。");
+                if (HasFailedChild(context)) return EffectStepResult.Failed("movement_child_failed");
+                PlayerState player = context.State.FindPlayer(context.Node.PlayerId);
+                string source = ReadString(context.Node.NormalizedResult, "sourceLocationId", player == null ? string.Empty : player.CityLocationId);
+                var routes = QueryRoutes(source, targetLocationId);
+                if (routes.Count == 0) return EffectStepResult.Failed("city_move_route_invalid");
+                if (routes.Count > 1)
+                {
+                    return EffectStepResult.Continue("awaiting_route")
+                        .AddInteraction(CreateRouteInteraction(context, routes));
+                }
+
+                context.Node.NormalizedResult = ResultObject(
+                    "sourceLocationId", source,
+                    "targetLocationId", targetLocationId,
+                    "routeId", routes[0].RouteId);
+                return EffectStepResult.Continue("position_committed").AddChild(
+                    CityPositionCommitEffectSpecFactory.Commit(
+                        context.Node.PlayerId,
+                        source,
+                        targetLocationId,
+                        routes[0].RouteId, waiveBaseCost ? "free" : "specified", policy, context.Node.EffectId));
+            }
+
+            if (stage == "awaiting_route")
+            {
+                PlayerState player = context.State.FindPlayer(context.Node.PlayerId);
+                string source = ReadString(context.Node.NormalizedResult, "sourceLocationId", player == null ? string.Empty : player.CityLocationId);
+                var routes = QueryRoutes(source, targetLocationId);
+                var answer = context.GetLatestInteractionAnswer();
+                if (answer != null && answer.Kind == NormalizedValueKind.Array && answer.Items.Count == 1) answer = answer.Items[0];
+                string selectedRouteId = answer == null ? string.Empty : answer.Kind == NormalizedValueKind.StableReference ? answer.ReferenceId : answer.StringValue;
+                if (string.IsNullOrEmpty(selectedRouteId) || !routes.Any(r => r.RouteId == selectedRouteId))
+                    return EffectStepResult.Failed("city_move_route_invalid");
+
+                context.Node.NormalizedResult = ResultObject(
+                    "sourceLocationId", source,
+                    "targetLocationId", targetLocationId,
+                    "routeId", selectedRouteId);
+                return EffectStepResult.Continue("position_committed").AddChild(
+                    CityPositionCommitEffectSpecFactory.Commit(
+                        context.Node.PlayerId,
+                        source,
+                        targetLocationId,
+                        selectedRouteId, waiveBaseCost ? "free" : "specified", policy, context.Node.EffectId));
             }
 
             if (stage == "position_committed")
@@ -372,6 +444,41 @@ namespace YC.Domain.Effects
                 if (Validate(context.State, player.PlayerId, target, waive, context.Node.EffectId).IsValid) result.Add(target);
             result.Sort(StringComparer.Ordinal);
             return result;
+        }
+
+        private List<MapRouteDefinition> QueryRoutes(string sourceLocationId, string targetLocationId)
+        {
+            if (string.IsNullOrEmpty(sourceLocationId) || string.IsNullOrEmpty(targetLocationId))
+                return new List<MapRouteDefinition>();
+            try
+            {
+                return mapQuery.FindRoutes(sourceLocationId, targetLocationId)
+                    .OrderBy(r => r.RouteId, StringComparer.Ordinal)
+                    .ToList();
+            }
+            catch (ArgumentException)
+            {
+                return new List<MapRouteDefinition>();
+            }
+        }
+
+        private static EffectInteractionSpec CreateRouteInteraction(
+            EffectExecutionContext context,
+            IReadOnlyList<MapRouteDefinition> routes)
+        {
+            var interaction = new EffectInteractionSpec
+            {
+                InteractionTypeId = RouteInteractionTypeId,
+                AnsweringPlayerId = context.Node.PlayerId,
+                Visibility = "owner",
+                PromptKey = "city_move.choose_route",
+                MinSelections = 1,
+                MaxSelections = 1,
+                AnswerSchema = "candidate_id",
+                Presentation = new GameplayInteractionPresentation { Prompt = new GameplayTextRef("core:interaction.map.route") }
+            };
+            for (int i = 0; i < routes.Count; i++) interaction.CandidateIds.Add(routes[i].RouteId);
+            return interaction;
         }
 
         private bool MatchesPolicy(GameState state, int playerId, string locationId, string policy)
@@ -586,8 +693,8 @@ namespace YC.Domain.Effects
             try
             {
                 mapQuery.GetLocation(target);
-                MapRouteDefinition route = mapQuery.FindRoute(source, target);
-                if (route.RouteId != routeId) throw new KernelException("city_position_route_changed", "城市位置提交前路线已改变。");
+                var routes = mapQuery.FindRoutes(source, target);
+                if (!routes.Any(route => route.RouteId == routeId)) throw new KernelException("city_position_route_changed", "城市位置提交前路线已改变。");
             }
             catch (ArgumentException)
             {

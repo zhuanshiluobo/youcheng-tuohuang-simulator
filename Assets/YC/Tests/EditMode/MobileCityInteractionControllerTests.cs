@@ -394,8 +394,6 @@ namespace YC.Tests.EditMode
                 string firstSourceSlotId,
                 string firstTargetSlotId) { }
             public void CompleteAction(string actionName) { }
-            public void ShowExplorePathOptions(ExplorePathOptionsViewModel viewModel) { }
-            public void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel viewModel) { }
             public void ShowEventCardOptions(EventCardOptionsViewModel viewModel) { }
             public void CollapseEventOptions() { }
             public void HideEventOptions() { }

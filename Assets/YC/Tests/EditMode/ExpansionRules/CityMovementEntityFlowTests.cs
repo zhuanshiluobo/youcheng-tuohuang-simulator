@@ -42,10 +42,23 @@ namespace YC.Tests.EditMode.ExpansionRules
             if (protect) InfluenceOperationSelectionV3Tests.ExcludeCandidate(f.Registry, OperationCandidateQuery.Remove, marker.ItemId);
             var result = Move(f, target);
             Assert.That(result.Succeeded, Is.True, result.LogMessage);
+            var move = LastMove(f);
+            var availableRoutes = new MapQueryService(StaticMapDefinitions.Resolve(f.State.MapId)).FindRoutes(source, target);
+            if (availableRoutes.Count > 1)
+            {
+                var routeRequest = f.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.OwnerEffectId == move.EffectId);
+                Assert.That(routeRequest.InteractionTypeId, Is.EqualTo(CityMoveEffectExecutor.RouteInteractionTypeId));
+                Assert.That(routeRequest.CandidateIds, Is.EquivalentTo(availableRoutes.Select(r => r.RouteId)));
+                Assert.That(f.State.FindPlayer(player).Resources.OriginiumShard, Is.EqualTo(1), "选择航道前基础费用已支付");
+                Assert.That(f.State.FindPlayer(player).CityLocationId, Is.EqualTo(source), "选择航道前城市尚未移动");
+                var engine = new EffectTreeExecutor(f.State, f.Registry);
+                Assert.That(engine.TrySubmitInteraction(routeRequest.GetStableInteractionId(), player, NormalizedValue.CreateString(route.RouteId), out var routeReason), Is.True, routeReason);
+                Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+                move = LastMove(f);
+            }
             Assert.That(f.State.FindPlayer(player).CityLocationId, Is.EqualTo(target));
             Assert.That(f.State.FindPlayer(player).Resources.OriginiumShard, Is.EqualTo(1));
             Assert.That(f.State.FindPlayer(player).RemainingMainActionsThisTurn, Is.EqualTo(1));
-            var move = LastMove(f);
             Assert.That(move.Status, Is.EqualTo(EffectNodeStatus.Blocked));
             var commit = f.State.EffectRuntime.EffectNodes.Single(n => n.ParentEffectId == move.EffectId && n.EffectTypeId == CityMoveEffectTypeIds.CommitPosition);
             Assert.That(commit.Status, Is.EqualTo(EffectNodeStatus.Completed));
@@ -104,6 +117,108 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(f.State.EffectRuntime.EffectNodes.Any(n => n.ParentEffectId == move.EffectId && n.EffectTypeId == EventCardEffectTypeIds.Resolve), Is.False);
             Assert.That(f.State.EffectRuntime.InteractionRequests.Any(r => r.Status == "open"), Is.True);
             Assert.That(result.LogMessage, Does.Not.Contain("等待事件"));
+        }
+
+        [Test]
+        public void ParallelRouteMove_PromptsAfterPaymentSupportsRestoreAndOnlyClearsChosenRoute()
+        {
+            var f = Create(2);
+            Reveal(f, "D-02");
+            Reveal(f, "D-03");
+            var markerD1 = PlaceOpponentMarkerOnRoute(f, 1, "D1");
+            var markerD2 = PlaceOpponentMarkerOnRoute(f, 3, "D2");
+
+            var result = Move(f, "D-03");
+            Assert.That(result.Succeeded, Is.True, result.LogMessage);
+            var move = LastMove(f);
+            Assert.That(move.Status, Is.EqualTo(EffectNodeStatus.Blocked));
+            Assert.That(move.FlowStage, Is.EqualTo("awaiting_route"));
+            Assert.That(f.State.FindPlayer(2).Resources.OriginiumShard, Is.EqualTo(1), "选航道时基础费用已扣除");
+            Assert.That(f.State.FindPlayer(2).CityLocationId, Is.EqualTo("D-02"), "选航道前城市未抵达目的地");
+
+            var routeRequest = f.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.OwnerEffectId == move.EffectId);
+            Assert.That(routeRequest.InteractionTypeId, Is.EqualTo(CityMoveEffectExecutor.RouteInteractionTypeId));
+            Assert.That(routeRequest.CandidateIds, Is.EqualTo(new[] { "D1", "D2" }));
+
+            // 在 awaiting_route 阶段验证存读档恢复
+            var archiveJson = HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(f.State));
+            var recovered = HostRecoveryService.RecoverJson(archiveJson, f.Registry);
+            Assert.That(recovered.Succeeded, Is.True, recovered.Diagnostic);
+            f.State = recovered.State;
+
+            var restoredRequest = f.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.OwnerEffectId == move.EffectId);
+            var engine = new EffectTreeExecutor(f.State, f.Registry);
+            Assert.That(engine.TrySubmitInteraction(restoredRequest.GetStableInteractionId(), 2, NormalizedValue.CreateString("D2"), out var reason), Is.True, reason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+
+            var completedMove = LastMove(f);
+            Assert.That(completedMove.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(f.State.FindPlayer(2).CityLocationId, Is.EqualTo("D-03"));
+            Assert.That(ItemTransferEffectExecutor.Text(completedMove.NormalizedResult, "routeId"), Is.EqualTo("D2"));
+            Assert.That(f.State.Map.Influences.Any(i => i.InfluenceId == markerD2.ItemId), Is.False, "所选航道 D2 上的对手标记应被移除");
+            Assert.That(f.State.Map.Influences.Any(i => i.InfluenceId == markerD1.ItemId), Is.True, "未选航道 D1 上的对手标记应保留");
+            Assert.That(f.State.Map.Influences.Any(i => i.PlayerId == 2 && i.LocationId == "D-02"), Is.True, "起点应放置己方影响力");
+            var traversedSlots = ItemTransferEffectExecutor.Value(completedMove.NormalizedResult, "traversedRouteSlots").Items.Select(v => v.StringValue).ToArray();
+            Assert.That(traversedSlots, Is.Not.Empty);
+            Assert.That(traversedSlots.All(slot => slot.StartsWith("route:D2:", StringComparison.Ordinal)), Is.True);
+        }
+
+        [Test]
+        public void ParallelRouteFreeMoveWithMovePolicy_PromptsAfterTargetAndOnlyMovesChosenRouteInfluence()
+        {
+            var f = Create(2);
+            Reveal(f, "D-02");
+            Reveal(f, "D-03");
+            Reveal(f, "D-01");
+            var markerD1 = PlaceOpponentMarkerOnRoute(f, 1, "D1");
+            var markerD2 = PlaceOpponentMarkerOnRoute(f, 3, "D2");
+            int shardsBefore = f.State.FindPlayer(2).Resources.OriginiumShard;
+
+            var spec = CityMoveEffectSpecFactory.Move(2, string.Empty, waiveBaseCost: true, consumeMainAction: false);
+            InfluenceDestinationResolver.Set(spec.NormalizedArguments, "clearInfluencePolicy", NormalizedValue.CreateString("move"));
+            var engine = new EffectTreeExecutor(f.State, f.Registry);
+            string rootId = engine.CreateRoot(spec, sourceId: "test.eunectes.parallel");
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+
+            // 1. 先选目的地 D-03
+            var targetRequest = f.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.OwnerEffectId == rootId);
+            Assert.That(targetRequest.InteractionTypeId, Is.EqualTo(CityMoveEffectExecutor.TargetInteractionTypeId));
+            Assert.That(engine.TrySubmitInteraction(targetRequest.GetStableInteractionId(), 2, NormalizedValue.CreateString("D-03"), out var targetReason), Is.True, targetReason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+
+            // 2. 再选通行航道 D2
+            var routeRequest = f.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.OwnerEffectId == rootId);
+            Assert.That(routeRequest.InteractionTypeId, Is.EqualTo(CityMoveEffectExecutor.RouteInteractionTypeId));
+            Assert.That(routeRequest.CandidateIds, Is.EqualTo(new[] { "D1", "D2" }));
+            Assert.That(engine.TrySubmitInteraction(routeRequest.GetStableInteractionId(), 2, NormalizedValue.CreateString("D2"), out var routeReason), Is.True, routeReason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+
+            // 3. 只应对 D2 上的标记弹出移动目的槽交互
+            var moveSlotRequest = f.State.EffectRuntime.InteractionRequests.Single(r => r.Status == "open" && r.InteractionTypeId == "effect.influence.move.target");
+            string destinationSlot = moveSlotRequest.CandidateIds.First(slot => slot.StartsWith("location:D-01:", StringComparison.Ordinal));
+            Assert.That(engine.TrySubmitInteraction(moveSlotRequest.GetStableInteractionId(), 2, NormalizedValue.CreateString(destinationSlot), out var slotReason), Is.True, slotReason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, f.State.EffectRuntime.LastFaultMessage);
+
+            var moveNode = f.State.EffectRuntime.EffectNodes.Single(n => n.EffectId == rootId);
+            Assert.That(moveNode.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(f.State.FindPlayer(2).CityLocationId, Is.EqualTo("D-03"));
+            Assert.That(f.State.FindPlayer(2).Resources.OriginiumShard, Is.EqualTo(shardsBefore));
+            Assert.That(f.State.FindPlayer(2).RemainingMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(f.State.Map.Influences.Single(i => i.InfluenceId == markerD1.ItemId).RouteId, Is.EqualTo("D1"), "D1 上标记不受影响");
+            Assert.That(f.State.Map.Influences.Single(i => i.InfluenceId == markerD2.ItemId).SlotId, Is.EqualTo(destinationSlot), "D2 上标记应移到所选槽位");
+            Assert.That(f.State.EffectRuntime.RuleEvents.Count(e => e.EventType == InfluenceEventTypeIds.InfluenceMoved), Is.EqualTo(1));
+            Assert.That(f.State.EffectRuntime.RuleEvents.Any(e => e.EventType == InfluenceEventTypeIds.InfluenceRemoved), Is.False);
+        }
+
+        private static ItemInstanceState PlaceOpponentMarkerOnRoute(Fixture f, int ownerPlayerId, string routeId)
+        {
+            var routeZone = f.State.ItemZones.Zones.Single(z => z.TemplateId == "core.zone.map_route" && z.LocalZoneId == routeId);
+            var slots = f.State.ItemZones.Zones.Single(z => z.ParentId == routeZone.ZoneId && z.TemplateId == "core.zone.influence_slots");
+            var supply = f.State.ItemZones.Zones.Single(z => z.LocalZoneId == "supply" && z.OwnerPlayerId == ownerPlayerId);
+            var marker = f.State.ItemZones.Items.First(i => i.DefinitionId == "core.player_marker" && i.ZoneId == supply.ZoneId);
+            SetPosition(f.State, marker, slots.ZoneId);
+            marker.SlotId = slots.LegalSlotIds.First();
+            return marker;
         }
 
         private sealed class Fixture

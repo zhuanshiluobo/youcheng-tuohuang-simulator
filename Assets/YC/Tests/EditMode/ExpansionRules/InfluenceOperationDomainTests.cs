@@ -375,7 +375,10 @@ namespace YC.Tests.EditMode.ExpansionRules
             CityMoveEffectExecutor.Register(registry, mapQuery, service, new CityMovementService(mapQuery, service, travel), travel, new ResourceTokenService());
             var spec = CityMoveEffectSpecFactory.Move(1, "mine", waiveBaseCost: true, consumeMainAction: false);
             InfluenceDestinationResolver.Set(spec.NormalizedArguments, "clearInfluencePolicy", NormalizedValue.CreateString("move"));
-            var node = Run(state, spec); Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Blocked)); state = Restore(state); Answer(state, "location:pier:0");
+            var node = Run(state, spec); Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Blocked));
+            Answer(state, "channel_1");
+            Assert.That(state.EffectRuntime.EffectNodes.Single(item => item.EffectId == node.EffectId).Status, Is.EqualTo(EffectNodeStatus.Blocked));
+            state = Restore(state); Answer(state, "location:pier:0");
             Assert.That(state.EffectRuntime.EffectNodes.Single(item => item.EffectId == node.EffectId).Status, Is.EqualTo(EffectNodeStatus.Completed));
             Assert.That(state.FindPlayer(1).CityLocationId, Is.EqualTo("mine")); Assert.That(new ItemZoneQuery().FindItem(state, id).SlotId, Is.EqualTo("location:pier:0"));
             Assert.That(state.EffectRuntime.RuleEvents.Any(item => item.EventType == InfluenceEventTypeIds.InfluenceRemoved), Is.False); Assert.That(state.EffectRuntime.RuleEvents.Count(item => item.EventType == CityMoveEventTypeIds.CityMoveCompleted), Is.EqualTo(1));

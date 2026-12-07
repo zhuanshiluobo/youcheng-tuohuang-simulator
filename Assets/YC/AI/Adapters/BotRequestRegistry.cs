@@ -100,6 +100,7 @@ namespace YC.AI.Adapters
             Add("effect.influence.move.target", "candidate_id", "owner", "influence");
             Add("effect.influence.remove.target", "candidate_id", "owner", "influence");
             Add("effect.city.move.target", "candidate_id", "owner", "city.move");
+            Add("effect.route.choose", "candidate_id", "owner", "route");
             Add("reward.choose", "candidate_id", "owner", "reward");
 
             return map;

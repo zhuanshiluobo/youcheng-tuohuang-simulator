@@ -34,65 +34,6 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void ExplorePaymentRecipientSelection_BuildsDefaultsAllowsValidSelectionAndEncodesRecipients()
-        {
-            var controller = new ExplorePaymentRecipientSelectionController();
-            var path = new MapPath
-            {
-                LocationIds = { "A", "B", "C" },
-                RouteIds = { "route-owned", "route-opponent", "route-system" }
-            };
-
-            Func<string, bool> hasLocalInfluence = routeId => routeId == "route-owned";
-            Func<string, List<int>> getOpponentOwners = routeId =>
-                routeId == "route-opponent" ? new List<int> { 2, 3 } : new List<int>();
-
-            Invoke(controller, "BuildForPath", path, hasLocalInfluence, getOpponentOwners);
-
-            var choices = (ICollection)GetProperty(controller, "Choices");
-            Assert.That(choices.Count, Is.EqualTo(1));
-            Assert.That((bool)GetProperty(controller, "HasChoices"), Is.True);
-            Assert.That(Invoke(controller, "EncodeRecipients"), Is.EqualTo("route-opponent=2"));
-
-            Assert.That(Invoke(controller, "SelectRecipient", "route-opponent", 3), Is.True);
-            Assert.That(Invoke(controller, "SelectRecipient", "route-opponent", 4), Is.False);
-            Assert.That(Invoke(controller, "EncodeRecipients"), Is.EqualTo("route-opponent=3"));
-        }
-
-        [Test]
-        public void ExplorePathSelection_KeepsTargetAndSelectsIndexedPathChoice()
-        {
-            var controller = new ExplorePathSelectionController();
-            var directPath = new MapPath
-            {
-                LocationIds = { "A", "B" },
-                RouteIds = { "R1" }
-            };
-            var tollPath = new MapPath
-            {
-                LocationIds = { "A", "C", "B" },
-                RouteIds = { "R2", "R3" }
-            };
-
-            Invoke(controller, "BeginTarget", "B");
-            Invoke(
-                controller,
-                "SetPathChoices",
-                new List<MapPath> { directPath, tollPath },
-                new Func<MapPath, int, string>((path, index) => "路线 " + (index + 1) + "：" + string.Join(",", path.RouteIds.ToArray())));
-
-            Assert.That(GetProperty(controller, "TargetLocationId"), Is.EqualTo("B"));
-            Assert.That(GetProperty(controller, "SelectedPath"), Is.Null);
-            var pathChoices = (IList)GetProperty(controller, "PathChoices");
-            Assert.That(pathChoices.Count, Is.EqualTo(2));
-            Assert.That(GetField(pathChoices[1], "Label"), Is.EqualTo("路线 2：R2,R3"));
-
-            Assert.That(Invoke(controller, "TrySelectPathChoice", 1), Is.True);
-            Assert.That(GetProperty(controller, "SelectedPath"), Is.SameAs(tollPath));
-            Assert.That(Invoke(controller, "TrySelectPathChoice", 2), Is.False);
-        }
-
-        [Test]
         public void ResourceCollectionSelection_TogglesLocationsBuildsRoutesAndEncodesPayments()
         {
             var controller = new ResourceCollectionSelectionController();

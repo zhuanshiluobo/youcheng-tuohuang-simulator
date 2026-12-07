@@ -995,13 +995,13 @@ namespace YC.Tests.EditMode
             Assert.That(fixture.View.Prompt, Is.Empty, "样式预览不应再显示重复的全局操作提示。");
 
             fixture.View.CityStyleOptions = null;
-            fixture.Presenter.BeginExploreAction();
+            fixture.Presenter.BeginDeployAction();
             fixture.Presenter.BeginDeclareCityStyle(CityStyleDatabase.MilitaryIndustrialArea);
 
             Assert.That(fixture.View.CityStyleOptions, Is.Null);
             Assert.That(fixture.Flow.CurrentMode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Flow.IsActive(fixture.Exploration), Is.True);
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.True);
+            Assert.That(fixture.Flow.IsActive(fixture.Influence), Is.True);
+            Assert.That(fixture.Influence.IsSelectingDeployTarget, Is.True);
             Assert.That(fixture.View.Prompt, Does.Contain("正在进行的行动"));
 
             fixture.Presenter.CityStyleInteraction.OpenPreview(CityStyleDatabase.MilitaryIndustrialArea);
@@ -1015,8 +1015,8 @@ namespace YC.Tests.EditMode
                 Assert.That(fixture.View.CityStyleOptions.Options[i].CanDeclare, Is.False);
             }
             Assert.That(fixture.Flow.CurrentMode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Flow.IsActive(fixture.Exploration), Is.True);
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.True);
+            Assert.That(fixture.Flow.IsActive(fixture.Influence), Is.True);
+            Assert.That(fixture.Influence.IsSelectingDeployTarget, Is.True);
             Assert.That(fixture.View.Prompt, Is.Empty, "不可宣告原因应显示在样式预览内，不应占用全局提示区。");
         }
 
@@ -1220,10 +1220,10 @@ namespace YC.Tests.EditMode
         {
             var fixture = CreateFixture();
             var markerState = AddMilitarySpecialActionMarker(fixture, "mode-marker");
-            fixture.Presenter.BeginExploreAction();
+            fixture.Presenter.BeginDeployAction();
             Assert.That(fixture.Flow.CurrentMode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Flow.IsActive(fixture.Exploration), Is.True);
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.True);
+            Assert.That(fixture.Flow.IsActive(fixture.Influence), Is.True);
+            Assert.That(fixture.Influence.IsSelectingDeployTarget, Is.True);
             fixture.Presenter.CityStyleInteraction.OpenPreview(CityStyleDatabase.MilitaryIndustrialArea);
             var marker = FindMarker(fixture.View.CityStyleOptions.CityStyleMarkers, markerState.InfluenceMarkerId);
             Assert.That(marker.CanDragForSpecialAction, Is.False, "旧选择模式中不应向玩家显示可拖标记。");
@@ -1269,14 +1269,12 @@ namespace YC.Tests.EditMode
         public void SwitchingWorkflow_CancelsPreviousSelectionAndTracksWorkflowIdentity()
         {
             var fixture = CreateFixture();
-            fixture.Presenter.BeginExploreAction();
-            Assert.That(fixture.Flow.IsActive(fixture.Exploration), Is.True);
+            fixture.Presenter.BeginMoveAction();
             Assert.That(fixture.Flow.CurrentMode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.True);
+            Assert.That(fixture.Presenter.IsSelectingMoveTarget, Is.True);
 
             fixture.Presenter.BeginDeployAction();
-            Assert.That(fixture.Exploration.Mode, Is.EqualTo(InteractionMode.ChooseAction));
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.False);
+            Assert.That(fixture.Presenter.IsSelectingMoveTarget, Is.False);
             Assert.That(fixture.Flow.IsActive(fixture.Influence), Is.True);
             Assert.That(fixture.Commands.SubmitCount, Is.Zero);
             Assert.That(fixture.Influence.IsSelectingDeployTarget, Is.True);
@@ -1286,10 +1284,12 @@ namespace YC.Tests.EditMode
         public void MainActionButton_SecondClickCancelsItsActiveSelection()
         {
             var fixture = CreateFixture();
+            var routeSelectionStarted = 0;
+            fixture.Exploration.BeginRouteSelection = () => routeSelectionStarted++;
 
             fixture.Presenter.BeginExploreAction();
-            fixture.Presenter.BeginExploreAction();
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.False);
+            Assert.That(routeSelectionStarted, Is.EqualTo(1));
+            Assert.That(fixture.Exploration.IsActive, Is.False);
             Assert.That(fixture.Flow.CurrentMode, Is.EqualTo(InteractionMode.ChooseAction));
             Assert.That(fixture.View.Highlights, Is.Empty);
 
@@ -1733,8 +1733,6 @@ namespace YC.Tests.EditMode
             public void HideDispatchDecision() { }
             public void RefreshInfluencePreview(bool pending, string source, string target) { }
             public void CompleteAction(string actionName) { CompletedAction = actionName; }
-            public void ShowExplorePathOptions(ExplorePathOptionsViewModel viewModel) { }
-            public void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel viewModel) { }
             public void ShowEventCardOptions(EventCardOptionsViewModel viewModel) { }
             public void CollapseEventOptions() { }
             public void HideEventOptions() { }

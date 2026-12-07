@@ -135,12 +135,6 @@ namespace YC.Presentation
 
             if (!mapView.ContainsHighlightedLocation(locationId)) { CancelConfirmation(true); return; }
 
-            if (coordinator.IsActive(exploration) && exploration.IsSelectingExploreTarget)
-            {
-                RequestExplore(locationId);
-                return;
-            }
-
             if (coordinator.IsActive(influence))
             {
                 var hadPendingConfirmation = influence.HasPendingConfirmation;
@@ -214,18 +208,6 @@ namespace YC.Presentation
                 refreshActionPanel();
                 view.ShowPrompt(GetCurrentPrompt());
             }
-        }
-
-        private void RequestExplore(string locationId)
-        {
-            int cost;
-            string error;
-            if (!exploration.TryEstimateGoldVoucherCost(locationId, out cost, out error))
-            {
-                view.ShowPrompt(error);
-                return;
-            }
-            Request("Explore", locationId, "探索：预计花费" + cost + "金券", () => exploration.SelectTarget(locationId));
         }
 
         private void Request(string actionKey, string targetId, string prompt, Action action)
