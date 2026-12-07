@@ -29,49 +29,51 @@ from typing import Any
 # (key, default_val, lo, hi, step_sigma)
 PARAM_SPECS: list[tuple[str, float, float, float, float]] = [
     # --- A. 5 条资源回合曲线控制点 (R1, R4, R8 -> 平滑插值 8 回合；Score 恒为 0.00 锁定不动) ---
-    ("gold_r1",  0.22, -0.10,  0.75, 0.12),
-    ("gold_r4",  0.40, -0.25,  0.75, 0.14),
-    ("gold_r8", -0.35, -0.95,  0.05, 0.14),
-    ("ori_r1",   0.00, -0.40,  0.45, 0.12),
-    ("ori_r4",  -0.25, -0.55,  0.25, 0.12),
-    ("ori_r8",  -0.55, -0.75, -0.20, 0.10),
-    ("shard_r1", 0.18, -0.20,  0.75, 0.14),
-    ("shard_r4", 0.30, -0.20,  0.75, 0.14),
-    ("shard_r8",-0.25, -0.65,  0.45, 0.16),
-    ("iron_r1", -0.10, -0.45,  0.40, 0.12),
-    ("iron_r4", -0.10, -0.45,  0.40, 0.12),
-    ("iron_r8", -0.30, -0.65,  0.45, 0.16),
-    ("pure_r1",  0.65,  0.00,  1.15, 0.16),
-    ("pure_r4",  0.35,  0.00,  0.85, 0.14),
-    ("pure_r8",  0.05, -0.10,  0.35, 0.08),
+    # 以 Track B v4 优胜山头 r1_isl2_proto_prov_mut（32 局独立盲测 33.92，32/32 Quiz 全通）为默认锚点
+    # 约束 R8 金券 <= -0.20（保证 KP-01 终局换矿恒通过）、R8 碎石 <= -0.10、R8 铁 <= 0.05（防终局囤积）
+    ("gold_r1",  0.250, -0.10,  0.75, 0.12),
+    ("gold_r4",  0.600, -0.25,  0.75, 0.14),
+    ("gold_r8", -0.250, -0.95, -0.20, 0.12),
+    ("ori_r1",   0.046, -0.40,  0.45, 0.12),
+    ("ori_r4",  -0.300, -0.58,  0.25, 0.12),
+    ("ori_r8",  -0.540, -0.75, -0.15, 0.10),
+    ("shard_r1", 0.150, -0.20,  0.75, 0.14),
+    ("shard_r4", 0.410, -0.20,  0.75, 0.14),
+    ("shard_r8",-0.100, -0.68, -0.10, 0.12),
+    ("iron_r1", -0.200, -0.45,  0.40, 0.12),
+    ("iron_r4", -0.100, -0.45,  0.40, 0.12),
+    ("iron_r8",  0.050, -0.68,  0.05, 0.12),
+    ("pure_r1",  0.920,  0.00,  1.15, 0.16),
+    ("pure_r4",  0.500,  0.00,  0.85, 0.14),
+    ("pure_r8",  0.250, -0.10,  0.35, 0.08),
     # --- B. 共享二/三层参数 ---
-    ("ar1_hold_scale", 0.60, 0.00, 1.50, 0.25),
-    ("opp_harm",       0.27, 0.08, 0.55, 0.08),
-    ("region_early",   0.30, 0.10, 0.65, 0.09),
-    ("region_abandon", 3.00, 1.50, 6.00, 0.70),
-    ("region_safe",    2.50, 1.20, 5.00, 0.60),
+    ("ar1_hold_scale", 0.60, 0.00, 1.50, 0.22),
+    ("opp_harm",       0.37, 0.08, 0.55, 0.08),
+    ("region_early",   0.25, 0.10, 0.65, 0.09),
+    ("region_abandon", 2.4113, 1.50, 6.00, 0.70),
+    ("region_safe",    3.70, 1.20, 5.00, 0.60),
     # --- C. RedZone 姿态叠加 ---
-    ("rz_opp_cost",      1.20, 0.70, 1.80, 0.16),
-    ("rz_approach",     11.00, 2.00, 20.0, 2.50),
-    ("rz_entry",        14.00, 3.00, 24.0, 3.00),
-    ("rz_move_base",     9.00, 0.00, 16.0, 2.50),
-    ("rz_unrev_scale",   1.35, 0.75, 2.00, 0.20),
-    ("rz_harvest_scale", 0.80, 0.45, 1.35, 0.15),
-    ("rz_region_scale",  0.95, 0.50, 1.60, 0.18),
-    ("rz_style_gap",     1.25, 0.75, 2.00, 0.20),
-    ("rz_build_prog",    5.50, 1.00, 14.0, 2.00),
-    ("rz_special_scale", 1.05, 0.75, 1.40, 0.10),
+    ("rz_opp_cost",      1.45, 0.70, 1.80, 0.16),
+    ("rz_approach",      9.20, 2.00, 20.0, 2.50),
+    ("rz_entry",        12.13, 3.00, 24.0, 3.00),
+    ("rz_move_base",     1.9996, 0.00, 16.0, 2.50),
+    ("rz_unrev_scale",   1.10, 0.75, 2.00, 0.20),
+    ("rz_harvest_scale", 0.70, 0.45, 1.35, 0.15),
+    ("rz_region_scale",  0.68, 0.50, 1.60, 0.18),
+    ("rz_style_gap",     0.9724, 0.75, 2.00, 0.20),
+    ("rz_build_prog",   13.67, 2.00, 16.0, 2.00),
+    ("rz_special_scale", 1.08, 0.75, 1.35, 0.10),
     # --- D. Camp 姿态叠加 ---
-    ("cp_opp_cost",      1.40, 0.75, 2.00, 0.18),
-    ("cp_approach",      3.50, 0.00,  9.0, 1.50),
-    ("cp_entry",         2.00, 0.00,  9.0, 1.80),
-    ("cp_move_base",     0.00, 0.00,  8.0, 1.50),
-    ("cp_unrev_scale",   0.90, 0.50, 1.50, 0.18),
-    ("cp_harvest_scale", 0.65, 0.40, 1.25, 0.15),
-    ("cp_region_scale",  0.85, 0.45, 1.50, 0.18),
-    ("cp_style_gap",     1.42, 0.85, 2.20, 0.22),
-    ("cp_build_prog",    8.50, 1.50, 16.0, 2.20),
-    ("cp_special_scale", 1.00, 0.75, 1.35, 0.10),
+    ("cp_opp_cost",      0.84, 0.75, 2.00, 0.18),
+    ("cp_approach",      0.90, 0.00,  9.0, 1.50),
+    ("cp_entry",         3.10, 0.00,  9.0, 1.80),
+    ("cp_move_base",     4.25, 0.00,  8.0, 1.50),
+    ("cp_unrev_scale",   1.3380, 0.50, 1.50, 0.18),
+    ("cp_harvest_scale", 0.49, 0.40, 1.25, 0.15),
+    ("cp_region_scale",  1.1340, 0.45, 1.50, 0.18),
+    ("cp_style_gap",     1.89, 0.85, 2.20, 0.22),
+    ("cp_build_prog",    4.75, 2.00, 16.0, 2.20),
+    ("cp_special_scale", 1.2065, 0.75, 1.35, 0.10),
 ]
 
 SPEC_MAP: dict[str, tuple[float, float, float, float]] = {
@@ -140,15 +142,20 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
 
     return [
         (
-            "proto_proven_A_equiv",
+            "proto_v4_winner",
+            make({}),
+        ),
+        (
+            "proto_v3_anchor",
             make({
-                # 复现消融 A 组（32.88 分、enterprise 35.31）在 Pure=12 账面下的等效高采矿/高建房曲线
-                "gold_r1": 0.25, "gold_r4": 0.60, "gold_r8": -0.25,
-                "ori_r1": -0.05, "ori_r4": -0.30, "ori_r8": -0.54,
-                "shard_r1": 0.15, "shard_r4": 0.48, "shard_r8": 0.35,
-                "iron_r1": -0.20, "iron_r4": -0.10, "iron_r8": 0.35,
-                "pure_r1": 0.92, "pure_r4": 0.50, "pure_r8": 0.25,
-                "ar1_hold_scale": 0.60,
+                "gold_r1": 0.306, "gold_r4": 0.517, "gold_r8": -0.250,
+                "ori_r1": -0.180, "ori_r4": -0.533, "ori_r8": -0.202,
+                "shard_r1": 0.155, "shard_r4": 0.392, "shard_r8": -0.545,
+                "iron_r1": -0.337, "iron_r4": -0.065, "iron_r8": -0.632,
+                "pure_r1": 0.675, "pure_r4": 0.670, "pure_r8": 0.060,
+                "ar1_hold_scale": 1.15, "region_abandon": 2.95,
+                "rz_move_base": 1.82, "rz_style_gap": 1.12,
+                "cp_unrev_scale": 1.41, "cp_region_scale": 1.15, "cp_special_scale": 1.27,
             }),
         ),
         (
@@ -581,7 +588,7 @@ def run_elastic_selfplay_batch(
             "total_matches": tot_total,
             "by_mode": by_mode,
         }
-        print(f"  => [{stage_name}] {name:26s} | fit={ev['fitness']:.3f} avg4m={ev['avg_score_4m']:.2f} win4m={ev['win_score_4m']:.2f} ok={ok_total}/{tot_total} | core={by_mode['core']['avg_score']:.1f} ent={by_mode['enterprise']['avg_score']:.1f} std={by_mode['standard']['avg_score']:.1f} epr={by_mode['entrepreneur']['avg_score']:.1f}", flush=True)
+        print(f"  => [{stage_name}] {name:26s} | fit={ev['fitness']:.3f} avg4m={ev['avg_score_4m']:.2f} win4m={ev['win_score_4m']:.2f} ok={ok_total}/{tot_total} | core={by_mode.get('core', {}).get('avg_score', 0.0):.1f} ent={by_mode.get('enterprise', {}).get('avg_score', 0.0):.1f} std={by_mode.get('standard', {}).get('avg_score', 0.0):.1f} epr={by_mode.get('entrepreneur', {}).get('avg_score', 0.0):.1f}", flush=True)
         records.append({
             "stage": stage_name,
             "name": name,
@@ -658,7 +665,7 @@ def write_multipeak_report(
             dist = normalized_distance(r["vec"], dvec)
             lines.append(
                 f"| `{r['name']}` | {e['fitness']:.3f} | **{e['avg_score_4m']:.2f}** | {e['win_score_4m']:.2f} | "
-                f"{bm['core']['avg_score']:.1f} | {bm['enterprise']['avg_score']:.1f} | {bm['standard']['avg_score']:.1f} | {bm['entrepreneur']['avg_score']:.1f} | "
+                f"{bm.get('core', {}).get('avg_score', 0.0):.1f} | {bm.get('enterprise', {}).get('avg_score', 0.0):.1f} | {bm.get('standard', {}).get('avg_score', 0.0):.1f} | {bm.get('entrepreneur', {}).get('avg_score', 0.0):.1f} | "
                 f"{e['ok_matches']}/{e['total_matches']} | {dist:.3f} |"
             )
 
@@ -700,6 +707,7 @@ def main() -> None:
     parser.add_argument("--s3-games", type=int, default=4, help="阶段 3 每模式独立随机局数（4=16 局/候选）")
     parser.add_argument("--blind-games", type=int, default=8, help="阶段 4 最终盲测每模式独立随机局数（8=32 局）")
     parser.add_argument("--iters", type=int, default=4, help="阶段 3 多岛演化轮数")
+    parser.add_argument("--modes", default="core,enterprise,standard,entrepreneur", help="逗号分隔的训练模式子集（默认全 4 模式；可指定 standard 或 entrepreneur 做单环境专项探测）")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out-dir", required=True)
@@ -709,6 +717,12 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    global MODES_SLOW_FIRST, MODES_REPORT_ORDER
+    req_modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    slow_order = ["entrepreneur", "standard", "enterprise", "core"]
+    rep_order = ["core", "enterprise", "standard", "entrepreneur"]
+    MODES_SLOW_FIRST = [m for m in slow_order if m in req_modes] or list(slow_order)
+    MODES_REPORT_ORDER = [m for m in rep_order if m in req_modes] or list(rep_order)
     rng = random.Random(args.seed)
     sim_cmd = resolve_sim_cmd(args.sim_exe, args.dotnet_exe)
 

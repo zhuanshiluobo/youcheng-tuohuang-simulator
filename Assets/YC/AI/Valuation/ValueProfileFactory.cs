@@ -16,10 +16,10 @@ namespace YC.AI.Valuation
                 ProfileVersion = profileVersion,
                 ActionOpportunityCostScale = 1.45,
                 OpponentHarmWeight = 0.37,
-                RegionEarlyWeight = 0.34,
-                RegionAbandonDeficit = 3.04,
+                RegionEarlyWeight = 0.25,
+                RegionAbandonDeficit = 2.4113,
                 RegionSafeLead = 3.70,
-                Ar1CharacterHoldThresholdScale = 1.15,
+                Ar1CharacterHoldThresholdScale = 0.60,
                 ScoringConfig = new EndgameScoringConfig
                 {
                     PureOriginiumScorePerUnit = 1,
@@ -74,13 +74,12 @@ namespace YC.AI.Valuation
             AddRef("operator.dispatch", 12.0, 22.0, 15.0, true, true, "1 次干员特派静态参考（下界 12 为放弃特派保底 +1 分，随剩余回合与牌库由第三层动态调整）");
 
             // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1）
-            // 锁定第一层静态锚点（Score=12, PureOriginium=12）不变，回填 Track B v3 432 局独立随机种子多峰寻优优胜山头（lhs_05 / r3_isl1_lhs_05_de），
-            // 并收紧 R7-R8 金券为负确保 KP-01 与 32/32 Quiz 全通：
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.306, 0.377, 0.447, 0.517, 0.350, 0.160, -0.050, -0.250 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { -0.180, -0.300, -0.420, -0.533, -0.450, -0.368, -0.285, -0.202 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.155, 0.234, 0.313, 0.392, 0.158, -0.076, -0.310, -0.545 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.337, -0.246, -0.155, -0.065, -0.206, -0.348, -0.490, -0.632 };
-            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.675, 0.675, 0.675, 0.670, 0.518, 0.367, 0.215, 0.060 };
+            // 锁定第一层静态锚点（Score=12, PureOriginium=12）不变，回填 Track B v4 400 局独立随机种子多峰寻优优胜山头（r1_isl2_proto_prov_mut，32 局盲测 33.92，32/32 Quiz 全通）：
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.250, 0.367, 0.483, 0.600, 0.388, 0.175, -0.037, -0.250 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.046, -0.070, -0.185, -0.300, -0.360, -0.420, -0.480, -0.540 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.150, 0.237, 0.324, 0.410, 0.283, 0.155, 0.028, -0.100 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.200, -0.167, -0.133, -0.100, -0.062, -0.025, 0.013, 0.050 };
+            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.920, 0.780, 0.640, 0.500, 0.438, 0.375, 0.312, 0.250 };
             profile.RoundConversionCurves[AssetValueKind.Score] = new[] { 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00 };
 
             // 4. 固定参考价基准档（c = 0）所需辅助也可按此复制后归零
@@ -115,9 +114,9 @@ namespace YC.AI.Valuation
         }
 
         /// <summary>
-        /// 蹲坑基建路线预设（高城市样式缺口权重 + 强特殊行动消化动数，基于 Track B v3 多峰优胜山头）。
+        /// 蹲坑基建路线预设（高城市样式缺口权重 + 强特殊行动消化动数，基于 Track B v4 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v4")
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v5")
         {
             var profile = CreateDefault(profileVersion);
             profile.OpponentHarmWeight = 0.37;
@@ -125,41 +124,41 @@ namespace YC.AI.Valuation
             profile.RedZoneApproachPotential = 0.90;
             profile.RedZoneEntryBonus = 3.10;
             profile.CityMoveBaseBonus = 4.25;
-            profile.UnrevealedCityMoveEventScale = 1.41;
+            profile.UnrevealedCityMoveEventScale = 1.3380;
             profile.HarvestSpatialScale = 0.49;
-            profile.RegionControlScale = 1.15;
-            profile.RegionEarlyWeight = 0.34;
-            profile.RegionAbandonDeficit = 3.04;
+            profile.RegionControlScale = 1.1340;
+            profile.RegionEarlyWeight = 0.25;
+            profile.RegionAbandonDeficit = 2.4113;
             profile.RegionSafeLead = 3.70;
             profile.CityStyleGapScale = 1.89;
             profile.BuildFacilityBoardProgressBonus = 4.75;
-            profile.SpecialActionScale = 1.27;
-            profile.Ar1CharacterHoldThresholdScale = 1.15;
+            profile.SpecialActionScale = 1.2065;
+            profile.Ar1CharacterHoldThresholdScale = 0.60;
             ValidateProfile(profile);
             return profile;
         }
 
         /// <summary>
-        /// 主动进红区路线预设（强化红区发育与全盘满建房推进、抑制无收益裸移城，基于 Track B v3 多峰优胜山头）。
+        /// 主动进红区路线预设（强化红区发育与全盘满建房推进、抑制无收益裸移城，基于 Track B v4 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v4")
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v5")
         {
             var profile = CreateDefault(profileVersion);
             profile.OpponentHarmWeight = 0.37;
             profile.ActionOpportunityCostScale = 1.45;
             profile.RedZoneApproachPotential = 9.20;
             profile.RedZoneEntryBonus = 12.13;
-            profile.CityMoveBaseBonus = 1.82;
+            profile.CityMoveBaseBonus = 1.9996;
             profile.UnrevealedCityMoveEventScale = 1.10;
             profile.HarvestSpatialScale = 0.70;
             profile.RegionControlScale = 0.68;
-            profile.RegionEarlyWeight = 0.34;
-            profile.RegionAbandonDeficit = 3.04;
+            profile.RegionEarlyWeight = 0.25;
+            profile.RegionAbandonDeficit = 2.4113;
             profile.RegionSafeLead = 3.70;
-            profile.CityStyleGapScale = 1.12;
+            profile.CityStyleGapScale = 0.9724;
             profile.BuildFacilityBoardProgressBonus = 13.67;
             profile.SpecialActionScale = 1.08;
-            profile.Ar1CharacterHoldThresholdScale = 1.15;
+            profile.Ar1CharacterHoldThresholdScale = 0.60;
             ValidateProfile(profile);
             return profile;
         }

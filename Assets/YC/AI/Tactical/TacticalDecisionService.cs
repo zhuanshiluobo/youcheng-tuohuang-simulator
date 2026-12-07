@@ -17,11 +17,11 @@ namespace YC.AI.Tactical
         public double ActionOpportunityCostScale = 1.45;
         public double RedZoneApproachPotential = 9.20;
         public double RedZoneEntryBonus = 12.13;
-        public double CityMoveBaseBonus = 1.82;
+        public double CityMoveBaseBonus = 1.9996;
         public double UnrevealedCityMoveEventScale = 1.10;
         public double HarvestSpatialScale = 0.70;
         public double RegionControlScale = 0.68;
-        public double CityStyleGapScale = 1.12;
+        public double CityStyleGapScale = 0.9724;
         public double BuildFacilityBoardProgressBonus = 13.67;
         public double SpecialActionScale = 1.08;
 
@@ -33,12 +33,12 @@ namespace YC.AI.Tactical
             RedZoneApproachPotential = 0.90,
             RedZoneEntryBonus = 3.10,
             CityMoveBaseBonus = 4.25,
-            UnrevealedCityMoveEventScale = 1.41,
+            UnrevealedCityMoveEventScale = 1.3380,
             HarvestSpatialScale = 0.49,
-            RegionControlScale = 1.15,
+            RegionControlScale = 1.1340,
             CityStyleGapScale = 1.89,
             BuildFacilityBoardProgressBonus = 4.75,
-            SpecialActionScale = 1.27
+            SpecialActionScale = 1.2065
         };
     }
 
