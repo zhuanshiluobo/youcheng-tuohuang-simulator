@@ -807,8 +807,6 @@ namespace YC.Tests.EditMode
             public void ShowBuildFacilityDraft(BuildFacilityDraftViewModel value) { }
             public void HideBuildFacilityDraft() { }
             public void ShowCityStyleOptions(CityStyleOptionsViewModel value) { }
-            public void ShowExplorePathOptions(ExplorePathOptionsViewModel value) { }
-            public void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel value) { }
             public void ShowEventCardOptions(EventCardOptionsViewModel value) { }
             public void CollapseEventOptions() { }
             public void HideEventOptions() { }

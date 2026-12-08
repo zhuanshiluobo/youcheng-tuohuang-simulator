@@ -244,12 +244,6 @@ namespace YC.Presentation.Workflows
             }
         }
 
-        public void BeginAdditionalExploreAction(PendingCardSessionState pending, string optionId)
-        {
-            explorationEventPresenter.PrepareAdditionalExplore(pending, optionId);
-            flowCoordinator.Activate(explorationEventPresenter);
-        }
-
         public void CancelAdditionalExploreAction()
         {
             if (flowCoordinator.IsActive(explorationEventPresenter))

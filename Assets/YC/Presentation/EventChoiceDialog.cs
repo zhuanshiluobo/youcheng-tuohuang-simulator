@@ -76,16 +76,12 @@ namespace YC.Presentation
         public void ShowEventCardOptions(
             EventCardDefinition card,
             string metadataLabel,
-            IReadOnlyList<ExplorePaymentChoice> paymentChoices,
-            IReadOnlyDictionary<string, int> paymentRecipients,
-            Func<int, string> getPlayerDisplayName,
-            Action<int> onChoiceSelected,
-            Action<string, int> onPaymentRecipientSelected)
+            Action<int> onChoiceSelected)
         {
             if (card == null || card.EventChoiceSchemaVersion != 1)
                 throw new ArgumentException("事件选择要求版本 1 的事件定义。", nameof(card));
-            ShowEventCardOptionsCore(card, metadataLabel, paymentChoices, paymentRecipients, getPlayerDisplayName,
-                (index, _) => onChoiceSelected?.Invoke(index), onPaymentRecipientSelected);
+            ShowEventCardOptionsCore(card, metadataLabel,
+                (index, _) => onChoiceSelected?.Invoke(index));
         }
 
         public void ShowEventCardOptionsWithStableIds(EventCardDefinition card, string metadataLabel,
@@ -93,14 +89,12 @@ namespace YC.Presentation
         {
             if (card == null || card.EventChoiceSchemaVersion != 1)
                 throw new ArgumentException("稳定事件选择要求版本 1 的事件定义。", nameof(card));
-            ShowEventCardOptionsCore(card, metadataLabel, null, null, null,
-                (_, choiceId) => onChoiceSelected?.Invoke(choiceId), null);
+            ShowEventCardOptionsCore(card, metadataLabel,
+                (_, choiceId) => onChoiceSelected?.Invoke(choiceId));
         }
 
         private void ShowEventCardOptionsCore(EventCardDefinition card, string metadataLabel,
-            IReadOnlyList<ExplorePaymentChoice> paymentChoices, IReadOnlyDictionary<string, int> paymentRecipients,
-            Func<int, string> getPlayerDisplayName, Action<int, string> onChoiceSelected,
-            Action<string, int> onPaymentRecipientSelected)
+            Action<int, string> onChoiceSelected)
         {
             var choiceCount = card.Choices.Count;
             if (choiceCount == 0)
@@ -120,7 +114,6 @@ namespace YC.Presentation
             }
 
             var layout = GetLayoutProfile();
-            var paymentChoiceCount = paymentChoices == null ? 0 : paymentChoices.Count;
             var description = string.IsNullOrEmpty(card.Description) ? string.Empty : card.Description;
             var titleTop = layout.EventCardTopPadding;
             var titleHeight = layout.EventTitleLayout.SizeDelta.y;
@@ -135,12 +128,10 @@ namespace YC.Presentation
                 layout.EventCardPanelWidth * layout.EventCardDescriptionWidthRatio,
                 layout.EventCardDescriptionMinHeight,
                 dialogRegistry.EventChoiceDialogPrefab?.DescriptionText);
-            var descriptionCenterY = -(descriptionTop + descriptionHeight * 0.5f);
             var descriptionBottom = descriptionTop + descriptionHeight;
             var firstChoiceCenterOffset = CalculateFirstChoiceCenterOffset(
                 layout,
-                descriptionBottom,
-                paymentChoiceCount);
+                descriptionBottom);
             var lastChoiceBottom = firstChoiceCenterOffset +
                                    (choiceCount - 1) * layout.EventCardChoiceStep +
                                    layout.ChoiceRowTemplateLayout.SizeDelta.y * 0.5f;
@@ -163,17 +154,7 @@ namespace YC.Presentation
             view.MetadataText.text = metadataLabel ?? string.Empty;
             view.DescriptionText.gameObject.SetActive(true);
             BindDescriptionContent(string.IsNullOrEmpty(card.Description) ? view.EmptyEventDescriptionText : card.Description, card.DescriptionRef);
-            view.EventPaymentRouteHost.gameObject.SetActive(paymentChoiceCount > 0);
-
-            CreateExplorePaymentRecipientControls(
-                layout,
-                view.EventPaymentRouteHost,
-                paymentChoices,
-                paymentRecipients,
-                getPlayerDisplayName,
-                onPaymentRecipientSelected,
-                descriptionBottom + layout.EventCardPaymentFirstRowGap,
-                layout.EventCardPaymentRowStep);
+            view.EventPaymentRouteHost.gameObject.SetActive(false);
 
             for (var i = 0; i < choiceCount; i++)
             {
@@ -289,75 +270,6 @@ namespace YC.Presentation
         }
 
 
-
-        public void ShowExplorePathOptions(
-            IReadOnlyList<ExplorePathChoice> pathChoices,
-            Action<int> onPathSelected)
-        {
-            var layout = GetLayoutProfile();
-            var pathChoiceCount = pathChoices == null ? 0 : pathChoices.Count;
-            if (!PrepareView(
-                    EventChoiceDialogMode.ExplorePath,
-                    "Explore Path Overlay",
-                    "Path Panel",
-                    new Vector2(
-                        layout.ExplorePathPanelWidth,
-                        layout.ExplorePathPanelBaseHeight +
-                        pathChoiceCount * layout.ExplorePathPanelRowStep),
-                    layout.ExplorePathPanelPosition,
-                    true))
-            {
-                return;
-            }
-
-
-            for (var i = 0; i < pathChoiceCount; i++)
-            {
-                var capturedIndex = i;
-                var row = view.CreatePathRow(view.ExplorePathHost);
-                row.Root.gameObject.name = "Path Choice " + (i + 1);
-                row.Label.text = pathChoices[i].Label;
-                BindInput(row.Button,() => InvokeStep(
-                    () => onPathSelected?.Invoke(capturedIndex)));
-            }
-        }
-
-        public void ShowExplorePaymentOptions(
-            IReadOnlyList<ExplorePaymentChoice> paymentChoices,
-            IReadOnlyDictionary<string, int> paymentRecipients,
-            Func<int, string> getPlayerDisplayName,
-            Action<string, int> onPaymentRecipientSelected,
-            Action onConfirm)
-        {
-            var layout = GetLayoutProfile();
-            var paymentChoiceCount = paymentChoices == null ? 0 : paymentChoices.Count;
-            if (!PrepareView(
-                    EventChoiceDialogMode.ExplorePayment,
-                    "Explore Payment Overlay",
-                    "Payment Panel",
-                    new Vector2(
-                        layout.ExplorePaymentPanelWidth,
-                        layout.ExplorePaymentPanelBaseHeight +
-                        paymentChoiceCount * layout.ExplorePaymentPanelRowStep),
-                    layout.ExplorePaymentPanelPosition,
-                    true))
-            {
-                return;
-            }
-
-
-            CreateExplorePaymentRecipientControls(
-                layout,
-                view.ExplorePaymentRouteHost,
-                paymentChoices,
-                paymentRecipients,
-                getPlayerDisplayName,
-                onPaymentRecipientSelected,
-                layout.ExplorePaymentFirstRouteOffset,
-                layout.ExplorePaymentPanelRowStep);
-
-            BindInput(view.ExploreConfirmButton,() => InvokeStep(onConfirm));
-        }
 
         public void ShowConditionPayment(InteractionRequestProjection request, GameplayTextDocument description,
             Action<Component, GameplayTextDocument, bool> renderText,
@@ -688,71 +600,11 @@ namespace YC.Presentation
 
 
 
-        private void CreateExplorePaymentRecipientControls(
-            EventChoiceDialogLayoutProfile layout,
-            RectTransform parent,
-            IReadOnlyList<ExplorePaymentChoice> paymentChoices,
-            IReadOnlyDictionary<string, int> paymentRecipients,
-            Func<int, string> getPlayerDisplayName,
-            Action<string, int> onPaymentRecipientSelected,
-            float firstRowOffset,
-            float rowStep)
-        {
-            if (paymentChoices == null || paymentChoices.Count <= 0)
-            {
-                return;
-            }
-
-            for (var i = 0; i < paymentChoices.Count; i++)
-            {
-                var choice = paymentChoices[i];
-                var rowY = -firstRowOffset - i * rowStep;
-                var route = view.CreatePaymentRouteRow(parent);
-                route.Root.gameObject.name = "Payment " + choice.RouteId;
-                route.Label.text = string.Format(view.ExploreTollRouteFormat, FormatRouteDisplayLabel(choice.RouteId));
-
-                for (var ownerIndex = 0; ownerIndex < choice.RecipientPlayerIds.Count; ownerIndex++)
-                {
-                    var recipientPlayerId = choice.RecipientPlayerIds[ownerIndex];
-                    var routeId = choice.RouteId;
-                    var selectedRecipientId = 0;
-                    if (paymentRecipients != null)
-                    {
-                        paymentRecipients.TryGetValue(routeId, out selectedRecipientId);
-                    }
-
-                    var recipient = view.CreatePaymentRecipientButton(route.RecipientHost);
-                    recipient.Root.gameObject.name =
-                        "Payment Recipient " + routeId + " " + recipientPlayerId;
-                    var outline = recipient.Root.GetComponent<Outline>();
-                    outline.effectColor = selectedRecipientId == recipientPlayerId
-                        ? UiTheme.GoldOutline
-                        : UiTheme.GoldOutlineThin;
-                    recipient.Label.text = getPlayerDisplayName == null
-                        ? recipientPlayerId.ToString()
-                        : getPlayerDisplayName(recipientPlayerId);
-                    BindInput(recipient.Button,() => InvokeStep(
-                        () => onPaymentRecipientSelected?.Invoke(routeId, recipientPlayerId)));
-                }
-            }
-        }
-
         private static float CalculateFirstChoiceCenterOffset(
             EventChoiceDialogLayoutProfile layout,
-            float descriptionBottom,
-            int paymentChoiceCount)
+            float descriptionBottom)
         {
-            if (paymentChoiceCount <= 0)
-            {
-                return descriptionBottom + layout.EventCardNoPaymentChoiceGap +
-                       layout.ChoiceRowTemplateLayout.SizeDelta.y * 0.5f;
-            }
-
-            var firstPaymentCenter = descriptionBottom + layout.EventCardPaymentFirstRowGap;
-            var lastPaymentBottom = firstPaymentCenter +
-                                    (paymentChoiceCount - 1) * layout.EventCardPaymentRowStep +
-                                    layout.PaymentRouteTemplateLayout.SizeDelta.y * 0.5f;
-            return lastPaymentBottom + layout.EventCardPaymentChoiceGap +
+            return descriptionBottom + layout.EventCardNoPaymentChoiceGap +
                    layout.ChoiceRowTemplateLayout.SizeDelta.y * 0.5f;
         }
 

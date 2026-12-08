@@ -146,14 +146,17 @@ namespace YC.Domain.Maps
                     continue;
                 }
 
-                var route = mapQuery.FindRoute(currentLocationId, nextLocationId);
-                currentPath.LocationIds.Add(nextLocationId);
-                currentPath.RouteIds.Add(route.RouteId);
+                var routes = mapQuery.FindRoutes(currentLocationId, nextLocationId);
+                for (var routeIndex = 0; routeIndex < routes.Count; routeIndex++)
+                {
+                    currentPath.LocationIds.Add(nextLocationId);
+                    currentPath.RouteIds.Add(routes[routeIndex].RouteId);
 
-                Explore(currentPath, targetLocationId, maxSteps, results);
+                    Explore(currentPath, targetLocationId, maxSteps, results);
 
-                currentPath.RouteIds.RemoveAt(currentPath.RouteIds.Count - 1);
-                currentPath.LocationIds.RemoveAt(currentPath.LocationIds.Count - 1);
+                    currentPath.RouteIds.RemoveAt(currentPath.RouteIds.Count - 1);
+                    currentPath.LocationIds.RemoveAt(currentPath.LocationIds.Count - 1);
+                }
             }
         }
 

@@ -163,15 +163,6 @@ namespace YC.Presentation
         public void RefreshActionPanel() => refreshActionPanel();
         public void CompleteAction(string actionName) => turnActionPresenter.CompleteAction(actionName);
 
-        public void ShowExplorePathOptions(ExplorePathOptionsViewModel model)
-        {
-            if (!shuttingDown && model != null) eventChoiceDialog.ShowExplorePathOptions(model.Choices, model.SelectPath);
-        }
-        public void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel model)
-        {
-            if (!shuttingDown && model != null) eventChoiceDialog.ShowExplorePaymentOptions(
-                model.Choices, model.RecipientsByRouteId, getPlayerDisplayName, model.SelectRecipient, model.Confirm);
-        }
         public void ShowEventCardOptions(EventCardOptionsViewModel model)
         {
             if (shuttingDown || model == null)
@@ -183,11 +174,7 @@ namespace YC.Presentation
             eventChoiceDialog.ShowEventCardOptions(
                 model.Card,
                 model.MetadataLabel,
-                model.PaymentChoices,
-                model.RecipientsByRouteId,
-                getPlayerDisplayName,
-                model.SelectChoice,
-                model.SelectRecipient);
+                model.SelectChoice);
         }
 
         private Color ResolveEventChoiceHighlightColor()

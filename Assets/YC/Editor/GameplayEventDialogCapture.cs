@@ -17,7 +17,7 @@ namespace YC.Presentation.Editor
     /// <summary>只读组件诊断：真实场景 Registry 和 Show 方法，不提交规则命令、不保存或生成资产。</summary>
     public static class GameplayEventDialogCapture
     {
-        private enum Case { EventArtwork, EventText, ExplorePath, ExplorePayment, ResourceRecipients,
+        private enum Case { EventArtwork, EventText, ResourceRecipients,
             ResourceBank, CharacterSecondEffect = 8 }
         private static Vector2Int[] sizes;
         private static Case[] cases;
@@ -65,7 +65,7 @@ namespace YC.Presentation.Editor
             new Vector2Int(1920, 1080) }, (Case[])Enum.GetValues(typeof(Case)));
 
         public static void RunNarrow() => Begin(new[] { new Vector2Int(1024, 768), new Vector2Int(900, 600) },
-            new[] { Case.EventArtwork, Case.ExplorePayment, Case.ResourceRecipients });
+            new[] { Case.EventArtwork, Case.ResourceRecipients });
 
         public static void RunFoundationFinal() => Begin(new[] { new Vector2Int(1920, 1080), new Vector2Int(900, 600) },
             (Case[])Enum.GetValues(typeof(Case)));
@@ -146,11 +146,7 @@ namespace YC.Presentation.Editor
                     new Func<RectTransform>(() => hud.Canvas.transform as RectTransform) });
             Action clicked = () => callbackCount++;
             Action<int> selected = _ => callbackCount++;
-            Action<string, int> recipient = (_, __) => callbackCount++;
             Func<int, string> playerName = id => "诊断玩家" + id;
-            var routes = Enumerable.Range(1, 6).Select(i => new ExplorePaymentChoice("诊断航道-" + i,
-                new List<int> { 2, 3, 4 })).ToList();
-            var recipients = routes.ToDictionary(route => route.RouteId, _ => 2);
             switch (cases[caseIndex])
             {
                 case Case.EventArtwork:
@@ -158,21 +154,14 @@ namespace YC.Presentation.Editor
                         .Select(EventCardDatabase.Get).FirstOrDefault(card => card != null && card.ChoiceRewards.Count > 0 &&
                             hud.DialogRegistry.CardVisualCatalog.GetEvent(card.CardId) != null);
                     if (actualCard == null) { waiting = "正式事件卡图尚未就绪"; return false; }
-                    Invoke("ShowEventCardOptions", actualCard, "组件诊断 · 源岩资源点", null, null, playerName, selected, recipient);
+                    Invoke("ShowEventCardOptions", actualCard, "组件诊断 · 源岩资源点", selected);
                     break;
                 case Case.EventText:
                     var sample = new EventCardDefinition { CardId = "dialogs.diagnostic.event-text", Name = "文字事件组件诊断",
-                        Description = "此页使用诊断候选检查长文本、付款对象和滚动布局。选择不会触发游戏规则。" };
+                        Description = "此页使用诊断候选检查长文本和滚动布局。选择不会触发游戏规则。" };
                     for (var i = 0; i < 10; i++)
                     { sample.ChoiceDescriptions.Add("诊断选项 " + (i + 1) + "：检查多行说明在实际内容宽度下的换行和完整显示。"); sample.ChoiceRewards.Add(new ResourceSet()); }
-                    Invoke("ShowEventCardOptions", sample, "组件诊断", routes.Take(2).ToList(), recipients, playerName, selected, recipient);
-                    break;
-                case Case.ExplorePath:
-                    Invoke("ShowExplorePathOptions", Enumerable.Range(1, 10).Select(i => new ExplorePathChoice(null,
-                        "诊断路线 " + i + "：城市 → 相邻航道 → 目标资源点；检查列表末项可达。")).ToList(), selected);
-                    break;
-                case Case.ExplorePayment:
-                    Invoke("ShowExplorePaymentOptions", routes, recipients, playerName, recipient, clicked);
+                    Invoke("ShowEventCardOptions", sample, "组件诊断", selected);
                     break;
                 case Case.ResourceRecipients:
                     Invoke("ShowResourceCollectionPaymentOptions", "诊断航道", 3, Enumerable.Range(2, 8).ToArray(),

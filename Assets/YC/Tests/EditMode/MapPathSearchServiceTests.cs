@@ -36,10 +36,26 @@ namespace YC.Tests.EditMode
             var service = new MapPathSearchService(mapQuery);
 
             var paths = service.EnumerateSimplePaths("D-01", "D-03", 2)
-                .Select(path => string.Join(">", path.LocationIds))
+                .Select(path => string.Join(">", path.LocationIds) + "|" + string.Join(",", path.RouteIds))
                 .ToArray();
 
-            Assert.That(paths, Is.EquivalentTo(new[] { "D-01>A-03>D-03", "D-01>D-02>D-03", "D-01>D-03" }));
+            Assert.That(paths, Is.EquivalentTo(new[]
+            {
+                "D-01>A-03>D-03|D1,D1",
+                "D-01>D-02>D-03|D1,D1",
+                "D-01>D-02>D-03|D1,D2",
+                "D-01>D-03|D1"
+            }));
+        }
+
+        [Test]
+        public void FindRoutes_ReturnsAllParallelRoutesBetweenLocations()
+        {
+            var mapQuery = new MapQueryService(StaticMapDefinitions.CreateFourPlayerMap());
+
+            Assert.That(mapQuery.FindRoutes("D-02", "D-03").Select(r => r.RouteId), Is.EquivalentTo(new[] { "D1", "D2" }));
+            Assert.That(mapQuery.FindRoutes("B-02", "C-01").Select(r => r.RouteId), Is.EquivalentTo(new[] { "B2", "C2" }));
+            Assert.That(mapQuery.FindRoutes("A-01", "G-01").Select(r => r.RouteId), Is.EquivalentTo(new[] { "R1", "R2" }));
         }
 
         [Test]

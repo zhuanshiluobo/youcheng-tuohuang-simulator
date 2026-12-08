@@ -80,10 +80,6 @@ namespace YC.Domain.Harvest
             IDictionary<string, int> paymentRecipientsByRouteId)
             => CollectCore(state, playerId, locationIds, routeIds, paymentRecipientsByRouteId, "normal", -1);
 
-        public ResourceCollectionResult CollectExtra(GameState state, int playerId, IReadOnlyList<string> locationIds, IReadOnlyList<string> routeIds,
-            IDictionary<string, int> paymentRecipientsByRouteId, int startGoldVoucherAmount)
-            => CollectCore(state, playerId, locationIds, routeIds, paymentRecipientsByRouteId, "extra", startGoldVoucherAmount);
-
         private ResourceCollectionResult CollectCore(GameState state, int playerId, IReadOnlyList<string> locationIds, IReadOnlyList<string> routeIds,
             IDictionary<string, int> paymentRecipientsByRouteId, string scope, int startGold, bool allowCollectionSelections = false,
             CollectionFreeLocationResult preparedFree = null, bool legacyPlan = false)
@@ -143,9 +139,6 @@ namespace YC.Domain.Harvest
             IReadOnlyList<string> routeIds,
             IDictionary<string, int> paymentRecipientsByRouteId)
             => CanCollectCore(state, playerId, locationIds, routeIds, paymentRecipientsByRouteId, "normal", -1);
-
-        public ValidationResult CanCollectExtra(GameState state, int playerId, IReadOnlyList<string> locationIds, IReadOnlyList<string> routeIds,
-            IDictionary<string, int> recipients, int startGold) => CanCollectCore(state, playerId, locationIds, routeIds, recipients, "extra", startGold);
 
         // 仅权威选择Effect使用；并行普通采集请求不阻塞另一已复验的玩家结算。
         internal ResourceCollectionResult CollectSelection(GameState state, int playerId, IReadOnlyList<string> locations, IReadOnlyList<string> routes,
@@ -556,99 +549,6 @@ namespace YC.Domain.Harvest
             return false;
         }
 
-        private List<MapPath> BuildDefaultPaths(string sourceLocationId, IReadOnlyList<string> locationIds)
-        {
-            var paths = new List<MapPath>();
-            var pathSearch = new MapPathSearchService(mapQuery);
-            for (var i = 0; i < locationIds.Count; i++)
-            {
-                paths.Add(pathSearch.FindShortestPath(sourceLocationId, locationIds[i]));
-            }
-
-            return paths;
-        }
-
-        private static List<string> CollectUniqueRouteIds(IReadOnlyList<MapPath> paths)
-        {
-            var routeIds = new List<string>();
-            for (var i = 0; i < paths.Count; i++)
-            {
-                var path = paths[i];
-                for (var routeIndex = 0; routeIndex < path.RouteIds.Count; routeIndex++)
-                {
-                    var routeId = path.RouteIds[routeIndex];
-                    if (!routeIds.Contains(routeId))
-                    {
-                        routeIds.Add(routeId);
-                    }
-                }
-            }
-
-            return routeIds;
-        }
-
-        private IReadOnlyList<string> ResolveCollectionRouteIds(
-            string sourceLocationId,
-            IReadOnlyList<string> locationIds,
-            IReadOnlyList<string> explicitRouteIds)
-        {
-            var normalizedRouteIds = NormalizeRouteIds(explicitRouteIds);
-            if (normalizedRouteIds.Count > 0)
-            {
-                return normalizedRouteIds;
-            }
-
-            var paths = BuildDefaultPaths(sourceLocationId, locationIds);
-            return CollectUniqueRouteIds(paths);
-        }
-
-        private ValidationResult ValidateCollectionRoutes(
-            string sourceLocationId,
-            IReadOnlyList<string> locationIds,
-            IReadOnlyList<string> routeIds)
-        {
-            for (var i = 0; i < routeIds.Count; i++)
-            {
-                try
-                {
-                    mapQuery.GetRoute(routeIds[i]);
-                }
-                catch (ArgumentException)
-                {
-                    return ValidationResult.Failure(CommandErrorCode.InvalidTarget, "采集路线包含不存在的航道。");
-                }
-            }
-
-            if (!CanReachLocationsUsingRoutes(sourceLocationId, locationIds, routeIds))
-            {
-                return ValidationResult.Failure(CommandErrorCode.InvalidTarget, "采集目标必须能通过已选择的航道联通。");
-            }
-
-            return ValidationResult.Success;
-        }
-
-        private bool CanReachLocationsUsingRoutes(
-            string sourceLocationId,
-            IReadOnlyList<string> locationIds,
-            IReadOnlyList<string> routeIds)
-        {
-            if (locationIds.Count == 0)
-            {
-                return true;
-            }
-
-            var reachable = BuildReachableLocations(sourceLocationId, routeIds);
-            for (var i = 0; i < locationIds.Count; i++)
-            {
-                if (!reachable.Contains(locationIds[i]))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
         private HashSet<string> BuildReachableLocations(string sourceLocationId, IReadOnlyList<string> routeIds)
         {
             var allowedRoutes = new HashSet<string>(routeIds);
@@ -709,8 +609,6 @@ namespace YC.Domain.Harvest
 
             return new List<string> { route.FromLocationId, route.ToLocationId };
         }
-
-        public IReadOnlyList<string> GetExtraRouteIds(GameState state, int playerId, IReadOnlyList<string> locationIds) => ResolveCollectionRouteIds(state.FindPlayer(playerId).CityLocationId, locationIds, null);
 
         private bool CanPlayerCollectLocation(GameState state, int playerId, string locationId, string scope = "normal")
         {

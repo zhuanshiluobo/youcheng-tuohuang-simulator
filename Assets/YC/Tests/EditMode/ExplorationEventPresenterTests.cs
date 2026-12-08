@@ -5,7 +5,6 @@ using YC.Domain.Cards;
 using YC.Domain.Commands;
 using YC.Domain.Events;
 using YC.Domain.Exploration;
-using YC.Domain.Facilities;
 using YC.Domain.Influence;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
@@ -21,8 +20,10 @@ namespace YC.Tests.EditMode
         [Test]
         public void ExploreInteraction_WrapsPresenterWithoutOwningMapInputSideEffects()
         {
-            var fixture = CreateFixture(false);
+            var fixture = CreateFixture();
             var interaction = new ExploreInteraction(fixture.Presenter);
+            var routeSelectionStarted = 0;
+            fixture.Presenter.BeginRouteSelection = () => routeSelectionStarted++;
 
             Assert.That(interaction.Id, Is.EqualTo("active.explore"));
             Assert.That(interaction.Priority, Is.EqualTo(InteractionPriority.ActiveAction));
@@ -30,10 +31,15 @@ namespace YC.Tests.EditMode
             Assert.That(interaction.BuildPresentation().IsEmpty, Is.True);
 
             fixture.Presenter.BeginTargetSelection();
+            Assert.That(routeSelectionStarted, Is.EqualTo(1));
+            Assert.That(interaction.IsActive, Is.False);
+
+            SetPending(fixture.Context.State, ExploreLocationCommandHandler.ExploreEventChoiceType, "event_green_01");
+            fixture.Presenter.ShowPendingChoice();
 
             Assert.That(interaction.IsActive, Is.True);
             Assert.That(interaction.BuildPresentation().PanelMode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(interaction.BuildPresentation().PromptText, Does.Contain("探索"));
+            Assert.That(interaction.BuildPresentation().PromptText, Does.Contain("事件"));
             Assert.That(
                 interaction.OnLocationClicked("B"),
                 Is.SameAs(InteractionResult.Passthrough));
@@ -44,110 +50,9 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void SinglePathWithoutOpponentChoiceSubmitsEncodedExploreCommand()
-        {
-            var fixture = CreateFixture(false);
-
-            fixture.Presenter.SelectTarget("B");
-
-            Assert.That(fixture.View.PathOptions, Is.Null);
-            Assert.That(fixture.View.PaymentOptions, Is.Null);
-            Assert.That(fixture.Commands.LastCommand.Kind, Is.EqualTo(GameCommandKind.ExploreLocation));
-            Assert.That(fixture.Commands.LastCommand.TargetId, Is.EqualTo("B"));
-            Assert.That(fixture.Commands.LastCommand.Parameters[ExploreLocationCommandHandler.PathLocationIdsParameter],
-                Is.EqualTo("A,B"));
-            Assert.That(fixture.Commands.LastCommand.Parameters[ExploreLocationCommandHandler.RouteIdsParameter],
-                Is.EqualTo("R1"));
-            Assert.That(fixture.Commands.LastCommand.Parameters.ContainsKey(
-                ResolveFacilityEffectCommandHandler.PendingSessionIdParameter), Is.False);
-        }
-
-        [Test]
-        public void OpponentTollShowsRecipientChoiceAndEncodesSelection()
-        {
-            var fixture = CreateFixture(true);
-
-            fixture.Presenter.SelectTarget("B");
-            Assert.That(fixture.Commands.LastCommand, Is.Null);
-            Assert.That(fixture.View.PaymentOptions, Is.Not.Null);
-            Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Presenter.IsChoosingPaymentRecipient, Is.True);
-            Assert.That(
-                fixture.Presenter.CurrentPrompt,
-                Is.EqualTo("选择每条路线的过路费接收者，然后确认探索。"));
-
-            fixture.View.PaymentOptions.SelectRecipient("R1", 2);
-            fixture.View.PaymentOptions.Confirm();
-
-            Assert.That(fixture.Commands.LastCommand.Parameters[ExploreLocationCommandHandler.PaymentRecipientsParameter],
-                Is.EqualTo("R1=2"));
-        }
-
-        [Test]
-        public void AdditionalExploreReusesPathAndPaymentFlowAndBuildsFacilityResolveCommand()
-        {
-            var fixture = CreateFixture(true);
-            var pending = new PendingCardSessionState
-            {
-                SessionId = "warehouse-session",
-                ScenarioId = FacilityPendingChoiceTypes.ScenarioId,
-                ChoiceType = FacilityPendingChoiceTypes.RemoveThenDispatchOrExplore,
-                CardId = "building_031",
-                PlayerId = 1,
-                OptionIds = { FacilityPendingChoiceTypes.ExploreOption }
-            };
-            fixture.Context.State.PendingCardSession = pending;
-            fixture.Context.State.FindPlayer(1).ActedMainActionThisTurn = true;
-            fixture.Presenter.PrepareAdditionalExplore(
-                pending,
-                FacilityPendingChoiceTypes.ExploreOption);
-            fixture.Presenter.Activate();
-
-            fixture.Presenter.SelectTarget("B");
-            Assert.That(fixture.View.PaymentOptions, Is.Not.Null);
-            Assert.That(fixture.Presenter.IsChoosingPaymentRecipient, Is.True);
-            fixture.View.PaymentOptions.SelectRecipient("R1", 2);
-            fixture.View.PaymentOptions.Confirm();
-
-            var command = fixture.Commands.LastCommand;
-            Assert.That(command.Kind, Is.EqualTo(GameCommandKind.ResolvePendingChoice));
-            Assert.That(command.SourceId, Is.EqualTo("building_031"));
-            Assert.That(command.OptionIds, Is.EqualTo(new[] { FacilityPendingChoiceTypes.ExploreOption }));
-            Assert.That(command.Parameters[ResolveFacilityEffectCommandHandler.PendingSessionIdParameter],
-                Is.EqualTo("warehouse-session"));
-            Assert.That(command.Parameters[ResolveFacilityEffectCommandHandler.OptionIdParameter],
-                Is.EqualTo(FacilityPendingChoiceTypes.ExploreOption));
-            Assert.That(command.Parameters[ResolveFacilityEffectCommandHandler.TargetLocationIdParameter],
-                Is.EqualTo("B"));
-            Assert.That(command.Parameters[ExploreLocationCommandHandler.PathLocationIdsParameter],
-                Is.EqualTo("A,B"));
-            Assert.That(command.Parameters[ExploreLocationCommandHandler.RouteIdsParameter],
-                Is.EqualTo("R1"));
-            Assert.That(command.Parameters[ExploreLocationCommandHandler.PaymentRecipientsParameter],
-                Is.EqualTo("R1=2"));
-        }
-
-        [Test]
-        public void DifferentOpponentTollsAcrossBestPathsShowPathChoice()
-        {
-            var fixture = CreateDiamondFixture();
-
-            fixture.Presenter.SelectTarget("D");
-
-            Assert.That(fixture.View.PathOptions, Is.Not.Null);
-            Assert.That(fixture.View.PathOptions.Choices.Count, Is.EqualTo(2));
-            Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Presenter.IsChoosingPath, Is.True);
-            fixture.View.PathOptions.SelectPath(1);
-            Assert.That(fixture.View.PaymentOptions, Is.Not.Null);
-            Assert.That(fixture.Presenter.IsChoosingPath, Is.False);
-            Assert.That(fixture.Presenter.IsChoosingPaymentRecipient, Is.True);
-        }
-
-        [Test]
         public void PendingExploreAndMoveCityChoicesBuildResolveCommands()
         {
-            var fixture = CreateFixture(false);
+            var fixture = CreateFixture();
             SetPending(fixture.Context.State, ExploreLocationCommandHandler.ExploreEventChoiceType, "event_green_01");
             fixture.Presenter.ShowPendingChoice();
             Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.Busy));
@@ -179,7 +84,7 @@ namespace YC.Tests.EditMode
         [Test]
         public void OneInfluenceTargetIsValidatedAndEncoded()
         {
-            var fixture = CreateFixture(false);
+            var fixture = CreateFixture();
             SetPending(fixture.Context.State, ExploreLocationCommandHandler.ExploreEventChoiceType, "event_red_01");
             fixture.Presenter.ShowPendingChoice();
             Assert.That(fixture.Presenter.IsChoosingEventOption, Is.True);
@@ -199,30 +104,11 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void MultipleInfluenceTargetsRejectDuplicateAndEncodeAllSlots()
+        public void DuplicateInfluenceSlotIsRejectedWhilePendingSubmission()
         {
-            var fixture = CreateFixture(false);
-            var card = new EventCardDefinition
-            {
-                CardId = "test_place_four_influence",
-                Name = "测试放置四个影响力",
-                ChoiceDescriptions = { "放置四个影响力" },
-                ChoiceRewards = { new ResourceSet() },
-                ChoicePendingEffects =
-                {
-                    new List<EventEffect>
-                    {
-                        EventEffect.PlaceInfluence(EventEffectTargetScope.None, 4)
-                    }
-                }
-            };
-            var path = new MapPath
-            {
-                LocationIds = { "A", "B" },
-                RouteIds = { "R1" }
-            };
-            // 当前四槽测试卡不能被夹具默认牌堆顶的两槽卡覆盖。
-            fixture.Presenter.BeginWithPathAndCard("B", path, card);
+            var fixture = CreateFixture();
+            SetPending(fixture.Context.State, ExploreLocationCommandHandler.ExploreEventChoiceType, "event_yellow_04");
+            fixture.Presenter.ShowPendingChoice();
             Assert.That(fixture.Presenter.IsChoosingEventOption, Is.True);
             fixture.Presenter.SelectEventChoice(0);
             Assert.That(fixture.Presenter.IsSelectingInfluenceTarget, Is.True);
@@ -233,41 +119,17 @@ namespace YC.Tests.EditMode
             fixture.Presenter.SelectInfluenceSlot(first);
             Assert.That(fixture.Presenter.SelectedInfluenceSlotIds.Count, Is.EqualTo(1));
             fixture.Presenter.SelectInfluenceSlot(first);
-            Assert.That(fixture.View.Prompt, Does.Contain("\u91cd\u590d"));
-
-            var selectedSlotIds = new List<string> { first };
-            for (var selectionIndex = 1; selectionIndex < 4; selectionIndex++)
-            {
-                var next = string.Empty;
-                for (var highlightIndex = 0; highlightIndex < fixture.View.Highlights.Count; highlightIndex++)
-                {
-                    var highlight = fixture.View.Highlights[highlightIndex];
-                    if (highlight.TargetKind == WorkflowHighlightTargetKind.InfluenceSlot &&
-                        !selectedSlotIds.Contains(highlight.TargetId))
-                    {
-                        next = highlight.TargetId;
-                        break;
-                    }
-                }
-
-                Assert.That(next, Is.Not.Empty, "第 " + (selectionIndex + 1) + " 个影响力槽位应可选。");
-                selectedSlotIds.Add(next);
-                fixture.Presenter.SelectInfluenceSlot(next);
-                fixture.Presenter.SelectInfluenceSlot(next);
-            }
+            Assert.That(fixture.View.Prompt, Does.Contain("重复"));
 
             var encoded = fixture.Commands.LastCommand.Parameters[
                 ExploreLocationCommandHandler.EventInfluenceSlotIdsParameter];
-            var encodedSlotIds = encoded.Split(',');
-            Assert.That(encodedSlotIds.Length, Is.EqualTo(4));
-            Assert.That(new HashSet<string>(encodedSlotIds).Count, Is.EqualTo(4));
-            Assert.That(encodedSlotIds, Is.EquivalentTo(selectedSlotIds));
+            Assert.That(encoded, Is.EqualTo(first));
         }
 
         [Test]
         public void InvalidSlotAndSameFrameInputDoNotAdvanceSelection()
         {
-            var fixture = CreateFixture(false);
+            var fixture = CreateFixture();
             SetPending(fixture.Context.State, ExploreLocationCommandHandler.ExploreEventChoiceType, "event_yellow_04");
             fixture.Presenter.ShowPendingChoice();
             fixture.View.EventOptions.SelectChoice(0);
@@ -284,61 +146,17 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void RemoteWaitingAndFailureKeepWorkflowState()
-        {
-            var fixture = CreateFixture(false);
-            fixture.Commands.NextResult = Success(false);
-            fixture.Presenter.Activate();
-            Assert.That(fixture.Presenter.IsSelectingExploreTarget, Is.True);
-            fixture.Presenter.SelectTarget("B");
-            Assert.That(fixture.Presenter.SelectedPath, Is.Not.Null);
-            Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Presenter.IsSelectingExploreTarget, Is.True);
-            Assert.That(fixture.View.Prompt, Does.Contain("\u7b49\u5f85\u786e\u8ba4"));
-
-            fixture.Commands.NextResult = new WorkflowSubmissionResult(
-                CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, "rejected")),
-                false);
-            fixture.Presenter.ConfirmExploreStart();
-            Assert.That(fixture.Presenter.SelectedPath, Is.Not.Null);
-            Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Presenter.IsSelectingExploreTarget, Is.True);
-            Assert.That(fixture.View.Prompt, Is.EqualTo("rejected"));
-        }
-
-        [Test]
-        public void AppliedLocallyClearsWorkflowStage()
-        {
-            var fixture = CreateFixture(false);
-            fixture.Commands.NextResult = Success(true);
-            fixture.Presenter.Activate();
-
-            Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.Busy));
-            Assert.That(fixture.Presenter.IsSelectingExploreTarget, Is.True);
-
-            fixture.Presenter.SelectTarget("B");
-
-            Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.ChooseAction));
-            Assert.That(fixture.Presenter.IsSelectingExploreTarget, Is.False);
-            Assert.That(fixture.Presenter.CurrentPrompt, Is.Empty);
-        }
-
-        [Test]
         public void CancelClearsEveryTemporarySelectionAndView()
         {
-            var fixture = CreateFixture(true);
-            fixture.Presenter.SelectTarget("B");
+            var fixture = CreateFixture();
+            SetPending(fixture.Context.State, ExploreLocationCommandHandler.ExploreEventChoiceType, "event_yellow_04");
+            fixture.Presenter.ShowPendingChoice();
+            fixture.View.EventOptions.SelectChoice(0);
 
             fixture.Presenter.Cancel();
 
-            Assert.That(fixture.Presenter.TargetLocationId, Is.Empty);
-            Assert.That(fixture.Presenter.SelectedPath, Is.Null);
-            Assert.That(fixture.Presenter.PaymentRecipients, Is.Empty);
             Assert.That(fixture.Presenter.SelectedInfluenceSlotIds, Is.Empty);
             Assert.That(fixture.Presenter.Mode, Is.EqualTo(InteractionMode.ChooseAction));
-            Assert.That(fixture.Presenter.IsSelectingExploreTarget, Is.False);
-            Assert.That(fixture.Presenter.IsChoosingPath, Is.False);
-            Assert.That(fixture.Presenter.IsChoosingPaymentRecipient, Is.False);
             Assert.That(fixture.Presenter.IsChoosingEventOption, Is.False);
             Assert.That(fixture.Presenter.IsSelectingInfluenceTarget, Is.False);
             Assert.That(fixture.Presenter.CurrentPrompt, Is.Empty);
@@ -346,7 +164,7 @@ namespace YC.Tests.EditMode
             Assert.That(fixture.View.HideCount, Is.GreaterThan(0));
         }
 
-        private static Fixture CreateFixture(bool opponentToll)
+        private static Fixture CreateFixture()
         {
             var map = new GameMapDefinition
             {
@@ -369,50 +187,7 @@ namespace YC.Tests.EditMode
                     }
                 }
             };
-            var state = CreateState();
-            if (opponentToll)
-            {
-                state.Map.Influences.Add(new InfluencePlacement
-                {
-                    PlayerId = 2,
-                    SlotId = InfluenceService.GetRouteSlotId("R1", 0),
-                    RouteId = "R1"
-                });
-            }
-
-            return BuildFixture(map, state);
-        }
-
-        private static Fixture CreateDiamondFixture()
-        {
-            var map = new GameMapDefinition
-            {
-                MapId = "exploration-diamond",
-                Locations =
-                {
-                    new MapLocationDefinition { LocationId = "A", InfluenceSlotCount = 5 },
-                    new MapLocationDefinition { LocationId = "B", InfluenceSlotCount = 5 },
-                    new MapLocationDefinition { LocationId = "C", InfluenceSlotCount = 5 },
-                    new MapLocationDefinition { LocationId = "D", InfluenceSlotCount = 5 }
-                },
-                Routes =
-                {
-                    new MapRouteDefinition { RouteId = "AB", FromLocationId = "A", ToLocationId = "B", InfluenceSlotCount = 2 },
-                    new MapRouteDefinition { RouteId = "BD", FromLocationId = "B", ToLocationId = "D", InfluenceSlotCount = 2 },
-                    new MapRouteDefinition { RouteId = "AC", FromLocationId = "A", ToLocationId = "C", InfluenceSlotCount = 2 },
-                    new MapRouteDefinition { RouteId = "CD", FromLocationId = "C", ToLocationId = "D", InfluenceSlotCount = 2 }
-                }
-            };
-            var state = CreateState();
-            state.Map.Influences.Add(new InfluencePlacement
-            {
-                PlayerId = 2, SlotId = InfluenceService.GetRouteSlotId("AB", 0), RouteId = "AB"
-            });
-            state.Map.Influences.Add(new InfluencePlacement
-            {
-                PlayerId = 3, SlotId = InfluenceService.GetRouteSlotId("AC", 0), RouteId = "AC"
-            });
-            return BuildFixture(map, state);
+            return BuildFixture(map, CreateState());
         }
 
         private static Fixture BuildFixture(GameMapDefinition map, GameState state)
@@ -515,8 +290,6 @@ namespace YC.Tests.EditMode
         {
             public readonly List<WorkflowHighlight> Highlights = new List<WorkflowHighlight>();
             public string Prompt = string.Empty;
-            public ExplorePathOptionsViewModel PathOptions;
-            public ExplorePaymentOptionsViewModel PaymentOptions;
             public EventCardOptionsViewModel EventOptions;
             public int HideCount;
             public InteractionMode Mode;
@@ -529,12 +302,10 @@ namespace YC.Tests.EditMode
                 if (highlights != null) Highlights.AddRange(highlights);
             }
             public void ClearHighlights() { Highlights.Clear(); }
-            public void ShowExplorePathOptions(ExplorePathOptionsViewModel viewModel) { PathOptions = viewModel; }
-            public void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel viewModel) { PaymentOptions = viewModel; }
             public void ShowEventCardOptions(EventCardOptionsViewModel viewModel) { EventOptions = viewModel; }
             public void CollapseEventOptions() { }
-            public void HideEventOptions() { HideCount += 1; EventOptions = null; PathOptions = null; PaymentOptions = null; }
-            public string GetPlayerDisplayName(int playerId) { return "\u73a9\u5bb6" + playerId; }
+            public void HideEventOptions() { HideCount += 1; EventOptions = null; }
+            public string GetPlayerDisplayName(int playerId) { return "玩家" + playerId; }
             public void RefreshActionPanel() { }
             public void RefreshResourceAndInfluence() { }
             public void RefreshFromState() { }

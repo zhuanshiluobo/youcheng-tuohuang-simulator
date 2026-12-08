@@ -74,21 +74,6 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void OnLocationClicked_ActiveExplorationTargetStage_CreatesExploreConfirmation()
-        {
-            var fixture = CreateFixture(GamePhase.ActionRound1);
-            fixture.Coordinator.Activate(fixture.Exploration);
-            fixture.HighlightLocation("B");
-
-            fixture.ClickLocation("B");
-
-            Assert.That(fixture.Coordinator.ActiveWorkflow, Is.SameAs(fixture.Exploration));
-            Assert.That(fixture.Exploration.IsSelectingExploreTarget, Is.True);
-            Assert.That(fixture.HasPendingConfirmation, Is.True);
-            Assert.That(fixture.Influence.HasPendingConfirmation, Is.False);
-        }
-
-        [Test]
         public void OnInfluenceSlotClicked_ActiveInfluenceDeployStage_RoutesToDeploySelection()
         {
             var fixture = CreateFixture(GamePhase.ActionRound1);
@@ -651,8 +636,6 @@ namespace YC.Tests.EditMode
                 string firstTargetSlotId) { }
 
             public void CompleteAction(string actionName) { }
-            public void ShowExplorePathOptions(ExplorePathOptionsViewModel viewModel) { }
-            public void ShowExplorePaymentOptions(ExplorePaymentOptionsViewModel viewModel) { }
             public void ShowEventCardOptions(EventCardOptionsViewModel viewModel) { }
             public void CollapseEventOptions() { }
             public void HideEventOptions() { }
