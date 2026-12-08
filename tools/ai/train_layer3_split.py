@@ -635,6 +635,16 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
     seed_gen = FreshSeedGen()
 
     protos = build_mode_prototypes(mode, specs)
+    if args.warm_start_summary:
+        ws_path = Path(args.warm_start_summary)
+        if ws_path.exists():
+            try:
+                ws_data = json.loads(ws_path.read_text(encoding="utf-8"))
+                ws_vec = ws_data.get("best_vec")
+                if isinstance(ws_vec, dict):
+                    protos.append(("proto_phase1_winner", clamp_vec(ws_vec, specs)))
+            except Exception as ex:
+                print(f"[WARN] failed to load warm-start summary {ws_path}: {ex}", flush=True)
     lhs = generate_lhs(args.lhs_samples, specs, rng, [v for _, v in protos])
     s1_cands = list(protos) + [(f"lhs_{i+1:02d}", v) for i, v in enumerate(lhs)]
 
@@ -900,6 +910,7 @@ def main() -> None:
     p.add_argument("--task", choices=["mode", "entrepreneurs"], required=True)
     p.add_argument("--mode", default="core", help="mode 任务目标：core | enterprise | infected | entrepreneur")
     p.add_argument("--base-env-bundle", default="", help="entrepreneurs 任务所依赖的 entrepreneur 环境第三层基座 JSON")
+    p.add_argument("--warm-start-summary", default="", help="mode 任务热启动：从上一阶段 summary.json 读取 best_vec 追加进阶段 1 原型")
     p.add_argument("--sim-exe", required=True)
     p.add_argument("--dotnet-exe", default="dotnet")
     p.add_argument("--out-dir", required=True)

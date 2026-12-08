@@ -153,9 +153,54 @@ namespace YC.AI.Valuation
             }
 
             // 4 档官方合法规则环境第三层规划包（core / enterprise / infected / entrepreneur；一层静态价与二层即时战术全模式统一共享）
-            profile.EnvironmentProfiles["core"] = MakeEnv("core");
+            // core 与 infected 已回填 2026-12-08 阶段 1 新架构 L3 独立分流优胜参数（32/32 Quiz + 独立盲测超越新基线）；
+            // enterprise 与 entrepreneur 阶段 1 小样本盲测暂未超越新基线，保留基座默认待夜间大样本验证后再回填。
+            var coreEnv = MakeEnv("core");
+            coreEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.2987, 0.3474, 0.3961, 0.2074, 0.0186, -0.1702, -0.3589 };
+            coreEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3664, -0.4328, -0.4992, -0.5656 };
+            coreEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1500, 0.2367, 0.3233, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
+            coreEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.2114, -0.2229, -0.2343, -0.1632, -0.0922, -0.0211, 0.0500 };
+            coreEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.9200, 0.7800, 0.6400, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
+            coreEnv.EffectRoundCurves["influence.place"] = new[] { 0.1000, 0.0667, 0.0333, 0.0000, -0.0500, -0.1000, -0.1500, -0.2000 };
+            coreEnv.EffectRoundCurves["influence.remove"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            coreEnv.EffectRoundCurves["facility.build"] = new[] { 0.2500, 0.2333, 0.2167, 0.2000, 0.1750, 0.1500, 0.1250, 0.1000 };
+            coreEnv.EffectRoundCurves["city.move"] = new[] { 0.0175, 0.0617, 0.1058, 0.1500, 0.0500, -0.0500, -0.1500, -0.2500 };
+            coreEnv.RedZoneOverlay.CityMoveBaseBonus = 2.0000;
+            coreEnv.RedZoneOverlay.CityStyleGapScale = 0.9700;
+            coreEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.3400;
+            coreEnv.CampOverlay.RegionControlScale = 1.1300;
+            coreEnv.CampOverlay.CityStyleGapScale = 1.7370;
+            coreEnv.CampOverlay.BuildFacilityBoardProgressBonus = 3.0526;
+            coreEnv.CampOverlay.SpecialActionScale = 1.2100;
+            coreEnv.StrategicTuning.StyleCellPenalty = 4.8000;
+            coreEnv.StrategicTuning.LiquidationPressureScale = 1.3500;
+            coreEnv.StrategicTuning.ScoreConversionScale = 1.3500;
+            profile.EnvironmentProfiles["core"] = coreEnv;
+
             profile.EnvironmentProfiles["enterprise"] = MakeEnv("enterprise");
-            profile.EnvironmentProfiles["infected"] = MakeEnv("infected");
+
+            var infectedEnv = MakeEnv("infected");
+            infectedEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3667, 0.4833, 0.6000, 0.3875, 0.1750, -0.0375, -0.2500 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0459, -0.1379, -0.2298, -0.3074, -0.3849, -0.4625, -0.5400 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { -0.1147, 0.0602, 0.2351, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.1667, -0.1333, -0.1000, -0.0625, -0.0250, 0.0125, 0.0500 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.6487, 0.5991, 0.5496, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
+            infectedEnv.EffectRoundCurves["influence.place"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0125, 0.0250, 0.0376, 0.0501 };
+            infectedEnv.EffectRoundCurves["influence.remove"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0021, 0.0042, 0.0062, 0.0083 };
+            infectedEnv.EffectRoundCurves["facility.build"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            infectedEnv.EffectRoundCurves["city.move"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            infectedEnv.EffectRoundCurves["enterprise.upgrade"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, -0.0200, -0.0399, -0.0599, -0.0799 };
+            infectedEnv.EffectRoundCurves["enterprise.special"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            infectedEnv.EffectRoundCurves["operator.dispatch"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            infectedEnv.RedZoneOverlay.CityMoveBaseBonus = 2.0000;
+            infectedEnv.RedZoneOverlay.CityStyleGapScale = 0.9700;
+            infectedEnv.RedZoneOverlay.BuildFacilityBoardProgressBonus = 14.5882;
+            infectedEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.3400;
+            infectedEnv.CampOverlay.RegionControlScale = 1.1300;
+            infectedEnv.CampOverlay.SpecialActionScale = 1.2100;
+            infectedEnv.StrategicTuning.WildcardBuildBonusEarly = 7.3553;
+            profile.EnvironmentProfiles["infected"] = infectedEnv;
+
             profile.EnvironmentProfiles["entrepreneur"] = MakeEnv("entrepreneur");
 
             // 5 位官方企业家第三层独立参数层 + DIY 默认兜底（初始为中性 0/1 偏移，待独立共演化训练回填）
