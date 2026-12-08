@@ -1916,6 +1916,13 @@ namespace YC.AI.Adapters
                         if (entPlan != null)
                         {
                             string abKey = (abilityId ?? string.Empty) + "|" + (ability.OptionId ?? string.Empty);
+                            var entL3 = (activeValueProfile ?? defaultValueProfile).Profile?.ActiveEntrepreneurTuning;
+                            if (entL3 != null && Math.Abs(entL3.AbilityActionFocusBonus) > 1e-6 &&
+                                (abKey.StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
+                                 (defId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                summary.MechanismScoreBonus += entL3.AbilityActionFocusBonus;
+                            }
                             if (entPlan.HasBlueprintStackPlan &&
                                 entPlan.WaitForCoreTowersBeforeBlueprintBuild &&
                                 abKey.IndexOf("M10", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -2121,7 +2128,10 @@ namespace YC.AI.Adapters
                                 string.Equals(facilityDef.Color?.Trim(), "rainbow", StringComparison.OrdinalIgnoreCase) &&
                                 ((facilityDef.EffectText ?? string.Empty).Contains("回盒") || string.Equals(facilityDef.EffectType, "declaration", StringComparison.OrdinalIgnoreCase)))
                             {
-                                buildStratBonus += curRound <= 6 ? 9.0 : 5.0;
+                                var l3Tuning = (activeValueProfile ?? defaultValueProfile).Profile?.StrategicTuning;
+                                double wildEarly = l3Tuning != null ? l3Tuning.WildcardBuildBonusEarly : 9.0;
+                                double wildLate = l3Tuning != null ? l3Tuning.WildcardBuildBonusLate : 5.0;
+                                buildStratBonus += curRound <= 6 ? wildEarly : wildLate;
                                 if (slot == 4 || slot == 1 || slot == 3 || slot == 5 || slot == 7)
                                 {
                                     buildStratBonus += 2.0;
@@ -2616,7 +2626,8 @@ namespace YC.AI.Adapters
                         breach += Math.Min(i, cons.ReservedIron - (selfResNow.Iron - i));
                     if (breach > 0)
                     {
-                        saleLiqBonus -= breach * 4.5;
+                        double resScale = (activeValueProfile ?? defaultValueProfile).Profile?.StrategicTuning?.ReservationWeightScale ?? 1.0;
+                        saleLiqBonus -= breach * 4.5 * resScale;
                     }
                 }
                 output.Add(new BotCandidate
@@ -3143,13 +3154,14 @@ namespace YC.AI.Adapters
                         if (!string.IsNullOrWhiteSpace(faceText) && ApplyGenericRuleTextToSummary(faceText, summary, defaultAsCost: false, view: view, selfPlayerId: playerId))
                         {
                             // 第三层跨回合抉择协同（骰子哥 R5 优先 D05 减声望；马丁 R3 优先核心指挥塔；保罗 R1 优先 P01 帮派循环）
+                            double faceSynScale = (activeValueProfile ?? defaultValueProfile).Profile?.ActiveEntrepreneurTuning?.RoundFaceSynergyScale ?? 1.0;
                             string normFace = NormalizeIconMarkupToChinese(faceText);
                             if (normFace.Contains("少支付1声望") || normFace.Contains("支付声望获得分数时"))
-                                summary.MechanismScoreBonus += 12.0;
+                                summary.MechanismScoreBonus += 12.0 * faceSynScale;
                             if (normFace.Contains("核心指挥塔"))
-                                summary.MechanismScoreBonus += 12.0;
+                                summary.MechanismScoreBonus += 12.0 * faceSynScale;
                             if (normFace.Contains("帮派影响力被移除或替换后"))
-                                summary.MechanismScoreBonus += 11.0;
+                                summary.MechanismScoreBonus += 11.0 * faceSynScale;
                             summary.CoverageLevel = ValuationCoverageLevel.Full;
                             summary.CoverageGaps.Clear();
                             return;
@@ -3180,8 +3192,10 @@ namespace YC.AI.Adapters
                     Math.Max(1, view?.Round ?? 1),
                     view?.Phase ?? GamePhase.ActionRound1,
                     deckCount);
+                double dispScale = (activeValueProfile ?? defaultValueProfile).Profile?.StrategicTuning?.DispatchExpectedUsesScale ?? 1.0;
+                double dispEffRatio = (activeValueProfile ?? defaultValueProfile).GetEffectConversionRatio("operator.dispatch", Math.Max(1, view?.Round ?? 1));
                 double netUpgrade = Math.Max(0.0, candVal - minReturnVal);
-                summary.MechanismScoreBonus = netUpgrade * expectedUses;
+                summary.MechanismScoreBonus = netUpgrade * expectedUses * dispScale * Math.Max(0.3, 1.0 + dispEffRatio);
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;
@@ -4772,7 +4786,7 @@ namespace YC.AI.Adapters
                             else if (int.TryParse(q2, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mc2) && mc2 > 0) mvCnt = mc2;
                         }
                         summary.SelfDelta.PlaceInfluenceCount += mvCnt;
-                        summary.MechanismScoreBonus += mvCnt * vp.GetEffectReferenceValue("city.move");
+                        summary.MechanismScoreBonus += mvCnt * vp.GetEffectValue("city.move", round);
                         extractedAny = true;
                         continue;
                     }
@@ -4918,7 +4932,7 @@ namespace YC.AI.Adapters
 
                 if ((clause.Contains("进行一次采集") || clause.Contains("进行1次采集") || clause.Contains("执行一次采集") || clause.Contains("执行1次采集")) && !defaultAsCost)
                 {
-                    summary.MechanismScoreBonus += vp.GetEffectReferenceValue("location.harvest");
+                    summary.MechanismScoreBonus += vp.GetEffectValue("location.harvest", round);
                     extractedAny = true;
                 }
 
@@ -4951,7 +4965,8 @@ namespace YC.AI.Adapters
                     int occupiedSlots = activeStrategicContext?.CardTracker?.OwnOccupiedBoardSlots ?? 0;
                     if (round <= 6 || occupiedSlots >= 5)
                     {
-                        summary.MechanismScoreBonus += 4.0;
+                        double retBonus = vp.Profile?.StrategicTuning?.WildcardRetireSlotBonus ?? 4.0;
+                        summary.MechanismScoreBonus += retBonus;
                     }
                     extractedAny = true;
                 }
@@ -5130,10 +5145,34 @@ namespace YC.AI.Adapters
                             }
                             extractedAny = true;
                             break;
-                        // 终局不计分的技能燃料（指令/声望/骰子）：获取具备正引擎价值，但消耗触发技能时的机会成本显著低于获取价，避免 AI 囤积不用
-                        case "指令": summary.MechanismScoreBonus += (sign > 0 ? 7.5 : -2.0) * qty; extractedAny = true; break;
-                        case "声望": summary.MechanismScoreBonus += (sign > 0 ? 6.5 : -2.0) * qty; extractedAny = true; break;
-                        case "骰子": summary.MechanismScoreBonus += (sign > 0 ? 6.0 : -2.0) * qty; extractedAny = true; break;
+                        // 终局不计分的技能燃料（指令/声望/骰子）：获取具备正引擎价值，消耗成本受企业家第三层参数独立调节
+                        case "指令":
+                        {
+                            var entF = vp.Profile?.ActiveEntrepreneurTuning;
+                            double gScale = entF != null ? entF.FuelTokenGainScale : 1.0;
+                            double sScale = entF != null ? entF.FuelTokenSpendScale : 1.0;
+                            summary.MechanismScoreBonus += (sign > 0 ? 7.5 * gScale : -2.0 * sScale) * qty;
+                            extractedAny = true;
+                            break;
+                        }
+                        case "声望":
+                        {
+                            var entF = vp.Profile?.ActiveEntrepreneurTuning;
+                            double gScale = entF != null ? entF.FuelTokenGainScale : 1.0;
+                            double sScale = entF != null ? entF.FuelTokenSpendScale : 1.0;
+                            summary.MechanismScoreBonus += (sign > 0 ? 6.5 * gScale : -2.0 * sScale) * qty;
+                            extractedAny = true;
+                            break;
+                        }
+                        case "骰子":
+                        {
+                            var entF = vp.Profile?.ActiveEntrepreneurTuning;
+                            double gScale = entF != null ? entF.FuelTokenGainScale : 1.0;
+                            double sScale = entF != null ? entF.FuelTokenSpendScale : 1.0;
+                            summary.MechanismScoreBonus += (sign > 0 ? 6.0 * gScale : -2.0 * sScale) * qty;
+                            extractedAny = true;
+                            break;
+                        }
                         case "影响力":
                             if (!matchedInfluenceVerb)
                             {

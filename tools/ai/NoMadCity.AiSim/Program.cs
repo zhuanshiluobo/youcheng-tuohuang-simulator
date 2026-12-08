@@ -207,6 +207,49 @@ namespace NoMadCity.AiSim
                             }
                         }
                     }
+                    if (vpToken["EffectRoundCurves"] is JObject effCurves)
+                    {
+                        foreach (var prop in effCurves.Properties())
+                        {
+                            if (prop.Value is JArray arr && arr.Count == 8)
+                            {
+                                profile.EffectRoundCurves[prop.Name] = arr.Select(x => x.Value<double>()).ToArray();
+                            }
+                        }
+                    }
+                    if (vpToken["StrategicTuning"] != null)
+                    {
+                        profile.StrategicTuning = vpToken["StrategicTuning"].ToObject<StrategicTuningParams>() ?? new StrategicTuningParams();
+                    }
+                    if (vpToken["EnvironmentProfiles"] is JObject envProfiles)
+                    {
+                        foreach (var prop in envProfiles.Properties())
+                        {
+                            var envObj = prop.Value?.ToObject<RuleEnvironmentProfile>();
+                            if (envObj != null)
+                            {
+                                envObj.EnvironmentKey = prop.Name;
+                                profile.EnvironmentProfiles[prop.Name] = envObj;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // 单模式 JSON 顶层覆写未显式给 EnvironmentProfiles 时，清空默认环境字典，确保顶层第三层曲线/参数直接生效
+                        profile.EnvironmentProfiles.Clear();
+                    }
+                    if (vpToken["EntrepreneurProfiles"] is JObject entProfiles)
+                    {
+                        foreach (var prop in entProfiles.Properties())
+                        {
+                            var ep = prop.Value?.ToObject<EntrepreneurLayer3Params>();
+                            if (ep != null)
+                            {
+                                ep.EntrepreneurId = prop.Name;
+                                profile.EntrepreneurProfiles[prop.Name] = ep;
+                            }
+                        }
+                    }
                     if (vpToken["ReferencePrices"] is JObject refPrices)
                     {
                         foreach (var prop in refPrices.Properties())
@@ -556,12 +599,18 @@ namespace NoMadCity.AiSim
                         WinnerPlayerIds = new List<int>(rep.Episode.WinnerPlayerIds)
                     };
 
+                    var entProj = YC.Domain.Rules.EntrepreneurContent.Project(st, GameStateViewer.Spectator);
+                    var entByPlayer = (entProj?.Players ?? new List<YC.Domain.Rules.EntrepreneurPlayerView>())
+                        .ToDictionary(p => p.PlayerId, p => p.DefinitionId ?? string.Empty);
+
                     foreach (var pl in st.Players)
                     {
                         var fs = st.FinalScoring?.PlayerScores?.FirstOrDefault(x => x.PlayerId == pl.PlayerId);
+                        entByPlayer.TryGetValue(pl.PlayerId, out string entId);
                         gameOut.Players.Add(new SeatScoreBreakdown
                         {
                             PlayerId = pl.PlayerId,
+                            EntrepreneurId = entId ?? string.Empty,
                             TotalScore = fs != null ? fs.TotalScore : pl.Score,
                             BaseScore = fs?.BaseScore ?? 0,
                             RegionScore = fs?.RegionScore ?? 0,
@@ -1645,6 +1694,7 @@ namespace NoMadCity.AiSim
         private sealed class SeatScoreBreakdown
         {
             public int PlayerId;
+            public string EntrepreneurId = string.Empty;
             public int TotalScore;
             public int BaseScore;
             public int RegionScore;

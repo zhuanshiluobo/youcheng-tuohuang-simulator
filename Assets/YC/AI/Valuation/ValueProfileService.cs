@@ -76,6 +76,29 @@ namespace YC.AI.Valuation
             return 0.0;
         }
 
+        /// <summary>
+        /// 第三层效果回合修正比例 c_eff[effectKey, r]（默认 0.0，保持与第一层静态基准恒等）。
+        /// </summary>
+        public double GetEffectConversionRatio(string effectKey, int round)
+        {
+            if (!string.IsNullOrEmpty(effectKey) &&
+                Profile.EffectRoundCurves != null &&
+                Profile.EffectRoundCurves.TryGetValue(effectKey, out var curve) &&
+                curve != null && curve.Length == 8)
+            {
+                return Math.Max(-0.80, Math.Min(1.00, curve[ClampRoundIndex(round)]));
+            }
+            return 0.0;
+        }
+
+        /// <summary>
+        /// 第三层生效的效果价值 = 第一层静态基准 * (1 + 第三层回合修正比例)。
+        /// </summary>
+        public double GetEffectValue(string effectKey, int round)
+        {
+            return GetEffectReferenceValue(effectKey) * (1.0 + GetEffectConversionRatio(effectKey, round));
+        }
+
         public double GetCategoryPrior(string sourceCategory)
         {
             if (!string.IsNullOrEmpty(sourceCategory))
@@ -121,10 +144,10 @@ namespace YC.AI.Valuation
             AccumulateAsset(AssetValueKind.GoldVoucher, delta.GoldVoucher);
             AccumulateAsset(AssetValueKind.Score, delta.Score);
 
-            // 基础影响力与整体行动参考值（与子效果严格二选一）
+            // 基础影响力与整体行动参考值（与子效果严格二选一；受第三层 EffectRoundCurves 回合调节，默认曲线为 0 时严格等于一层静态价）
             if (delta.ReplaceInfluenceCount != 0)
             {
-                result.BaseNetValue += delta.ReplaceInfluenceCount * GetEffectReferenceValue("influence.replace");
+                result.BaseNetValue += delta.ReplaceInfluenceCount * GetEffectValue("influence.replace", round);
             }
             else
             {
@@ -137,7 +160,7 @@ namespace YC.AI.Valuation
                     // 第二层同动作正负配对纠偏（通用物理等价，不加跨区重排溢价——move 本身即可全图自由移动）：
                     // 1) 先下子 + 收尾拔自己：等价于 1 次 move + 1 轮当回合采集/控区租期红利；
                     // 2) 拔自己 + 下子（立即）：严格等价于 1 次 move。
-                    double moveRef = GetEffectReferenceValue("influence.move");
+                    double moveRef = GetEffectValue("influence.move", round);
                     double rentalBonus = round <= 6 ? 3.0 : 2.0;
 
                     int pairDel = Math.Min(place, remOwnDel);
@@ -158,33 +181,33 @@ namespace YC.AI.Valuation
                 }
 
                 if (place != 0)
-                    result.BaseNetValue += place * GetEffectReferenceValue("influence.place");
+                    result.BaseNetValue += place * GetEffectValue("influence.place", round);
                 if (delta.RemoveInfluenceCount != 0)
-                    result.BaseNetValue += delta.RemoveInfluenceCount * GetEffectReferenceValue("influence.remove");
+                    result.BaseNetValue += delta.RemoveInfluenceCount * GetEffectValue("influence.remove", round);
 
                 int leftoverRemOwn = remOwnImm + remOwnDel;
                 if (leftoverRemOwn > 0)
                 {
-                    double ownCost = GetEffectReferenceValue("influence.remove_own");
+                    double ownCost = GetEffectValue("influence.remove_own", round);
                     result.BaseNetValue += leftoverRemOwn * (ownCost < 0.0 ? ownCost : -10.0);
                 }
             }
 
             if (delta.MoveInfluenceCount != 0)
-                result.BaseNetValue += delta.MoveInfluenceCount * GetEffectReferenceValue("influence.move");
+                result.BaseNetValue += delta.MoveInfluenceCount * GetEffectValue("influence.move", round);
             if (delta.EnterpriseUpgradeCount != 0)
-                result.BaseNetValue += delta.EnterpriseUpgradeCount * GetEffectReferenceValue("enterprise.upgrade");
+                result.BaseNetValue += delta.EnterpriseUpgradeCount * GetEffectValue("enterprise.upgrade", round);
             if (delta.EnterpriseSpecialCount != 0)
-                result.BaseNetValue += delta.EnterpriseSpecialCount * GetEffectReferenceValue("enterprise.special");
+                result.BaseNetValue += delta.EnterpriseSpecialCount * GetEffectValue("enterprise.special", round);
             if (delta.CoverCharacterCount != 0)
-                result.BaseNetValue += delta.CoverCharacterCount * GetEffectReferenceValue("character.cover");
+                result.BaseNetValue += delta.CoverCharacterCount * GetEffectValue("character.cover", round);
 
             if (includeActionBudget)
             {
                 if (delta.MainActionCount != 0)
-                    result.BaseNetValue += delta.MainActionCount * GetEffectReferenceValue("action.main");
+                    result.BaseNetValue += delta.MainActionCount * GetEffectValue("action.main", round);
                 if (delta.BuildFacilityCount != 0)
-                    result.BaseNetValue += delta.BuildFacilityCount * GetEffectReferenceValue("facility.build");
+                    result.BaseNetValue += delta.BuildFacilityCount * GetEffectValue("facility.build", round);
             }
 
             return result;

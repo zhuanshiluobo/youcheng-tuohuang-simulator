@@ -70,6 +70,8 @@ namespace YC.AI.Tactical
         private readonly ValueProfileService valueProfileService;
         private readonly ValueProfileService redZoneRouteOverlay;
         private readonly ValueProfileService campRouteOverlay;
+        private readonly Dictionary<string, ValueProfileService> effectiveProfileCache = new Dictionary<string, ValueProfileService>(StringComparer.Ordinal);
+        private readonly object profileCacheLock = new object();
         private readonly SpatialValuationService spatialService;
         private readonly OneStepCityStyleEvaluator styleEvaluator;
         private readonly PhaseDecisionService phaseDecisionService;
@@ -104,6 +106,7 @@ namespace YC.AI.Tactical
                 ProfileVersion = src.ProfileVersion,
                 ReferencePrices = src.ReferencePrices,
                 RoundConversionCurves = src.RoundConversionCurves,
+                EffectRoundCurves = src.EffectRoundCurves,
                 EffectReferenceValues = src.EffectReferenceValues,
                 SpecialMarkerValues = src.SpecialMarkerValues,
                 CategoryFallbackPriors = src.CategoryFallbackPriors,
@@ -123,8 +126,50 @@ namespace YC.AI.Tactical
                 CityStyleGapScale = p.CityStyleGapScale,
                 BuildFacilityBoardProgressBonus = p.BuildFacilityBoardProgressBonus,
                 SpecialActionScale = p.SpecialActionScale,
-                Ar1CharacterHoldThresholdScale = src.Ar1CharacterHoldThresholdScale
+                Ar1CharacterHoldThresholdScale = src.Ar1CharacterHoldThresholdScale,
+                StrategicTuning = src.StrategicTuning,
+                EnvironmentProfiles = src.EnvironmentProfiles,
+                EntrepreneurProfiles = src.EntrepreneurProfiles
             };
+        }
+
+        /// <summary>
+        /// 按「统一二层姿态 -> 规则环境第三层 -> 企业家第三层」解析生效的 ValueProfileService（缓存复用）。
+        /// 一层静态参考价与二层即时战术权重全模式统一，仅第三层规划、资源曲线与效果价值曲线按模式和企业家分流。
+        /// </summary>
+        public ValueProfileService ResolveProfileForObservation(BotObservation observation, StrategicContext strategicContext)
+        {
+            var routeBaseSvc = ResolveRouteProfile(strategicContext);
+            var routeBase = routeBaseSvc.Profile;
+            string envKey = ValueProfileFactory.ResolveRuleEnvironmentKey(observation?.View);
+            string entId = string.Equals(envKey, "entrepreneur", StringComparison.OrdinalIgnoreCase)
+                ? ValueProfileFactory.ResolveEntrepreneurId(observation?.View, observation?.SeatPlayerId ?? -1, strategicContext)
+                : string.Empty;
+
+            bool useRoute = options.EnableDynamicRouteStance && strategicContext != null && strategicContext.RouteStance != StrategicRouteStance.Undecided;
+            string stanceKey = useRoute ? (strategicContext.RouteStance == StrategicRouteStance.Camp ? "camp" : "redzone") : "base";
+
+            bool hasEnvOverride = !string.IsNullOrEmpty(envKey) && routeBase.EnvironmentProfiles != null && routeBase.EnvironmentProfiles.ContainsKey(envKey);
+            bool hasEntOverride = string.Equals(envKey, "entrepreneur", StringComparison.OrdinalIgnoreCase) &&
+                                  routeBase.EntrepreneurProfiles != null &&
+                                  (routeBase.EntrepreneurProfiles.ContainsKey(entId) || routeBase.EntrepreneurProfiles.ContainsKey("default"));
+
+            if (!hasEnvOverride && !hasEntOverride)
+            {
+                return routeBaseSvc;
+            }
+
+            string cacheKey = $"{envKey}|{stanceKey}|{entId}";
+            lock (profileCacheLock)
+            {
+                if (effectiveProfileCache.TryGetValue(cacheKey, out var cached))
+                    return cached;
+
+                var composed = ValueProfileFactory.ComposeEffectiveProfile(routeBase, envKey, entId);
+                var svc = new ValueProfileService(composed);
+                effectiveProfileCache[cacheKey] = svc;
+                return svc;
+            }
         }
 
         private ValueProfileService ResolveRouteProfile(StrategicContext strategicContext)
@@ -150,6 +195,7 @@ namespace YC.AI.Tactical
 
             int round = Math.Max(1, observation.Round);
             var summary = candidate.EffectSummary ?? new CandidateEffectSummary();
+            var routeProfileSvc = ResolveProfileForObservation(observation, strategicContext);
 
             // 若属于同一次已进行中操作且该步支付已被记录在 CurrentOperationIntent 中，则不再重复扣除已付部分
             bool costAlreadyCommitted = operationIntent != null && operationIntent.IsActive &&
@@ -161,7 +207,7 @@ namespace YC.AI.Tactical
                 (strategicContext?.EndgameModeActive == true || round >= 7) &&
                 !summary.SelfDelta.IsZero())
             {
-                var rounding = valueProfileService.EvaluateEndgameRoundingDelta(observation.Self?.Resources, summary.SelfDelta);
+                var rounding = routeProfileSvc.EvaluateEndgameRoundingDelta(observation.Self?.Resources, summary.SelfDelta);
                 var nonResourceDelta = new AssetDelta
                 {
                     PlaceInfluenceCount = summary.SelfDelta.PlaceInfluenceCount,
@@ -176,7 +222,7 @@ namespace YC.AI.Tactical
                     CoverCharacterCount = summary.SelfDelta.CoverCharacterCount,
                     BuildFacilityCount = summary.SelfDelta.BuildFacilityCount
                 };
-                var effVal = valueProfileService.EvaluateDelta(nonResourceDelta, round, isExchange: false, includeActionBudget: summary.IncludesWholeActionBudget);
+                var effVal = routeProfileSvc.EvaluateDelta(nonResourceDelta, round, isExchange: false, includeActionBudget: summary.IncludesWholeActionBudget);
                 breakdown.BaseNetValue = rounding.BaseNetValue + effVal.BaseNetValue;
                 breakdown.ConversionDelta = 0.0;
                 breakdown.Sources.Add("valuation:endgame_rounding");
@@ -184,7 +230,7 @@ namespace YC.AI.Tactical
             else
             {
                 var effectiveProfile = options.EnableConversionCurve
-                    ? valueProfileService
+                    ? routeProfileSvc
                     : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
                 var assetVal = effectiveProfile.EvaluateDelta(
                     summary.SelfDelta,
@@ -197,7 +243,7 @@ namespace YC.AI.Tactical
 
             if (costAlreadyCommitted && candidate.KnownCost != null && !candidate.KnownCost.IsZero())
             {
-                var refund = valueProfileService.EvaluateDelta(candidate.KnownCost, round, false);
+                var refund = routeProfileSvc.EvaluateDelta(candidate.KnownCost, round, false);
                 breakdown.BaseNetValue += refund.BaseNetValue;
                 breakdown.Sources.Add("intent:skip_duplicate_committed_cost");
             }
@@ -205,7 +251,7 @@ namespace YC.AI.Tactical
             // 2. 未知效果按来源类别施加可调先验兜底值（保留未覆盖标记）
             if (summary.CoverageLevel != ValuationCoverageLevel.Full && !summary.IsDeclineOrEnd)
             {
-                double prior = valueProfileService.GetCategoryPrior(summary.SourceCategory);
+                double prior = routeProfileSvc.GetCategoryPrior(summary.SourceCategory);
                 if (Math.Abs(prior) > 1e-9)
                 {
                     breakdown.PriorFallbackValue = prior;
@@ -225,22 +271,21 @@ namespace YC.AI.Tactical
                 foreach (var impact in summary.DirectPlayerImpacts)
                 {
                     if (impact.TargetPlayerId == observation.SeatPlayerId || impact.IsUnknownAmount) continue;
-                    var oppVal = valueProfileService.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
+                    var oppVal = routeProfileSvc.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
                     if (oppVal < 0)
                     {
-                        breakdown.BaseNetValue += (-oppVal) * valueProfileService.Profile.OpponentHarmWeight;
+                        breakdown.BaseNetValue += (-oppVal) * routeProfileSvc.Profile.OpponentHarmWeight;
                         breakdown.Sources.Add($"opponent_harm:p{impact.TargetPlayerId}");
                     }
                     else if (oppVal > 0)
                     {
-                        breakdown.BaseNetValue -= oppVal * valueProfileService.Profile.OpponentHarmWeight * 0.6;
+                        breakdown.BaseNetValue -= oppVal * routeProfileSvc.Profile.OpponentHarmWeight * 0.6;
                         breakdown.Sources.Add($"opponent_benefit_penalty:p{impact.TargetPlayerId}");
                     }
                 }
             }
 
-            // 4. 轻量空间估值（若启用第三层动态路线，自动按 StrategicContext.RouteStance 切换进红区/蹲坑姿态参数）
-            var routeProfileSvc = ResolveRouteProfile(strategicContext);
+            // 4. 轻量空间估值（按本局环境/企业家/动态路线姿态生效）
             if (options.EnableDynamicRouteStance && strategicContext != null && strategicContext.RouteStance != StrategicRouteStance.Undecided)
             {
                 breakdown.Sources.Add(strategicContext.RouteStance == StrategicRouteStance.Camp ? "strategic_route:camp" : "strategic_route:redzone");
@@ -270,10 +315,29 @@ namespace YC.AI.Tactical
                 }
             }
 
-            if (candidate.Category == "build_facility" && Math.Abs(routeProfileSvc.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
+            if (candidate.Category == "build_facility")
             {
-                breakdown.BaseNetValue += routeProfileSvc.Profile.BuildFacilityBoardProgressBonus;
-                breakdown.Sources.Add("profile:build_board_progress");
+                if (Math.Abs(routeProfileSvc.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
+                {
+                    breakdown.BaseNetValue += routeProfileSvc.Profile.BuildFacilityBoardProgressBonus;
+                    breakdown.Sources.Add("profile:build_board_progress");
+                }
+                double buildEffRatio = routeProfileSvc.GetEffectConversionRatio("facility.build", round);
+                if (Math.Abs(buildEffRatio) > 1e-6)
+                {
+                    breakdown.StrategicBonus += routeProfileSvc.GetEffectReferenceValue("facility.build") * buildEffRatio;
+                    breakdown.Sources.Add("l3_effect_curve:facility.build");
+                }
+            }
+
+            if (candidate.CommandKind == YC.Domain.Rules.GameCommandKind.MoveCity)
+            {
+                double moveEffRatio = routeProfileSvc.GetEffectConversionRatio("city.move", round);
+                if (Math.Abs(moveEffRatio) > 1e-6)
+                {
+                    breakdown.StrategicBonus += routeProfileSvc.GetEffectReferenceValue("city.move") * moveEffRatio;
+                    breakdown.Sources.Add("l3_effect_curve:city.move");
+                }
             }
 
             if ((candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
@@ -289,7 +353,7 @@ namespace YC.AI.Tactical
             // 6. 条件式左右成对评估
             if (options.EnableConditionPairEval)
             {
-                var condEval = ConditionPairEvaluator.Evaluate(observation, candidate, valueProfileService);
+                var condEval = ConditionPairEvaluator.Evaluate(observation, candidate, routeProfileSvc);
                 if (condEval.IsConditionEntry)
                 {
                     breakdown.BaseNetValue = condEval.NetPairedValue;

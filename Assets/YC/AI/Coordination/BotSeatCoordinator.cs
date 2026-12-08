@@ -99,12 +99,17 @@ namespace YC.AI.Coordination
             var view = session.ProjectFor(GameStateViewer.Player(playerId));
             var observation = BotObservationBuilder.Build(view, playerId);
 
-            // 自动同步 P4 交互账本（直接记账+去重）与 P5 长期上下文（仅在有请求或边界时更新）
-            var profileSvc = (runtime.Policy as TacticalDecisionService)?.ValueProfile ?? defaultValueProfile;
+            // 自动同步 P4 交互账本（直接记账+去重）与 P5 长期上下文（按当前规则环境与席位企业家解析生效的第三层参数包）
+            var tacticalPolicy = runtime.Policy as TacticalDecisionService;
+            var profileSvc = tacticalPolicy != null
+                ? tacticalPolicy.ResolveProfileForObservation(observation, runtime.StrategicContext)
+                : defaultValueProfile;
             ledgerService.SyncFromView(runtime.Ledger, view, profileSvc);
-            if (runtime.Policy is TacticalDecisionService tacticalPolicy && tacticalPolicy.Options.EnableStrategicBonus)
+            if (tacticalPolicy != null && tacticalPolicy.Options.EnableStrategicBonus)
             {
-                strategicService.UpdateIfNeeded(runtime.StrategicContext, observation);
+                strategicService.UpdateIfNeeded(runtime.StrategicContext, observation, profileSvc);
+                // 路线姿态或企业家刚更新后重新解析一次生效第三层配置，保证候选枚举立即可见最新配置
+                profileSvc = tacticalPolicy.ResolveProfileForObservation(observation, runtime.StrategicContext);
             }
 
             beforeDecision?.Invoke(runtime, observation);

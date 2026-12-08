@@ -26,10 +26,15 @@ namespace YC.AI.Strategic
     {
         private readonly IMapQueryService mapQuery;
         private readonly ValueProfileService valueProfile;
+        private ValueProfileService activeProfile;
         private readonly IGameplayTextCatalog textCatalog;
         private readonly EffectRegistry effectRegistry;
         private readonly Dictionary<string, int> redZoneDistances;
         private static readonly Regex ScoreIconValRegex = new Regex(@"\[icon:core:resource\.score\|value=(?<val>-?\d+)\]", RegexOptions.Compiled);
+
+        private ValueProfileService ActiveProfile => activeProfile ?? valueProfile;
+        private StrategicTuningParams ActiveTuning => ActiveProfile.Profile?.StrategicTuning ?? DefaultTuning;
+        private static readonly StrategicTuningParams DefaultTuning = new StrategicTuningParams();
 
         public StrategicContextService(
             IMapQueryService mapQuery,
@@ -136,7 +141,7 @@ namespace YC.AI.Strategic
         /// <summary>
         /// 仅在存在可回答请求或稳定边界时处理脏标记更新，避免同链内频繁重评。
         /// </summary>
-        public StrategicContext UpdateIfNeeded(StrategicContext ctx, BotObservation obs)
+        public StrategicContext UpdateIfNeeded(StrategicContext ctx, BotObservation obs, ValueProfileService activeProfileOverride = null)
         {
             if (ctx == null) ctx = new StrategicContext { SeatPlayerId = obs.SeatPlayerId };
             if (obs == null) return ctx;
@@ -147,63 +152,72 @@ namespace YC.AI.Strategic
             var trigger = DetectTriggerNode(ctx, obs);
             if (trigger == StrategicTriggerNode.None) return ctx;
 
-            switch (trigger)
+            var prevActive = activeProfile;
+            activeProfile = activeProfileOverride ?? valueProfile;
+            try
             {
-                case StrategicTriggerNode.T0_BeforeEntrepreneur:
-                    EvaluateT0EntrepreneurCombos(ctx, obs);
-                    break;
-                case StrategicTriggerNode.T1_EnterpriseSelectionAndReveal:
-                    EvaluatePublicCardTracker(ctx, obs);
-                    EvaluateT1EnterpriseSelection(ctx, obs);
-                    EvaluateEntrepreneurPlan(ctx, obs);
-                    EvaluateEnterpriseFocus(ctx, obs);
-                    EvaluateConsumptionExpectation(ctx, obs);
-                    EvaluateComboSynergyPlan(ctx, obs);
-                    EvaluateCharacterTimingPlan(ctx, obs);
-                    break;
-                case StrategicTriggerNode.T2_BeforeEntrance:
-                case StrategicTriggerNode.T2b_AfterEntrance:
-                    EvaluatePublicCardTracker(ctx, obs);
-                    EvaluateStyleDirections(ctx, obs);
-                    EvaluateRouteStance(ctx, obs);
-                    EvaluateEntrepreneurPlan(ctx, obs);
-                    EvaluateEnterpriseFocus(ctx, obs);
-                    EvaluateConsumptionExpectation(ctx, obs);
-                    EvaluateComboSynergyPlan(ctx, obs);
-                    EvaluateCharacterTimingPlan(ctx, obs);
-                    break;
-                case StrategicTriggerNode.T3_RoundPrepare:
-                case StrategicTriggerNode.T3b_BeforeCover:
-                case StrategicTriggerNode.T4_OperatorDispatchReveal:
-                case StrategicTriggerNode.T4b_CharacterSetChanged:
-                    EvaluatePublicCardTracker(ctx, obs);
-                    EvaluateRoundAndRolePreferences(ctx, obs);
-                    EvaluateRouteStance(ctx, obs);
-                    EvaluateEntrepreneurPlan(ctx, obs);
-                    EvaluateEnterpriseFocus(ctx, obs);
-                    EvaluateConsumptionExpectation(ctx, obs);
-                    EvaluateComboSynergyPlan(ctx, obs);
-                    EvaluateCharacterTimingPlan(ctx, obs);
-                    break;
-                case StrategicTriggerNode.T5_ConditionInvalidated:
-                    EvaluatePublicCardTracker(ctx, obs);
-                    HandleT5StyleInvalidation(ctx, obs);
-                    EvaluateRouteStance(ctx, obs);
-                    EvaluateEntrepreneurPlan(ctx, obs);
-                    EvaluateEnterpriseFocus(ctx, obs);
-                    EvaluateConsumptionExpectation(ctx, obs);
-                    EvaluateComboSynergyPlan(ctx, obs);
-                    EvaluateCharacterTimingPlan(ctx, obs);
-                    break;
-                case StrategicTriggerNode.T6_EndgameTransition:
-                    EvaluatePublicCardTracker(ctx, obs);
-                    ActivateT6EndgameTransition(ctx, obs);
-                    EvaluateEntrepreneurPlan(ctx, obs);
-                    EvaluateEnterpriseFocus(ctx, obs);
-                    EvaluateConsumptionExpectation(ctx, obs);
-                    EvaluateComboSynergyPlan(ctx, obs);
-                    EvaluateCharacterTimingPlan(ctx, obs);
-                    break;
+                switch (trigger)
+                {
+                    case StrategicTriggerNode.T0_BeforeEntrepreneur:
+                        EvaluateT0EntrepreneurCombos(ctx, obs);
+                        break;
+                    case StrategicTriggerNode.T1_EnterpriseSelectionAndReveal:
+                        EvaluatePublicCardTracker(ctx, obs);
+                        EvaluateT1EnterpriseSelection(ctx, obs);
+                        EvaluateEntrepreneurPlan(ctx, obs);
+                        EvaluateEnterpriseFocus(ctx, obs);
+                        EvaluateConsumptionExpectation(ctx, obs);
+                        EvaluateComboSynergyPlan(ctx, obs);
+                        EvaluateCharacterTimingPlan(ctx, obs);
+                        break;
+                    case StrategicTriggerNode.T2_BeforeEntrance:
+                    case StrategicTriggerNode.T2b_AfterEntrance:
+                        EvaluatePublicCardTracker(ctx, obs);
+                        EvaluateStyleDirections(ctx, obs);
+                        EvaluateRouteStance(ctx, obs);
+                        EvaluateEntrepreneurPlan(ctx, obs);
+                        EvaluateEnterpriseFocus(ctx, obs);
+                        EvaluateConsumptionExpectation(ctx, obs);
+                        EvaluateComboSynergyPlan(ctx, obs);
+                        EvaluateCharacterTimingPlan(ctx, obs);
+                        break;
+                    case StrategicTriggerNode.T3_RoundPrepare:
+                    case StrategicTriggerNode.T3b_BeforeCover:
+                    case StrategicTriggerNode.T4_OperatorDispatchReveal:
+                    case StrategicTriggerNode.T4b_CharacterSetChanged:
+                        EvaluatePublicCardTracker(ctx, obs);
+                        EvaluateRoundAndRolePreferences(ctx, obs);
+                        EvaluateRouteStance(ctx, obs);
+                        EvaluateEntrepreneurPlan(ctx, obs);
+                        EvaluateEnterpriseFocus(ctx, obs);
+                        EvaluateConsumptionExpectation(ctx, obs);
+                        EvaluateComboSynergyPlan(ctx, obs);
+                        EvaluateCharacterTimingPlan(ctx, obs);
+                        break;
+                    case StrategicTriggerNode.T5_ConditionInvalidated:
+                        EvaluatePublicCardTracker(ctx, obs);
+                        HandleT5StyleInvalidation(ctx, obs);
+                        EvaluateRouteStance(ctx, obs);
+                        EvaluateEntrepreneurPlan(ctx, obs);
+                        EvaluateEnterpriseFocus(ctx, obs);
+                        EvaluateConsumptionExpectation(ctx, obs);
+                        EvaluateComboSynergyPlan(ctx, obs);
+                        EvaluateCharacterTimingPlan(ctx, obs);
+                        break;
+                    case StrategicTriggerNode.T6_EndgameTransition:
+                        EvaluatePublicCardTracker(ctx, obs);
+                        ActivateT6EndgameTransition(ctx, obs);
+                        EvaluateEntrepreneurPlan(ctx, obs);
+                        EvaluateEnterpriseFocus(ctx, obs);
+                        EvaluateConsumptionExpectation(ctx, obs);
+                        EvaluateComboSynergyPlan(ctx, obs);
+                        EvaluateCharacterTimingPlan(ctx, obs);
+                        break;
+                }
+            }
+            finally
+            {
+                activeProfile = prevActive;
             }
 
             ctx.LastTriggerNode = trigger;
@@ -321,10 +335,11 @@ namespace YC.AI.Strategic
                 int reqCount = def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
                 if (reqCount <= 0) reqCount = Math.Max(1, def.DeclarationRequirement?.RequiredFacilityCount ?? 3);
                 // 开启感染者扩/存在万能可回盒设施（如临时聚居点）时，可先靠万能色过渡吃分再拆掉回盒退钱腾格，
-                // 面板重塑弹性显著提升：放宽多格高分大样式的格数惩罚并温和抬升大样式倾向
-                double cellPenalty = wildcardReshape ? 4.2 : 6.0;
-                double highStyleBonus = (wildcardReshape && def.Score >= 4) ? 4.0 : 0.0;
-                double score = def.Score * valueProfile.GetBaseUnitPrice(AssetValueKind.Score) - reqCount * cellPenalty + highStyleBonus;
+                // 面板重塑弹性显著提升：按第三层参数包调节格数惩罚与高分大样式倾向
+                var tuning = ActiveTuning;
+                double cellPenalty = wildcardReshape ? tuning.WildcardStyleCellPenalty : tuning.StyleCellPenalty;
+                double highStyleBonus = (wildcardReshape && def.Score >= 4) ? tuning.WildcardHighStyleBonus : 0.0;
+                double score = def.Score * ActiveProfile.GetBaseUnitPrice(AssetValueKind.Score) - reqCount * cellPenalty + highStyleBonus;
                 ranked.Add((id, score, reqCount));
             }
 
@@ -527,9 +542,10 @@ namespace YC.AI.Strategic
             if (styleMissing > 0 && styleMissing <= 2) campScore += 6.5;
             else if (styleMissing == 3) campScore += 3.0;
 
-            // 4. 回合窗口修正：R3-R5 正值红区开启窗口；R1-R2 基建起步性价比略高
+            // 4. 回合窗口修正与第三层模式/企业家路线偏向：R3-R5 正值红区开启窗口；R1-R2 基建起步性价比略高
             if (round >= 3 && round <= 5 && unrevealedRedCount > 0) redScore += 2.2;
             if (round <= 2) campScore += 1.5;
+            redScore += ActiveTuning.RouteStanceRedZoneBias;
 
             // 5. 滞回防抖：避免每回合在边界值附近来回摇摆
             double diff = redScore - campScore;
@@ -592,18 +608,19 @@ namespace YC.AI.Strategic
                 double trackScore = EstimateEnterpriseRemainingTrackValue(st.DefId, st.Level, round);
                 // 记牌器协同 1：共享公共标记池型企业（如岩蹄安保/同类 DIY）高度依赖多人共建铺满公共池；
                 // 公开盘面有对手一起推进时显著加分，孤军奋战时温和降温
+                double coopScale = ActiveTuning.EnterpriseCoopBonusScale;
                 if (ctx.CardTracker != null && IsSharedMarkerPoolEnterprise(st.DefId))
                 {
                     ctx.CardTracker.OpponentEnterpriseActiveCounts.TryGetValue(st.DefId, out int oppActive);
                     if (oppActive >= 1)
-                        trackScore += Math.Min(14.0, 6.0 + oppActive * 4.0);
+                        trackScore += Math.Min(14.0, 6.0 + oppActive * 4.0) * coopScale;
                     else if (round >= 2)
-                        trackScore -= 4.0;
+                        trackScore -= 4.0 * coopScale;
                 }
                 // 记牌器协同 2：建房类企业特效（如海德 L4 / 雷神 L3/L5）遇上公开供应区摆着“入场触发企业特效”的办事处时，具备循环补动潜质
                 if (ctx.CardTracker != null && ctx.CardTracker.SupplyEnterpriseSpecialFacilityCount > 0 && EnterpriseHasBuildSpecial(st.DefId))
                 {
-                    trackScore += 5.0;
+                    trackScore += 5.0 * coopScale;
                 }
                 // 马丁（蓝图叠放流）与岩蹄安保等高影响力/安保联动企业有天然协同（软偏向，不强制）
                 if (ctx.EntrepreneurPlan != null &&
@@ -963,9 +980,10 @@ namespace YC.AI.Strategic
                     pressure = Math.Max(pressure, 0.55);
                 }
             }
-            exp.ExcessBasicLiquidationPressure = Math.Round(pressure, 3);
+            var tuningCons = ActiveTuning;
+            exp.ExcessBasicLiquidationPressure = Math.Round(Math.Min(1.5, pressure * tuningCons.LiquidationPressureScale), 3);
             exp.ScoreConversionBoost = round >= 5
-                ? Math.Round(2.5 + pressure * 5.5 + (exp.HasGoldToScoreOutlet && gold >= 25 ? 2.5 : 0.0), 2)
+                ? Math.Round((2.5 + pressure * 5.5 + (exp.HasGoldToScoreOutlet && gold >= 25 ? 2.5 : 0.0)) * tuningCons.ScoreConversionScale, 2)
                 : 0.0;
             exp.Summary = $"R{round}:goldOut={exp.HasGoldToScoreOutlet},basicOut={exp.HasBasicToScoreOutlet},liq={exp.ExcessBasicLiquidationPressure:F2},convBoost={exp.ScoreConversionBoost:F1}";
             ctx.Consumption = exp;
@@ -1395,9 +1413,13 @@ namespace YC.AI.Strategic
                 }
             }
             double dilution = basicCharCount >= 2 ? 1.00 : (basicCharCount == 1 ? 0.85 : 0.65);
+            if (plan.RemoveOwnTriggerBonusPerUse > 0.0)
+            {
+                plan.RemoveOwnTriggerBonusPerUse *= ActiveTuning.RemoveOwnSynergyScale;
+            }
             double timeFactor = GetOperatorDispatchTimeFactor(round, obs.Phase);
-            double baseDispatchRef = valueProfile?.GetEffectReferenceValue("operator.dispatch") ?? 15.0;
-            double scoreFloor = valueProfile?.GetBaseUnitPrice(AssetValueKind.Score) ?? 12.0;
+            double baseDispatchRef = ActiveProfile.GetEffectValue("operator.dispatch", round);
+            double scoreFloor = ActiveProfile.GetBaseUnitPrice(AssetValueKind.Score);
             plan.OperatorDispatchUsesFactor = timeFactor;
             plan.OperatorDispatchExpectedValue = Math.Max(scoreFloor, baseDispatchRef * timeFactor * dilution);
 

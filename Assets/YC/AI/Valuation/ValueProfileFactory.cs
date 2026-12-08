@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using YC.AI.Contracts;
+using YC.Domain.State;
 
 namespace YC.AI.Valuation
 {
@@ -109,8 +111,240 @@ namespace YC.AI.Valuation
             profile.CategoryFallbackPriors["event"] = 9.0;
             profile.CategoryFallbackPriors["unknown"] = 2.0;
 
+            PopulateDefaultEnvironmentAndEntrepreneurProfiles(profile);
+
             ValidateProfile(profile);
             return profile;
+        }
+
+        private static void PopulateDefaultEnvironmentAndEntrepreneurProfiles(ValueProfile profile)
+        {
+            if (profile == null) return;
+            profile.StrategicTuning = new StrategicTuningParams();
+
+            RuleEnvironmentProfile MakeEnv(string key)
+            {
+                var curves = new Dictionary<AssetValueKind, double[]>();
+                foreach (var kv in profile.RoundConversionCurves)
+                {
+                    curves[kv.Key] = kv.Value != null ? (double[])kv.Value.Clone() : new double[8];
+                }
+                return new RuleEnvironmentProfile
+                {
+                    EnvironmentKey = key,
+                    RoundConversionCurves = curves,
+                    Ar1CharacterHoldThresholdScale = profile.Ar1CharacterHoldThresholdScale,
+                    StrategicTuning = new StrategicTuningParams()
+                };
+            }
+
+            // 4 档官方合法规则环境第三层规划包（core / enterprise / infected / entrepreneur；一层静态价与二层即时战术全模式统一共享）
+            profile.EnvironmentProfiles["core"] = MakeEnv("core");
+            profile.EnvironmentProfiles["enterprise"] = MakeEnv("enterprise");
+            profile.EnvironmentProfiles["infected"] = MakeEnv("infected");
+            profile.EnvironmentProfiles["entrepreneur"] = MakeEnv("entrepreneur");
+
+            // 5 位官方企业家第三层独立参数层 + DIY 默认兜底（初始为中性 0/1 偏移，待独立共演化训练回填）
+            string[] entIds =
+            {
+                "default",
+                "entrepreneur.ability.A01",
+                "entrepreneur.ability.D09",
+                "entrepreneur.ability.M13",
+                "entrepreneur.ability.P09",
+                "entrepreneur.ability.T09"
+            };
+            foreach (string eid in entIds)
+            {
+                profile.EntrepreneurProfiles[eid] = new EntrepreneurLayer3Params { EntrepreneurId = eid };
+            }
+        }
+
+        /// <summary>
+        /// 按本局公开规则配置自动判定规则环境键（core / enterprise / infected / entrepreneur），不写死房间名，兼容 DIY。
+        /// </summary>
+        public static string ResolveRuleEnvironmentKey(GameStateView view)
+        {
+            if (view == null) return string.Empty;
+            var rc = view.RuleConfiguration;
+            bool isEntrepreneur =
+                (rc?.ActiveRuleModeIds != null && rc.ActiveRuleModeIds.Any(m => string.Equals(m, "entrepreneur", StringComparison.OrdinalIgnoreCase))) ||
+                (view.Entrepreneurs?.Players != null && view.Entrepreneurs.Players.Count > 0);
+            if (isEntrepreneur) return "entrepreneur";
+
+            var exps = rc?.EnabledExpansionIds;
+            if (exps != null)
+            {
+                if (exps.Any(e => string.Equals(e, "infected", StringComparison.OrdinalIgnoreCase))) return "infected";
+                if (exps.Any(e => string.Equals(e, "enterprise", StringComparison.OrdinalIgnoreCase))) return "enterprise";
+            }
+            return "core";
+        }
+
+        /// <summary>
+        /// 解析指定席位当前激活的企业家 definitionId（仅读公开或本人可见视图）。
+        /// </summary>
+        public static string ResolveEntrepreneurId(GameStateView view, int playerId, StrategicContext ctx = null)
+        {
+            if (view?.Entrepreneurs?.Players != null && playerId > 0)
+            {
+                var ep = view.Entrepreneurs.Players.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+                if (ep != null && !string.IsNullOrEmpty(ep.DefinitionId)) return ep.DefinitionId;
+            }
+            if (!string.IsNullOrEmpty(ctx?.EntrepreneurPlan?.EntrepreneurDefId)) return ctx.EntrepreneurPlan.EntrepreneurDefId;
+            if (!string.IsNullOrEmpty(ctx?.SelectedEntrepreneurId)) return ctx.SelectedEntrepreneurId;
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// 组合最终生效的 ValueProfile：
+        /// - 第一层静态 ReferencePrices / EffectReferenceValues 永久锁定共享；
+        /// - 第二层即时战术权重与 RedZone/Camp 即时姿态参数全模式统一（直接取 routeBaseProfile）；
+        /// - 第三层按「规则环境第三层 -> 企业家第三层」叠加上去（仅覆写资源回合预期曲线、AR1 留牌与 StrategicTuning）。
+        /// </summary>
+        public static ValueProfile ComposeEffectiveProfile(
+            ValueProfile routeBaseProfile,
+            string envKey,
+            string entrepreneurId)
+        {
+            if (routeBaseProfile == null) throw new ArgumentNullException(nameof(routeBaseProfile));
+
+            RuleEnvironmentProfile envProfile = null;
+            if (!string.IsNullOrEmpty(envKey) && routeBaseProfile.EnvironmentProfiles != null)
+            {
+                routeBaseProfile.EnvironmentProfiles.TryGetValue(envKey, out envProfile);
+            }
+
+            // 1. 复制 5 条资源回合预期曲线与第三层效果价值曲线（优先取环境第三层）
+            var curves = new Dictionary<AssetValueKind, double[]>();
+            var srcCurves = (envProfile?.RoundConversionCurves != null && envProfile.RoundConversionCurves.Count > 0)
+                ? envProfile.RoundConversionCurves
+                : routeBaseProfile.RoundConversionCurves;
+            foreach (var kv in routeBaseProfile.RoundConversionCurves)
+            {
+                if (srcCurves != null && srcCurves.TryGetValue(kv.Key, out var ec) && ec != null && ec.Length == 8)
+                    curves[kv.Key] = (double[])ec.Clone();
+                else
+                    curves[kv.Key] = kv.Value != null ? (double[])kv.Value.Clone() : new double[8];
+            }
+
+            var effCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            if (routeBaseProfile.EffectRoundCurves != null)
+            {
+                foreach (var kv in routeBaseProfile.EffectRoundCurves)
+                {
+                    if (kv.Value != null && kv.Value.Length == 8)
+                        effCurves[kv.Key] = (double[])kv.Value.Clone();
+                }
+            }
+            if (envProfile?.EffectRoundCurves != null)
+            {
+                foreach (var kv in envProfile.EffectRoundCurves)
+                {
+                    if (kv.Value != null && kv.Value.Length == 8)
+                        effCurves[kv.Key] = (double[])kv.Value.Clone();
+                }
+            }
+
+            var tuning = (envProfile?.StrategicTuning ?? routeBaseProfile.StrategicTuning ?? new StrategicTuningParams()).Clone();
+
+            // 2. 二层即时战术参数 100% 统一继承 routeBaseProfile，不按模式/企业家分裂
+            var composed = new ValueProfile
+            {
+                ProfileVersion = routeBaseProfile.ProfileVersion + (string.IsNullOrEmpty(envKey) ? "" : ":" + envKey),
+                ReferencePrices = routeBaseProfile.ReferencePrices,
+                RoundConversionCurves = curves,
+                EffectRoundCurves = effCurves,
+                EffectReferenceValues = routeBaseProfile.EffectReferenceValues,
+                SpecialMarkerValues = routeBaseProfile.SpecialMarkerValues,
+                CategoryFallbackPriors = routeBaseProfile.CategoryFallbackPriors,
+                LuaSummaryBindings = routeBaseProfile.LuaSummaryBindings,
+                ScoringConfig = routeBaseProfile.ScoringConfig,
+                OpponentHarmWeight = routeBaseProfile.OpponentHarmWeight,
+                RegionEarlyWeight = routeBaseProfile.RegionEarlyWeight,
+                RegionAbandonDeficit = routeBaseProfile.RegionAbandonDeficit,
+                RegionSafeLead = routeBaseProfile.RegionSafeLead,
+                ActionOpportunityCostScale = routeBaseProfile.ActionOpportunityCostScale,
+                RedZoneApproachPotential = routeBaseProfile.RedZoneApproachPotential,
+                RedZoneEntryBonus = routeBaseProfile.RedZoneEntryBonus,
+                CityMoveBaseBonus = routeBaseProfile.CityMoveBaseBonus,
+                UnrevealedCityMoveEventScale = routeBaseProfile.UnrevealedCityMoveEventScale,
+                HarvestSpatialScale = routeBaseProfile.HarvestSpatialScale,
+                RegionControlScale = routeBaseProfile.RegionControlScale,
+                CityStyleGapScale = routeBaseProfile.CityStyleGapScale,
+                BuildFacilityBoardProgressBonus = routeBaseProfile.BuildFacilityBoardProgressBonus,
+                SpecialActionScale = routeBaseProfile.SpecialActionScale,
+                Ar1CharacterHoldThresholdScale = envProfile != null ? envProfile.Ar1CharacterHoldThresholdScale : routeBaseProfile.Ar1CharacterHoldThresholdScale,
+                StrategicTuning = tuning,
+                EnvironmentProfiles = routeBaseProfile.EnvironmentProfiles,
+                EntrepreneurProfiles = routeBaseProfile.EntrepreneurProfiles
+            };
+
+            // 3. 叠加单个企业家的第三层专属参数（仅调节第三层战略与资源预期曲线，不触碰二层即时权重）
+            if (string.Equals(envKey, "entrepreneur", StringComparison.OrdinalIgnoreCase) &&
+                routeBaseProfile.EntrepreneurProfiles != null && routeBaseProfile.EntrepreneurProfiles.Count > 0)
+            {
+                EntrepreneurLayer3Params ep = null;
+                if (!string.IsNullOrEmpty(entrepreneurId))
+                    routeBaseProfile.EntrepreneurProfiles.TryGetValue(entrepreneurId, out ep);
+                if (ep == null)
+                    routeBaseProfile.EntrepreneurProfiles.TryGetValue("default", out ep);
+
+                if (ep != null)
+                {
+                    composed.ActiveEntrepreneurTuning = ep.Clone();
+                    tuning.RouteStanceRedZoneBias += ep.RouteStanceRedZoneBiasDelta;
+                    tuning.StyleCellPenalty = Math.Max(1.0, tuning.StyleCellPenalty + ep.StyleCellPenaltyDelta);
+                    tuning.WildcardStyleCellPenalty = Math.Max(1.0, tuning.WildcardStyleCellPenalty + ep.StyleCellPenaltyDelta * 0.7);
+                    tuning.WildcardBuildBonusEarly = Math.Max(0.0, tuning.WildcardBuildBonusEarly + ep.WildcardBuildBonusDelta);
+                    tuning.WildcardBuildBonusLate = Math.Max(0.0, tuning.WildcardBuildBonusLate + ep.WildcardBuildBonusDelta * 0.6);
+                    tuning.DispatchExpectedUsesScale = Math.Max(0.3, tuning.DispatchExpectedUsesScale * ep.DispatchUsesScaleMult);
+                    tuning.ReservationWeightScale = Math.Max(0.0, tuning.ReservationWeightScale * ep.ReservationScaleMult);
+                    tuning.LiquidationPressureScale = Math.Max(0.2, tuning.LiquidationPressureScale * ep.LiquidationScaleMult);
+                    tuning.ScoreConversionScale = Math.Max(0.2, tuning.ScoreConversionScale * ep.ScoreConversionScaleMult);
+                    tuning.EnterpriseCoopBonusScale = Math.Max(0.2, tuning.EnterpriseCoopBonusScale * ep.EnterpriseCoopScaleMult);
+                    composed.Ar1CharacterHoldThresholdScale = Math.Max(0.0, Math.Min(1.8, composed.Ar1CharacterHoldThresholdScale * ep.Ar1HoldScaleMult));
+
+                    void ShiftCurve(AssetValueKind kind, double r1d, double r4d, double r8d, double lo, double hi, double r8Max)
+                    {
+                        if (Math.Abs(r1d) <= 1e-6 && Math.Abs(r4d) <= 1e-6 && Math.Abs(r8d) <= 1e-6) return;
+                        if (!curves.TryGetValue(kind, out var c) || c == null || c.Length != 8) return;
+                        for (int i = 0; i < 8; i++)
+                        {
+                            double d = i <= 3
+                                ? r1d + (r4d - r1d) * (i / 3.0)
+                                : r4d + (r8d - r4d) * ((i - 3) / 4.0);
+                            c[i] = Math.Max(lo, Math.Min(hi, c[i] + d));
+                        }
+                        c[7] = Math.Min(r8Max, c[7]);
+                    }
+
+                    ShiftCurve(AssetValueKind.GoldVoucher, 0.0, ep.GoldCurveR4Delta, ep.GoldCurveR8Delta, -0.98, 0.85, -0.20);
+                    ShiftCurve(AssetValueKind.PureOriginium, ep.PureCurveR1Delta, ep.PureCurveR4Delta, 0.0, -0.15, 1.25, 0.35);
+                    ShiftCurve(AssetValueKind.OriginiumShard, 0.0, ep.ShardCurveR4Delta, 0.0, -0.80, 0.85, -0.10);
+                    ShiftCurve(AssetValueKind.Iron, 0.0, ep.IronCurveR4Delta, 0.0, -0.80, 0.55, 0.05);
+
+                    // 叠加企业家专属的第三层效果价值曲线增量（夹紧在 [-0.65, +0.85] 安全带内）
+                    if (ep.EffectRoundCurveDeltas != null)
+                    {
+                        foreach (var kv in ep.EffectRoundCurveDeltas)
+                        {
+                            if (string.IsNullOrEmpty(kv.Key) || kv.Value == null || kv.Value.Length != 8) continue;
+                            if (!effCurves.TryGetValue(kv.Key, out var baseEff) || baseEff == null || baseEff.Length != 8)
+                            {
+                                baseEff = new double[8];
+                                effCurves[kv.Key] = baseEff;
+                            }
+                            for (int i = 0; i < 8; i++)
+                            {
+                                baseEff[i] = Math.Max(-0.65, Math.Min(0.85, baseEff[i] + kv.Value[i]));
+                            }
+                        }
+                    }
+                }
+            }
+
+            return composed;
         }
 
         /// <summary>
