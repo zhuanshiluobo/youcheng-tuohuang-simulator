@@ -16,6 +16,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="ValueProbeRunner.cs" />
+    <Compile Include="AiSelfTestRunner.cs" />
     <Compile Include="../../../Assets/YC/Domain/**/*.cs" />
     <Compile Include="../../../Assets/YC/Application/**/*.cs" />
     <Compile Include="../../../Assets/YC/Infrastructure/Lua/**/*.cs" />

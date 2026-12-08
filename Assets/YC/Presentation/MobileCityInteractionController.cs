@@ -551,7 +551,8 @@ namespace YC.Presentation
                 commandSubmission,
                 sessionPublicDefinitions,
                 sessionTextCatalog,
-                SynchronizeInteractionFromState);
+                SynchronizeInteractionFromState,
+                effectRegistry: sessionEffectRegistry);
             if (botDriver.IsEnabled)
                 MatchSaveController.Ensure().BotStateProvider = botDriver.ExportBotStateJson;
             // 完成初始热座视角同步，避免把读档时的玩家切换延迟到第一笔付款准备回执。
@@ -917,6 +918,8 @@ namespace YC.Presentation
                 prepareSharedCityStyleSmokeState);
             session = result.Session;
             sessionEffectRegistry = result.EffectRegistry;
+            if (sessionEffectRegistry != null)
+                YC.Domain.Scoring.ScoringModifierQueryService.Register(sessionEffectRegistry);
             sessionPublicDefinitions = session?.State?.ContentDefinitions;
             sessionTextCatalog = result.GameplayTextCatalog;
             gameplayInteractionHud.DialogRegistry.CardVisualCatalog.BindRuntimeDefinitions(

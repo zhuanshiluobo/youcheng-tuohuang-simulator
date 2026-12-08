@@ -58,6 +58,8 @@ namespace NoMadCity.AiSim
                     return RunQuiz(opts);
                 case "probe-values":
                     return ValueProbeRunner.Run(opts);
+                case "self-test":
+                    return AiSelfTestRunner.Run(opts);
                 case "audit-actions":
                     return RunAuditActions(opts);
                 default:
@@ -77,6 +79,7 @@ namespace NoMadCity.AiSim
             Console.WriteLine("  duel --candidate <policy-id> [--candidate-config <json>] [--baseline <policy-id>] [--mode core|enterprise|standard|entrepreneur] [--expansions ...] [--seeds 101,102,103] [--rotations 4] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  gauntlet --candidate <policy-id> [--candidate-config <json>] [--mode ...] [--expansions ...] [--seeds 201,202] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  quiz [--file tools/ai/benchmarks/key_positions.json] [--policy hard]");
+            Console.WriteLine("  self-test");
             Console.WriteLine("  probe-values [--mode core|enterprise|enterprise_infected|entrepreneur] [--policy hard_mix] [--policy-config <json>] [--seeds 1001,1002] [--rounds 1,2,3,4,5,6,7,8] [--action-rounds 1,2] [--seats 1] [--probes all|...] [--parallel 4] [--out <json>]");
         }
 
@@ -174,7 +177,7 @@ namespace NoMadCity.AiSim
             if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
             {
                 var root = JObject.Parse(File.ReadAllText(configPath));
-                bool inheritCalibratedBase = root["InheritCurrentBaseProfile"]?.Value<bool>() == true;
+                bool inheritCalibratedBase = root["InheritCurrentBaseProfile"]?.Value<bool>() ?? true;
                 var profile = inheritCalibratedBase
                     ? ValueProfileFactory.CreateRedZoneRouteProfile("yc.value_profile.tuned_overlay")
                     : ValueProfileFactory.CreateDefault();
@@ -221,32 +224,53 @@ namespace NoMadCity.AiSim
                     {
                         profile.StrategicTuning = vpToken["StrategicTuning"].ToObject<StrategicTuningParams>() ?? new StrategicTuningParams();
                     }
+                    if (vpToken["ClearEnvironmentProfiles"]?.Value<bool>() == true)
+                    {
+                        profile.EnvironmentProfiles.Clear();
+                    }
                     if (vpToken["EnvironmentProfiles"] is JObject envProfiles)
                     {
                         foreach (var prop in envProfiles.Properties())
                         {
-                            var envObj = prop.Value?.ToObject<RuleEnvironmentProfile>();
-                            if (envObj != null)
+                            if (prop.Value is JObject envPatch)
                             {
-                                envObj.EnvironmentKey = prop.Name;
-                                profile.EnvironmentProfiles[prop.Name] = envObj;
+                                if (profile.EnvironmentProfiles.TryGetValue(prop.Name, out var existingEnv) && existingEnv != null)
+                                {
+                                    JsonConvert.PopulateObject(envPatch.ToString(), existingEnv);
+                                    existingEnv.EnvironmentKey = prop.Name;
+                                }
+                                else
+                                {
+                                    var envObj = envPatch.ToObject<RuleEnvironmentProfile>();
+                                    if (envObj != null)
+                                    {
+                                        envObj.EnvironmentKey = prop.Name;
+                                        profile.EnvironmentProfiles[prop.Name] = envObj;
+                                    }
+                                }
                             }
                         }
-                    }
-                    else
-                    {
-                        // 单模式 JSON 顶层覆写未显式给 EnvironmentProfiles 时，清空默认环境字典，确保顶层第三层曲线/参数直接生效
-                        profile.EnvironmentProfiles.Clear();
                     }
                     if (vpToken["EntrepreneurProfiles"] is JObject entProfiles)
                     {
                         foreach (var prop in entProfiles.Properties())
                         {
-                            var ep = prop.Value?.ToObject<EntrepreneurLayer3Params>();
-                            if (ep != null)
+                            if (prop.Value is JObject entPatch)
                             {
-                                ep.EntrepreneurId = prop.Name;
-                                profile.EntrepreneurProfiles[prop.Name] = ep;
+                                if (profile.EntrepreneurProfiles.TryGetValue(prop.Name, out var existingEnt) && existingEnt != null)
+                                {
+                                    JsonConvert.PopulateObject(entPatch.ToString(), existingEnt);
+                                    existingEnt.EntrepreneurId = prop.Name;
+                                }
+                                else
+                                {
+                                    var ep = entPatch.ToObject<EntrepreneurLayer3Params>();
+                                    if (ep != null)
+                                    {
+                                        ep.EntrepreneurId = prop.Name;
+                                        profile.EntrepreneurProfiles[prop.Name] = ep;
+                                    }
+                                }
                             }
                         }
                     }
@@ -293,9 +317,11 @@ namespace NoMadCity.AiSim
                     }
                     ValueProfileFactory.ValidateProfile(profile);
                 }
-                var opts = root["ScoringOptions"] != null
-                    ? root["ScoringOptions"].ToObject<TacticalScoringOptions>()
-                    : new TacticalScoringOptions();
+                var opts = BotDifficultyCatalog.CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto).ScoringOptions;
+                if (root["ScoringOptions"] != null)
+                {
+                    JsonConvert.PopulateObject(root["ScoringOptions"].ToString(), opts);
+                }
                 return new TacticalDecisionService(mapQuery, profile, opts, root["DifficultyId"]?.Value<string>() ?? "tuned");
             }
 
@@ -334,11 +360,11 @@ namespace NoMadCity.AiSim
 
                 case "with_ledger":
                 case "hard":
-                case "hard_redzone":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
-
                 case "hard_auto":
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery);
+
+                case "hard_redzone":
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
 
                 case "hard_camp":
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Camp, mapQuery);
@@ -584,6 +610,63 @@ namespace NoMadCity.AiSim
 
                     var rep = coordinator.RunHeadlessEpisode(headless.Session, seed, maxCommands: maxCmds);
                     var st = headless.Session.State;
+                    if (!rep.Succeeded && st?.EffectRuntime != null)
+                    {
+                        var rt = st.EffectRuntime;
+                        var nodeById = rt.EffectNodes.Where(n => n != null && !string.IsNullOrEmpty(n.EffectId))
+                            .ToDictionary(n => n.EffectId, n => n, StringComparer.Ordinal);
+                        var uncompletedCleanups = rt.MainNodes
+                            .Where(m => m != null && m.RoundNumber == st.Round && m.NodeTypeId == RoundMainlineNodeTypeIds.PlayerCleanupWindow && m.Status != EffectNodeStatus.Completed)
+                            .Select(m => $"P{m.PlayerId}:{m.Status}")
+                            .ToList();
+                        var obligations = rt.CleanupObligations
+                            .Where(o => o != null && o.DueRound <= st.Round && o.Status != "completed")
+                            .Select(o => $"{o.ObligationId}:P{o.PlayerId}:R{o.DueRound}:{o.Status}:inv={o.InvokeEffectId}")
+                            .ToList();
+                        var unsealedBatches = rt.InfluenceDepartureBatches
+                            .Where(b => b != null && !b.Sealed)
+                            .Select(b =>
+                            {
+                                nodeById.TryGetValue(b.OwnerEffectId ?? string.Empty, out var ownerNode);
+                                return $"{b.BatchId}:owner={b.OwnerEffectId}:prod={b.ProducerSteps.Count}/fin={b.FinishedSteps.Count}:ownerStatus={ownerNode?.Status}:{ownerNode?.FailureReason}";
+                            })
+                            .ToList();
+                        var deferred = rt.DeferredResponses
+                            .Where(d => d != null && (d.Status == YC.Domain.Effects.DeferredResponseStatus.Pending || d.Status == YC.Domain.Effects.DeferredResponseStatus.Queued))
+                            .Select(d =>
+                            {
+                                nodeById.TryGetValue(d.ResponseRootEffectId ?? string.Empty, out var rootNode);
+                                return $"{d.DeferredResponseId}:{d.Kind}:{d.AbilityId}:P{d.AnsweringPlayerId}:{d.Status}:rootStatus={rootNode?.Status}";
+                            })
+                            .ToList();
+                        var actions = rt.AbilityActionInvocations
+                            .Where(a => a != null && a.Phase != "completed")
+                            .Select(a =>
+                            {
+                                nodeById.TryGetValue(a.OwnerEffectId ?? string.Empty, out var ownerNode);
+                                return $"{a.InvocationId}:{a.ActionId}:P{a.SourceRef?.AuthorizedPlayerId}:phase={a.Phase}:out={a.Outcome}:ownerStatus={ownerNode?.Status}:{ownerNode?.FailureReason}";
+                            })
+                            .ToList();
+                        var cleanupRoots = new HashSet<string>(rt.MainNodes
+                            .Where(m => m != null && m.RoundNumber == st.Round && m.NodeTypeId == RoundMainlineNodeTypeIds.PlayerCleanupWindow && !string.IsNullOrEmpty(m.ExecutionEffectId))
+                            .Select(m => m.ExecutionEffectId), StringComparer.Ordinal);
+                        bool IsDescOfCleanup(EffectNodeRuntimeState n)
+                        {
+                            var cur = n;
+                            var vis = new HashSet<string>(StringComparer.Ordinal);
+                            while (cur != null && !string.IsNullOrEmpty(cur.ParentEffectId) && vis.Add(cur.EffectId))
+                            {
+                                if (cleanupRoots.Contains(cur.ParentEffectId)) return true;
+                                nodeById.TryGetValue(cur.ParentEffectId, out cur);
+                            }
+                            return false;
+                        }
+                        var nonTermCleanupNodes = rt.EffectNodes
+                            .Where(n => n != null && n.Status != EffectNodeStatus.Completed && n.Status != EffectNodeStatus.Failed && IsDescOfCleanup(n))
+                            .Select(n => $"{n.EffectId}:{n.EffectTypeId}:{n.Status}:{n.FlowStage}")
+                            .ToList();
+                        rep.FailureReason += $"[barrier=cleanups({string.Join("|", uncompletedCleanups)});obligations({string.Join("|", obligations)});batches({string.Join("|", unsealedBatches)});deferred({string.Join("|", deferred)});actions({string.Join("|", actions)});nonTermCleanup({string.Join("|", nonTermCleanupNodes)})]";
+                    }
                     var gameOut = new BenchmarkGameOutcome
                     {
                         Seed = seed,

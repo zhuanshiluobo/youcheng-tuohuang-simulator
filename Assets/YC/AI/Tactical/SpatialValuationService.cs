@@ -66,21 +66,22 @@ namespace YC.AI.Tactical
             var view = observation.View;
             int round = Math.Max(1, observation.Round);
             int remainingHarvestRounds = Math.Max(1, 9 - round);
+            var regionSnapshots = observation.RegionControlById;
 
             switch (candidate.Category)
             {
                 case "deploy_influence":
-                    return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round);
+                    return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
                 case "dispatch_influence":
-                    return EvaluateInfluenceMoveValue(view, observation.SeatPlayerId, candidate.SourceId, candidate.TargetId, remainingHarvestRounds, valueProfile, round);
+                    return EvaluateInfluenceMoveValue(view, observation.SeatPlayerId, candidate.SourceId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
                 case "explore_location":
                 case "explore.route_select":
-                    return EvaluateExploreLocationValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round);
+                    return EvaluateExploreLocationValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
                 case "move_city":
-                    return EvaluateCityMoveNetValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round);
+                    return EvaluateCityMoveNetValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
                 case "collect.route_select":
                     // 多点采集的精确资源收益与过路费已在 SelfDelta 中完整核算，不再叠加单点估算
@@ -91,6 +92,17 @@ namespace YC.AI.Tactical
                     {
                         string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
                         return EvaluateCityDestinationValue(view, observation.SeatPlayerId, locId, remainingHarvestRounds, valueProfile, round);
+                    }
+
+                    if (candidate.RequestKind == "effect.map.location.target")
+                    {
+                        string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
+                        double harvest = EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round) * 0.55;
+                        var reg = ResolveRegionForLocation(locId);
+                        double regBonus = reg != null
+                            ? EvaluateShallowRegionControlDelta(view, reg, observation.SeatPlayerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots) * 0.5
+                            : 0.0;
+                        return harvest + regBonus;
                     }
 
                     if (candidate.RequestKind == "effect.route.choose")
@@ -106,7 +118,7 @@ namespace YC.AI.Tactical
                         var parts = candidate.TargetId.Split('|');
                         if (parts.Length >= 3)
                         {
-                            return EvaluateInfluenceMoveValue(view, observation.SeatPlayerId, parts[1], parts[2], remainingHarvestRounds, valueProfile, round);
+                            return EvaluateInfluenceMoveValue(view, observation.SeatPlayerId, parts[1], parts[2], remainingHarvestRounds, valueProfile, round, regionSnapshots);
                         }
                     }
 
@@ -118,16 +130,16 @@ namespace YC.AI.Tactical
                     if (!string.IsNullOrEmpty(infOp) && !string.IsNullOrEmpty(targetRef))
                     {
                         if (infOp == "remove")
-                            return EvaluateInfluenceRemovalValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round);
+                            return EvaluateInfluenceRemovalValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                         if (infOp == "replace")
-                            return EvaluateInfluenceReplaceValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round);
+                            return EvaluateInfluenceReplaceValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                         if (infOp == "place" || infOp == "move")
-                            return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round);
+                            return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                     }
 
                     if (!string.IsNullOrEmpty(candidate.EffectSummary?.TargetSlotId))
                     {
-                        return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, candidate.EffectSummary.TargetSlotId, remainingHarvestRounds, valueProfile, round);
+                        return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, candidate.EffectSummary.TargetSlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                     }
                     if (!string.IsNullOrEmpty(candidate.EffectSummary?.TargetLocationId))
                     {
@@ -159,11 +171,12 @@ namespace YC.AI.Tactical
             string destSlotId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             var inf = view.Map?.Influences?.FirstOrDefault(i => i.InfluenceId == influenceId || i.SlotId == influenceId);
             if (inf == null)
-                return EvaluateSlotPlacementValue(view, selfPlayerId, destSlotId, remainingHarvestRounds, valueProfile, round);
+                return EvaluateSlotPlacementValue(view, selfPlayerId, destSlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
             var fromRegion = ResolveRegionForInfluence(inf);
             var toRegion = ResolveRegionForSlot(destSlotId);
@@ -176,9 +189,9 @@ namespace YC.AI.Tactical
                 if (fromRegion?.RegionId != toRegion?.RegionId)
                 {
                     if (toRegion != null)
-                        regionDelta += EvaluateShallowRegionControlDelta(view, toRegion, selfPlayerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round);
+                        regionDelta += EvaluateShallowRegionControlDelta(view, toRegion, selfPlayerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots);
                     if (fromRegion != null)
-                        regionDelta += EvaluateShallowRegionControlDelta(view, fromRegion, selfPlayerId, selfDelta: -1, oppPlayerId: -1, oppDelta: 0, valueProfile, round);
+                        regionDelta += EvaluateShallowRegionControlDelta(view, fromRegion, selfPlayerId, selfDelta: -1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots);
                 }
                 return (toHarvest - fromHarvest * 0.65) + regionDelta;
             }
@@ -190,9 +203,9 @@ namespace YC.AI.Tactical
             if (fromRegion?.RegionId != toRegion?.RegionId)
             {
                 if (fromRegion != null)
-                    oppRegionSwing += EvaluateShallowRegionControlDelta(view, fromRegion, selfPlayerId, selfDelta: 0, oppPlayerId: inf.PlayerId, oppDelta: -1, valueProfile, round);
+                    oppRegionSwing += EvaluateShallowRegionControlDelta(view, fromRegion, selfPlayerId, selfDelta: 0, oppPlayerId: inf.PlayerId, oppDelta: -1, valueProfile, round, regionSnapshots);
                 if (toRegion != null)
-                    oppRegionSwing += EvaluateShallowRegionControlDelta(view, toRegion, selfPlayerId, selfDelta: 0, oppPlayerId: inf.PlayerId, oppDelta: +1, valueProfile, round);
+                    oppRegionSwing += EvaluateShallowRegionControlDelta(view, toRegion, selfPlayerId, selfDelta: 0, oppPlayerId: inf.PlayerId, oppDelta: +1, valueProfile, round, regionSnapshots);
             }
             return (oppFromHarvest - oppToHarvest) * 0.35 + oppRegionSwing;
         }
@@ -203,11 +216,12 @@ namespace YC.AI.Tactical
             string slotOrInfluenceId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             var targetInf = view.Map?.Influences?.FirstOrDefault(i => i.InfluenceId == slotOrInfluenceId || i.SlotId == slotOrInfluenceId);
             if (targetInf == null)
-                return EvaluateSlotPlacementValue(view, selfPlayerId, slotOrInfluenceId, remainingHarvestRounds, valueProfile, round);
+                return EvaluateSlotPlacementValue(view, selfPlayerId, slotOrInfluenceId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
             if (targetInf.PlayerId == selfPlayerId)
             {
@@ -219,7 +233,7 @@ namespace YC.AI.Tactical
             double oppLossHarvest = EvaluateInfluenceHarvestOrRouteValue(view, targetInf.PlayerId, targetInf, remainingHarvestRounds, valueProfile, round) * 0.25;
             var region = ResolveRegionForInfluence(targetInf);
             double regionSwing = region != null
-                ? EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: +1, oppPlayerId: targetInf.PlayerId, oppDelta: -1, valueProfile, round)
+                ? EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: +1, oppPlayerId: targetInf.PlayerId, oppDelta: -1, valueProfile, round, regionSnapshots)
                 : 0.0;
             return placeHarvest + oppLossHarvest + regionSwing + 3.0;
         }
@@ -230,14 +244,15 @@ namespace YC.AI.Tactical
             string slotId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             if (string.IsNullOrEmpty(slotId)) return 0.0;
             double score = EvaluateSlotHarvestOrRouteValue(view, playerId, slotId, remainingHarvestRounds, valueProfile, round);
             var region = ResolveRegionForSlot(slotId);
             if (region != null)
             {
-                score += EvaluateShallowRegionControlDelta(view, region, playerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round);
+                score += EvaluateShallowRegionControlDelta(view, region, playerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots);
             }
             return score;
         }
@@ -309,7 +324,8 @@ namespace YC.AI.Tactical
             string slotOrInfluenceId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             var targetInf = view.Map?.Influences?.FirstOrDefault(i => i.InfluenceId == slotOrInfluenceId || i.SlotId == slotOrInfluenceId);
             if (targetInf == null) return 0.0;
@@ -321,7 +337,7 @@ namespace YC.AI.Tactical
                 // 移除己方影响力为负面代价：若被迫自拆，优先拆已放弃区/溢出安全区/重复格（区控损失接近 0）
                 double harvestLoss = EvaluateInfluenceHarvestOrRouteValue(view, selfPlayerId, targetInf, remainingHarvestRounds, valueProfile, round) * 0.65;
                 double regionLoss = region != null
-                    ? -EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: -1, oppPlayerId: -1, oppDelta: 0, valueProfile, round)
+                    ? -EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: -1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots)
                     : 0.0;
                 bool duplicateHere = !string.IsNullOrEmpty(targetInf.LocationId) &&
                     view.Map.Influences.Count(i => i.PlayerId == selfPlayerId && i.LocationId == targetInf.LocationId) > 1;
@@ -340,7 +356,7 @@ namespace YC.AI.Tactical
 
             if (region != null)
             {
-                val += EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: 0, oppPlayerId: targetInf.PlayerId, oppDelta: -1, valueProfile, round);
+                val += EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: 0, oppPlayerId: targetInf.PlayerId, oppDelta: -1, valueProfile, round, regionSnapshots);
             }
             return val;
         }
@@ -351,7 +367,8 @@ namespace YC.AI.Tactical
             string locationId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             double baseVal = EvaluateLocationHarvestValue(view, locationId, remainingHarvestRounds, valueProfile, round);
             if (!string.IsNullOrEmpty(locationId))
@@ -359,7 +376,7 @@ namespace YC.AI.Tactical
                 var region = ResolveRegionForLocation(locationId);
                 if (region != null)
                 {
-                    baseVal += EvaluateShallowRegionControlDelta(view, region, playerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round);
+                    baseVal += EvaluateShallowRegionControlDelta(view, region, playerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots);
                 }
             }
             if (string.IsNullOrEmpty(locationId)) return baseVal;
@@ -457,10 +474,32 @@ namespace YC.AI.Tactical
         }
 
         /// <summary>
-        /// 精确按规则统计某区域当前有效影响力（地块与区域内航道影响力各 +1，移动城市 +2）。
+        /// 精确按规则统计某区域当前有效影响力（过滤 PlayerId <= 0 公共标记，补齐 SlotId 归属，计入 CompanyControl；存在自定义计分修正时优先读取轻量缓存快照）。
         /// </summary>
-        private Dictionary<int, int> ComputeRegionEffectiveCounts(GameStateView view, MapRegionDefinition region)
+        private Dictionary<int, int> ComputeRegionEffectiveCounts(
+            GameStateView view,
+            MapRegionDefinition region,
+            int selfPlayerId,
+            Dictionary<string, RegionControlObservation> regionSnapshots,
+            out int effectiveScoreValue,
+            out bool selfWinsTie,
+            out int selfTieScoreDelta)
         {
+            effectiveScoreValue = region?.ScoreValue ?? 0;
+            selfWinsTie = false;
+            selfTieScoreDelta = 0;
+            if (region != null && regionSnapshots != null && regionSnapshots.TryGetValue(region.RegionId, out var snap) && snap != null)
+            {
+                effectiveScoreValue = snap.ScoreValue;
+                selfWinsTie = snap.TieClaimPlayerIds != null && selfPlayerId > 0 && snap.TieClaimPlayerIds.Contains(selfPlayerId);
+                if (selfWinsTie && snap.TieWinValueDeltaByPlayer != null &&
+                    snap.TieWinValueDeltaByPlayer.TryGetValue(selfPlayerId, out int tieDelta))
+                {
+                    selfTieScoreDelta = tieDelta;
+                }
+                return new Dictionary<int, int>(snap.EffectiveCounts);
+            }
+
             var counts = new Dictionary<int, int>();
             if (region == null || view == null) return counts;
             var locSet = new HashSet<string>(region.LocationIds ?? new List<string>(), StringComparer.Ordinal);
@@ -469,7 +508,7 @@ namespace YC.AI.Tactical
             {
                 foreach (var inf in view.Map.Influences)
                 {
-                    if (inf == null) continue;
+                    if (inf == null || inf.PlayerId <= 0) continue;
                     bool inRegion = false;
                     if (!string.IsNullOrEmpty(inf.LocationId))
                     {
@@ -480,9 +519,27 @@ namespace YC.AI.Tactical
                         var rr = ResolveRegionForRoute(inf.RouteId);
                         inRegion = rr != null && rr.RegionId == region.RegionId;
                     }
+                    else if (!string.IsNullOrEmpty(inf.SlotId))
+                    {
+                        var sr = ResolveRegionForSlot(inf.SlotId);
+                        inRegion = sr != null && sr.RegionId == region.RegionId;
+                    }
                     if (inRegion)
                     {
                         counts[inf.PlayerId] = counts.TryGetValue(inf.PlayerId, out int c) ? c + 1 : 1;
+                    }
+                }
+            }
+
+            if (view.CompanyControl != null)
+            {
+                for (int i = 0; i < view.CompanyControl.Count; i++)
+                {
+                    var cc = view.CompanyControl[i];
+                    if (cc != null && cc.PlayerId > 0 && cc.Contribution != 0 &&
+                        string.Equals(cc.RegionId, region.RegionId, StringComparison.Ordinal))
+                    {
+                        counts[cc.PlayerId] = (counts.TryGetValue(cc.PlayerId, out int c) ? c : 0) + cc.Contribution;
                     }
                 }
             }
@@ -503,7 +560,7 @@ namespace YC.AI.Tactical
 
         /// <summary>
         /// 浅区控期望价值函数（可训练）：
-        /// - 唯一正最高者赢得 region.ScoreValue * 15.0；平局得 0 分；
+        /// - 唯一正最高者赢得 region.ScoreValue * 15.0；平局默认 0 分（拥有平局胜出修正者按领先 1 子并计入平局分值修正估值）；
         /// - 落后 >= RegionAbandonDeficit 子时期望归 0（主动弃区保其余区）；
         /// - 领先 >= RegionSafeLead 子时边际递减饱和（不向已稳赢区无限堆子）；
         /// - 随回合从 RegionEarlyWeight 平滑爬升至 R8 = 1.0。
@@ -513,20 +570,28 @@ namespace YC.AI.Tactical
             int selfPlayerId,
             int regionScoreValue,
             int round,
-            ValueProfileService valueProfile)
+            ValueProfileService valueProfile,
+            bool selfWinsTie = false,
+            int selfTieScoreDelta = 0)
         {
             int selfCount = counts.TryGetValue(selfPlayerId, out int sc) ? sc : 0;
-            if (selfCount <= 0) return 0.0;
+            if (selfCount <= 0 || regionScoreValue <= 0) return 0.0;
 
             int bestOther = 0;
             foreach (var kv in counts)
             {
-                if (kv.Key != selfPlayerId && kv.Value > bestOther)
+                if (kv.Key > 0 && kv.Key != selfPlayerId && kv.Value > bestOther)
                     bestOther = kv.Value;
             }
 
             var prof = valueProfile.Profile;
-            double vpVal = Math.Max(1, regionScoreValue) * valueProfile.GetEffectiveUnitPrice(AssetValueKind.Score, round);
+            int effScoreForCase = regionScoreValue;
+            if (selfCount - bestOther == 0 && selfWinsTie)
+            {
+                effScoreForCase = Math.Max(0, regionScoreValue + selfTieScoreDelta);
+                if (effScoreForCase <= 0) return 0.0;
+            }
+            double vpVal = Math.Max(1, effScoreForCase) * valueProfile.GetEffectiveUnitPrice(AssetValueKind.Score, round);
             double earlyW = Math.Max(0.05, Math.Min(1.0, prof.RegionEarlyWeight));
             double roundProgress = Math.Max(0.0, Math.Min(1.0, (round - 1.0) / 7.0));
             double roundWeight = earlyW + (1.0 - earlyW) * Math.Pow(roundProgress, 1.35);
@@ -536,21 +601,19 @@ namespace YC.AI.Tactical
             int diff = selfCount - bestOther;
 
             double controlProb;
-            if (diff > 0)
+            if (diff > 0 || (diff == 0 && selfWinsTie))
             {
-                // 独享领先：R8 时 1 子领先即近乎锁胜；前期需要更大安全余量，超过 safeLead 后边际快速饱和
+                int effDiff = diff > 0 ? diff : 1;
                 double effectiveScale = Math.Max(0.45, safeLead * (0.65 - 0.30 * roundProgress));
                 double tieBase = 0.28 - 0.18 * roundProgress;
-                controlProb = tieBase + (0.98 - tieBase) * (1.0 - Math.Exp(-diff / effectiveScale));
+                controlProb = tieBase + (0.98 - tieBase) * (1.0 - Math.Exp(-effDiff / effectiveScale));
             }
             else if (diff == 0)
             {
-                // 平局（当前 0 分，再 +1 子即可独享反超；越到尾盘平局本身越接近 0 分）
                 controlProb = 0.24 - 0.16 * roundProgress;
             }
             else
             {
-                // 落后：超过可训练弃区阈值 abandonGap 直接归 0（果断放弃不可打之区去保别的区）
                 int deficit = -diff;
                 if (deficit >= abandonGap)
                 {
@@ -574,11 +637,13 @@ namespace YC.AI.Tactical
             int oppPlayerId,
             int oppDelta,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             if (region == null) return 0.0;
-            var counts = ComputeRegionEffectiveCounts(view, region);
-            double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, region.ScoreValue, round, valueProfile);
+            var counts = ComputeRegionEffectiveCounts(view, region, selfPlayerId, regionSnapshots, out int effScoreVal, out bool snapTieWin, out int selfTieScoreDelta);
+            bool winsTie = snapTieWin || (regionSnapshots != null && regionSnapshots.TryGetValue(region.RegionId, out var rs) && rs.TieClaimPlayerIds.Contains(selfPlayerId));
+            double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta);
 
             if (selfDelta != 0)
             {
@@ -591,7 +656,7 @@ namespace YC.AI.Tactical
                 counts[oppPlayerId] = Math.Max(0, cur + oppDelta);
             }
 
-            double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, region.ScoreValue, round, valueProfile);
+            double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta);
             return after - before;
         }
 
@@ -601,13 +666,31 @@ namespace YC.AI.Tactical
             string curLocId,
             string destinationId,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             var self = view.Players?.FirstOrDefault(p => p.PlayerId == selfPlayerId);
             int leftBehind = (self?.InfluenceSupply ?? 0) > 0 ? 1 : 0;
 
             var curRegion = ResolveRegionForLocation(curLocId);
             var destRegion = ResolveRegionForLocation(destinationId);
+
+            int curCityWeight = 2;
+            int destCityWeight = 2;
+            if (regionSnapshots != null)
+            {
+                if (curRegion != null && regionSnapshots.TryGetValue(curRegion.RegionId, out var curSnap) &&
+                    curSnap.CityCounts.TryGetValue(selfPlayerId, out int cw) && cw > 0)
+                {
+                    curCityWeight = cw;
+                    destCityWeight = cw;
+                }
+                else if (destRegion != null && regionSnapshots.TryGetValue(destRegion.RegionId, out var dSnap) &&
+                         dSnap.CityCounts.TryGetValue(selfPlayerId, out int dw) && dw > 0)
+                {
+                    destCityWeight = dw;
+                }
+            }
 
             // 规则：驶入 destinationId 会清除该地块上所有现存影响力（含己方与对手）
             int ownOnDest = 0;
@@ -616,7 +699,7 @@ namespace YC.AI.Tactical
             {
                 foreach (var inf in view.Map.Influences)
                 {
-                    if (inf == null || inf.LocationId != destinationId) continue;
+                    if (inf == null || inf.LocationId != destinationId || inf.PlayerId <= 0) continue;
                     if (inf.PlayerId == selfPlayerId) ownOnDest++;
                     else oppOnDest[inf.PlayerId] = oppOnDest.TryGetValue(inf.PlayerId, out int c) ? c + 1 : 1;
                 }
@@ -624,8 +707,9 @@ namespace YC.AI.Tactical
 
             if (curRegion != null && destRegion != null && curRegion.RegionId == destRegion.RegionId)
             {
-                var counts = ComputeRegionEffectiveCounts(view, destRegion);
-                double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, destRegion.ScoreValue, round, valueProfile);
+                var counts = ComputeRegionEffectiveCounts(view, destRegion, selfPlayerId, regionSnapshots, out int effScore, out bool snapTieWin, out int selfTieScoreDelta);
+                bool winsTie = snapTieWin || (regionSnapshots != null && regionSnapshots.TryGetValue(destRegion.RegionId, out var rs) && rs.TieClaimPlayerIds.Contains(selfPlayerId));
+                double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScore, round, valueProfile, winsTie, selfTieScoreDelta);
                 int curSelf = counts.TryGetValue(selfPlayerId, out int sc) ? sc : 0;
                 counts[selfPlayerId] = Math.Max(0, curSelf + leftBehind - ownOnDest);
                 foreach (var kv in oppOnDest)
@@ -633,29 +717,28 @@ namespace YC.AI.Tactical
                     int oc = counts.TryGetValue(kv.Key, out int v) ? v : 0;
                     counts[kv.Key] = Math.Max(0, oc - kv.Value);
                 }
-                double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, destRegion.ScoreValue, round, valueProfile);
+                double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScore, round, valueProfile, winsTie, selfTieScoreDelta);
                 return after - before;
             }
 
             double totalDelta = 0.0;
             if (curRegion != null)
             {
-                // 离开当前区：城市 -2，起点留子 +leftBehind（通常净 -1）
-                totalDelta += EvaluateShallowRegionControlDelta(view, curRegion, selfPlayerId, selfDelta: -2 + leftBehind, oppPlayerId: -1, oppDelta: 0, valueProfile, round);
+                totalDelta += EvaluateShallowRegionControlDelta(view, curRegion, selfPlayerId, selfDelta: -curCityWeight + leftBehind, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots);
             }
             if (destRegion != null)
             {
-                // 驶入目标区：城市 +2，清掉目标格己方与对手影响力
-                var counts = ComputeRegionEffectiveCounts(view, destRegion);
-                double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, destRegion.ScoreValue, round, valueProfile);
+                var counts = ComputeRegionEffectiveCounts(view, destRegion, selfPlayerId, regionSnapshots, out int effScore, out bool snapTieWin, out int selfTieScoreDelta);
+                bool winsTie = snapTieWin || (regionSnapshots != null && regionSnapshots.TryGetValue(destRegion.RegionId, out var rs) && rs.TieClaimPlayerIds.Contains(selfPlayerId));
+                double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScore, round, valueProfile, winsTie, selfTieScoreDelta);
                 int curSelf = counts.TryGetValue(selfPlayerId, out int sc) ? sc : 0;
-                counts[selfPlayerId] = Math.Max(0, curSelf + 2 - ownOnDest);
+                counts[selfPlayerId] = Math.Max(0, curSelf + destCityWeight - ownOnDest);
                 foreach (var kv in oppOnDest)
                 {
                     int oc = counts.TryGetValue(kv.Key, out int v) ? v : 0;
                     counts[kv.Key] = Math.Max(0, oc - kv.Value);
                 }
-                double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, destRegion.ScoreValue, round, valueProfile);
+                double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScore, round, valueProfile, winsTie, selfTieScoreDelta);
                 totalDelta += after - before;
             }
             return totalDelta;
@@ -695,7 +778,8 @@ namespace YC.AI.Tactical
             string destinationId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             double destVal = EvaluateCityDestinationValue(view, playerId, destinationId, remainingHarvestRounds, valueProfile, round);
             var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
@@ -724,7 +808,7 @@ namespace YC.AI.Tactical
 
             // 浅区控净变化（含离开原地 -2 城市 +1 留子、驶入目标 +2 城市及清掉目标格对手/己方影响力）
             // 蹲坑路线与红区路线均共享此项：即使在蹲坑路线下，动数溢出或翻盘关键区控时也会自然选择移城
-            double regionDelta = EvaluateCityMoveRegionControlDelta(view, playerId, curLocId, destinationId, valueProfile, round);
+            double regionDelta = EvaluateCityMoveRegionControlDelta(view, playerId, curLocId, destinationId, valueProfile, round, regionSnapshots);
 
             // 通用地图拓扑势能：
             // 1) R1-R3 向红区（IsRedZone）缩短 BFS 步数的定位势能

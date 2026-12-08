@@ -99,6 +99,18 @@ namespace YC.AI.Valuation
             return GetEffectReferenceValue(effectKey) * (1.0 + GetEffectConversionRatio(effectKey, round));
         }
 
+        public double GetSpecialMarkerValue(string markerDefinitionId, int round = 1)
+        {
+            if (string.IsNullOrEmpty(markerDefinitionId) || Profile.SpecialMarkerValues == null)
+                return 0.0;
+            if (Profile.SpecialMarkerValues.TryGetValue(markerDefinitionId, out var def) &&
+                def?.RoundValues != null && def.RoundValues.Length == 8)
+            {
+                return def.RoundValues[ClampRoundIndex(round)];
+            }
+            return 0.0;
+        }
+
         public double GetCategoryPrior(string sourceCategory)
         {
             if (!string.IsNullOrEmpty(sourceCategory))

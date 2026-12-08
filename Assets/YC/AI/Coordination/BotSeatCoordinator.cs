@@ -4,14 +4,17 @@ using System.Diagnostics;
 using System.Linq;
 using YC.AI.Adapters;
 using YC.AI.Contracts;
+using YC.AI.Diagnostics;
 using YC.AI.Execution;
 using YC.AI.Ledger;
 using YC.AI.Observation;
+using YC.AI.Persistence;
 using YC.AI.Policies;
 using YC.AI.Strategic;
 using YC.AI.Tactical;
 using YC.AI.Valuation;
 using YC.Application.Sessions;
+using YC.Domain.Commands;
 using YC.Domain.Maps;
 using YC.Domain.Presentation;
 using YC.Domain.Rules;
@@ -23,7 +26,7 @@ namespace YC.AI.Coordination
     {
         public int PlayerId;
         public IBotPolicy Policy;
-        public Random BotRandom;
+        public SerializableBotRandom BotRandom;
         public StrategicContext StrategicContext = new StrategicContext();
         public InteractionLedger Ledger = new InteractionLedger();
         public CurrentOperationIntent OperationIntent = new CurrentOperationIntent();
@@ -32,10 +35,26 @@ namespace YC.AI.Coordination
         public int FallbackCount;
         public string LastDiagnostic = string.Empty;
         public string LastTurnBucketKey = string.Empty;
+        public int LastTurnRound = -1;
+        public GamePhase LastTurnPhase = GamePhase.Setup;
+        public int LastTurnCurrentPlayerId = -1;
+        public int MintedCommandSequence;
         public Dictionary<string, int> TurnCandidateInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public Dictionary<string, int> TurnCandidateRejectCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public Dictionary<string, int> InteractionInsertionInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public bool TurnMoveCityCostRejected;
+    }
+
+    public sealed class BotPreparedDecision
+    {
+        public int PlayerId;
+        public BotObservation Observation;
+        public IReadOnlyList<BotCandidate> AllCandidates;
+        public IReadOnlyList<BotCandidate> SelectableCandidates;
+        public BotCandidate SelectedCandidate;
+        public BotDecision Decision;
+        public GameCommand MintedCommand;
+        public bool UsedFallback;
     }
 
     public sealed class BotRunReport
@@ -52,19 +71,24 @@ namespace YC.AI.Coordination
     {
         private readonly Dictionary<int, BotSeatRuntime> seats = new Dictionary<int, BotSeatRuntime>();
         private readonly BotCandidateAdapter candidateAdapter;
+        private readonly GameContentDefinitions publicDefinitions;
         private readonly RandomBaselinePolicy fallbackPolicy = new RandomBaselinePolicy();
         private readonly InteractionLedgerService ledgerService = new InteractionLedgerService();
         private readonly StrategicContextService strategicService;
         private readonly ValueProfileService defaultValueProfile = new ValueProfileService();
+        private readonly BotTraceRecorder traceRecorder;
 
         public BotSeatCoordinator(
             IMapQueryService mapQuery,
             GameContentDefinitions publicDefinitions = null,
             IGameplayTextCatalog textCatalog = null,
-            YC.Domain.Effects.EffectRegistry effectRegistry = null)
+            YC.Domain.Effects.EffectRegistry effectRegistry = null,
+            BotTraceRecorder traceRecorder = null)
         {
-            candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog, effectRegistry);
-            strategicService = new StrategicContextService(mapQuery, defaultValueProfile, textCatalog, effectRegistry);
+            this.publicDefinitions = publicDefinitions ?? effectRegistry?.ContentDefinitions;
+            candidateAdapter = new BotCandidateAdapter(mapQuery, this.publicDefinitions, textCatalog, effectRegistry);
+            strategicService = new StrategicContextService(mapQuery, defaultValueProfile, textCatalog, effectRegistry, this.publicDefinitions);
+            this.traceRecorder = traceRecorder;
         }
 
         public void RegisterBotSeat(int playerId, IBotPolicy policy, int botRngSeed, string gameId = "")
@@ -74,7 +98,7 @@ namespace YC.AI.Coordination
             {
                 PlayerId = playerId,
                 Policy = policy,
-                BotRandom = new Random(botRngSeed),
+                BotRandom = new SerializableBotRandom(botRngSeed),
                 StrategicContext = new StrategicContext { SeatPlayerId = playerId },
                 Ledger = new InteractionLedger { GameId = gameId ?? string.Empty, ObserverPlayerId = playerId }
             };
@@ -84,32 +108,99 @@ namespace YC.AI.Coordination
 
         public IReadOnlyDictionary<int, BotSeatRuntime> Seats => seats;
 
-        public bool TryStepSingleSeat(
-            GameSession session,
+        public bool TryPrepareDecision(
+            GameStateView playerProjectedView,
             int playerId,
-            out BotDecision decision,
-            out BotCommandSubmissionOutcome outcome,
-            Action<BotSeatRuntime, BotObservation> beforeDecision = null,
-            Action<BotSeatRuntime, BotObservation, BotCandidate, BotCommandSubmissionOutcome> afterSubmission = null)
+            out BotPreparedDecision prepared,
+            out string skipReason,
+            bool allowOptionalInsertions = true,
+            Func<BotCandidate, bool> candidateFilter = null,
+            Action<BotSeatRuntime, BotObservation> beforeDecision = null)
         {
-            decision = null;
-            outcome = null;
-            if (!seats.TryGetValue(playerId, out var runtime)) return false;
+            prepared = null;
+            skipReason = string.Empty;
+            if (playerProjectedView == null)
+            {
+                skipReason = "view_null";
+                return false;
+            }
+            if (!seats.TryGetValue(playerId, out var runtime))
+            {
+                skipReason = "seat_not_registered";
+                return false;
+            }
 
-            var view = session.ProjectFor(GameStateViewer.Player(playerId));
-            var observation = BotObservationBuilder.Build(view, playerId);
+            var observation = BotObservationBuilder.Build(playerProjectedView, playerId);
+            if (observation != null && observation.PublicDefinitions == null)
+                observation.PublicDefinitions = publicDefinitions;
+            if (!ShouldBotAct(observation))
+            {
+                skipReason = "not_actionable";
+                return false;
+            }
+
+            if (!string.Equals(runtime.Ledger?.GameId ?? string.Empty, observation.GameId ?? string.Empty, StringComparison.Ordinal))
+            {
+                runtime.Ledger = new InteractionLedger { GameId = observation.GameId ?? string.Empty, ObserverPlayerId = playerId };
+                runtime.StrategicContext = new StrategicContext { SeatPlayerId = playerId };
+                runtime.OperationIntent = new CurrentOperationIntent();
+                runtime.TurnCandidateInvokeCounts.Clear();
+                runtime.TurnCandidateRejectCounts.Clear();
+                runtime.InteractionInsertionInvokeCounts.Clear();
+                runtime.TurnMoveCityCostRejected = false;
+                runtime.LastTurnBucketKey = string.Empty;
+            }
+
+            string turnBucket = $"{observation.Round}:{observation.Phase}:{observation.ActionRound}";
+            if (!string.Equals(runtime.LastTurnBucketKey, turnBucket, StringComparison.Ordinal))
+            {
+                runtime.LastTurnBucketKey = turnBucket;
+                runtime.LastTurnRound = observation.Round;
+                runtime.LastTurnPhase = observation.Phase;
+                runtime.LastTurnCurrentPlayerId = observation.CurrentPlayerId;
+                runtime.TurnCandidateInvokeCounts.Clear();
+                runtime.TurnCandidateRejectCounts.Clear();
+                runtime.InteractionInsertionInvokeCounts.Clear();
+                runtime.TurnMoveCityCostRejected = false;
+            }
+
+            if (observation.OpenRequests.Count == 0 &&
+                runtime.OperationIntent != null &&
+                !string.IsNullOrEmpty(runtime.OperationIntent.RequestId))
+            {
+                runtime.OperationIntent.Clear();
+            }
 
             // 自动同步 P4 交互账本（直接记账+去重）与 P5 长期上下文（按当前规则环境与席位企业家解析生效的第三层参数包）
             var tacticalPolicy = runtime.Policy as TacticalDecisionService;
             var profileSvc = tacticalPolicy != null
                 ? tacticalPolicy.ResolveProfileForObservation(observation, runtime.StrategicContext)
                 : defaultValueProfile;
-            ledgerService.SyncFromView(runtime.Ledger, view, profileSvc);
+            ledgerService.SyncFromView(runtime.Ledger, playerProjectedView, profileSvc);
             if (tacticalPolicy != null && tacticalPolicy.Options.EnableStrategicBonus)
             {
-                strategicService.UpdateIfNeeded(runtime.StrategicContext, observation, profileSvc);
+                runtime.StrategicContext = strategicService.UpdateIfNeeded(runtime.StrategicContext, observation, profileSvc);
                 // 路线姿态或企业家刚更新后重新解析一次生效第三层配置，保证候选枚举立即可见最新配置
                 profileSvc = tacticalPolicy.ResolveProfileForObservation(observation, runtime.StrategicContext);
+            }
+
+            if (runtime.OperationIntent != null && runtime.OperationIntent.IsActive)
+            {
+                bool stale = observation.Round != runtime.OperationIntent.StartedRound ||
+                             (observation.OpenRequests.Count == 0 && observation.StateRevision != runtime.OperationIntent.StartedRevision);
+                if (!stale && observation.OpenRequests.Count > 0 && !string.IsNullOrEmpty(runtime.OperationIntent.SourceEffectId))
+                {
+                    bool anyMatching = observation.OpenRequests.Any(r => r != null && (
+                        r.OwnerEffectId == runtime.OperationIntent.SourceEffectId ||
+                        r.SourceNodeId == runtime.OperationIntent.SourceEffectId ||
+                        (!string.IsNullOrEmpty(runtime.OperationIntent.RequestId) && r.InteractionId == runtime.OperationIntent.RequestId)));
+                    if (!anyMatching)
+                        stale = true;
+                }
+                if (stale)
+                {
+                    runtime.OperationIntent.Clear();
+                }
             }
 
             beforeDecision?.Invoke(runtime, observation);
@@ -117,37 +208,41 @@ namespace YC.AI.Coordination
             var candidates = candidateAdapter.EnumerateCandidates(
                 observation,
                 runtime.OperationIntent,
-                allowOptionalInsertions: true,
+                allowOptionalInsertions,
                 valueProfileService: profileSvc,
                 strategicContext: runtime.StrategicContext);
-            if (candidates.Count == 0) return false;
-
-            string turnBucket = $"{observation.Round}:{observation.Phase}:{observation.ActionRound}";
-            if (!string.Equals(runtime.LastTurnBucketKey, turnBucket, StringComparison.Ordinal))
+            if (candidates.Count == 0)
             {
-                runtime.LastTurnBucketKey = turnBucket;
-                runtime.TurnCandidateInvokeCounts.Clear();
-                runtime.TurnCandidateRejectCounts.Clear();
-                runtime.InteractionInsertionInvokeCounts.Clear();
-                runtime.TurnMoveCityCostRejected = false;
+                skipReason = "no_candidates";
+                return false;
             }
 
             List<BotCandidate> selectable;
             if (observation.OpenRequests.Count == 0)
             {
                 selectable = candidates.Where(c =>
+                    c != null &&
+                    (candidateFilter == null || candidateFilter(c)) &&
                     (!runtime.TurnMoveCityCostRejected || c.CommandKind != GameCommandKind.MoveCity) &&
-                    (!runtime.TurnCandidateRejectCounts.TryGetValue(c.CandidateId, out int rej) || rej < 1) &&
+                    !IsMainWindowCandidateRejected(runtime, observation, c.CandidateId) &&
                     (!runtime.TurnCandidateInvokeCounts.TryGetValue(c.CandidateId, out int cnt) || cnt < 6)).ToList();
             }
             else
             {
                 selectable = candidates.Where(c =>
-                    c.Category != "settlement.optional_insertion" ||
-                    !runtime.InteractionInsertionInvokeCounts.TryGetValue(c.CandidateId, out int cnt) ||
-                    cnt < 1).ToList();
+                    c != null &&
+                    (candidateFilter == null || candidateFilter(c)) &&
+                    !IsOpenRequestCandidateRejected(runtime, observation, c) &&
+                    (c.Category != "settlement.optional_insertion" ||
+                     !runtime.InteractionInsertionInvokeCounts.TryGetValue(BuildInsertionKey(c), out int cnt) ||
+                     cnt < 1)).ToList();
             }
-            if (selectable.Count == 0) selectable = candidates;
+
+            if (selectable.Count == 0)
+            {
+                skipReason = "all_candidates_rejected_at_revision";
+                return false;
+            }
 
             BotDecision chosenDecision = null;
             try
@@ -171,8 +266,10 @@ namespace YC.AI.Coordination
                 ? null
                 : selectable.FirstOrDefault(c => c.CandidateId == chosenDecision.SelectedCandidateId);
 
+            bool usedFallback = false;
             if (selected == null)
             {
+                usedFallback = true;
                 runtime.FallbackCount++;
                 chosenDecision = fallbackPolicy.SelectDecision(
                     observation,
@@ -185,35 +282,52 @@ namespace YC.AI.Coordination
                 selected = selectable.First(c => c.CandidateId == chosenDecision.SelectedCandidateId);
             }
 
-            decision = chosenDecision;
+            var mintedCommand = GameCommandDto.FromCommand(selected.Command).ToCommand();
+            mintedCommand.CommandId = $"bot-p{playerId}-r{observation.StateRevision}-n{++runtime.MintedCommandSequence}-{Guid.NewGuid():N}";
 
-            outcome = BotCommandAdapter.SubmitWithRevalidation(session, observation, selected);
-            afterSubmission?.Invoke(runtime, observation, selected, outcome);
-            if (outcome.Submitted) runtime.SubmittedCommands++;
-            if (!outcome.Accepted)
+            prepared = new BotPreparedDecision
             {
-                runtime.RejectedCommands++;
-                runtime.LastDiagnostic = $"{outcome.ErrorCode}:{outcome.Reason}";
-                // 被规则拒绝的候选项单独计入拒绝计数，避免重复命中同一非法候选而卡死，同时不误伤合法可多次触发的快速能力
-                if (observation.OpenRequests.Count == 0)
-                {
-                    runtime.TurnCandidateRejectCounts.TryGetValue(selected.CandidateId, out int prevRej);
-                    runtime.TurnCandidateRejectCounts[selected.CandidateId] = prevRej + 1;
-                    if (selected.CommandKind == GameCommandKind.MoveCity &&
-                        (outcome.ErrorCode == CommandErrorCode.InsufficientResource ||
-                         (observation.Self?.Resources?.OriginiumShard ?? 0) < 2))
-                    {
-                        runtime.TurnMoveCityCostRejected = true;
-                    }
-                }
-                else if (selected.Category == "settlement.optional_insertion")
-                {
-                    runtime.InteractionInsertionInvokeCounts.TryGetValue(selected.CandidateId, out int prev);
-                    runtime.InteractionInsertionInvokeCounts[selected.CandidateId] = prev + 1;
-                }
-            }
-            else
+                PlayerId = playerId,
+                Observation = observation,
+                AllCandidates = candidates,
+                SelectableCandidates = selectable,
+                SelectedCandidate = selected,
+                Decision = chosenDecision,
+                MintedCommand = mintedCommand,
+                UsedFallback = usedFallback
+            };
+            return true;
+        }
+
+        public void RecordSubmissionOutcome(int playerId, BotPreparedDecision prepared, BotCommandSubmissionOutcome outcome)
+        {
+            if (outcome == null) return;
+            RecordSubmissionOutcome(
+                playerId,
+                prepared,
+                outcome.Accepted,
+                outcome.ErrorCode,
+                outcome.Reason,
+                outcome.NeedsRefresh);
+        }
+
+        public void RecordSubmissionOutcome(
+            int playerId,
+            BotPreparedDecision prepared,
+            bool accepted,
+            CommandErrorCode errorCode = CommandErrorCode.None,
+            string reason = "",
+            bool needsRefresh = false)
+        {
+            if (prepared?.Observation == null || prepared.SelectedCandidate == null) return;
+            if (!seats.TryGetValue(playerId, out var runtime)) return;
+
+            var observation = prepared.Observation;
+            var selected = prepared.SelectedCandidate;
+
+            if (accepted)
             {
+                runtime.SubmittedCommands++;
                 if (observation.OpenRequests.Count == 0)
                 {
                     runtime.TurnCandidateInvokeCounts.TryGetValue(selected.CandidateId, out int prev);
@@ -221,13 +335,161 @@ namespace YC.AI.Coordination
                 }
                 else if (selected.Category == "settlement.optional_insertion")
                 {
-                    runtime.InteractionInsertionInvokeCounts.TryGetValue(selected.CandidateId, out int prev);
-                    runtime.InteractionInsertionInvokeCounts[selected.CandidateId] = prev + 1;
+                    string insKey = BuildInsertionKey(selected);
+                    runtime.InteractionInsertionInvokeCounts.TryGetValue(insKey, out int prev);
+                    runtime.InteractionInsertionInvokeCounts[insKey] = prev + 1;
                 }
                 UpdateOperationIntentAfterCommit(runtime.OperationIntent, observation, selected);
+                traceRecorder?.Record(prepared.Decision);
+                return;
             }
 
-            return outcome.Accepted;
+            runtime.RejectedCommands++;
+            runtime.LastDiagnostic = $"{errorCode}:{reason}";
+
+            if (needsRefresh ||
+                errorCode == CommandErrorCode.StateRevisionMismatch ||
+                string.Equals(reason, "上一条人机命令尚未执行。", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (observation.OpenRequests.Count == 0)
+            {
+                string key = BuildMainWindowRejectKey(observation.Round, observation.Phase, observation.ActionRound, selected.CandidateId);
+                runtime.TurnCandidateRejectCounts.TryGetValue(key, out int prevRej);
+                runtime.TurnCandidateRejectCounts[key] = prevRej + 1;
+                if (selected.CommandKind == GameCommandKind.MoveCity &&
+                    (errorCode == CommandErrorCode.InsufficientResource ||
+                     (observation.Self?.Resources?.OriginiumShard ?? 0) < 2))
+                {
+                    runtime.TurnMoveCityCostRejected = true;
+                }
+            }
+            else
+            {
+                string openKey = BuildOpenRequestRejectKey(observation.StateRevision, selected.RequestId, selected.CandidateId);
+                runtime.TurnCandidateRejectCounts.TryGetValue(openKey, out int prevRej);
+                runtime.TurnCandidateRejectCounts[openKey] = prevRej + 1;
+                if (selected.Category == "settlement.optional_insertion")
+                {
+                    string insKey = BuildInsertionKey(selected);
+                    runtime.InteractionInsertionInvokeCounts.TryGetValue(insKey, out int prev);
+                    runtime.InteractionInsertionInvokeCounts[insKey] = prev + 1;
+                }
+            }
+        }
+
+        public bool TryStepSingleSeat(
+            GameSession session,
+            int playerId,
+            out BotDecision decision,
+            out BotCommandSubmissionOutcome outcome,
+            Action<BotSeatRuntime, BotObservation> beforeDecision = null,
+            Action<BotSeatRuntime, BotObservation, BotCandidate, BotCommandSubmissionOutcome> afterSubmission = null)
+        {
+            decision = null;
+            outcome = null;
+            if (!seats.TryGetValue(playerId, out var runtime)) return false;
+
+            var view = session.ProjectFor(GameStateViewer.Player(playerId));
+            const int maxAttemptsPerStep = 64;
+            for (int attempt = 0; attempt < maxAttemptsPerStep; attempt++)
+            {
+                if (!TryPrepareDecision(
+                        view,
+                        playerId,
+                        out var prepared,
+                        out string skipReason,
+                        allowOptionalInsertions: true,
+                        candidateFilter: null,
+                        beforeDecision: attempt == 0 ? beforeDecision : null))
+                {
+                    if (!string.IsNullOrEmpty(skipReason) && skipReason != "not_actionable")
+                    {
+                        runtime.LastDiagnostic = string.IsNullOrEmpty(runtime.LastDiagnostic) || runtime.LastDiagnostic == skipReason
+                            ? skipReason
+                            : $"{skipReason}[last={runtime.LastDiagnostic}]";
+                    }
+                    break;
+                }
+
+                decision = prepared.Decision;
+                outcome = BotCommandAdapter.SubmitWithRevalidation(
+                    session,
+                    prepared.Observation,
+                    prepared.SelectedCandidate,
+                    prepared.MintedCommand);
+                afterSubmission?.Invoke(runtime, prepared.Observation, prepared.SelectedCandidate, outcome);
+                RecordSubmissionOutcome(playerId, prepared, outcome);
+
+                if (outcome.Accepted)
+                {
+                    return true;
+                }
+                if (outcome.NeedsRefresh)
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ShouldBotAct(BotObservation observation)
+        {
+            if (observation == null) return false;
+            if (observation.OpenRequests.Count > 0) return true;
+            var view = observation.View;
+            if (view == null) return false;
+            if (view.Phase == GamePhase.GameOver) return false;
+            if (view.Phase == GamePhase.ResourceCollection)
+            {
+                return observation.Self != null && !observation.Self.HasCollectedResourcesThisRound;
+            }
+            if (view.WaitingForPlayerIds != null && view.WaitingForPlayerIds.Count > 0)
+            {
+                return false;
+            }
+            return view.CurrentPlayerId == observation.SeatPlayerId;
+        }
+
+        private static string BuildMainWindowRejectKey(int round, GamePhase phase, int actionRound, string candidateId)
+        {
+            return $"win|{round}|{(int)phase}|{actionRound}|{candidateId ?? string.Empty}";
+        }
+
+        private static string BuildOpenRequestRejectKey(int stateRevision, string requestId, string candidateId)
+        {
+            return $"req|{stateRevision}|{requestId ?? string.Empty}|{candidateId ?? string.Empty}";
+        }
+
+        private static string BuildInsertionKey(BotCandidate candidate)
+        {
+            string id = candidate?.CandidateId ?? string.Empty;
+            if (id.Length > 2 && id[0] == 'r')
+            {
+                int colon = id.IndexOf(':');
+                if (colon > 1 && int.TryParse(id.Substring(1, colon - 1), out _))
+                {
+                    id = id.Substring(colon + 1);
+                }
+            }
+            return id;
+        }
+
+        private static bool IsMainWindowCandidateRejected(BotSeatRuntime runtime, BotObservation observation, string candidateId)
+        {
+            if (runtime == null || observation == null) return false;
+            string key = BuildMainWindowRejectKey(observation.Round, observation.Phase, observation.ActionRound, candidateId);
+            return runtime.TurnCandidateRejectCounts.TryGetValue(key, out int rej) && rej >= 1;
+        }
+
+        private static bool IsOpenRequestCandidateRejected(BotSeatRuntime runtime, BotObservation observation, BotCandidate candidate)
+        {
+            if (runtime == null || observation == null || candidate == null) return false;
+            string key = BuildOpenRequestRejectKey(observation.StateRevision, candidate.RequestId, candidate.CandidateId);
+            return runtime.TurnCandidateRejectCounts.TryGetValue(key, out int rej) && rej >= 1;
         }
 
         public BotRunReport RunHeadlessEpisode(
@@ -311,26 +573,6 @@ namespace YC.AI.Coordination
                         progressed = true;
                         break;
                     }
-                    else if (outcome != null && outcome.Submitted && !outcome.Accepted && !outcome.NeedsRefresh)
-                    {
-                        // 尝试回退一次随机合法候选，防止同一坏候选死循环
-                        var view = session.ProjectFor(GameStateViewer.Player(pid));
-                        var obs = BotObservationBuilder.Build(view, pid);
-                        var retryProfile = (seats[pid].Policy as TacticalDecisionService)?.ValueProfile ?? defaultValueProfile;
-                        var all = candidateAdapter.EnumerateCandidates(obs, seats[pid].OperationIntent, allowOptionalInsertions: true, valueProfileService: retryProfile);
-                        foreach (var alt in all.Where(c => c.CandidateId != decision?.SelectedCandidateId))
-                        {
-                            var retry = BotCommandAdapter.SubmitWithRevalidation(session, obs, alt);
-                            if (retry.Accepted)
-                            {
-                                steps++;
-                                report.Episode.FallbackCount++;
-                                progressed = true;
-                                break;
-                            }
-                        }
-                        if (progressed) break;
-                    }
                 }
 
                 if (!progressed)
@@ -371,23 +613,56 @@ namespace YC.AI.Coordination
             BotCandidate selected)
         {
             if (intent == null || selected == null) return;
-            if (selected.Category == "end_action" || selected.Category == "collect_resource")
+            if (selected.Category == "end_action" || selected.Category == "collect_resource" ||
+                selected.EffectSummary?.IsDeclineOrEnd == true)
             {
                 intent.Clear();
                 return;
             }
 
-            if (selected.Category == "payment.choice" || selected.Category == "build_facility")
+            bool hasCommittedStep = selected.Category == "payment.choice" ||
+                                    selected.Category == "build_facility" ||
+                                    (selected.KnownCost != null && !selected.KnownCost.IsZero());
+            if (hasCommittedStep)
             {
-                intent.OperationId = selected.CandidateId;
-                intent.ActionKind = selected.Category;
-                intent.StartedRound = observation.Round;
-                intent.StartedRevision = observation.StateRevision;
-                intent.SelectedSteps.Add(selected.CandidateId);
+                var reqView = string.IsNullOrEmpty(selected.RequestId) || observation?.OpenRequests == null
+                    ? null
+                    : observation.OpenRequests.FirstOrDefault(r => r != null && r.InteractionId == selected.RequestId);
+                string resolvedSourceEffect = !string.IsNullOrEmpty(reqView?.OwnerEffectId)
+                    ? reqView.OwnerEffectId
+                    : !string.IsNullOrEmpty(reqView?.SourceNodeId)
+                        ? reqView.SourceNodeId
+                        : selected.SourceId ?? string.Empty;
+
+                if (string.IsNullOrEmpty(intent.OperationId))
+                    intent.OperationId = selected.CandidateId;
+                intent.RequestId = selected.RequestId ?? string.Empty;
+                if (!string.IsNullOrEmpty(resolvedSourceEffect))
+                    intent.SourceEffectId = resolvedSourceEffect;
+                if (string.IsNullOrEmpty(intent.ActionKind))
+                    intent.ActionKind = selected.Category;
+                if (intent.StartedRound <= 0)
+                    intent.StartedRound = observation?.Round ?? 0;
+                if (intent.StartedRevision <= 0)
+                    intent.StartedRevision = observation?.StateRevision ?? 0;
+
+                if (!intent.SelectedSteps.Contains(selected.CandidateId))
+                    intent.SelectedSteps.Add(selected.CandidateId);
+                string strippedKey = BuildInsertionKey(selected);
+                if (!string.IsNullOrEmpty(strippedKey) && !intent.SelectedSteps.Contains(strippedKey))
+                    intent.SelectedSteps.Add(strippedKey);
+
                 intent.CommittedCost = selected.KnownCost ?? new AssetDelta();
                 intent.ExpectedSummary = selected.EffectSummary ?? new CandidateEffectSummary();
             }
-            else if (observation.OpenRequests.Count == 0)
+            else if (observation != null && observation.OpenRequests.Count > 0 && intent.IsActive)
+            {
+                if (!string.IsNullOrEmpty(selected.RequestId))
+                    intent.RequestId = selected.RequestId;
+                if (!intent.SelectedSteps.Contains(selected.CandidateId))
+                    intent.SelectedSteps.Add(selected.CandidateId);
+            }
+            else if (observation == null || observation.OpenRequests.Count == 0)
             {
                 intent.Clear();
             }

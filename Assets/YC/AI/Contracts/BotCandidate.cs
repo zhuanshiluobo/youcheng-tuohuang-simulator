@@ -87,6 +87,7 @@ namespace YC.AI.Contracts
         public string TargetSlotId = string.Empty;
         public string FacilityDefinitionId = string.Empty;
         public int CityBoardSlotIndex = -1;
+        public bool IsOverlayBuild;
         public string CityStyleId = string.Empty;
         public double MechanismScoreBonus;
         public List<DirectPlayerImpact> DirectPlayerImpacts = new List<DirectPlayerImpact>();

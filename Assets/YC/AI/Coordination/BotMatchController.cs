@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using YC.AI.Config;
 using YC.AI.Contracts;
 using YC.AI.Persistence;
+using YC.AI.Policies;
 using YC.Application.Sessions;
 using YC.Domain.Maps;
 using YC.Domain.Presentation;
@@ -17,6 +18,8 @@ namespace YC.AI.Coordination
         public BotRelationStyleId Style = BotRelationStyleId.Balanced;
         public BotRouteStrategyId RouteStrategy = BotRouteStrategyId.RedZone;
         public int BotRngSeed;
+        public string DisplayName = string.Empty;
+        public Dictionary<string, double> EffectValueOverrides = new Dictionary<string, double>(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -36,10 +39,11 @@ namespace YC.AI.Coordination
             LaunchMode launchMode,
             IMapQueryService mapQuery,
             GameContentDefinitions publicDefinitions = null,
-            IGameplayTextCatalog textCatalog = null)
+            IGameplayTextCatalog textCatalog = null,
+            YC.Domain.Effects.EffectRegistry effectRegistry = null)
         {
             LaunchMode = launchMode;
-            Coordinator = new BotSeatCoordinator(mapQuery, publicDefinitions, textCatalog);
+            Coordinator = new BotSeatCoordinator(mapQuery, publicDefinitions, textCatalog, effectRegistry);
         }
 
         public static bool CanDriveBots(LaunchMode mode)
@@ -47,7 +51,11 @@ namespace YC.AI.Coordination
             return mode == LaunchMode.Local || mode == LaunchMode.Host;
         }
 
-        public void ConfigureBotSeat(BotSeatConfiguration config, IMapQueryService mapQuery, string gameId = "")
+        public void ConfigureBotSeat(
+            BotSeatConfiguration config,
+            IMapQueryService mapQuery,
+            string gameId = "",
+            IBotPolicy customPolicy = null)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
             if (!CanDriveBots(LaunchMode))
@@ -55,8 +63,18 @@ namespace YC.AI.Coordination
                 throw new InvalidOperationException("联机客户端禁止运行 Bot 控制权，必须由房主唯一驱动。");
             }
             configs[config.PlayerId] = config;
-            var policy = BotDifficultyCatalog.CreatePolicy(config.Difficulty, config.Style, config.RouteStrategy, mapQuery);
+            var policy = customPolicy ?? BotDifficultyCatalog.CreatePolicy(
+                config.Difficulty,
+                config.Style,
+                config.RouteStrategy,
+                mapQuery,
+                config.EffectValueOverrides);
             Coordinator.RegisterBotSeat(config.PlayerId, policy, config.BotRngSeed, gameId);
+        }
+
+        public bool TryGetSeatConfiguration(int playerId, out BotSeatConfiguration config)
+        {
+            return configs.TryGetValue(playerId, out config);
         }
 
         /// <summary>
@@ -90,13 +108,20 @@ namespace YC.AI.Coordination
         public string ExportBotStateJson(string gameId)
         {
             if (!CanDriveBots(LaunchMode)) return null;
-            return BotPersistenceState.Serialize(gameId, Coordinator, pid =>
-                configs.TryGetValue(pid, out var cfg)
+            return BotPersistenceState.Serialize(
+                gameId,
+                Coordinator,
+                pid => configs.TryGetValue(pid, out var cfg)
                     ? (cfg.Difficulty.ToString().ToLowerInvariant(), cfg.Style.ToString().ToLowerInvariant(), cfg.BotRngSeed)
-                    : ("hard", "balanced", pid * 1009));
+                    : ("hard", "balanced", pid * 1009),
+                pid => configs.TryGetValue(pid, out var cfg) ? cfg : null);
         }
 
-        public bool RestoreFromBotStateJson(string botStateJson, IMapQueryService mapQuery)
+        public bool RestoreFromBotStateJson(
+            string botStateJson,
+            IMapQueryService mapQuery,
+            int? restoredStateRevision = null,
+            int? maxEventSequence = null)
         {
             if (!CanDriveBots(LaunchMode)) return false;
             var dto = BotPersistenceState.Deserialize(botStateJson);
@@ -107,20 +132,34 @@ namespace YC.AI.Coordination
                 if (snap == null) continue;
                 var diff = ParseDifficulty(snap.DifficultyId);
                 var style = ParseStyle(snap.StyleId);
+                var route = ParseRoute(snap.RouteStrategyId);
                 ConfigureBotSeat(new BotSeatConfiguration
                 {
                     PlayerId = snap.PlayerId,
                     Difficulty = diff,
                     Style = style,
-                    BotRngSeed = snap.BotRngSeed
+                    RouteStrategy = route,
+                    BotRngSeed = snap.BotRngSeed,
+                    DisplayName = snap.DisplayName ?? string.Empty,
+                    EffectValueOverrides = snap.EffectValueOverrides != null
+                        ? new Dictionary<string, double>(snap.EffectValueOverrides, StringComparer.Ordinal)
+                        : new Dictionary<string, double>(StringComparer.Ordinal)
                 }, mapQuery, dto.GameId);
 
                 if (Coordinator.Seats.TryGetValue(snap.PlayerId, out var runtime))
                 {
-                    BotPersistenceState.RestoreSeatState(runtime, snap);
+                    BotPersistenceState.RestoreSeatState(runtime, snap, restoredStateRevision, maxEventSequence);
                 }
             }
             return true;
+        }
+
+        private static BotRouteStrategyId ParseRoute(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return BotRouteStrategyId.RedZone;
+            if (string.Equals(raw, "camp", StringComparison.OrdinalIgnoreCase)) return BotRouteStrategyId.Camp;
+            if (string.Equals(raw, "auto", StringComparison.OrdinalIgnoreCase)) return BotRouteStrategyId.Auto;
+            return BotRouteStrategyId.RedZone;
         }
 
         private static BotDifficultyId ParseDifficulty(string raw)

@@ -19,11 +19,15 @@ dotnet build tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release
 dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
   check-content
 
-# 3. 关键局 32 题回归（要求 32/32 通过）
+# 3. 核心单元测试自检（PRNG / 存档裁剪 / 交互拒绝退避 / 零中文 DIY EffectSpec / 账本 / 分层 Softmax）
+dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
+  self-test
+
+# 4. 关键局 32 题回归（要求 32/32 通过）
 dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
   quiz --file tools/ai/benchmarks/key_positions.json --policy hard
 
-# 4. 无头快通道 vs 全校验重放等价性校验（支持 core / enterprise / standard / entrepreneur）
+# 5. 无头快通道 vs 全校验重放等价性校验（支持 core / enterprise / standard / entrepreneur）
 dotnet run --project tools/ai/NoMadCity.AiSim/NoMadCity.AiSim.csproj -c Release --no-build -- \
   verify-headless --seed 2026 --players 4 --mode entrepreneur
 ```

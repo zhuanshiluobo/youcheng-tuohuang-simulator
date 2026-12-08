@@ -36,7 +36,13 @@ namespace YC.AI.Strategic
             if (observation == null || candidates == null || candidates.Count == 0 || observation.OpenRequests.Count == 0)
                 return false;
 
-            var req = observation.OpenRequests[0];
+            var req = observation.SelectPrimaryOpenRequest();
+            if (req == null) return false;
+
+            var reqCandidates = candidates
+                .Where(c => c != null && (string.IsNullOrEmpty(c.RequestId) || c.RequestId == req.InteractionId))
+                .ToList();
+            if (reqCandidates.Count == 0) return false;
 
             // 1. 企业家选择（T0）
             if (req.Kind == EntrepreneurFlow.ChooseInteraction && strategicContext?.EnterpriseComboScores?.Count > 0)
@@ -50,7 +56,7 @@ namespace YC.AI.Strategic
 
                 foreach (string targetDef in bestEnt)
                 {
-                    var match = candidates.FirstOrDefault(c => c.SourceId == targetDef || c.TargetId == targetDef);
+                    var match = reqCandidates.FirstOrDefault(c => c.SourceId == targetDef || c.TargetId == targetDef);
                     if (match != null)
                     {
                         chosen = match;
@@ -70,7 +76,7 @@ namespace YC.AI.Strategic
             if (req.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction && strategicContext?.PreferredEnterpriseIds?.Count > 0)
             {
                 var scored = new List<(BotCandidate Candidate, double Score)>();
-                foreach (var c in candidates)
+                foreach (var c in reqCandidates)
                 {
                     double score = 0.0;
                     foreach (string optId in c.OptionIds)
@@ -99,7 +105,7 @@ namespace YC.AI.Strategic
             // 3. 干员特派接受/放弃与退还（T4）：避免把基础角色无条件弃置，优先退还弱牌或基础回收牌
             if (req.Kind == "operator.dispatch.return" || req.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
             {
-                var ranked = candidates.Select(c =>
+                var ranked = reqCandidates.Select(c =>
                 {
                     double score = tactical.ScoreCandidate(observation, c, strategicContext, ledger, null).FinalScore;
                     if (req.Kind == "operator.dispatch.return")

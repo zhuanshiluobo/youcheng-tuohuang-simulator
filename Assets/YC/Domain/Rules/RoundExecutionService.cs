@@ -1271,6 +1271,9 @@ namespace YC.Domain.Rules
                     if (HasNonTerminalChild(context)) return EffectStepResult.NoProgress("玩家收尾子 Effect 尚未结束。");
                     if (!window.IsClosed)
                     {
+                        if (context.TryAttachDeferredResponseDependenciesOnWorking(
+                            CleanupSourceDependencies.Instance.GetPendingResponses(context.State, window.Context.OwnerEffectId)))
+                            return EffectStepResult.Continue(context.Node.FlowStage);
                         if (!CleanupSourceService.CanClose(context.State, window, out string closeReason) ||
                             !SettlementEntryService.TryCloseCleanup(window, out _, out closeReason)) return EffectStepResult.NoProgress(closeReason);
                     }

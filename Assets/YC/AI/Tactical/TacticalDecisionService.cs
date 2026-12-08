@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using YC.AI.Contracts;
+using YC.AI.Ledger;
 using YC.AI.Policies;
 using YC.AI.Strategic;
 using YC.AI.Valuation;
@@ -199,9 +200,26 @@ namespace YC.AI.Tactical
             var routeProfileSvc = ResolveProfileForObservation(observation, strategicContext);
 
             // 若属于同一次已进行中操作且该步支付已被记录在 CurrentOperationIntent 中，则不再重复扣除已付部分
-            bool costAlreadyCommitted = operationIntent != null && operationIntent.IsActive &&
-                                        operationIntent.RequestId == candidate.RequestId &&
-                                        operationIntent.SelectedSteps.Contains(candidate.CandidateId);
+            bool costAlreadyCommitted = false;
+            if (operationIntent != null && operationIntent.IsActive && !string.IsNullOrEmpty(candidate.RequestId))
+            {
+                if (operationIntent.RequestId == candidate.RequestId &&
+                    operationIntent.SelectedSteps.Contains(candidate.CandidateId))
+                {
+                    costAlreadyCommitted = true;
+                }
+                else if (!string.IsNullOrEmpty(operationIntent.SourceEffectId) &&
+                         operationIntent.CommittedCost != null &&
+                         !operationIntent.CommittedCost.IsZero() &&
+                         observation.OpenRequests != null &&
+                         observation.OpenRequests.Any(r => r != null &&
+                             r.InteractionId == candidate.RequestId &&
+                             (r.OwnerEffectId == operationIntent.SourceEffectId ||
+                              r.SourceNodeId == operationIntent.SourceEffectId)))
+                {
+                    costAlreadyCommitted = true;
+                }
+            }
 
             // 1. 基础净值 + 转化修正（T6 终局后优先使用只读取整阶跃）
             if (options.EnableEndgameRoundingEval && round >= 7 &&
@@ -303,9 +321,9 @@ namespace YC.AI.Tactical
             {
                 string preferredStyle = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
                 StyleMatchEvaluationResult styleRes = summary.CityBoardSlotIndex >= 0
-                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle)
+                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle, observation.PublicDefinitions)
                     : summary.CityBoardSlotIndex == -2
-                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle)
+                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle, observation.PublicDefinitions)
                         : null;
                 if (styleRes != null)
                 {
@@ -318,7 +336,7 @@ namespace YC.AI.Tactical
 
             if (candidate.Category == "build_facility")
             {
-                if (Math.Abs(routeProfileSvc.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
+                if (!summary.IsOverlayBuild && Math.Abs(routeProfileSvc.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
                 {
                     breakdown.BaseNetValue += routeProfileSvc.Profile.BuildFacilityBoardProgressBonus;
                     breakdown.Sources.Add("profile:build_board_progress");
@@ -421,26 +439,19 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]）
+            // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]，统一复用 InteractionLedgerService.ComputeRelationBonus）
             if (options.EnableRelationBonus && ledger != null && options.RelationLambda > 0 &&
                 summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
             {
-                double sum = 0.0;
-                double h = Math.Max(1.0, options.RelationHalfScale);
-                foreach (var impact in summary.DirectPlayerImpacts)
-                {
-                    if (impact.TargetPlayerId <= 0 || impact.TargetPlayerId == observation.SeatPlayerId) continue;
-                    double targetNet = valueProfileService.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
-                    int sign = targetNet > 1e-6 ? 1 : targetNet < -1e-6 ? -1 : 0;
-                    if (sign == 0) continue;
-
-                    double r = ledger.GetRelation(impact.TargetPlayerId);
-                    double f = r / (h + Math.Abs(r));
-                    double w = Math.Min(1.0, Math.Abs(targetNet) / 10.0);
-                    sum += f * sign * w;
-                }
-                double limit = Math.Max(0.0, options.RelationClampLimit);
-                breakdown.RelationBonus = Math.Max(-limit, Math.Min(limit, options.RelationLambda * sum));
+                breakdown.RelationBonus = InteractionLedgerService.ComputeRelationBonus(
+                    ledger,
+                    observation.SeatPlayerId,
+                    summary.DirectPlayerImpacts,
+                    routeProfileSvc,
+                    round,
+                    options.RelationLambda,
+                    options.RelationHalfScale,
+                    options.RelationClampLimit);
                 if (Math.Abs(breakdown.RelationBonus) > 1e-9)
                     breakdown.Sources.Add("relation_ledger");
             }
@@ -504,15 +515,19 @@ namespace YC.AI.Tactical
                 };
             }
 
-            bool hasNonDecline = candidates.Any(x => !x.EffectSummary.IsDeclineOrEnd);
+            bool hasPlayableAccept = candidates.Any(x =>
+                x?.EffectSummary != null &&
+                !x.EffectSummary.IsDeclineOrEnd &&
+                x.Category != "settlement.optional_insertion");
             var scored = new List<(BotCandidate Candidate, ScoreBreakdown Breakdown)>(candidates.Count);
             foreach (var c in candidates)
             {
                 if (c.Category == "route_select.cancel" && candidates.Count > 1) continue;
-                if (hasNonDecline && c.Category == "interaction.decline" &&
+                if (hasPlayableAccept && c.Category == "interaction.decline" &&
                     (c.RequestKind == "effect.resource.payment_choice" ||
                      c.RequestKind == "effect.resource.payment_confirmation" ||
-                     c.RequestKind == "effect.resource.payment_substitution_allocation"))
+                     c.RequestKind == "effect.resource.payment_substitution_allocation") &&
+                    !ShouldKeepPaymentDeclineCandidate(observation, c))
                 {
                     continue;
                 }
@@ -586,27 +601,114 @@ namespace YC.AI.Tactical
             }
             else
             {
-                // 分层 Softmax 防止重复类别过多目标稀释概率
-                double maxScore = scored.Max(x => x.Breakdown.FinalScore);
-                double[] weights = new double[scored.Count];
-                double total = 0.0;
+                // 采样前过滤显著劣于“放弃/结束”基准的净负收益可选分支，避免非零温度主动执行自毁可选操作
+                var samplingPool = scored;
+                bool hasDeclineFloor = false;
+                double declineFloor = double.NegativeInfinity;
                 for (int i = 0; i < scored.Count; i++)
                 {
-                    double w = Math.Exp(Math.Max(-20.0, Math.Min(0.0, (scored[i].Breakdown.FinalScore - maxScore) / options.Temperature)));
-                    weights[i] = w;
-                    total += w;
-                }
-                double pick = (botRandom ?? new Random()).NextDouble() * total;
-                double acc = 0.0;
-                for (int i = 0; i < scored.Count; i++)
-                {
-                    acc += weights[i];
-                    if (pick <= acc || i == scored.Count - 1)
+                    if (scored[i].Candidate.EffectSummary != null && scored[i].Candidate.EffectSummary.IsDeclineOrEnd)
                     {
-                        chosenIdx = i;
-                        prob = weights[i] / Math.Max(1e-9, total);
+                        hasDeclineFloor = true;
+                        if (scored[i].Breakdown.FinalScore > declineFloor)
+                            declineFloor = scored[i].Breakdown.FinalScore;
+                    }
+                }
+                if (hasDeclineFloor)
+                {
+                    var filtered = scored
+                        .Where(x => (x.Candidate.EffectSummary != null && x.Candidate.EffectSummary.IsDeclineOrEnd) ||
+                                    x.Breakdown.FinalScore >= declineFloor - 1.5)
+                        .ToList();
+                    if (filtered.Count > 0)
+                        samplingPool = filtered;
+                }
+
+                // 二阶段类别分层 Softmax：先按动作类别/命令分组竞争，再在选中组内采样，防止同构大数量候选稀释稀有高价值类别
+                var rng = botRandom ?? new Random();
+                var groupIndices = new List<List<int>>();
+                var groupKeyToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+                for (int i = 0; i < samplingPool.Count; i++)
+                {
+                    var cand = samplingPool[i].Candidate;
+                    string groupKey = !string.IsNullOrEmpty(cand.Category) ? cand.Category : cand.CommandKind.ToString();
+                    if (!groupKeyToIndex.TryGetValue(groupKey, out int gIdx))
+                    {
+                        gIdx = groupIndices.Count;
+                        groupKeyToIndex[groupKey] = gIdx;
+                        groupIndices.Add(new List<int>());
+                    }
+                    groupIndices[gIdx].Add(i);
+                }
+
+                double[] groupMax = new double[groupIndices.Count];
+                double globalMax = double.NegativeInfinity;
+                for (int g = 0; g < groupIndices.Count; g++)
+                {
+                    double maxG = double.NegativeInfinity;
+                    foreach (int idx in groupIndices[g])
+                    {
+                        double s = samplingPool[idx].Breakdown.FinalScore;
+                        if (s > maxG) maxG = s;
+                    }
+                    groupMax[g] = maxG;
+                    if (maxG > globalMax) globalMax = maxG;
+                }
+
+                double[] groupWeights = new double[groupIndices.Count];
+                double totalGroupWeight = 0.0;
+                for (int g = 0; g < groupIndices.Count; g++)
+                {
+                    double wg = Math.Exp(Math.Max(-20.0, Math.Min(0.0, (groupMax[g] - globalMax) / options.Temperature)));
+                    groupWeights[g] = wg;
+                    totalGroupWeight += wg;
+                }
+
+                double pickGroup = rng.NextDouble() * totalGroupWeight;
+                double accGroup = 0.0;
+                int chosenGroup = groupIndices.Count - 1;
+                for (int g = 0; g < groupIndices.Count; g++)
+                {
+                    accGroup += groupWeights[g];
+                    if (pickGroup <= accGroup || g == groupIndices.Count - 1)
+                    {
+                        chosenGroup = g;
                         break;
                     }
+                }
+
+                double probGroup = groupWeights[chosenGroup] / Math.Max(1e-9, totalGroupWeight);
+                var members = groupIndices[chosenGroup];
+                if (members.Count == 1)
+                {
+                    chosenIdx = scored.IndexOf(samplingPool[members[0]]);
+                    prob = probGroup;
+                }
+                else
+                {
+                    double maxInGroup = groupMax[chosenGroup];
+                    double[] intraWeights = new double[members.Count];
+                    double totalIntra = 0.0;
+                    for (int m = 0; m < members.Count; m++)
+                    {
+                        double wi = Math.Exp(Math.Max(-20.0, Math.Min(0.0, (samplingPool[members[m]].Breakdown.FinalScore - maxInGroup) / options.Temperature)));
+                        intraWeights[m] = wi;
+                        totalIntra += wi;
+                    }
+                    double pickMember = rng.NextDouble() * totalIntra;
+                    double accMember = 0.0;
+                    int chosenMember = members.Count - 1;
+                    for (int m = 0; m < members.Count; m++)
+                    {
+                        accMember += intraWeights[m];
+                        if (pickMember <= accMember || m == members.Count - 1)
+                        {
+                            chosenMember = m;
+                            break;
+                        }
+                    }
+                    chosenIdx = scored.IndexOf(samplingPool[members[chosenMember]]);
+                    prob = probGroup * (intraWeights[chosenMember] / Math.Max(1e-9, totalIntra));
                 }
             }
 
@@ -630,6 +732,26 @@ namespace YC.AI.Tactical
                 SelectionProbability = prob,
                 ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
             };
+        }
+
+        private static bool ShouldKeepPaymentDeclineCandidate(BotObservation observation, BotCandidate declineCandidate)
+        {
+            if (declineCandidate == null || declineCandidate.RequestKind != "effect.resource.payment_confirmation")
+                return false;
+            var req = observation?.OpenRequests?.FirstOrDefault(r => r != null && r.InteractionId == declineCandidate.RequestId);
+            var props = req?.PromptParameters?.Properties;
+            if (props == null) return false;
+
+            var canPayVal = props.FirstOrDefault(p => p.Name == "canPay")?.Value;
+            if (canPayVal?.Kind == NormalizedValueKind.Boolean && !canPayVal.BooleanValue)
+                return true;
+
+            string sourceKind = props.FirstOrDefault(p => p.Name == "sourceKind")?.Value?.StringValue;
+            if (string.Equals(sourceKind, "condition", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string ruleCondOwnerId = props.FirstOrDefault(p => p.Name == "ruleConditionOwnerEffectId")?.Value?.StringValue;
+            return !string.IsNullOrEmpty(ruleCondOwnerId);
         }
     }
 }

@@ -1,0 +1,283 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using YC.AI.Contracts;
+using YC.AI.Tactical;
+using YC.AI.Valuation;
+using YC.Application.Interactions;
+using YC.Domain.Cards;
+using YC.Domain.Commands;
+using YC.Domain.Effects;
+using YC.Domain.Influence;
+using YC.Domain.Interactions;
+using YC.Domain.Items;
+using YC.Domain.Maps;
+using YC.Domain.Movement;
+using YC.Domain.Rules;
+using YC.Domain.State;
+using YC.Domain.Travel;
+
+namespace YC.AI.Adapters
+{
+    /// <summary>
+    /// 单次 EnumerateCandidates 调用的线程安全只读求值上下文：
+    /// 隔离 ValueProfile / StrategicContext 等临时状态，确保同步最多仅投影 1 次 ClientState，
+    /// 并缓存常用只读查询服务与企业状态摘要。
+    /// </summary>
+    internal sealed class CandidateEvaluationContext
+    {
+        public static readonly ItemTypeRegistry BuiltInItemTypes = ItemTypeRegistry.CreateBuiltIn();
+
+        public BotObservation Observation { get; }
+        public GameStateView View { get; }
+        public int PlayerId { get; }
+        public PlayerStateView Self { get; }
+        public int Round { get; }
+
+        public IMapQueryService MapQuery { get; }
+        public GameContentDefinitions PublicDefinitions { get; }
+        public EffectRegistry EffectRegistry { get; }
+        public IReadOnlyDictionary<string, (EventCardDefinition Card, EventCardChoice Choice, int Index)> EventOptionIndex { get; }
+
+        public ValueProfileService ValueProfile { get; }
+        public StrategicContext StrategicContext { get; }
+        public CurrentOperationIntent Intent { get; }
+        public bool AllowOptionalInsertions { get; }
+
+        public EffectSpecValuationAnalyzer SpecAnalyzer { get; }
+        public EnterpriseAndFacilityValuationService EntFacValuation { get; }
+        public ContentCapabilityInspector CapabilityInspector { get; }
+        public OneStepCityStyleEvaluator StyleEvaluator { get; }
+
+        public InfluenceService InfluenceQuery { get; }
+        public TravelCostService TravelCost { get; }
+        public RouteResourceSelectionService RouteService { get; }
+        public RouteSelectionSessionAuthority RouteAuthority { get; }
+
+        private readonly Lazy<GameState> clientStateLazy;
+        private List<EnterpriseSeatState> cachedEnterpriseStates;
+        private double cachedUpgradeProgDelta1 = double.NaN;
+        private double cachedUpgradeProgDelta2 = double.NaN;
+        private bool? cachedHasSpecialTrigger;
+
+        public GameState ClientState => clientStateLazy.Value;
+
+        public GameState PreviewStateOrNull
+        {
+            get
+            {
+                if (EffectRegistry == null) return null;
+                try { return ClientState; }
+                catch { return null; }
+            }
+        }
+
+        public CandidateEvaluationContext(
+            BotObservation observation,
+            IMapQueryService mapQuery,
+            GameContentDefinitions publicDefinitions,
+            EffectRegistry effectRegistry,
+            IReadOnlyDictionary<string, (EventCardDefinition Card, EventCardChoice Choice, int Index)> eventOptionIndex,
+            EffectSpecValuationAnalyzer specAnalyzer,
+            EnterpriseAndFacilityValuationService entFacValuation,
+            ContentCapabilityInspector capabilityInspector,
+            OneStepCityStyleEvaluator styleEvaluator,
+            ValueProfileService valueProfile,
+            StrategicContext strategicContext,
+            CurrentOperationIntent intent,
+            bool allowOptionalInsertions)
+        {
+            Observation = observation ?? throw new ArgumentNullException(nameof(observation));
+            View = observation.View;
+            PlayerId = observation.SeatPlayerId;
+            Self = observation.Self ?? View?.Players?.FirstOrDefault(p => p != null && p.PlayerId == PlayerId);
+            Round = Math.Max(1, View?.Round ?? observation.Round);
+
+            MapQuery = mapQuery;
+            PublicDefinitions = publicDefinitions ?? new GameContentDefinitions();
+            EffectRegistry = effectRegistry;
+            EventOptionIndex = eventOptionIndex;
+
+            SpecAnalyzer = specAnalyzer;
+            EntFacValuation = entFacValuation;
+            CapabilityInspector = capabilityInspector;
+            StyleEvaluator = styleEvaluator;
+
+            ValueProfile = valueProfile ?? new ValueProfileService();
+            StrategicContext = strategicContext;
+            Intent = intent;
+            AllowOptionalInsertions = allowOptionalInsertions;
+
+            InfluenceQuery = new InfluenceService(mapQuery);
+            TravelCost = new TravelCostService(mapQuery);
+            RouteService = new RouteResourceSelectionService(mapQuery);
+            RouteAuthority = new RouteSelectionSessionAuthority(mapQuery);
+
+            clientStateLazy = new Lazy<GameState>(() =>
+            {
+                var s = GameStateViewProjector.ToClientState(View);
+                if (s.ContentDefinitions == null) s.ContentDefinitions = PublicDefinitions;
+                if (s.EffectRuntime == null) s.EffectRuntime = new EffectRuntimeState();
+                return s;
+            });
+        }
+
+        public IReadOnlyList<EnterpriseSeatState> GetPlayerEnterpriseStates()
+        {
+            if (cachedEnterpriseStates == null)
+            {
+                cachedEnterpriseStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(View, PlayerId);
+            }
+            return cachedEnterpriseStates;
+        }
+
+        public double GetEnterpriseUpgradeProgressionDelta(int upgradeCount)
+        {
+            if (upgradeCount <= 0) return 0.0;
+            int clamped = Math.Min(2, upgradeCount);
+            if (clamped == 1 && !double.IsNaN(cachedUpgradeProgDelta1)) return cachedUpgradeProgDelta1;
+            if (clamped == 2 && !double.IsNaN(cachedUpgradeProgDelta2)) return cachedUpgradeProgDelta2;
+
+            var states = GetPlayerEnterpriseStates();
+            double val = EntFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
+                PreviewStateOrNull, View, PlayerId, states, ValueProfile, clamped);
+            if (clamped == 1) cachedUpgradeProgDelta1 = val;
+            else cachedUpgradeProgDelta2 = val;
+            return val;
+        }
+
+        public bool HasEnterpriseSpecialTriggerInHandOrCovered()
+        {
+            if (cachedHasSpecialTrigger.HasValue) return cachedHasSpecialTrigger.Value;
+            bool found = false;
+            if (View?.ItemZones?.Zones != null && View.ItemZones.Items != null && PlayerId > 0)
+            {
+                var handOrCoveredZones = new HashSet<string>(
+                    View.ItemZones.Zones
+                        .Where(z => z?.Zone != null &&
+                                    z.Zone.OwnerPlayerId == PlayerId &&
+                                    (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_covered"))
+                        .Select(z => z.Zone.ZoneId),
+                    StringComparer.Ordinal);
+                if (handOrCoveredZones.Count > 0)
+                {
+                    var preview = PreviewStateOrNull;
+                    foreach (var item in View.ItemZones.Items)
+                    {
+                        if (item == null || string.IsNullOrEmpty(item.DefinitionId) || !handOrCoveredZones.Contains(item.ZoneId))
+                            continue;
+                        if (CapabilityInspector.CharacterContainsEnterpriseSpecial(preview, View, PlayerId, item.DefinitionId, ValueProfile))
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            cachedHasSpecialTrigger = found;
+            return found;
+        }
+
+        public static GameCommand CreateBaseAnswerCommand(InteractionView request, int playerId)
+        {
+            var cmd = new GameCommand
+            {
+                PlayerId = playerId,
+                Kind = GameCommandKind.AnswerInteraction
+            };
+            cmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = request.InteractionId;
+            cmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] =
+                request.StateRevision.ToString(CultureInfo.InvariantCulture);
+            return cmd;
+        }
+
+        public static void AddBooleanOrDeclineAnswer(
+            InteractionView request,
+            int playerId,
+            string answerValue,
+            string label,
+            List<BotCandidate> output)
+        {
+            var cmd = CreateBaseAnswerCommand(request, playerId);
+            cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = answerValue;
+            bool isDecline = string.Equals(answerValue, "false", StringComparison.OrdinalIgnoreCase);
+            output.Add(new BotCandidate
+            {
+                CandidateId = $"{label}:{request.InteractionId}",
+                Category = isDecline ? "interaction.decline" : "interaction.accept",
+                CommandKind = GameCommandKind.AnswerInteraction,
+                Command = cmd,
+                RequestId = request.InteractionId,
+                RequestKind = request.Kind,
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = request.Kind,
+                    IsDeclineOrEnd = isDecline,
+                    IsOptional = isDecline,
+                    CoverageLevel = isDecline ? ValuationCoverageLevel.Full : ValuationCoverageLevel.Partial,
+                    CoverageGaps = isDecline ? new List<string>() : new List<string> { "boolean_accept:" + request.Kind }
+                }
+            });
+        }
+
+        public static long ReadParamInt(InteractionView request, string key, long fallback)
+        {
+            var val = request?.PromptParameters?.Properties.FirstOrDefault(p => p.Name == key)?.Value;
+            return val?.Kind == NormalizedValueKind.Integer ? val.IntegerValue : fallback;
+        }
+
+        public static string ResolveCandidateDefinitionId(GameStateView view, InteractionView request, string candidateId)
+        {
+            if (request.Kind == "event_card.option" && request.CandidateIds.Contains(candidateId)) return candidateId;
+            var item = view?.ItemZones?.Items?.FirstOrDefault(i => i.ItemId == candidateId);
+            if (item != null) return item.DefinitionId;
+            int index = request.CandidateIds.IndexOf(candidateId);
+            var values = request.PromptParameters?.Properties.FirstOrDefault(v => v.Name == "candidateDefinitionIds")?.Value;
+            return index >= 0 && values?.Kind == NormalizedValueKind.Array && index < values.Items.Count &&
+                   values.Items[index]?.Kind == NormalizedValueKind.String
+                ? values.Items[index].StringValue
+                : string.Empty;
+        }
+
+        public static string ResolveItemDefinitionId(GameStateView view, string itemId)
+        {
+            return view?.ItemZones?.Items?.FirstOrDefault(i => i.ItemId == itemId)?.DefinitionId ?? itemId;
+        }
+
+        public static string ResolveActiveCharacterDefinitionId(GameStateView view, InteractionView request, int playerId, out string cardInstanceId)
+        {
+            var cardParam = request?.PromptParameters?.Properties?.FirstOrDefault(p => p.Name == "cardInstanceId")?.Value;
+            cardInstanceId = cardParam?.Kind == NormalizedValueKind.StableReference
+                ? cardParam.ReferenceId
+                : cardParam?.Kind == NormalizedValueKind.String ? cardParam.StringValue : string.Empty;
+            if (!string.IsNullOrEmpty(cardInstanceId))
+                return ResolveItemDefinitionId(view, cardInstanceId);
+
+            var use = view?.CharacterUses?.FirstOrDefault(u => u != null && u.OwnerEffectId == request?.OwnerEffectId)
+                   ?? view?.CharacterUses?.LastOrDefault(u => u != null && u.ExecutingPlayerId == playerId && !u.Finished);
+            if (use == null || string.IsNullOrEmpty(use.CardInstanceId)) return string.Empty;
+            cardInstanceId = use.CardInstanceId;
+            return ResolveItemDefinitionId(view, use.CardInstanceId);
+        }
+
+        public static bool LooksLikeLocationId(string id)
+        {
+            return !string.IsNullOrEmpty(id) && id.Length >= 3 && char.IsLetter(id[0]) && id.Contains("-");
+        }
+
+        public static AssetDelta NegateDelta(AssetDelta source)
+        {
+            if (source == null) return new AssetDelta();
+            return new AssetDelta
+            {
+                Originium = -source.Originium,
+                OriginiumShard = -source.OriginiumShard,
+                Iron = -source.Iron,
+                PureOriginium = -source.PureOriginium,
+                GoldVoucher = -source.GoldVoucher,
+                Score = -source.Score
+            };
+        }
+    }
+}

@@ -76,12 +76,24 @@ namespace YC.AI.Adapters
             Add("character.cleanup.settlement", "boolean_accept", "owner", "cleanup", decline: true, mandatory: false);
             Add("operator.dispatch.choose", "candidate_id", "owner", "character.dispatch", decline: true);
             Add("operator.dispatch.return", "candidate_id", "owner", "character.dispatch");
+            Add("operator.replace.choose", "candidate_id", "owner", "character.dispatch", decline: true);
+            Add("operator.replace.hand", "candidate_id", "owner", "character.dispatch");
+            Add("character.card.destination", "candidate_id", "owner", "character.destination");
 
             // 建设与设施
             Add("facility.build.normal", "candidate_id", "owner", "facility.build");
             Add("facility.build.placement", "candidate_id", "owner", "facility.build");
             Add("facility.entry.choice", "candidate_id", "owner", "facility.entry");
             Add("facility.panel.select", "candidate_id", "owner", "facility.panel");
+
+            // 企业升级、特效与科室
+            Add("enterprise.department", "candidate_id", "owner", "enterprise.department");
+            Add("setup.department.choose", "candidate_id", "owner", "setup.enterprise");
+            Add("enterprise.upgrade", "candidate_id", "owner", "enterprise.upgrade");
+            Add("round.enterprise.upgrade", "candidate_id", "owner", "enterprise.upgrade");
+            Add("enterprise.special", "candidate_id", "owner", "enterprise.special");
+            Add("enterprise.special.group", "candidate_id", "owner", "enterprise.special");
+            Add("enterprise.special.order", "candidate_ids", "owner", "enterprise.special");
 
             // 支付、资源分配与通用选择
             Add("effect.resource.payment_choice", "candidate_id", "owner", "payment", decline: true);
@@ -99,6 +111,8 @@ namespace YC.AI.Adapters
             Add("effect.influence.move.source", "candidate_id", "owner", "influence");
             Add("effect.influence.move.target", "candidate_id", "owner", "influence");
             Add("effect.influence.remove.target", "candidate_id", "owner", "influence");
+            Add("effect.influence.replace.target", "candidate_id", "owner", "influence");
+            Add("effect.map.location.target", "candidate_id", "owner", "map.location");
             Add("effect.city.move.target", "candidate_id", "owner", "city.move");
             Add("effect.route.choose", "candidate_id", "owner", "route");
             Add("reward.choose", "candidate_id", "owner", "reward");

@@ -1,0 +1,1073 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using YC.AI.Contracts;
+using YC.AI.Valuation;
+using YC.Application.Gameplay;
+using YC.Application.Interactions;
+using YC.Domain.Cards;
+using YC.Domain.CityStyles;
+using YC.Domain.Commands;
+using YC.Domain.Effects;
+using YC.Domain.Facilities;
+using YC.Domain.Influence;
+using YC.Domain.Items;
+using YC.Domain.Movement;
+using YC.Domain.Rules;
+using YC.Domain.SpecialActions;
+using YC.Domain.State;
+
+namespace YC.AI.Adapters
+{
+    /// <summary>
+    /// 回合常规行动候选构建器（ResourceCollection / SettlementWindow / Entrance / ActionRound1-2）。
+    /// 0 正则、0 中文散文解析、0 卡名硬编码；严格保留所有原生 GameCommand 载荷。
+    /// </summary>
+    internal static class BotActionRoundCandidateBuilder
+    {
+        public static void EnumerateResourceCollection(CandidateEvaluationContext ctx, List<BotCandidate> output)
+        {
+            if (ctx.Self == null || ctx.Self.HasCollectedResourcesThisRound) return;
+            var cmd = new GameCommand { PlayerId = ctx.PlayerId, Kind = GameCommandKind.CollectResource };
+            if (!string.IsNullOrEmpty(ctx.Self.CityLocationId))
+            {
+                cmd.OptionIds.Add(ctx.Self.CityLocationId);
+            }
+            output.Add(new BotCandidate
+            {
+                CandidateId = "collect:" + ctx.Self.CityLocationId,
+                Category = "collect_resource",
+                CommandKind = GameCommandKind.CollectResource,
+                Command = cmd,
+                TargetId = ctx.Self.CityLocationId,
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "collect_resource",
+                    TargetLocationId = ctx.Self.CityLocationId,
+                    CoverageLevel = ValuationCoverageLevel.Full
+                }
+            });
+        }
+
+        public static void EnumerateSettlementWindow(CandidateEvaluationContext ctx, List<BotCandidate> output)
+        {
+            foreach (var opt in ctx.Observation.SettlementOptions.Where(o => o != null && o.EntryKind != "optional_insertion"))
+            {
+                var cmd = opt.CleanupRequest != null
+                    ? CleanupSourceCommand.Create(ctx.PlayerId, "pending", opt.CleanupRequest, opt.StateRevision)
+                    : EffectInteractionCommands.InvokeSettlementOption(ctx.PlayerId, opt.OptionId, opt.TargetUseId, opt.StateRevision);
+                var optSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "settlement_option",
+                    SourceDefinitionId = opt.SourceDefinitionId ?? string.Empty,
+                    IsOptional = opt.CanDeclineWholeEffect,
+                    CoverageLevel = ValuationCoverageLevel.Partial,
+                    CoverageGaps = { "settlement_option:" + opt.LocalId }
+                };
+                BotInteractionCandidateBuilder.EnrichSettlementOptionSummary(ctx, opt, activeRequest: null, optSummary, isOptionalInsertion: false);
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "settlement:" + opt.OptionId,
+                    Category = "settlement.option",
+                    CommandKind = cmd.Kind,
+                    Command = cmd,
+                    SourceId = opt.SourceDefinitionId ?? string.Empty,
+                    EffectSummary = optSummary
+                });
+            }
+
+            var ending = ctx.View.SettlementEndAction;
+            if (ending != null && ending.WindowId == ctx.View.ActiveSettlementWindowId && ending.StateRevision == ctx.View.StateRevision)
+            {
+                bool hasCurrentNode = !string.IsNullOrEmpty(ending.CurrentNodeEffectId);
+                if (hasCurrentNode ? ending.CanStopCurrentNode : ending.CanCloseCleanupWindow)
+                {
+                    var cmd = new GameCommand { PlayerId = ctx.PlayerId, Kind = GameCommandKind.EndAction };
+                    cmd.Parameters["windowId"] = ending.WindowId;
+                    cmd.Parameters["currentNodeEffectId"] = ending.CurrentNodeEffectId ?? string.Empty;
+                    cmd.Parameters["interactionId"] = ending.InteractionId ?? string.Empty;
+                    cmd.Parameters["expectedRevision"] = ending.StateRevision.ToString(CultureInfo.InvariantCulture);
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "end_action:settlement_window",
+                        Category = "end_action",
+                        CommandKind = GameCommandKind.EndAction,
+                        Command = cmd,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            IsDeclineOrEnd = true,
+                            SourceCategory = "settlement_end",
+                            CoverageLevel = ValuationCoverageLevel.Full
+                        }
+                    });
+                }
+            }
+        }
+
+        public static void EnumerateEntranceEnd(CandidateEvaluationContext ctx, List<BotCandidate> output)
+        {
+            var endCmd = new GameCommand { PlayerId = ctx.PlayerId, Kind = GameCommandKind.EndAction };
+            output.Add(new BotCandidate
+            {
+                CandidateId = "end_action:entrance",
+                Category = "end_action",
+                CommandKind = GameCommandKind.EndAction,
+                Command = endCmd,
+                EffectSummary = new CandidateEffectSummary { IsDeclineOrEnd = true, SourceCategory = "end_action" }
+            });
+        }
+
+        public static void EnumeratePostMainActionCandidates(CandidateEvaluationContext ctx, List<BotCandidate> output)
+        {
+            EnumerateDeclareCityStyleCandidates(ctx, ctx.ClientState, output);
+            EnumerateAbilityActionCandidates(ctx, quickOnly: true, output);
+
+            var endCmd = new GameCommand { PlayerId = ctx.PlayerId, Kind = GameCommandKind.EndAction };
+            output.Add(new BotCandidate
+            {
+                CandidateId = "end_action:turn",
+                Category = "end_action",
+                CommandKind = GameCommandKind.EndAction,
+                Command = endCmd,
+                EffectSummary = new CandidateEffectSummary { IsDeclineOrEnd = true, SourceCategory = "end_action", CoverageLevel = ValuationCoverageLevel.Full }
+            });
+        }
+
+        public static void EnumerateActionRoundCandidates(CandidateEvaluationContext ctx, List<BotCandidate> output)
+        {
+            var clientState = ctx.ClientState;
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var budgetService = new MainActionBudgetService();
+            bool canSpecial = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Special);
+            bool canBuild = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Build);
+            bool canMove = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.MoveCity);
+            bool canExplore = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Explore);
+            bool canDispatch = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Dispatch);
+            bool canDeploy = budgetService.HasAvailableMainAction(clientState, playerId, MainActionBudgetService.Deploy);
+
+            // A. 免费宣告城市样式
+            EnumerateDeclareCityStyleCandidates(ctx, clientState, output);
+
+            // B. 旧目录兼容特殊行动
+            if (!view.HasAbilityActionCatalog && canSpecial)
+            {
+                var movementQuery = new CityMovementService(ctx.MapQuery, ctx.InfluenceQuery, ctx.TravelCost);
+                var specialQuery = new SpecialActionOptionQueryService(ctx.MapQuery, ctx.InfluenceQuery, movementQuery, new SpecialActionLifecycleService());
+                foreach (var sp in specialQuery.Query(clientState, playerId).Options.Where(o => o.CanUse))
+                {
+                    var cmd = new GameCommand
+                    {
+                        PlayerId = playerId,
+                        Kind = GameCommandKind.UseSpecialAction,
+                        Parameters = new Dictionary<string, string>
+                        {
+                            ["specialActionId"] = sp.SpecialActionId,
+                            ["declarationMarkerId"] = sp.DeclarationMarkerId
+                        }
+                    };
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "special_action:" + sp.SpecialActionId,
+                        Category = "use_special_action",
+                        CommandKind = GameCommandKind.UseSpecialAction,
+                        Command = cmd,
+                        SourceId = sp.SpecialActionId,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = "special_action",
+                            SourceDefinitionId = sp.SpecialActionId,
+                            ConsumesMainAction = true,
+                            CoverageLevel = ValuationCoverageLevel.Partial,
+                            CoverageGaps = { "special_action:" + sp.SpecialActionId }
+                        }
+                    });
+                }
+            }
+
+            // C. 建设设施
+            var nearAffordableBuilds = canBuild ? new List<UnlockFacilityShortfall>() : null;
+            if (canBuild)
+            {
+                EnumerateBuildFacilityCandidates(ctx, clientState, output, nearAffordableBuilds);
+            }
+
+            // D. 旧目录兼容使用角色牌
+            int actionSeq = CharacterLifecycleService.GetActionRoundSequence(clientState);
+            if (!view.HasAbilityActionCatalog)
+            {
+                var cancelled = new HashSet<string>(
+                    view.CharacterUses
+                        .Where(u => u.ExecutingPlayerId == playerId && u.ActionRoundSequence == actionSeq && u.SelectionCancelled && !u.SourceConsumed && u.CompletedModes.Count == 0)
+                        .Select(u => u.CardInstanceId),
+                    StringComparer.Ordinal);
+                foreach (var c in view.Characters.Where(c => c.ControllerPlayerId == playerId && c.CanUse && !cancelled.Contains(c.ItemId)))
+                {
+                    string defId = CandidateEvaluationContext.ResolveItemDefinitionId(view, c.ItemId);
+                    var cmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.UseCharacterCard };
+                    cmd.Parameters["cardId"] = c.ItemId;
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "character:" + c.ItemId,
+                        Category = "use_character",
+                        CommandKind = GameCommandKind.UseCharacterCard,
+                        Command = cmd,
+                        SourceId = c.ItemId,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = "use_character",
+                            SourceDefinitionId = defId,
+                            ConsumesMainAction = true,
+                            CoverageLevel = ValuationCoverageLevel.Partial,
+                            CoverageGaps = { "character_card:" + defId }
+                        }
+                    });
+                }
+            }
+
+            // E. 通用能力动作（AbilityActions）
+            EnumerateAbilityActionCandidates(ctx, quickOnly: !canSpecial, output);
+
+            // F. 移动城市
+            if (canMove)
+            {
+                BotRouteCandidateBuilder.EnumerateMoveCityCandidates(ctx, clientState, output);
+            }
+
+            // G. 探索地点
+            if (canExplore)
+            {
+                BotRouteCandidateBuilder.EnumerateExploreCandidates(ctx, clientState, output);
+            }
+
+            // H. 调度影响力
+            var ownInfluences = canDispatch
+                ? clientState.Map.Influences.Where(i => i.PlayerId == playerId).ToList()
+                : new List<InfluencePlacement>();
+            if (ownInfluences.Count > 0)
+            {
+                bool legacyProjectionActive = ItemZoneLegacyProjection.IsActive(clientState);
+                IReadOnlyList<string> sharedMoveTargets = legacyProjectionActive
+                    ? ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, InfluenceIdentity.GetStableId(clientState, ownInfluences[0]))
+                    : null;
+
+                foreach (var inf in ownInfluences)
+                {
+                    string stableId = InfluenceIdentity.GetStableId(clientState, inf);
+                    var moveTargets = sharedMoveTargets ?? ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
+                    foreach (string targetSlot in moveTargets)
+                    {
+                        if (string.Equals(targetSlot, inf.SlotId, StringComparison.Ordinal)) continue;
+                        var cmd = new GameCommand
+                        {
+                            PlayerId = playerId,
+                            Kind = GameCommandKind.DispatchInfluence,
+                            SourceId = stableId,
+                            TargetId = targetSlot
+                        };
+                        output.Add(new BotCandidate
+                        {
+                            CandidateId = $"dispatch:{stableId}->{targetSlot}",
+                            Category = "dispatch_influence",
+                            CommandKind = GameCommandKind.DispatchInfluence,
+                            Command = cmd,
+                            SourceId = stableId,
+                            TargetId = targetSlot,
+                            EffectSummary = new CandidateEffectSummary
+                            {
+                                SourceCategory = "dispatch_influence",
+                                TargetSlotId = targetSlot,
+                                SelfDelta = new AssetDelta { MoveInfluenceCount = 1 },
+                                ConsumesMainAction = true,
+                                CoverageLevel = ValuationCoverageLevel.Full
+                            }
+                        });
+                    }
+                }
+            }
+
+            // I. 部署影响力
+            if (canDeploy)
+            {
+                foreach (string slot in ctx.InfluenceQuery.GetLegalPlacementSlotIds(clientState, playerId))
+                {
+                    var cmd = new GameCommand
+                    {
+                        PlayerId = playerId,
+                        Kind = GameCommandKind.DeployInfluence,
+                        TargetId = slot
+                    };
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "deploy:" + slot,
+                        Category = "deploy_influence",
+                        CommandKind = GameCommandKind.DeployInfluence,
+                        Command = cmd,
+                        TargetId = slot,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = "deploy_influence",
+                            TargetSlotId = slot,
+                            SelfDelta = new AssetDelta { PlaceInfluenceCount = 1 },
+                            ConsumesMainAction = true,
+                            CoverageLevel = ValuationCoverageLevel.Full
+                        }
+                    });
+                }
+            }
+
+            // J. 受限主行动回退或无其余合法行动时的 EndAction
+            if (ctx.Self.RestrictedMainActionsThisTurn > 0 || output.Count == 0)
+            {
+                var endCmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.EndAction };
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "end_action:turn",
+                    Category = "end_action",
+                    CommandKind = GameCommandKind.EndAction,
+                    Command = endCmd,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        IsDeclineOrEnd = true,
+                        IsOptional = true,
+                        SourceCategory = "end_action",
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
+
+            // K. 同回合一阶资源解锁前瞻：先开不耗主行动的快速行动/角色牌补齐 1~3 基础资源或金券缺口以解锁高价值建设/移城
+            ApplySameTurnResourceUnlockLookahead(ctx, clientState, nearAffordableBuilds, canMove, output);
+        }
+
+        private struct UnlockFacilityShortfall
+        {
+            public int NeedOri;
+            public int NeedShard;
+            public int NeedIron;
+            public int NeedPure;
+            public int NeedGold;
+            public double ProspectiveValue;
+        }
+
+        private static void ApplySameTurnResourceUnlockLookahead(
+            CandidateEvaluationContext ctx,
+            GameState clientState,
+            List<UnlockFacilityShortfall> nearAffordableBuilds,
+            bool canMove,
+            List<BotCandidate> output)
+        {
+            bool hasBuildCandidates = nearAffordableBuilds != null && nearAffordableBuilds.Count > 0;
+            if ((!hasBuildCandidates && !canMove) || ctx.Self?.Resources == null || output == null || output.Count < 2)
+                return;
+
+            var quickProducers = new List<BotCandidate>();
+            double currentAffordableBest = 16.0;
+            for (int i = 0; i < output.Count; i++)
+            {
+                var c = output[i];
+                if (c?.EffectSummary == null || c.EffectSummary.IsDeclineOrEnd) continue;
+                var d = c.EffectSummary.SelfDelta;
+                if (!c.EffectSummary.ConsumesMainAction)
+                {
+                    if (d != null && (d.Originium > 0 || d.OriginiumShard > 0 || d.Iron > 0 || d.PureOriginium > 0 || d.GoldVoucher > 0))
+                        quickProducers.Add(c);
+                }
+                else if (c.Category == "build_facility" || c.Category == "move_city" || c.Category == "deploy_influence" || c.Category == "explore_location")
+                {
+                    double approx = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(c.EffectSummary, ctx.ValueProfile, ctx.View, ctx.PlayerId, ctx.Round);
+                    if (c.Category == "build_facility" && !c.EffectSummary.IsOverlayBuild)
+                    {
+                        approx += ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus;
+                        var stMatch = ctx.StyleEvaluator.EvaluateBestSlotForFacility(ctx.View, ctx.PlayerId, c.EffectSummary.FacilityDefinitionId, ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty);
+                        if (stMatch != null) approx += stMatch.BonusScore * (stMatch.ImmediateDeclarationReady ? 1.0 : ctx.ValueProfile.Profile.CityStyleGapScale);
+                    }
+                    if (approx > currentAffordableBest) currentAffordableBest = approx;
+                }
+            }
+            if (quickProducers.Count == 0) return;
+
+            var inv = ctx.Self.Resources;
+            var unlockTargets = new List<(int NeedOri, int NeedShard, int NeedIron, int NeedPure, int NeedGold, double ProspectiveGain)>();
+
+            if (hasBuildCandidates)
+            {
+                for (int i = 0; i < nearAffordableBuilds.Count; i++)
+                {
+                    var b = nearAffordableBuilds[i];
+                    if (b.ProspectiveValue > currentAffordableBest + 3.0)
+                    {
+                        unlockTargets.Add((b.NeedOri, b.NeedShard, b.NeedIron, b.NeedPure, b.NeedGold, b.ProspectiveValue - currentAffordableBest));
+                    }
+                }
+            }
+
+            if (canMove && ctx.Self != null && !ctx.Self.HasMovedCityThisRound && !string.IsNullOrEmpty(ctx.Self.CityLocationId))
+            {
+                int moveBaseCost = ctx.TravelCost.GetCityMoveBaseCost().OriginiumShard;
+                int shardGap = moveBaseCost - inv.OriginiumShard;
+                if (shardGap >= 1 && shardGap <= 2)
+                {
+                    bool hasHighValueAdj = false;
+                    try
+                    {
+                        foreach (var adj in ctx.MapQuery.GetAdjacentLocations(ctx.Self.CityLocationId))
+                        {
+                            if (!adj.CanDockCity || RedZoneAccessRule.IsClosed(clientState, ctx.MapQuery.Map, adj)) continue;
+                            bool unrev = ctx.View?.Map?.ResourceTokens?.Any(t => t != null && t.LocationId == adj.LocationId) != true;
+                            if (adj.IsRedZone || unrev) { hasHighValueAdj = true; break; }
+                        }
+                    }
+                    catch { }
+                    if (hasHighValueAdj)
+                    {
+                        double moveProsp = ctx.ValueProfile.GetEffectValue("city.move", ctx.Round) + ctx.ValueProfile.Profile.CityMoveBaseBonus + 6.0;
+                        if (moveProsp > currentAffordableBest + 3.0)
+                            unlockTargets.Add((0, shardGap, 0, 0, 0, moveProsp - currentAffordableBest));
+                    }
+                }
+            }
+
+            if (unlockTargets.Count == 0) return;
+
+            foreach (var qp in quickProducers)
+            {
+                var d = qp.EffectSummary.SelfDelta;
+                double bestUnlockBonus = 0.0;
+                foreach (var ut in unlockTargets)
+                {
+                    int totalNeed = ut.NeedOri + ut.NeedShard + ut.NeedIron + ut.NeedPure + ut.NeedGold;
+                    if (totalNeed <= 0) continue;
+                    int covered = Math.Min(ut.NeedOri, Math.Max(0, d.Originium))
+                                + Math.Min(ut.NeedShard, Math.Max(0, d.OriginiumShard))
+                                + Math.Min(ut.NeedIron, Math.Max(0, d.Iron))
+                                + Math.Min(ut.NeedPure, Math.Max(0, d.PureOriginium))
+                                + Math.Min(ut.NeedGold, Math.Max(0, d.GoldVoucher));
+                    if (covered <= 0) continue;
+                    double ratio = Math.Min(1.0, (double)covered / totalNeed);
+                    double bonus = ratio * Math.Min(16.0, ut.ProspectiveGain * 0.85);
+                    if (bonus > bestUnlockBonus) bestUnlockBonus = bonus;
+                }
+                if (bestUnlockBonus > 0.0)
+                {
+                    qp.EffectSummary.MechanismScoreBonus += bestUnlockBonus;
+                }
+            }
+        }
+
+        private static void EnumerateDeclareCityStyleCandidates(
+            CandidateEvaluationContext ctx,
+            GameState clientState,
+            List<BotCandidate> output)
+        {
+            var matcher = new CityStylePatternMatcher();
+            var declarationService = new DeclareCityStyleService();
+
+            foreach (string styleItemId in clientState.Decks.CityStyleSupply)
+            {
+                var def = CityStyleDatabase.Get(clientState, styleItemId);
+                if (def == null) continue;
+                var match = matcher.Match(clientState, ctx.PlayerId, def);
+                if (!match.Succeeded || !declarationService.Validate(clientState, ctx.PlayerId, styleItemId, match.UsedCityBoardSlotIndexes).IsValid)
+                    continue;
+
+                var cmd = new GameCommand
+                {
+                    PlayerId = ctx.PlayerId,
+                    Kind = GameCommandKind.DeclareCityStyle,
+                    Parameters = new Dictionary<string, string>
+                    {
+                        ["cityStyleId"] = styleItemId,
+                        ["usedCityBoardSlotIndexes"] = string.Join(",", match.UsedCityBoardSlotIndexes)
+                    }
+                };
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "declare_style:" + styleItemId,
+                    Category = "declare_city_style",
+                    CommandKind = GameCommandKind.DeclareCityStyle,
+                    Command = cmd,
+                    TargetId = styleItemId,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "declare_city_style",
+                        CityStyleId = styleItemId,
+                        SelfDelta = new AssetDelta { Score = def.Score },
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
+        }
+
+        private static void EnumerateBuildFacilityCandidates(
+            CandidateEvaluationContext ctx,
+            GameState clientState,
+            List<BotCandidate> output,
+            List<UnlockFacilityShortfall> unaffordableOut = null)
+        {
+            var buildService = new BuildFacilityService();
+            if (ctx.EffectRegistry != null)
+                buildService.UseQueries(new FacilityBuildQueryService(ctx.EffectRegistry));
+
+            var supplyIds = ItemZoneLegacyProjection.IsActive(clientState)
+                ? FacilityLayerQuery.Supply(clientState).Select(s => s.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
+                : clientState.Decks.FacilitySupply.ToList();
+            var candidateFacilityIds = new List<string>(supplyIds);
+            var candidateIdSet = new HashSet<string>(supplyIds, StringComparer.Ordinal);
+
+            var previewState = ctx.PreviewStateOrNull;
+            bool useFormalBuildQueries = ctx.EffectRegistry != null && ItemZoneLegacyProjection.IsActive(clientState);
+            Dictionary<string, string> expectedSourceZoneByItemId = null;
+            if (useFormalBuildQueries && ctx.EffectRegistry.FacilityBuildCandidates != null)
+            {
+                try
+                {
+                    var buildSnap = ctx.EffectRegistry.FacilityBuildCandidates.Resolve(
+                        clientState,
+                        ctx.PlayerId,
+                        stateRevision: clientState.EffectRuntime?.StateRevision ?? ctx.View.StateRevision);
+                    if (buildSnap?.Candidates != null)
+                    {
+                        expectedSourceZoneByItemId = new Dictionary<string, string>(StringComparer.Ordinal);
+                        foreach (var cand in buildSnap.Candidates)
+                        {
+                            if (cand == null || string.IsNullOrEmpty(cand.ItemId)) continue;
+                            if (!expectedSourceZoneByItemId.ContainsKey(cand.ItemId))
+                            {
+                                expectedSourceZoneByItemId[cand.ItemId] = cand.SourceZoneId ?? string.Empty;
+                            }
+                            if (candidateIdSet.Add(cand.ItemId))
+                            {
+                                candidateFacilityIds.Add(cand.ItemId);
+                            }
+                        }
+                    }
+                    if (buildSnap?.FinalItemIds != null)
+                    {
+                        foreach (string fid in buildSnap.FinalItemIds)
+                        {
+                            if (!string.IsNullOrEmpty(fid) && candidateIdSet.Add(fid))
+                            {
+                                candidateFacilityIds.Add(fid);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    expectedSourceZoneByItemId = null;
+                }
+            }
+
+            try
+            {
+                buildService.WithReadOnlyQuery(clientState, ctx.PlayerId, supplyIds.ToArray(), q =>
+                {
+                    foreach (string facilityItemId in candidateFacilityIds)
+                    {
+                        if (!q.ValidateFacility(facilityItemId).IsValid) continue;
+                        string defId = CandidateEvaluationContext.ResolveItemDefinitionId(ctx.View, facilityItemId);
+                        var facFeat = ctx.CapabilityInspector.ClassifyFacility(previewState, ctx.View, ctx.PlayerId, ctx.Round, defId, ctx.ValueProfile, out var facilityDef);
+                        if (facilityDef == null) FacilityCardDatabase.TryGet(clientState, facilityItemId, out facilityDef);
+
+                        Dictionary<int, FacilityBuildSlotCandidate> observedSlots = null;
+                        if (useFormalBuildQueries && ctx.EffectRegistry.FacilityBuildQueries != null)
+                        {
+                            try
+                            {
+                                observedSlots = ctx.EffectRegistry.FacilityBuildQueries
+                                    .ResolveSlots(clientState, ctx.PlayerId, facilityItemId, string.Empty)
+                                    .ToDictionary(s => s.SlotIndex, s => s);
+                            }
+                            catch
+                            {
+                                observedSlots = null;
+                            }
+                        }
+
+                        bool hasEntry = facilityDef != null && facilityDef.HasEntryEffect;
+                        CandidateEffectSummary parsedEntryBonus = null;
+                        bool entryFullyQuantified = false;
+                        if (hasEntry && ctx.EntFacValuation.TryEvaluateFacilityEntry(
+                                previewState, ctx.View, ctx.PlayerId, ctx.Round, facilityDef.FacilityId, ctx.ValueProfile,
+                                out var entrySum, out double entryVal) && entryVal >= 8.0)
+                        {
+                            parsedEntryBonus = entrySum;
+                            entryFullyQuantified = true;
+                        }
+
+                        bool anyPayValid = false;
+                        foreach (string payMode in new[] { BuildFacilityService.PaymentModeResources, BuildFacilityService.PaymentModeGold })
+                        {
+                            if (!q.ValidatePaymentMode(facilityItemId, payMode).IsValid) continue;
+                            anyPayValid = true;
+                            var costDelta = new AssetDelta();
+                            if (facilityDef != null)
+                            {
+                                if (payMode == BuildFacilityService.PaymentModeGold)
+                                {
+                                    costDelta.GoldVoucher = facilityDef.GoldVoucherCost;
+                                }
+                                else
+                                {
+                                    var effectiveCost = q.GetEffectiveResourceCost(facilityItemId) ?? facilityDef.ResourceCost;
+                                    foreach (var kv in effectiveCost.Enumerate())
+                                        costDelta.AddResource(kv.Key, kv.Value);
+                                }
+                            }
+
+                            for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
+                            {
+                                if (!q.ValidateCityBoardSlot(facilityItemId, slot).IsValid) continue;
+                                FacilityBuildSlotCandidate slotObs = null;
+                                if (observedSlots != null && !observedSlots.TryGetValue(slot, out slotObs)) continue;
+
+                                var cmd = new GameCommand
+                                {
+                                    PlayerId = ctx.PlayerId,
+                                    Kind = GameCommandKind.BuildFacility,
+                                    Parameters = new Dictionary<string, string>
+                                    {
+                                        ["facilityId"] = facilityItemId,
+                                        ["cityBoardSlotIndex"] = slot.ToString(CultureInfo.InvariantCulture),
+                                        [BuildFacilityCommandHandler.PaymentModeParameter] = payMode
+                                    }
+                                };
+                                if (expectedSourceZoneByItemId != null &&
+                                    expectedSourceZoneByItemId.TryGetValue(facilityItemId, out string srcZoneId) &&
+                                    !string.IsNullOrEmpty(srcZoneId))
+                                {
+                                    cmd.Parameters[BuildFacilityCommandHandler.ExpectedSourceZoneIdParameter] = srcZoneId;
+                                }
+                                if (slotObs != null && slotObs.IsOverlay)
+                                {
+                                    cmd.Parameters[BuildFacilityCommandHandler.ExpectedTopItemIdParameter] = slotObs.ExpectedTopItemId ?? string.Empty;
+                                    cmd.Parameters[BuildFacilityCommandHandler.ExpectedLayerDigestParameter] = slotObs.OrderDigest ?? string.Empty;
+                                }
+
+                                var selfDelta = CandidateEvaluationContext.NegateDelta(costDelta);
+                                selfDelta.Score += facilityDef?.Score ?? 0;
+                                if (facilityDef?.OnBuiltReward != null)
+                                {
+                                    foreach (var kv in facilityDef.OnBuiltReward.Enumerate())
+                                        selfDelta.AddResource(kv.Key, kv.Value);
+                                }
+                                selfDelta.BuildFacilityCount = 1;
+
+                                bool isOverlayBuild = slotObs != null && slotObs.IsOverlay;
+                                if (isOverlayBuild && slotObs.RemovalPrecondition != null)
+                                {
+                                    string filter = slotObs.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "ownerFilter")?.Value?.StringValue ?? "self";
+                                    int reqCount = Math.Max(1, checked((int)(slotObs.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "requiredCount")?.Value?.IntegerValue ?? 1)));
+                                    if (string.Equals(filter, "self", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        selfDelta.RemoveOwnInfluenceCount += reqCount;
+                                    }
+                                    else if (string.Equals(filter, "any", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        int oppOnBoard = ctx.View?.Map?.Influences?.Count(i => i != null && i.PlayerId > 0 && i.PlayerId != ctx.PlayerId) ?? 0;
+                                        if (oppOnBoard < reqCount)
+                                            selfDelta.RemoveOwnInfluenceCount += (reqCount - oppOnBoard);
+                                    }
+                                }
+
+                                double buildStratBonus = 0.0;
+                                if (ctx.StrategicContext?.EntrepreneurPlan?.PreferResourceFacilitiesForStackBase == true &&
+                                    facilityDef != null && ctx.Round <= 4 &&
+                                    facilityDef.OnBuiltReward != null && facilityDef.OnBuiltReward.Enumerate().Any(kv => kv.Value > 0))
+                                {
+                                    buildStratBonus += 4.5;
+                                }
+                                if (ctx.StrategicContext?.Consumption != null &&
+                                    ctx.StrategicContext.Consumption.ScoreConversionBoost > 0.0 &&
+                                    (facilityDef?.Score ?? 0) >= 2 &&
+                                    payMode == BuildFacilityService.PaymentModeResources)
+                                {
+                                    buildStratBonus += ctx.StrategicContext.Consumption.ScoreConversionBoost * 0.55;
+                                }
+                                if (facFeat.IsWildcardRetirable)
+                                {
+                                    var l3Tuning = ctx.ValueProfile.Profile?.StrategicTuning;
+                                    double wildEarly = l3Tuning?.WildcardBuildBonusEarly ?? 9.0;
+                                    double wildLate = l3Tuning?.WildcardBuildBonusLate ?? 5.0;
+                                    buildStratBonus += ctx.Round <= 6 ? wildEarly : wildLate;
+                                    if (slot == 4 || slot == 1 || slot == 3 || slot == 5 || slot == 7)
+                                        buildStratBonus += 2.0;
+                                }
+
+                                var buildSummary = new CandidateEffectSummary
+                                {
+                                    SourceCategory = hasEntry ? "facility.entry_effect" : "build_facility",
+                                    SourceDefinitionId = defId,
+                                    FacilityDefinitionId = defId,
+                                    CityBoardSlotIndex = slot,
+                                    IsOverlayBuild = isOverlayBuild,
+                                    SelfDelta = selfDelta,
+                                    MechanismScoreBonus = buildStratBonus,
+                                    ConsumesMainAction = true,
+                                    CoverageLevel = facilityDef == null || (hasEntry && !entryFullyQuantified) ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full,
+                                    CoverageGaps = hasEntry && !entryFullyQuantified ? new List<string> { "facility_entry:" + defId } : new List<string>()
+                                };
+                                if (parsedEntryBonus != null)
+                                {
+                                    EffectSpecValuationAnalyzer.MergeSummary(buildSummary, parsedEntryBonus);
+                                }
+                                output.Add(new BotCandidate
+                                {
+                                    CandidateId = $"build:{facilityItemId}:{payMode}:{slot}",
+                                    Category = "build_facility",
+                                    CommandKind = GameCommandKind.BuildFacility,
+                                    Command = cmd,
+                                    SourceId = facilityItemId,
+                                    TargetId = slot.ToString(CultureInfo.InvariantCulture),
+                                    KnownCost = costDelta,
+                                    EffectSummary = buildSummary
+                                });
+                            }
+                        }
+
+                        if (!anyPayValid && unaffordableOut != null && facilityDef != null && ctx.Self?.Resources != null)
+                        {
+                            bool hasEmptySlot = observedSlots != null
+                                ? observedSlots.Values.Any(s => s != null && !s.IsOverlay)
+                                : (ctx.View?.Map?.Facilities?.Count(f => f != null && f.PlayerId == ctx.PlayerId) ?? 0) < BuildFacilityService.CityBoardSlotCount;
+                            if (hasEmptySlot)
+                            {
+                                var inv = ctx.Self.Resources;
+                                var effCost = q.GetEffectiveResourceCost(facilityItemId) ?? facilityDef.ResourceCost;
+                                int reqOri = Math.Max(0, (effCost?.Get(ResourceType.Originium) ?? 0) - inv.Originium);
+                                int reqSh = Math.Max(0, (effCost?.Get(ResourceType.OriginiumShard) ?? 0) - inv.OriginiumShard);
+                                int reqIr = Math.Max(0, (effCost?.Get(ResourceType.Iron) ?? 0) - inv.Iron);
+                                int reqPure = Math.Max(0, (effCost?.Get(ResourceType.PureOriginium) ?? 0) - inv.PureOriginium);
+                                int sumBasicGap = reqOri + reqSh + reqIr + reqPure;
+                                int reqGold = facilityDef.GoldVoucherCost > 0 ? Math.Max(0, facilityDef.GoldVoucherCost - inv.GoldVoucher) : 0;
+
+                                if ((sumBasicGap > 0 && sumBasicGap <= 3) || (reqGold > 0 && reqGold <= 8))
+                                {
+                                    var prospDelta = new AssetDelta
+                                    {
+                                        Score = facilityDef.Score,
+                                        Originium = -(effCost?.Get(ResourceType.Originium) ?? 0),
+                                        OriginiumShard = -(effCost?.Get(ResourceType.OriginiumShard) ?? 0),
+                                        Iron = -(effCost?.Get(ResourceType.Iron) ?? 0),
+                                        PureOriginium = -(effCost?.Get(ResourceType.PureOriginium) ?? 0)
+                                    };
+                                    double prospVal = ctx.ValueProfile.EvaluateDelta(prospDelta, ctx.Round, false).TotalValue +
+                                                      ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus;
+                                    var stFit = ctx.StyleEvaluator.EvaluateBestSlotForFacility(
+                                        ctx.View, ctx.PlayerId, facilityDef.FacilityId, ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty);
+                                    if (stFit != null)
+                                        prospVal += stFit.BonusScore * (stFit.ImmediateDeclarationReady ? 1.0 : ctx.ValueProfile.Profile.CityStyleGapScale);
+                                    if (facilityDef.HasEntryEffect) prospVal += 10.0;
+
+                                    if (sumBasicGap > 0 && sumBasicGap <= 3)
+                                    {
+                                        unaffordableOut.Add(new UnlockFacilityShortfall
+                                        {
+                                            NeedOri = reqOri,
+                                            NeedShard = reqSh,
+                                            NeedIron = reqIr,
+                                            NeedPure = reqPure,
+                                            ProspectiveValue = prospVal
+                                        });
+                                    }
+                                    if (reqGold > 0 && reqGold <= 8)
+                                    {
+                                        unaffordableOut.Add(new UnlockFacilityShortfall
+                                        {
+                                            NeedGold = reqGold,
+                                            ProspectiveValue = prospVal
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return 0;
+                });
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "facility_query_registry_required" || ex.Message == "facility_built_facts_source_missing")
+            {
+                // 无 EffectRegistry 注入时的安全回退
+            }
+        }
+
+        private static void EnumerateAbilityActionCandidates(
+            CandidateEvaluationContext ctx,
+            bool quickOnly,
+            List<BotCandidate> output)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var preview = ctx.PreviewStateOrNull;
+
+            foreach (var ability in ctx.Observation.AbilityActions)
+            {
+                bool isQuick = string.Equals(ability.EntryKind, "quick", StringComparison.OrdinalIgnoreCase);
+                bool isSpecial = string.Equals(ability.EntryKind, "special", StringComparison.OrdinalIgnoreCase);
+                if (quickOnly && !isQuick) continue;
+
+                var cmd = AbilityActionCommand.Create(playerId, ability);
+                string defId = ability.SourceRef?.DefinitionId ?? string.Empty;
+                string abilityId = ability.SourceRef?.AbilityId ?? string.Empty;
+                string actionId = ability.ActionId ?? string.Empty;
+
+                var summary = new CandidateEffectSummary
+                {
+                    SourceDefinitionId = defId,
+                    ConsumesMainAction = isSpecial
+                };
+
+                bool isCityStyleSource = defId.IndexOf("city_style", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isUpgrade = !isCityStyleSource &&
+                                 (actionId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  abilityId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0);
+                bool isEnterpriseSpecial = !isCityStyleSource &&
+                                           (abilityId.IndexOf(".special", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            actionId.IndexOf("enterprise.special", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                           defId.IndexOf("enterprise", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isCharacterUse = ability.UsesCharacterModeViewer ||
+                                      string.Equals(actionId, "character.use", StringComparison.OrdinalIgnoreCase) ||
+                                      string.Equals(abilityId, "character.use", StringComparison.OrdinalIgnoreCase) ||
+                                      actionId.EndsWith(".use", StringComparison.OrdinalIgnoreCase) &&
+                                      view.Characters?.Any(c => c != null && string.Equals(c.ItemId, ability.SourceRef?.ItemId, StringComparison.Ordinal)) == true;
+
+                if (isUpgrade)
+                {
+                    summary.SourceCategory = "enterprise.upgrade";
+                    summary.SelfDelta.EnterpriseUpgradeCount = 1;
+                    summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(1);
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                }
+                else if (isEnterpriseSpecial)
+                {
+                    summary.SourceCategory = "enterprise.special";
+                    double bestSpecVal = ctx.EntFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                        preview, view, playerId, ctx.GetPlayerEnterpriseStates(), ctx.ValueProfile, ctx.StrategicContext, out bool hasAffordableSpec, topCount: 1);
+                    summary.MechanismScoreBonus += hasAffordableSpec ? bestSpecVal : -20.0;
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                }
+                else if (isCharacterUse)
+                {
+                    summary.SourceCategory = "ability_action:quick";
+                    summary.MechanismScoreBonus = EvaluateCharacterUseTimingScore(ctx, preview, defId, ability.SourceRef?.ItemId ?? string.Empty);
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                }
+                else
+                {
+                    summary.SourceCategory = isQuick ? "ability_action:quick" : "ability_action";
+                    bool analyzed = false;
+                    var combinedSpecs = new List<EffectSpec>();
+
+                    // 1. 优先从冻结 EffectRegistry 实时预览 entryCost + body + entryAfterEffects 的 EffectSpec 树
+                    if (ctx.EffectRegistry != null && preview != null && ability.SourceRef != null && !string.IsNullOrEmpty(actionId) &&
+                        ctx.EffectRegistry.TryPreviewAbilityActionSpecs(preview, ability.SourceRef, actionId, null, out var costSpecs, out var bodySpecs, out var afterSpecs))
+                    {
+                        if (costSpecs != null && costSpecs.Count > 0)
+                        {
+                            var costSum = ctx.SpecAnalyzer.AnalyzeSpecs(costSpecs, view, playerId, ctx.Round, ctx.ValueProfile, defaultAsCost: true, cacheKey: "ab_cost:" + ability.OptionId,
+                                effectRegistry: ctx.EffectRegistry, previewState: preview);
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, costSum);
+                            combinedSpecs.AddRange(costSpecs);
+                            analyzed = true;
+                        }
+                        if (bodySpecs != null && bodySpecs.Count > 0)
+                        {
+                            var bodySum = ctx.SpecAnalyzer.AnalyzeSpecs(bodySpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_body:" + ability.OptionId,
+                                effectRegistry: ctx.EffectRegistry, previewState: preview);
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, bodySum);
+                            combinedSpecs.AddRange(bodySpecs);
+                            analyzed = bodySum.CoverageLevel != ValuationCoverageLevel.Uncovered || analyzed;
+                        }
+                        if (afterSpecs != null && afterSpecs.Count > 0)
+                        {
+                            var afterSum = ctx.SpecAnalyzer.AnalyzeSpecs(afterSpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_after:" + ability.OptionId,
+                                effectRegistry: ctx.EffectRegistry, previewState: preview);
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, afterSum);
+                            combinedSpecs.AddRange(afterSpecs);
+                            analyzed = true;
+                        }
+                    }
+
+                    // 2. 若未完整量化（或无 Registry），叠加 SHA-256 绑定注册表与 SpecialActionDefinition 结构化字段
+                    if (!analyzed &&
+                        ((!string.IsNullOrEmpty(abilityId) && EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(abilityId, out var luaSum)) ||
+                         (!string.IsNullOrEmpty(actionId) && EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(actionId, out luaSum))))
+                    {
+                        if (EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, luaSum.SelfDelta))
+                        {
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, luaSum);
+                            analyzed = true;
+                        }
+                    }
+
+                    SpecialActionDefinition matchedSpecial = ctx.PublicDefinitions?.SpecialActions?.FirstOrDefault(sa =>
+                        sa != null && (string.Equals(sa.SpecialActionId, actionId, StringComparison.Ordinal) ||
+                                       (!string.IsNullOrEmpty(defId) && string.Equals(sa.CityStyleId, defId, StringComparison.Ordinal))));
+                    if (matchedSpecial != null)
+                    {
+                        if (!analyzed)
+                        {
+                            if (matchedSpecial.FixedCost != null)
+                            {
+                                foreach (var kv in matchedSpecial.FixedCost.Enumerate())
+                                    if (kv.Value > 0) { summary.SelfDelta.AddResource(kv.Key, -kv.Value); analyzed = true; }
+                            }
+                            if (matchedSpecial.FlexibleOriginiumAndIronCost > 0)
+                            {
+                                summary.SelfDelta.Originium -= matchedSpecial.FlexibleOriginiumAndIronCost;
+                                analyzed = true;
+                            }
+                            if (matchedSpecial.ExtraMainActionCount > 0)
+                            {
+                                summary.SelfDelta.MainActionCount += matchedSpecial.ExtraMainActionCount;
+                                summary.IncludesWholeActionBudget = true;
+                                analyzed = true;
+                            }
+                            if (matchedSpecial.FreeMoveCount > 0)
+                            {
+                                summary.SelfDelta.PlaceInfluenceCount += matchedSpecial.FreeMoveCount;
+                                summary.MechanismScoreBonus += matchedSpecial.FreeMoveCount * 8.0;
+                                analyzed = true;
+                            }
+                        }
+                        if (matchedSpecial.LocksCharacterCard &&
+                            ctx.Self != null &&
+                            !ctx.Self.UsedCharacterThisRound &&
+                            ctx.Self.HasCoveredCharacterCard)
+                        {
+                            summary.MechanismScoreBonus -= 10.0;
+                        }
+                    }
+
+                    if (analyzed)
+                    {
+                        if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
+                        {
+                            summary.MechanismScoreBonus -= 60.0;
+                        }
+                        if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                        {
+                            summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
+                        }
+                        ApplyEntrepreneurAbilitySynergy(ctx, defId, abilityId, combinedSpecs, summary);
+                        summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    }
+                    else
+                    {
+                        summary.CoverageLevel = ValuationCoverageLevel.Partial;
+                        summary.CoverageGaps.Add((isQuick ? "quick_ability:" : "ability_action:") + (string.IsNullOrEmpty(abilityId) ? ability.OptionId : abilityId));
+                    }
+                }
+
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "ability:" + ability.OptionId,
+                    Category = "ability_action",
+                    CommandKind = GameCommandKind.InvokeSettlementOption,
+                    Command = cmd,
+                    SourceId = defId,
+                    EffectSummary = summary
+                });
+            }
+        }
+
+        private static void ApplyEntrepreneurAbilitySynergy(
+            CandidateEvaluationContext ctx,
+            string defId,
+            string abilityId,
+            IList<EffectSpec> specs,
+            CandidateEffectSummary summary)
+        {
+            var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
+            if (entPlan == null) return;
+
+            var entL3 = ctx.ValueProfile.Profile?.ActiveEntrepreneurTuning;
+            if (entL3 != null && Math.Abs(entL3.AbilityActionFocusBonus) > 1e-6 &&
+                ((abilityId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
+                 (defId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase)))
+            {
+                summary.MechanismScoreBonus += entL3.AbilityActionFocusBonus;
+            }
+
+            if (specs == null || specs.Count == 0) return;
+
+            bool touchesFacilityMove = HasSpecType(specs, LuaDomainEffectTypeIds.MoveFacilityCard) ||
+                                       HasSpecType(specs, FacilityEntryEffectTypeIds.Build);
+            bool touchesInfluenceMoveOrRemove = HasSpecType(specs, InfluenceEffectTypeIds.MoveInfluence) ||
+                                                HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence) ||
+                                                HasSpecType(specs, InfluenceEffectTypeIds.ReplaceInfluence);
+
+            if (entPlan.HasBlueprintStackPlan && entPlan.WaitForCoreTowersBeforeBlueprintBuild && touchesFacilityMove)
+            {
+                summary.MechanismScoreBonus -= 8.0;
+            }
+            if (entPlan.HasGangRecycleLoop && touchesInfluenceMoveOrRemove)
+            {
+                if (entPlan.DeployedGangCount > 0) summary.MechanismScoreBonus += 8.0;
+                else if (entPlan.NonGangAtCityCount >= 2) summary.MechanismScoreBonus += 5.5;
+            }
+        }
+
+        private static bool HasSpecType(IList<EffectSpec> specs, string targetType)
+        {
+            if (specs == null) return false;
+            foreach (var sp in specs)
+            {
+                if (sp == null) continue;
+                if (string.Equals(sp.EffectTypeId, targetType, StringComparison.Ordinal)) return true;
+                if (HasSpecType(sp.Children, targetType)) return true;
+                if (sp.NestedEffectGroups != null && sp.NestedEffectGroups.Any(g => HasSpecType(g, targetType))) return true;
+            }
+            return false;
+        }
+
+        private static double EvaluateCharacterUseTimingScore(
+            CandidateEvaluationContext ctx,
+            GameState previewState,
+            string cardDefId,
+            string cardInstanceId)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var vp = ctx.ValueProfile;
+
+            double stratNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                previewState, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, ctx.StrategicContext, cardInstanceId, checkCurrentAffordability: true);
+            double tactNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                previewState, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, ctx.StrategicContext, cardInstanceId, checkCurrentAffordability: true);
+            double bestNow = Math.Max(stratNow, tactNow);
+            double charNowVal = bestNow + Math.Min(stratNow, tactNow) * 0.10;
+
+            bool isAr1 = view != null && view.Phase == GamePhase.ActionRound1;
+            if (!isAr1) return Math.Max(4.0, charNowVal);
+
+            var timing = ctx.StrategicContext?.CharacterTiming;
+            double scale = Math.Max(0.0, vp.Profile?.Ar1CharacterHoldThresholdScale ?? 1.0);
+            if (scale <= 1e-6) return Math.Max(4.0, charNowVal);
+
+            double holdThreshold = timing != null ? timing.BaseAr1HoldThreshold : (8.0 * scale);
+            if (timing != null && timing.EnterpriseSpecialWaitBonus > 0.0 &&
+                ctx.CapabilityInspector.CharacterContainsEnterpriseSpecial(previewState, view, playerId, cardDefId, vp))
+            {
+                if (!timing.HasAnyUnlockedEnterpriseSpecial)
+                {
+                    ctx.EntFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                        previewState, view, playerId, ctx.GetPlayerEnterpriseStates(), vp, ctx.StrategicContext, out bool unlockedNow, topCount: 1);
+                    if (!unlockedNow) holdThreshold += timing.EnterpriseSpecialWaitBonus;
+                }
+                else
+                {
+                    holdThreshold += timing.EnterpriseSpecialWaitBonus;
+                }
+            }
+            if (timing != null && timing.ConsumptionWaitBonus > 0.0 && bestNow <= 6.0)
+            {
+                holdThreshold += timing.ConsumptionWaitBonus;
+            }
+
+            return charNowVal < holdThreshold ? charNowVal - holdThreshold : charNowVal;
+        }
+    }
+}

@@ -135,6 +135,7 @@ namespace YC.AI.Ledger
             }
             else if (node.EffectTypeId == InfluenceEffectTypeIds.PlaceInfluence)
             {
+                if (HasNonEmptyArg(node.NormalizedArguments, "replaceEffectId")) return null;
                 int ownerPid = ReadPlayerArg(node.NormalizedArguments, "ownerPlayerId", node.PlayerId);
                 if (ownerPid == observerPlayerId)
                 {
@@ -145,6 +146,7 @@ namespace YC.AI.Ledger
             }
             else if (node.EffectTypeId == InfluenceEffectTypeIds.RemoveInfluence)
             {
+                if (HasNonEmptyArg(node.NormalizedArguments, "replaceEffectId")) return null;
                 int ownerPid = ReadPlayerArg(node.NormalizedArguments, "affectedPlayerId", -1);
                 if (ownerPid <= 0) ownerPid = ReadTargetOwnerFromResult(node.NormalizedResult);
                 if (ownerPid == observerPlayerId)
@@ -152,6 +154,54 @@ namespace YC.AI.Ledger
                     int count = ReadCompletedCount(node.NormalizedResult, 1);
                     delta.RemoveInfluenceCount -= count;
                     matched = true;
+                }
+            }
+            else if (node.EffectTypeId == InfluenceEffectTypeIds.ReplaceInfluence)
+            {
+                int affectedPid = ReadPlayerArg(node.NormalizedArguments, "affectedPlayerId", -1);
+                if (affectedPid <= 0) affectedPid = ReadTargetOwnerFromResult(node.NormalizedResult);
+                int repOwnerPid = ReadPlayerArg(node.NormalizedArguments, "replacementOwner", actorPlayerId);
+                int count = ReadCompletedCount(node.NormalizedResult, 1);
+                if (affectedPid == observerPlayerId && repOwnerPid != observerPlayerId)
+                {
+                    delta.ReplaceInfluenceCount -= count;
+                    matched = true;
+                }
+                else if (repOwnerPid == observerPlayerId && affectedPid != observerPlayerId)
+                {
+                    delta.PlaceInfluenceCount += count;
+                    matched = true;
+                }
+            }
+            else if (node.EffectTypeId == InfluenceEffectTypeIds.MoveInfluence)
+            {
+                int affectedPid = ReadPlayerArg(node.NormalizedArguments, "affectedPlayerId", -1);
+                if (affectedPid <= 0) affectedPid = ReadTargetOwnerFromResult(node.NormalizedResult);
+                if (affectedPid == observerPlayerId)
+                {
+                    int count = ReadCompletedCount(node.NormalizedResult, 1);
+                    delta.MoveInfluenceCount -= count;
+                    matched = true;
+                }
+            }
+            else if (node.EffectTypeId == LuaDomainEffectTypeIds.LoseScore)
+            {
+                int targetPid = ReadPlayerArg(node.NormalizedArguments, "targetPlayerId", -1);
+                if (targetPid <= 0) targetPid = ReadPlayerArg(node.NormalizedArguments, "player", -1);
+                if (targetPid <= 0) targetPid = ReadPlayerArg(node.NormalizedResult, "playerId", node.PlayerId);
+                if (targetPid == observerPlayerId)
+                {
+                    int lost = ReadIntArg(node.NormalizedArguments, "amount", ReadIntArg(node.NormalizedResult, "amount", 0));
+                    if (TryReadIntProperty(node.NormalizedResult, "previousScore", out int prevScore) &&
+                        TryReadIntProperty(node.NormalizedResult, "nextScore", out int nextScore))
+                    {
+                        lost = Math.Max(0, prevScore - nextScore);
+                    }
+                    if (lost > 0)
+                    {
+                        delta.Score -= lost;
+                        matched = true;
+                    }
                 }
             }
 
@@ -229,19 +279,57 @@ namespace YC.AI.Ledger
             return Math.Max(-limit, Math.Min(limit, lambda * sum));
         }
 
+        private static bool HasNonEmptyArg(NormalizedValue obj, string key)
+        {
+            var val = obj?.Properties?.FirstOrDefault(p => p.Name == key)?.Value;
+            if (val == null || val.Kind == NormalizedValueKind.Null) return false;
+            if (val.Kind == NormalizedValueKind.String) return !string.IsNullOrEmpty(val.StringValue);
+            if (val.Kind == NormalizedValueKind.StableReference) return !string.IsNullOrEmpty(val.ReferenceId);
+            return false;
+        }
+
+        private static bool TryReadIntProperty(NormalizedValue obj, string key, out int value)
+        {
+            value = 0;
+            if (obj?.Kind != NormalizedValueKind.Object) return false;
+            var prop = obj.Properties?.FirstOrDefault(p => p.Name == key)?.Value;
+            if (prop?.Kind == NormalizedValueKind.Integer)
+            {
+                value = (int)prop.IntegerValue;
+                return true;
+            }
+            return false;
+        }
+
         private static int ReadPlayerArg(NormalizedValue obj, string key, int fallback)
         {
             var val = obj?.Properties?.FirstOrDefault(p => p.Name == key)?.Value;
             if (val == null) return fallback;
             if (val.Kind == NormalizedValueKind.Integer) return (int)val.IntegerValue;
-            if (val.Kind == NormalizedValueKind.String && val.StringValue != null)
+            if (val.Kind == NormalizedValueKind.StableReference && TryParsePlayerIdText(val.ReferenceId, out int refPid))
+                return refPid;
+            if (val.Kind == NormalizedValueKind.String && TryParsePlayerIdText(val.StringValue, out int strPid))
+                return strPid;
+            if (val.Kind == NormalizedValueKind.Object)
             {
-                string raw = val.StringValue.StartsWith("p", StringComparison.OrdinalIgnoreCase)
-                    ? val.StringValue.Substring(1)
-                    : val.StringValue;
-                if (int.TryParse(raw, out int pid)) return pid;
+                int pid = ReadPlayerArg(val, "playerId", -1);
+                if (pid > 0) return pid;
+                pid = ReadPlayerArg(val, "subjectKey", -1);
+                if (pid > 0) return pid;
             }
             return fallback;
+        }
+
+        private static bool TryParsePlayerIdText(string raw, out int playerId)
+        {
+            playerId = -1;
+            if (string.IsNullOrEmpty(raw)) return false;
+            string s = raw;
+            if (s.StartsWith("player:", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring("player:".Length);
+            else if (s.StartsWith("p", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring(1);
+            return int.TryParse(s, out playerId) && playerId > 0;
         }
 
         private static int ReadIntArg(NormalizedValue obj, string key, int fallback)
@@ -263,7 +351,31 @@ namespace YC.AI.Ledger
         private static int ReadTargetOwnerFromResult(NormalizedValue result)
         {
             if (result?.Kind != NormalizedValueKind.Object) return -1;
-            return ReadPlayerArg(result, "affectedPlayerId", -1);
+            int direct = ReadPlayerArg(result, "affectedPlayerId", -1);
+            if (direct > 0) return direct;
+
+            var subjects = result.Properties?.FirstOrDefault(p => p.Name == "originalSubjectKeys")?.Value;
+            if (subjects?.Kind == NormalizedValueKind.Array && subjects.Items != null)
+            {
+                foreach (var item in subjects.Items)
+                {
+                    if (item?.Kind == NormalizedValueKind.String &&
+                        item.StringValue != null &&
+                        item.StringValue.StartsWith("player:", StringComparison.OrdinalIgnoreCase) &&
+                        TryParsePlayerIdText(item.StringValue, out int subPid))
+                    {
+                        return subPid;
+                    }
+                }
+            }
+
+            var removed = result.Properties?.FirstOrDefault(p => p.Name == "removed")?.Value;
+            if (removed?.Kind == NormalizedValueKind.Object)
+            {
+                int nested = ReadTargetOwnerFromResult(removed);
+                if (nested > 0) return nested;
+            }
+            return -1;
         }
 
         private static void ReadResourcesFromArgs(NormalizedValue obj, AssetDelta delta, int sign)

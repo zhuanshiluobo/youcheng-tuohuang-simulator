@@ -8,12 +8,42 @@ using UnityEngine.UI;
 
 namespace YC.Presentation
 {
+    [Serializable]
+    public sealed class RoomBotSettingsTextConfig
+    {
+        public string NameSectionLabel = "名称";
+        public string DifficultySectionLabel = "难度档位";
+        public string RouteStyleSectionLabel = "行动倾向";
+        public string RelationStyleSectionLabel = "交互倾向";
+        public string AdvancedSectionTitle = "高级效果数值设置";
+        public string ResetAllButtonCaption = "全部恢复默认";
+        public string AdvancedHintText = "覆盖指定基础效果在人机估值中的参考权重（留作默认则随难度预设）：";
+        public string EffectDefaultLabelFormat = "{0}（默认 {1:0.##}）";
+        public string StepMinusCaption = "-1";
+        public string StepPlusCaption = "+1";
+        public string ResetSingleButtonCaption = "默认";
+        public string ReadOnlyTitleFormat = "人机信息 · {0}号座位";
+        public string EditTitleFormat = "人机设置 · {0}号座位";
+        public string AddTitleFormat = "添加人机 · {0}号座位";
+        public string SaveButtonCaption = "保存设置";
+        public string ConfirmAddButtonCaption = "确认添加";
+        public string CloseButtonCaption = "关闭";
+        public string CancelButtonCaption = "取消";
+        public string CollapseLabel = "收起";
+        public string ExpandLabel = "展开";
+        public string AdvancedModifiedHeaderFormat = "高级效果数值设置 · 已改{0}项（{1}）";
+        public string AdvancedDefaultHeaderFormat = "高级效果数值设置（{0}）";
+    }
+
     /// <summary>
     /// 复用等待房间换座弹窗与帮助滚动区模板运行时构建的人机设置弹窗。
     /// 不修改原有资产预制体节点，也不直接耦合 YC.AI 程序集。
     /// </summary>
     public sealed class RoomBotSettingsDialog : MonoBehaviour
     {
+        [SerializeField] private RoomBotSettingsTextConfig textConfig = new RoomBotSettingsTextConfig();
+        private RoomBotSettingsTextConfig Text => textConfig ?? (textConfig = new RoomBotSettingsTextConfig());
+
         private GameObject panelRoot;
         private Text titleText, summaryText, difficultyDescText, routeDescText, relationDescText, validationText;
         private Text acceptCaption, declineCaption, advancedToggleCaption;
@@ -329,7 +359,7 @@ namespace YC.Presentation
             AddLayoutElement(summaryObj, 26f);
 
             // 名称区
-            CreateHorizontalSection("BotNameSection", "名称", out var nameBody, 42f);
+            CreateHorizontalSection("BotNameSection", Text.NameSectionLabel, out var nameBody, 42f);
             nameInput = CreateInputField("BotNameInput", nameBody, 21, InputField.ContentType.Standard, BotSeatProfileCatalog.MaxDisplayNameLength);
             AddLayoutElement(nameInput.gameObject, 40f, flexibleWidth: 1f);
             nameInput.onEndEdit.AddListener(text =>
@@ -342,7 +372,7 @@ namespace YC.Presentation
             // 难度档位区（数据驱动，增减难度无需改界面代码）
             BuildOptionSection(
                 "BotDifficultySection",
-                "难度档位",
+                Text.DifficultySectionLabel,
                 BotSeatProfileCatalog.DifficultyOptions,
                 difficultyButtons,
                 out difficultyDescText,
@@ -356,7 +386,7 @@ namespace YC.Presentation
             // 行动风格区
             BuildOptionSection(
                 "BotRouteStyleSection",
-                "行动倾向",
+                Text.RouteStyleSectionLabel,
                 BotSeatProfileCatalog.RouteStyleOptions,
                 routeButtons,
                 out routeDescText,
@@ -370,7 +400,7 @@ namespace YC.Presentation
             // 交互倾向区
             BuildOptionSection(
                 "BotRelationStyleSection",
-                "交互倾向",
+                Text.RelationStyleSectionLabel,
                 BotSeatProfileCatalog.RelationStyleOptions,
                 relationButtons,
                 out relationDescText,
@@ -391,7 +421,7 @@ namespace YC.Presentation
             toggleHlg.childForceExpandHeight = true;
             AddLayoutElement(toggleRow, 46f);
 
-            advancedToggleButton = CreateOptionButton("BotAdvancedToggleButton", toggleRow.transform, "高级效果数值设置", 20);
+            advancedToggleButton = CreateOptionButton("BotAdvancedToggleButton", toggleRow.transform, Text.AdvancedSectionTitle, 20);
             advancedToggleCaption = advancedToggleButton.GetComponentInChildren<Text>(true);
             AddLayoutElement(advancedToggleButton.gameObject, 44f, flexibleWidth: 1f);
             advancedToggleButton.onClick.AddListener(() =>
@@ -401,7 +431,7 @@ namespace YC.Presentation
                 RefreshUiState();
             });
 
-            resetAllButton = CreateOptionButton("BotResetAllEffectsButton", toggleRow.transform, "全部恢复默认", 18);
+            resetAllButton = CreateOptionButton("BotResetAllEffectsButton", toggleRow.transform, Text.ResetAllButtonCaption, 18);
             AddLayoutElement(resetAllButton.gameObject, 44f, preferredWidth: 168f);
             resetAllButton.onClick.AddListener(() =>
             {
@@ -416,7 +446,7 @@ namespace YC.Presentation
             advancedContainer.gameObject.SetActive(false);
 
             var advHintObj = CreateUiObject("BotAdvancedHint", advancedContainer);
-            CreateStyledText(advHintObj, "覆盖指定基础效果在人机估值中的参考权重（留作默认则随难度预设）：", 18, InkSecondary, TextAnchor.MiddleLeft);
+            CreateStyledText(advHintObj, Text.AdvancedHintText, 18, InkSecondary, TextAnchor.MiddleLeft);
             AddLayoutElement(advHintObj, 28f);
 
             foreach (var descriptor in BotSeatProfileCatalog.AdvancedEffectOptions)
@@ -479,22 +509,22 @@ namespace YC.Presentation
             var labelObj = CreateUiObject("EffectLabel", rowObj.transform);
             CreateStyledText(
                 labelObj,
-                string.Format(CultureInfo.InvariantCulture, "{0}（默认 {1:0.##}）", descriptor.DisplayName, descriptor.DefaultValue),
+                string.Format(CultureInfo.InvariantCulture, Text.EffectDefaultLabelFormat, descriptor.DisplayName, descriptor.DefaultValue),
                 19,
                 InkPrimary,
                 TextAnchor.MiddleLeft);
             AddLayoutElement(labelObj, 40f, flexibleWidth: 1f);
 
-            var minusBtn = CreateOptionButton("MinusButton", rowObj.transform, "-1", 19);
+            var minusBtn = CreateOptionButton("MinusButton", rowObj.transform, Text.StepMinusCaption, 19);
             AddLayoutElement(minusBtn.gameObject, 40f, preferredWidth: 58f);
 
             var input = CreateInputField("ValueInput", rowObj.transform, 19, InputField.ContentType.DecimalNumber, 8);
             AddLayoutElement(input.gameObject, 40f, preferredWidth: 96f);
 
-            var plusBtn = CreateOptionButton("PlusButton", rowObj.transform, "+1", 19);
+            var plusBtn = CreateOptionButton("PlusButton", rowObj.transform, Text.StepPlusCaption, 19);
             AddLayoutElement(plusBtn.gameObject, 40f, preferredWidth: 58f);
 
-            var resetBtn = CreateOptionButton("ResetButton", rowObj.transform, "默认", 18);
+            var resetBtn = CreateOptionButton("ResetButton", rowObj.transform, Text.ResetSingleButtonCaption, 18);
             AddLayoutElement(resetBtn.gameObject, 40f, preferredWidth: 76f);
 
             var key = descriptor.Key;
@@ -556,16 +586,17 @@ namespace YC.Presentation
         {
             if (titleText != null)
             {
-                titleText.text = isReadOnly
-                    ? $"人机信息 · {seatIndex + 1}号座位"
+                string titleFormat = isReadOnly
+                    ? Text.ReadOnlyTitleFormat
                     : isEditMode
-                        ? $"人机设置 · {seatIndex + 1}号座位"
-                        : $"添加人机 · {seatIndex + 1}号座位";
+                        ? Text.EditTitleFormat
+                        : Text.AddTitleFormat;
+                titleText.text = string.Format(CultureInfo.InvariantCulture, titleFormat, seatIndex + 1);
             }
 
             if (summaryText != null) summaryText.text = BotSeatProfileCatalog.FormatSummary(workingProfile);
-            if (acceptCaption != null) acceptCaption.text = isEditMode ? "保存设置" : "确认添加";
-            if (declineCaption != null) declineCaption.text = isReadOnly ? "关闭" : "取消";
+            if (acceptCaption != null) acceptCaption.text = isEditMode ? Text.SaveButtonCaption : Text.ConfirmAddButtonCaption;
+            if (declineCaption != null) declineCaption.text = isReadOnly ? Text.CloseButtonCaption : Text.CancelButtonCaption;
             if (acceptButton != null) acceptButton.gameObject.SetActive(!isReadOnly);
             if (declineButton != null)
             {
@@ -591,10 +622,10 @@ namespace YC.Presentation
             var customCount = workingProfile.EffectValueOverrides?.Count ?? 0;
             if (advancedToggleCaption != null)
             {
-                var arrow = advancedExpanded ? "收起" : "展开";
+                var arrow = advancedExpanded ? Text.CollapseLabel : Text.ExpandLabel;
                 advancedToggleCaption.text = customCount > 0
-                    ? $"高级效果数值设置 · 已改{customCount}项（{arrow}）"
-                    : $"高级效果数值设置（{arrow}）";
+                    ? string.Format(CultureInfo.InvariantCulture, Text.AdvancedModifiedHeaderFormat, customCount, arrow)
+                    : string.Format(CultureInfo.InvariantCulture, Text.AdvancedDefaultHeaderFormat, arrow);
             }
             if (resetAllButton != null)
             {

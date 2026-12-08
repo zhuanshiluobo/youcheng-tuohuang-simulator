@@ -17,11 +17,22 @@ namespace YC.Domain.Effects
                 if(!work.EffectRuntime.CleanupObligations.Any(r=>r.InvokeEffectId==node.EffectId && r.Status=="executing")) throw new KernelException(EffectFaultCodes.InvalidRuntimeState,"cleanup_obligation_missing");
                 TryAttachDeferredResponseDependenciesOnWorking(work,node.EffectId,CleanupSourceDependencies.Instance.GetPendingResponses(work,node.EffectId),entries);return;
             }
-            if (node.EffectTypeId != CleanupSourceInvocationExecutor.TypeId) return;
-            if (!CleanupSourceService.Invocations(work).Any(i => i.TargetEffectId == node.EffectId && i.Status == "executing"))
-                throw new KernelException(EffectFaultCodes.InvalidRuntimeState, "cleanup_invocation_missing");
-            TryAttachDeferredResponseDependenciesOnWorking(work, node.EffectId,
-                CleanupSourceDependencies.Instance.GetPendingResponses(work, node.EffectId), entries);
+            if (node.EffectTypeId == CleanupSourceInvocationExecutor.TypeId)
+            {
+                if (!CleanupSourceService.Invocations(work).Any(i => i.TargetEffectId == node.EffectId && i.Status == "executing"))
+                    throw new KernelException(EffectFaultCodes.InvalidRuntimeState, "cleanup_invocation_missing");
+                TryAttachDeferredResponseDependenciesOnWorking(work, node.EffectId,
+                    CleanupSourceDependencies.Instance.GetPendingResponses(work, node.EffectId), entries);
+                return;
+            }
+            var parent = string.IsNullOrEmpty(node.ParentEffectId) ? null : work.EffectRuntime.EffectNodes.Find(n => n.EffectId == node.ParentEffectId);
+            if (parent?.SettlementWindow?.Context?.Kind == SettlementEntryService.PlayerCleanup &&
+                parent.SettlementWindow.Entries.Any(e => e.CleanupSource == null && e.EntryKind == SettlementEntryService.CleanupOrder &&
+                    e.TargetEffectId == node.EffectId && e.SettlementState == "executing"))
+            {
+                TryAttachDeferredResponseDependenciesOnWorking(work, node.EffectId,
+                    CleanupSourceDependencies.Instance.GetPendingResponses(work, node.EffectId), entries);
+            }
         }
 
         public bool TryInvokeCleanupSource(int playerId, string commandId, CleanupSourceRequestRef request,

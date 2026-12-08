@@ -55,7 +55,7 @@ namespace YC.AI.Config
     {
         public static BotParameterBundle CreateBundle(BotDifficultyId difficulty, BotRelationStyleId style)
         {
-            return CreateBundle(difficulty, style, BotRouteStrategyId.RedZone);
+            return CreateBundle(difficulty, style, BotRouteStrategyId.Auto);
         }
 
         public static BotParameterBundle CreateBundle(BotDifficultyId difficulty, BotRelationStyleId style, BotRouteStrategyId route)
@@ -191,11 +191,51 @@ namespace YC.AI.Config
 
         public static IBotPolicy CreatePolicy(BotDifficultyId difficulty, BotRelationStyleId style, BotRouteStrategyId route, IMapQueryService mapQuery)
         {
+            return CreatePolicy(difficulty, style, route, mapQuery, effectValueOverrides: null, customPolicyId: null);
+        }
+
+        public static IBotPolicy CreatePolicy(
+            BotDifficultyId difficulty,
+            BotRelationStyleId style,
+            BotRouteStrategyId route,
+            IMapQueryService mapQuery,
+            IDictionary<string, double> effectValueOverrides,
+            string customPolicyId = null)
+        {
             if (difficulty == BotDifficultyId.RandomBaseline)
                 return new RandomBaselinePolicy();
             var bundle = CreateBundle(difficulty, style, route);
-            string policyId = $"{bundle.DifficultyId}_{bundle.RouteStrategyId}";
+            ApplyEffectOverrides(bundle.ValueProfile, effectValueOverrides);
+            string policyId = string.IsNullOrWhiteSpace(customPolicyId)
+                ? $"{bundle.DifficultyId}_{bundle.RouteStrategyId}"
+                : customPolicyId;
             return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, policyId);
+        }
+
+        public static void ApplyEffectOverrides(ValueProfile profile, IDictionary<string, double> overrides)
+        {
+            if (profile == null || overrides == null || overrides.Count == 0) return;
+            foreach (var pair in overrides)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key) || double.IsNaN(pair.Value) || double.IsInfinity(pair.Value)) continue;
+                if (profile.EffectReferenceValues.TryGetValue(pair.Key, out var entry) && entry != null)
+                {
+                    entry.DefaultValue = pair.Value;
+                    entry.MinValue = Math.Min(entry.MinValue, pair.Value);
+                    entry.MaxValue = Math.Max(entry.MaxValue, pair.Value);
+                }
+                else
+                {
+                    profile.EffectReferenceValues[pair.Key] = new EffectReferenceEntry
+                    {
+                        EffectKey = pair.Key,
+                        DefaultValue = pair.Value,
+                        MinValue = pair.Value,
+                        MaxValue = pair.Value
+                    };
+                }
+            }
+            ValueProfileFactory.ValidateProfile(profile);
         }
 
         private static string StyleName(BotRelationStyleId style) => style.ToString().ToLowerInvariant();

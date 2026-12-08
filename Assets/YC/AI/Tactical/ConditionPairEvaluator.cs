@@ -161,20 +161,22 @@ namespace YC.AI.Tactical
                          string.Equals(sourceKind, "condition", StringComparison.OrdinalIgnoreCase) ||
                          (isDeclineGate && !leftCost.IsZero()))
                 {
-                    // 当文本目录未覆盖具体右式或右式为复杂机制时：
-                    // 若左式直接消耗高分硬资产（至纯源石或直接扣分），保持保守估值避免盲目自损；
-                    // 否则规则设计中的条件式/付费触发通常为正期望兑换（如锡人 12/15 金券买至纯源石、高阶企业特效等），按略高于左式成本估值以免误拒。
-                    if (leftCost.PureOriginium > 0 || leftCost.Score > 0)
+                    // 优先复用 SpecAnalyzer 已对候选总结出的右式结构化净值，严禁无视左式成本盲目假定 * 1.15 稳赚
+                    var sum = candidate.EffectSummary;
+                    if (sum != null && sum.CoverageLevel == ValuationCoverageLevel.Full &&
+                        (!sum.SelfDelta.IsZero() || Math.Abs(sum.MechanismScoreBonus) > 1e-6))
                     {
-                        result.RightRewardValue = 12.0;
+                        double fullNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, valueProfile, view, observation.SeatPlayerId, round);
+                        result.RightRewardValue = fullNet + result.LeftCostValue;
                     }
-                    else if (round >= 7 && leftCost.Originium == 0 && leftCost.OriginiumShard == 0 && leftCost.Iron == 0)
+                    else if (leftCost.PureOriginium > 0 || leftCost.Score > 0)
                     {
-                        result.RightRewardValue = Math.Max(10.0, result.LeftCostValue + 6.0);
+                        result.RightRewardValue = 10.0;
                     }
                     else
                     {
-                        result.RightRewardValue = Math.Max(18.0, result.LeftCostValue * 1.15);
+                        double prior = valueProfile.GetCategoryPrior(sum?.SourceCategory);
+                        result.RightRewardValue = prior > 0.0 ? prior : 12.0;
                     }
                 }
                 else

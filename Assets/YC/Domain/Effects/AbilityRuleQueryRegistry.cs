@@ -12,6 +12,7 @@ namespace YC.Domain.Effects
         private readonly HashSet<string> nonRetainedPureHandlers = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>> snapshotPureHandlers = new Dictionary<string, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue>>(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string>> pureQueryContracts = new Dictionary<string, Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string>>(StringComparer.Ordinal);
+        private readonly object pureQueryContractsLock = new object();
         public void RegisterAbilityPureHandler(string handlerId, Func<AbilityActionCallContext, AbilityQueryContext, NormalizedValue> handler)
         { if (HasAbilityCatalog || string.IsNullOrEmpty(handlerId) || handler == null) throw new ArgumentException("ability_query_handler_invalid"); abilityPureHandlers.Add(handlerId, handler); }
         /// <summary>查询消费方必须登记返回类别、目标及合并规则验证；未接通类别明确拒绝。</summary>
@@ -25,7 +26,17 @@ namespace YC.Domain.Effects
         internal bool IsSnapshotAbilityPureHandler(string handlerId) => snapshotPureHandlers.TryGetValue(handlerId,out var registered) &&
             abilityPureHandlers.TryGetValue(handlerId,out var current) && ReferenceEquals(registered,current);
         public void RegisterAbilityQueryContract(string queryKind, Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string> validator)
-        { if (string.IsNullOrEmpty(queryKind) || validator == null) throw new ArgumentException("ability_query_contract_invalid"); pureQueryContracts.Add(queryKind, validator); }
+        {
+            if (string.IsNullOrEmpty(queryKind) || validator == null) throw new ArgumentException("ability_query_contract_invalid");
+            lock (pureQueryContractsLock)
+            {
+                if (pureQueryContracts.TryGetValue(queryKind, out var existing))
+                {
+                    if (Equals(existing, validator)) return;
+                }
+                pureQueryContracts.Add(queryKind, validator);
+            }
+        }
         public IReadOnlyList<AbilitySourceRef> QuerySources(GameState state, AbilityQueryContext query)
         {
             if (query == null || string.IsNullOrEmpty(query.QueryId) || string.IsNullOrEmpty(query.FactsDigest) || query.ContentVersion != ContentPackHash || query.MapId != state.MapId)
@@ -34,7 +45,15 @@ namespace YC.Domain.Effects
         }
         public IReadOnlyList<AbilityRuleQueryResult> QueryRules(GameState state, AbilityQueryContext query)
         {
-            if (query == null || !pureQueryContracts.TryGetValue(query.QueryKind, out var validate)) throw new InvalidOperationException("ability_query_kind_not_connected");
+            Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string> validate = null;
+            if (query != null)
+            {
+                lock (pureQueryContractsLock)
+                {
+                    pureQueryContracts.TryGetValue(query.QueryKind, out validate);
+                }
+            }
+            if (query == null || validate == null) throw new InvalidOperationException("ability_query_kind_not_connected");
             if (query.Facts == null || !query.Facts.IsValid() || query.SubjectPlayerId >= 0 && state.FindPlayer(query.SubjectPlayerId) == null ||
                 query.SourceRef != null && !AbilitySourceService.IsCurrent(state, abilityDeclarations, query.SourceRef)) throw new InvalidOperationException("ability_query_source_or_facts_invalid");
             var results = new List<AbilityRuleQueryResult>();
@@ -50,8 +69,16 @@ namespace YC.Domain.Effects
         // 不向普通QuerySources发布临时来源，也不把该授权扩成其它查询类别。
         internal IReadOnlyList<AbilityRuleQueryResult> QueryGrantedStylePaymentDemand(GameState state, AbilityQueryContext query, AbilitySourceRef actionSource, string actionId)
         {
+            Func<AbilityQueryContext, AbilitySourceRef, NormalizedValue, string> validate = null;
+            if (query != null)
+            {
+                lock (pureQueryContractsLock)
+                {
+                    pureQueryContracts.TryGetValue(query.QueryKind, out validate);
+                }
+            }
             if (query?.QueryKind != ResourcePaymentCostPreview.DemandQueryKind || actionSource == null ||
-                !pureQueryContracts.TryGetValue(query.QueryKind, out var validate)) return Array.Empty<AbilityRuleQueryResult>();
+                validate == null) return Array.Empty<AbilityRuleQueryResult>();
             var invocation = state.EffectRuntime.AbilityActionInvocations.SingleOrDefault(i => i.ActionId == actionId &&
                 i.SourceRef?.SourceKey == actionSource.SourceKey && i.SourceRef.ItemId == actionSource.ItemId && i.SourceRef.DefinitionId == actionSource.DefinitionId &&
                 i.SourceRef.AbilityId == actionSource.AbilityId && i.SourceRef.AuthorizedPlayerId == actionSource.AuthorizedPlayerId &&

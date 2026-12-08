@@ -26,13 +26,104 @@ namespace YC.AI.Tactical
     public sealed class OneStepCityStyleEvaluator
     {
         private readonly CityStylePatternMatcher matcher = new CityStylePatternMatcher();
+        private readonly GameContentDefinitions defaultDefinitions;
+
+        public OneStepCityStyleEvaluator(GameContentDefinitions publicDefinitions = null)
+        {
+            defaultDefinitions = publicDefinitions;
+        }
+
+        public static bool TryResolveFacilityDefinition(
+            GameStateView view,
+            string idOrInstanceId,
+            out FacilityCardDefinition definition,
+            GameContentDefinitions contentDefs = null)
+        {
+            definition = null;
+            if (string.IsNullOrEmpty(idOrInstanceId)) return false;
+
+            string resolvedId = idOrInstanceId;
+            if (view?.ItemZones?.Items != null)
+            {
+                for (int i = 0; i < view.ItemZones.Items.Count; i++)
+                {
+                    var item = view.ItemZones.Items[i];
+                    if (item != null && string.Equals(item.ItemId, idOrInstanceId, StringComparison.Ordinal))
+                    {
+                        if (!string.IsNullOrEmpty(item.DefinitionId))
+                            resolvedId = item.DefinitionId;
+                        break;
+                    }
+                }
+            }
+
+            if (contentDefs?.Facilities != null)
+            {
+                for (int i = 0; i < contentDefs.Facilities.Count; i++)
+                {
+                    var f = contentDefs.Facilities[i];
+                    if (f != null && string.Equals(f.FacilityId, resolvedId, StringComparison.Ordinal))
+                    {
+                        definition = f;
+                        return true;
+                    }
+                }
+            }
+
+            return FacilityCardDatabase.IsInitialized &&
+                   FacilityCardDatabase.TryGet(resolvedId, out definition) &&
+                   definition != null;
+        }
+
+        public static bool TryResolveCityStyleDefinition(
+            GameStateView view,
+            string styleIdOrInstanceId,
+            out CityStyleDefinition definition,
+            GameContentDefinitions contentDefs = null)
+        {
+            definition = null;
+            if (string.IsNullOrEmpty(styleIdOrInstanceId)) return false;
+
+            string resolvedId = styleIdOrInstanceId;
+            if (view?.ItemZones?.Items != null)
+            {
+                for (int i = 0; i < view.ItemZones.Items.Count; i++)
+                {
+                    var item = view.ItemZones.Items[i];
+                    if (item != null && string.Equals(item.ItemId, styleIdOrInstanceId, StringComparison.Ordinal))
+                    {
+                        if (!string.IsNullOrEmpty(item.DefinitionId))
+                            resolvedId = item.DefinitionId;
+                        break;
+                    }
+                }
+            }
+
+            if (contentDefs?.CityStyles != null)
+            {
+                for (int i = 0; i < contentDefs.CityStyles.Count; i++)
+                {
+                    var s = contentDefs.CityStyles[i];
+                    if (s != null && string.Equals(s.CityStyleId, resolvedId, StringComparison.Ordinal))
+                    {
+                        definition = s;
+                        return true;
+                    }
+                }
+            }
+
+            return CityStyleDatabase.IsInitialized &&
+                   CityStyleDatabase.TryGet(resolvedId, out definition) &&
+                   definition != null;
+        }
 
         public StyleMatchEvaluationResult EvaluatePlacement(
             GameStateView view,
             int playerId,
             string facilityDefinitionId,
             int slotIndex,
-            string preferredStyleId = "")
+            string preferredStyleId = "",
+            GameContentDefinitions contentDefs = null)
         {
             var result = new StyleMatchEvaluationResult();
             if (view == null || string.IsNullOrEmpty(facilityDefinitionId) ||
@@ -41,7 +132,8 @@ namespace YC.AI.Tactical
                 return result;
             }
 
-            if (!FacilityCardDatabase.TryGet(facilityDefinitionId, out var addedDef) || addedDef == null)
+            var effectiveDefs = contentDefs ?? defaultDefinitions;
+            if (!TryResolveFacilityDefinition(view, facilityDefinitionId, out var addedDef, effectiveDefs) || addedDef == null)
             {
                 return result;
             }
@@ -56,15 +148,15 @@ namespace YC.AI.Tactical
             // 按实例 ID + 旋转态识别已宣告设施（兼容临时聚居点回盒后腾空槽复用、马丁叠放顶层新设施）
             var usedSlots = new HashSet<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
             var usedInstanceIds = CollectDeclaredFacilityInstanceIds(view, self, playerId);
-            var beforeState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, null, -1);
-            var afterState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, facilityDefinitionId, slotIndex);
+            var beforeState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, null, -1, effectiveDefs);
+            var afterState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, addedDef.FacilityId, slotIndex, effectiveDefs);
 
             int bestBeforeFit = 0;
             int bestAfterFit = 0;
 
             foreach (string styleId in supplyStyleIds)
             {
-                if (!CityStyleDatabase.TryGet(styleId, out var styleDef) || styleDef == null) continue;
+                if (!TryResolveCityStyleDefinition(view, styleId, out var styleDef, effectiveDefs) || styleDef == null) continue;
 
                 // 1. 直接复用官方只读 CityStylePatternMatcher 判定是否“本次落子立即满足宣告”
                 var beforeMatch = matcher.Match(beforeState, playerId, styleDef);
@@ -80,8 +172,8 @@ namespace YC.AI.Tactical
                 }
 
                 // 2. 计算图案缺口收窄增量（包含首选样式倾斜）
-                int beforeFit = ComputePatternFit(beforeState.Map.Facilities, playerId, styleDef, -1);
-                int afterFit = ComputePatternFit(afterState.Map.Facilities, playerId, styleDef, slotIndex);
+                int beforeFit = ComputePatternFit(view, beforeState.Map.Facilities, playerId, styleDef, -1, effectiveDefs);
+                int afterFit = ComputePatternFit(view, afterState.Map.Facilities, playerId, styleDef, slotIndex, effectiveDefs);
                 bestBeforeFit = Math.Max(bestBeforeFit, beforeFit);
                 bestAfterFit = Math.Max(bestAfterFit, afterFit);
 
@@ -112,10 +204,12 @@ namespace YC.AI.Tactical
             GameStateView view,
             int playerId,
             string facilityDefinitionId,
-            string preferredStyleId = "")
+            string preferredStyleId = "",
+            GameContentDefinitions contentDefs = null)
         {
             var best = new StyleMatchEvaluationResult();
             if (view == null || string.IsNullOrEmpty(facilityDefinitionId)) return best;
+            var effectiveDefs = contentDefs ?? defaultDefinitions;
             var occupied = new HashSet<int>();
             if (view.Map?.Facilities != null)
             {
@@ -125,10 +219,11 @@ namespace YC.AI.Tactical
                         occupied.Add(f.CityBoardSlotIndex);
                 }
             }
+            bool allOccupied = occupied.Count >= BuildFacilityService.CityBoardSlotCount;
             for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
             {
-                if (occupied.Contains(slot)) continue;
-                var eval = EvaluatePlacement(view, playerId, facilityDefinitionId, slot, preferredStyleId);
+                if (!allOccupied && occupied.Contains(slot)) continue;
+                var eval = EvaluatePlacement(view, playerId, facilityDefinitionId, slot, preferredStyleId, effectiveDefs);
                 if (eval.BonusScore > best.BonusScore) best = eval;
             }
             return best;
@@ -199,12 +294,14 @@ namespace YC.AI.Tactical
             HashSet<int> usedSlots,
             HashSet<string> usedInstanceIds,
             string extraFacilityDefId,
-            int extraSlotIndex)
+            int extraSlotIndex,
+            GameContentDefinitions contentDefs)
         {
             var probe = new GameState
             {
                 GameId = view.GameId,
-                MapId = view.MapId
+                MapId = view.MapId,
+                ContentDefinitions = contentDefs
             };
             var p = new PlayerState { PlayerId = playerId };
             probe.Players.Add(p);
@@ -270,10 +367,12 @@ namespace YC.AI.Tactical
         }
 
         private static int ComputePatternFit(
+            GameStateView view,
             IReadOnlyList<FacilityPlacement> facilities,
             int playerId,
             CityStyleDefinition styleDef,
-            int requiredSlot)
+            int requiredSlot,
+            GameContentDefinitions contentDefs)
         {
             var req = styleDef?.DeclarationRequirement;
             if (req == null) return 0;
@@ -282,7 +381,7 @@ namespace YC.AI.Tactical
             foreach (var f in facilities)
             {
                 if (f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
-                if (!FacilityCardDatabase.TryGet(f.FacilityCardId, out var def) || def == null) continue;
+                if (!TryResolveFacilityDefinition(view, f.FacilityCardId, out var def, contentDefs) || def == null) continue;
                 if (req.RequiredCityBoardSlotIndexes.Count > 0 && !req.RequiredCityBoardSlotIndexes.Contains(f.CityBoardSlotIndex)) continue;
                 if (req.RequiredResourceTypes.Count > 0 && !req.RequiredResourceTypes.Any(r => def.ResourceCost.Get(r) > 0)) continue;
                 eligible.Add((f.CityBoardSlotIndex, def));

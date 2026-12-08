@@ -162,7 +162,60 @@ namespace YC.Domain.Effects
                 runtime.UsageTrackResets.Add(progress);
             }
             if (progress.OwnerEffectId != context.Node.EffectId) return EffectStepResult.Failed("usage_reset_duplicate_boundary");
-            if (!BarrierReady(context.State, progress, out var reason)) return EffectStepResult.NoProgress(reason);
+            if (!BarrierReady(context.State, progress, out var reason))
+            {
+                var pendingResponses = EffectTreeExecutor.GetDeferredResponseDependencies(
+                    context.State,
+                    new DeferredDependencyQuery { DependencyKind = DeferredDependencyKind.FinalizeGame, OwnerEffectId = context.Node.EffectId });
+                if (pendingResponses.Count > 0 && context.TryAttachDeferredResponseDependenciesOnWorking(pendingResponses))
+                    return EffectStepResult.Continue(progress.Phase);
+
+                var candidateIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var main in runtime.MainNodes.Where(n => n.RoundExecutionId == progress.RoundId &&
+                    n.NodeTypeId == RoundMainlineNodeTypeIds.PlayerCleanupWindow && progress.ParticipantIds.Contains(n.PlayerId)))
+                {
+                    if (!string.IsNullOrEmpty(main.ExecutionEffectId)) candidateIds.Add(main.ExecutionEffectId);
+                }
+                foreach (string reqId in progress.RequiredObligationIds)
+                {
+                    if (!string.IsNullOrEmpty(reqId)) candidateIds.Add(reqId);
+                }
+                var cleanupRoots = candidateIds.ToArray();
+                foreach (var node in runtime.EffectNodes)
+                {
+                    if (node != null && !string.IsNullOrEmpty(node.EffectId) &&
+                        cleanupRoots.Any(rootId => InfluenceDepartureProtocol.IsWithin(context.State, node.EffectId, rootId)))
+                        candidateIds.Add(node.EffectId);
+                }
+                foreach (var ob in runtime.CleanupObligations.Where(r => r.DueRound <= progress.RoundNumber &&
+                    progress.ParticipantIds.Contains(r.PlayerId) && r.Status != "completed"))
+                {
+                    if (!string.IsNullOrEmpty(ob.InvokeEffectId)) candidateIds.Add(ob.InvokeEffectId);
+                }
+                foreach (var batch in runtime.InfluenceDepartureBatches.Where(b => !b.Sealed))
+                {
+                    if (!string.IsNullOrEmpty(batch.OwnerEffectId)) candidateIds.Add(batch.OwnerEffectId);
+                }
+                foreach (var act in runtime.AbilityActionInvocations.Where(i => i.Phase != "completed" &&
+                    i.SourceRef != null && progress.ParticipantIds.Contains(i.SourceRef.AuthorizedPlayerId)))
+                {
+                    if (!string.IsNullOrEmpty(act.OwnerEffectId)) candidateIds.Add(act.OwnerEffectId);
+                }
+
+                var pendingTargets = candidateIds
+                    .Select(id => runtime.EffectNodes.SingleOrDefault(n => n.EffectId == id))
+                    .Where(n => n != null && n.EffectId != context.Node.EffectId &&
+                        n.Status != EffectNodeStatus.Completed && n.Status != EffectNodeStatus.Failed &&
+                        n.Status != EffectNodeStatus.Faulted &&
+                        !InfluenceDepartureProtocol.IsWithin(context.State, context.Node.EffectId, n.EffectId))
+                    .Select(n => n.EffectId)
+                    .OrderBy(id => id, StringComparer.Ordinal)
+                    .ToList();
+                if (pendingTargets.Count > 0 && context.TryAttachCompletionDependenciesOnWorking(pendingTargets, reason))
+                    return EffectStepResult.Continue(progress.Phase);
+
+                return EffectStepResult.NoProgress(reason);
+            }
             if (progress.Phase == "completed") return EffectStepResult.Completed();
             if (progress.Phase == "waiting") progress.TargetBindingIds = runtime.UsageTrackBindings.Select(b => b.BindingId).OrderBy(id => id, StringComparer.Ordinal).ToList();
             progress.Phase = "resetting";

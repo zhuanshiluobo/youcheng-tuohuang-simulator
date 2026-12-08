@@ -1,19 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using YC.AI.Adapters;
 using YC.AI.Config;
 using YC.AI.Contracts;
 using YC.AI.Coordination;
 using YC.AI.Execution;
-using YC.AI.Ledger;
-using YC.AI.Observation;
-using YC.AI.Policies;
-using YC.AI.Strategic;
+using YC.AI.Persistence;
 using YC.AI.Tactical;
 using YC.AI.Valuation;
 using YC.Application.Sessions;
 using YC.Domain.Commands;
+using YC.Domain.Effects;
 using YC.Domain.Maps;
 using YC.Domain.Presentation;
 using YC.Domain.Rules;
@@ -35,11 +32,6 @@ namespace YC.Presentation
         private readonly CommandSubmissionController commandSubmission;
         private readonly Action onLocalStepCommitted;
         private readonly BotMatchController botController;
-        private readonly BotCandidateAdapter candidateAdapter;
-        private readonly InteractionLedgerService ledgerService = new InteractionLedgerService();
-        private readonly StrategicContextService strategicService;
-        private readonly ValueProfileService fallbackValueProfile = new ValueProfileService();
-        private readonly RandomBaselinePolicy fallbackPolicy = new RandomBaselinePolicy();
         private readonly HashSet<int> botPlayerIds = new HashSet<int>();
         private readonly HashSet<int> inFlightHostQueries = new HashSet<int>();
         private readonly string gameId;
@@ -59,7 +51,8 @@ namespace YC.Presentation
             GameContentDefinitions publicDefinitions,
             IGameplayTextCatalog textCatalog,
             Action onLocalStepCommitted = null,
-            float stepIntervalSeconds = DefaultStepIntervalSeconds)
+            float stepIntervalSeconds = DefaultStepIntervalSeconds,
+            EffectRegistry effectRegistry = null)
         {
             this.session = session;
             this.mapQuery = mapQuery ?? throw new ArgumentNullException(nameof(mapQuery));
@@ -73,9 +66,7 @@ namespace YC.Presentation
                     ? commandSubmission.PublishedState?.GameId
                     : session?.State?.GameId) ?? string.Empty;
 
-            botController = new BotMatchController(launchMode, mapQuery, publicDefinitions, textCatalog);
-            candidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog);
-            strategicService = new StrategicContextService(mapQuery, fallbackValueProfile);
+            botController = new BotMatchController(launchMode, mapQuery, publicDefinitions, textCatalog, effectRegistry);
 
             var botSeats = launchContext?.Players?
                 .Where(seat => seat != null && seat.IsBot && seat.PlayerId > 0)
@@ -92,7 +83,7 @@ namespace YC.Presentation
                 botPlayerIds.Add(seat.PlayerId);
             }
 
-            ConfigurePoliciesAndRestore(botSeats, launchContext?.RestoreData?.BotStateJson);
+            ConfigurePoliciesAndRestore(botSeats, launchContext?.RestoreData);
         }
 
         public bool IsBotPlayer(int playerId) => botPlayerIds.Contains(playerId);
@@ -188,123 +179,52 @@ namespace YC.Presentation
         private void OnHostBotViewReady(DeterministicSimulationCoordinator coordinator, int botPlayerId, GameStateView view)
         {
             inFlightHostQueries.Remove(botPlayerId);
-            if (disposed || view == null || coordinator == null || coordinator.IsStopped ||
-                !botController.Coordinator.Seats.TryGetValue(botPlayerId, out var runtime))
+            if (disposed || view == null || coordinator == null || coordinator.IsStopped)
             {
                 return;
             }
 
-            var observation = BotObservationBuilder.Build(view, botPlayerId);
-            var profileSvc = (runtime.Policy as TacticalDecisionService)?.ValueProfile ?? fallbackValueProfile;
-            ledgerService.SyncFromView(runtime.Ledger, view, profileSvc);
-            if (runtime.Policy is TacticalDecisionService tacticalPolicy && tacticalPolicy.Options.EnableStrategicBonus)
+            if (!botController.Coordinator.TryPrepareDecision(view, botPlayerId, out var prepared, out _))
             {
-                strategicService.UpdateIfNeeded(runtime.StrategicContext, observation);
-            }
-
-            var candidates = candidateAdapter.EnumerateCandidates(
-                observation,
-                runtime.OperationIntent,
-                allowOptionalInsertions: true,
-                valueProfileService: profileSvc);
-            if (candidates.Count == 0) return;
-
-            string turnBucket = $"{observation.Round}:{observation.Phase}:{observation.ActionRound}";
-            if (!string.Equals(runtime.LastTurnBucketKey, turnBucket, StringComparison.Ordinal))
-            {
-                runtime.LastTurnBucketKey = turnBucket;
-                runtime.TurnCandidateInvokeCounts.Clear();
-                runtime.TurnCandidateRejectCounts.Clear();
-                runtime.InteractionInsertionInvokeCounts.Clear();
-                runtime.TurnMoveCityCostRejected = false;
-            }
-
-            List<BotCandidate> selectable;
-            if (observation.OpenRequests.Count == 0)
-            {
-                selectable = candidates.Where(c =>
-                    (!runtime.TurnMoveCityCostRejected || c.CommandKind != GameCommandKind.MoveCity) &&
-                    (!runtime.TurnCandidateRejectCounts.TryGetValue(c.CandidateId, out int rej) || rej < 1) &&
-                    (!runtime.TurnCandidateInvokeCounts.TryGetValue(c.CandidateId, out int cnt) || cnt < 6)).ToList();
-            }
-            else
-            {
-                selectable = candidates.Where(c =>
-                    c.Category != "settlement.optional_insertion" ||
-                    !runtime.InteractionInsertionInvokeCounts.TryGetValue(c.CandidateId, out int cnt) ||
-                    cnt < 1).ToList();
-            }
-            if (selectable.Count == 0) selectable = candidates;
-
-            BotDecision chosenDecision = null;
-            try
-            {
-                chosenDecision = runtime.Policy.SelectDecision(
-                    observation,
-                    selectable,
-                    runtime.StrategicContext,
-                    runtime.Ledger,
-                    runtime.OperationIntent,
-                    runtime.BotRandom);
-            }
-            catch (Exception ex)
-            {
-                runtime.FallbackCount++;
-                runtime.LastDiagnostic = "policy_exception:" + ex.Message;
-                chosenDecision = null;
-            }
-
-            var selected = chosenDecision == null
-                ? null
-                : selectable.FirstOrDefault(c => c.CandidateId == chosenDecision.SelectedCandidateId);
-            if (selected == null)
-            {
-                runtime.FallbackCount++;
-                chosenDecision = fallbackPolicy.SelectDecision(
-                    observation,
-                    selectable,
-                    runtime.StrategicContext,
-                    runtime.Ledger,
-                    runtime.OperationIntent,
-                    runtime.BotRandom);
-                selected = selectable.First(c => c.CandidateId == chosenDecision.SelectedCandidateId);
-            }
-
-            if (!BotCommandAdapter.PreVerifyCandidate(observation, selected, out _))
-            {
-                var preVerified = selectable.FirstOrDefault(c => BotCommandAdapter.PreVerifyCandidate(observation, c, out _));
-                if (preVerified == null) return;
-                selected = preVerified;
-            }
-
-            if (coordinator.TrySubmitBotCommand(selected.Command, out var submitResult))
-            {
-                runtime.SubmittedCommands++;
-                if (submitResult?.Succeeded == true)
-                {
-                    if (observation.OpenRequests.Count == 0)
-                    {
-                        runtime.TurnCandidateInvokeCounts.TryGetValue(selected.CandidateId, out int prev);
-                        runtime.TurnCandidateInvokeCounts[selected.CandidateId] = prev + 1;
-                    }
-                    else if (selected.Category == "settlement.optional_insertion")
-                    {
-                        runtime.InteractionInsertionInvokeCounts.TryGetValue(selected.CandidateId, out int prev);
-                        runtime.InteractionInsertionInvokeCounts[selected.CandidateId] = prev + 1;
-                    }
-                }
                 return;
             }
 
-            runtime.RejectedCommands++;
-            runtime.LastDiagnostic = submitResult?.Validation != null
-                ? $"{submitResult.Validation.ErrorCode}:{submitResult.Validation.Reason}"
-                : "host_submit_rejected";
-            if (observation.OpenRequests.Count == 0)
+            if (!BotCommandAdapter.PreVerifyCandidate(prepared.Observation, prepared.SelectedCandidate, out string preReason))
             {
-                runtime.TurnCandidateRejectCounts.TryGetValue(selected.CandidateId, out int prevRej);
-                runtime.TurnCandidateRejectCounts[selected.CandidateId] = prevRej + 1;
+                bool isStale = preReason == "interaction_not_open" ||
+                               preReason == "interaction_revision_stale" ||
+                               preReason == "settlement_end_action_stale";
+                botController.Coordinator.RecordSubmissionOutcome(
+                    botPlayerId,
+                    prepared,
+                    accepted: false,
+                    errorCode: isStale ? CommandErrorCode.StateRevisionMismatch : CommandErrorCode.InvalidTarget,
+                    reason: preReason,
+                    needsRefresh: isStale);
+                return;
             }
+
+            if (coordinator.TrySubmitBotCommand(prepared.MintedCommand, out var submitResult) &&
+                submitResult?.Succeeded == true)
+            {
+                botController.Coordinator.RecordSubmissionOutcome(
+                    botPlayerId,
+                    prepared,
+                    accepted: true);
+                return;
+            }
+
+            var errCode = submitResult?.Validation?.ErrorCode ?? CommandErrorCode.UnknownCommand;
+            var errReason = submitResult?.Validation?.Reason ?? "host_submit_rejected";
+            bool needsRefresh = errCode == CommandErrorCode.StateRevisionMismatch ||
+                                string.Equals(errReason, "上一条人机命令尚未执行。", StringComparison.Ordinal);
+            botController.Coordinator.RecordSubmissionOutcome(
+                botPlayerId,
+                prepared,
+                accepted: false,
+                errorCode: errCode,
+                reason: errReason,
+                needsRefresh: needsRefresh);
         }
 
         private int SelectEligibleBotPlayer(
@@ -354,66 +274,121 @@ namespace YC.Presentation
             return fallback;
         }
 
-        private void ConfigurePoliciesAndRestore(IReadOnlyList<PlayerSeat> botSeats, string savedBotStateJson)
+        private void ConfigurePoliciesAndRestore(IReadOnlyList<PlayerSeat> botSeats, MatchSaveData restoreData)
         {
-            var policies = new Dictionary<int, (IBotPolicy policy, int seed)>();
+            var autoRouteSeats = botSeats
+                .Where(s => MapRouteStrategy((s.BotProfile ?? BotSeatProfileCatalog.CreateDefault()).RouteStyleId) == BotRouteStrategyId.Auto)
+                .ToList();
+            var assignedAutoRoutes = autoRouteSeats.Count >= 2
+                ? BotDifficultyCatalog.AssignRoutesForBots(autoRouteSeats.Count, ComputeStableSeed(gameId + ":route_mix"))
+                : null;
+            var autoRouteByPlayer = new Dictionary<int, BotRouteStrategyId>();
+            if (assignedAutoRoutes != null)
+            {
+                for (int i = 0; i < autoRouteSeats.Count && i < assignedAutoRoutes.Length; i++)
+                {
+                    autoRouteByPlayer[autoRouteSeats[i].PlayerId] = assignedAutoRoutes[i];
+                }
+            }
+
             foreach (var seat in botSeats)
             {
                 var profile = seat.BotProfile ?? BotSeatProfileCatalog.CreateDefault();
                 var diff = MapDifficulty(profile.DifficultyId);
                 var rel = MapRelationStyle(profile.RelationStyleId);
-                var route = MapRouteStrategy(profile.RouteStyleId);
+                var configuredRoute = MapRouteStrategy(profile.RouteStyleId);
+                var effectiveRoute = autoRouteByPlayer.TryGetValue(seat.PlayerId, out var mixedRoute)
+                    ? mixedRoute
+                    : configuredRoute;
 
-                var bundle = BotDifficultyCatalog.CreateBundle(diff, rel, route);
+                var bundle = BotDifficultyCatalog.CreateBundle(diff, rel, effectiveRoute);
+                if (configuredRoute == BotRouteStrategyId.Auto && (diff == BotDifficultyId.Hard || diff == BotDifficultyId.Normal))
+                {
+                    bundle.ScoringOptions.EnableDynamicRouteStance = true;
+                }
                 ApplyEffectOverrides(bundle.ValueProfile, profile.EffectValueOverrides);
                 var policyId = $"room_bot.{profile.DifficultyId}.{profile.RouteStyleId}.{profile.RelationStyleId}";
                 var policy = new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, policyId);
                 var botSeed = ComputeStableSeed(gameId + ":" + seat.PlayerId);
-                policies[seat.PlayerId] = (policy, botSeed);
-                botController.Coordinator.RegisterBotSeat(seat.PlayerId, policy, botSeed, gameId);
+
+                var seatConfig = new BotSeatConfiguration
+                {
+                    PlayerId = seat.PlayerId,
+                    Difficulty = diff,
+                    Style = rel,
+                    RouteStrategy = effectiveRoute,
+                    BotRngSeed = botSeed,
+                    DisplayName = profile.DisplayName ?? string.Empty,
+                    EffectValueOverrides = profile.EffectValueOverrides != null
+                        ? new Dictionary<string, double>(profile.EffectValueOverrides, StringComparer.Ordinal)
+                        : new Dictionary<string, double>(StringComparer.Ordinal)
+                };
+                botController.ConfigureBotSeat(seatConfig, mapQuery, gameId, policy);
             }
 
-            if (string.IsNullOrEmpty(savedBotStateJson)) return;
+            string savedBotStateJson = restoreData?.BotStateJson;
+            if (string.IsNullOrEmpty(savedBotStateJson))
+            {
+                if (restoreData != null)
+                {
+                    // 例如原客户端持存档转任新房主续局：存档不含 Host 私有 BotStateJson，置 Dirty 待首个投影视图冷启动重建战略上下文。
+                    foreach (var seat in botSeats)
+                    {
+                        if (botController.Coordinator.Seats.TryGetValue(seat.PlayerId, out var runtime) &&
+                            runtime?.StrategicContext != null)
+                        {
+                            runtime.StrategicContext.Dirty = true;
+                            runtime.StrategicContext.LastUpdatedRevision = 0;
+                        }
+                    }
+                }
+                return;
+            }
 
-            var temp = new BotMatchController(launchMode, mapQuery);
-            if (!temp.RestoreFromBotStateJson(savedBotStateJson, mapQuery)) return;
+            int? restoredRev = null;
+            int? maxEventSeq = null;
+            if (commandSubmission?.UsesNetworkProjection == true && commandSubmission.PublishedState != null)
+            {
+                restoredRev = commandSubmission.PublishedState.StateRevision;
+                if (commandSubmission.PublishedState.Events != null && commandSubmission.PublishedState.Events.Count > 0)
+                {
+                    maxEventSeq = commandSubmission.PublishedState.Events.Max(e => e?.Sequence ?? 0);
+                }
+            }
+            else if (session?.RuleState != null && botSeats.Count > 0)
+            {
+                var sampleView = session.ProjectFor(GameStateViewer.Player(botSeats[0].PlayerId));
+                if (sampleView != null)
+                {
+                    restoredRev = sampleView.StateRevision;
+                    if (sampleView.Events != null && sampleView.Events.Count > 0)
+                    {
+                        maxEventSeq = sampleView.Events.Max(e => e?.Sequence ?? 0);
+                    }
+                }
+            }
+
+            var dto = BotPersistenceState.Deserialize(savedBotStateJson);
+            if (dto?.Seats == null) return;
+            var snapBySeat = new Dictionary<int, BotSeatSnapshotDto>();
+            foreach (var snap in dto.Seats)
+            {
+                if (snap != null) snapBySeat[snap.PlayerId] = snap;
+            }
 
             foreach (var seat in botSeats)
             {
-                if (temp.Coordinator.Seats.TryGetValue(seat.PlayerId, out var restored) &&
+                if (snapBySeat.TryGetValue(seat.PlayerId, out var restoredSnap) &&
                     botController.Coordinator.Seats.TryGetValue(seat.PlayerId, out var target))
                 {
-                    target.Ledger = restored.Ledger ?? target.Ledger;
-                    target.StrategicContext = restored.StrategicContext ?? target.StrategicContext;
-                    target.BotRandom = restored.BotRandom ?? target.BotRandom;
+                    BotPersistenceState.RestoreSeatState(target, restoredSnap, restoredRev, maxEventSeq);
                 }
             }
         }
 
         public static void ApplyEffectOverrides(ValueProfile profile, IDictionary<string, double> overrides)
         {
-            if (profile == null || overrides == null || overrides.Count == 0) return;
-            foreach (var pair in overrides)
-            {
-                if (string.IsNullOrWhiteSpace(pair.Key) || double.IsNaN(pair.Value) || double.IsInfinity(pair.Value)) continue;
-                if (profile.EffectReferenceValues.TryGetValue(pair.Key, out var entry) && entry != null)
-                {
-                    entry.DefaultValue = pair.Value;
-                    entry.MinValue = Math.Min(entry.MinValue, pair.Value);
-                    entry.MaxValue = Math.Max(entry.MaxValue, pair.Value);
-                }
-                else
-                {
-                    profile.EffectReferenceValues[pair.Key] = new EffectReferenceEntry
-                    {
-                        EffectKey = pair.Key,
-                        DefaultValue = pair.Value,
-                        MinValue = pair.Value,
-                        MaxValue = pair.Value
-                    };
-                }
-            }
-            ValueProfileFactory.ValidateProfile(profile);
+            BotDifficultyCatalog.ApplyEffectOverrides(profile, overrides);
         }
 
         private static BotDifficultyId MapDifficulty(string difficultyId)

@@ -107,7 +107,7 @@ namespace YC.Application.Sessions
 
         private static readonly BotOptionDescriptor[] RelationStyleList =
         {
-            new BotOptionDescriptor("balanced", "礼尚往来", "正常评估对手威胁并适度干扰领先者"),
+            new BotOptionDescriptor("balanced", "礼尚往来", "按对局内实际发生的互助与冲突记录对称回应，不无故针对特定玩家"),
             new BotOptionDescriptor("neutral", "理性中立", "更关注自身净收益，尽量减少情绪报复"),
             new BotOptionDescriptor("vindictive", "恩怨分明", "对受损来源施加更高反制权重")
         };

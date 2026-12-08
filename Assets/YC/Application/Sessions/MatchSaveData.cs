@@ -696,6 +696,7 @@ namespace YC.Application.Sessions
             }
             if (Seats.Any(s => s.PlayerId == LocalPlayerId && s.IsBot))
                 throw new InvalidOperationException("本地操作席位不能是人机。");
+            ValidateBotStateJson();
             SimulationConfirmedRecoveryInstaller.ReadContinuation(ContinuationJson);
             if (Mode == LaunchMode.Host)
             {
@@ -718,6 +719,27 @@ namespace YC.Application.Sessions
             else if (!string.IsNullOrEmpty(SimulationCheckpointJson) || !string.IsNullOrEmpty(SimulationBaselineJson))
                 throw new InvalidOperationException("本地存档包含不适用的联机上下文。");
             if (Preview != null) previewVerifiedArchiveJson = ArchiveJson;
+        }
+
+        private void ValidateBotStateJson()
+        {
+            if (string.IsNullOrWhiteSpace(BotStateJson)) return;
+            JObject botObj;
+            try
+            {
+                botObj = JObject.Parse(BotStateJson);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("存档的人机状态 JSON 格式无效。", ex);
+            }
+            if (botObj == null)
+                throw new InvalidOperationException("存档的人机状态无效或对局标识不匹配。");
+            string botGameId = (string)botObj["GameId"];
+            if (!string.IsNullOrEmpty(botGameId) && !string.Equals(botGameId, GameId, StringComparison.Ordinal))
+                throw new InvalidOperationException("存档的人机状态无效或对局标识不匹配。");
+            if (botObj["Seats"] != null && botObj["Seats"] is not JArray)
+                throw new InvalidOperationException("存档的人机状态无效或对局标识不匹配。");
         }
 
         private static bool PreviewMatchesState(MatchSavePreviewDto preview, JObject state, GameRuleConfiguration configuration,

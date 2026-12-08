@@ -1,0 +1,1098 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using YC.Domain.Cards;
+using YC.Domain.Facilities;
+using YC.Domain.State;
+
+namespace YC.Domain.Effects
+{
+    public sealed partial class EffectRegistry
+    {
+        private Dictionary<string, IReadOnlyList<AbilitySourceDeclaration>> declarationsByDefinitionIndex;
+        private IReadOnlyList<AbilitySourceDeclaration> cachedAllDeclarationsReadOnly;
+        private readonly object previewIndexLock = new object();
+
+        private readonly object previewResultCacheLock = new object();
+        private readonly Dictionary<string, (bool Ok, IList<EffectSpec> S1, IList<EffectSpec> S2, IList<EffectSpec> S3, CharacterModeContract Contract)> previewResultCache =
+            new Dictionary<string, (bool, IList<EffectSpec>, IList<EffectSpec>, IList<EffectSpec>, CharacterModeContract)>(StringComparer.Ordinal);
+        private const int MaxPreviewResultCacheEntries = 4096;
+
+        private void EnsureDeclarationCacheBuiltLocked()
+        {
+            if (cachedAllDeclarationsReadOnly != null || !HasAbilityCatalog || abilityDeclarations == null)
+                return;
+
+            var allCloned = new List<AbilitySourceDeclaration>(abilityDeclarations.Count);
+            var byDef = new Dictionary<string, List<AbilitySourceDeclaration>>(StringComparer.Ordinal);
+            for (int i = 0; i < abilityDeclarations.Count; i++)
+            {
+                var src = abilityDeclarations[i];
+                if (src == null) continue;
+                var cloned = GameStateCloneService.DeepClone(src);
+                allCloned.Add(cloned);
+                if (string.IsNullOrEmpty(cloned.DefinitionId)) continue;
+                if (!byDef.TryGetValue(cloned.DefinitionId, out var list))
+                {
+                    list = new List<AbilitySourceDeclaration>();
+                    byDef[cloned.DefinitionId] = list;
+                }
+                list.Add(cloned);
+            }
+
+            cachedAllDeclarationsReadOnly = allCloned.AsReadOnly();
+            declarationsByDefinitionIndex = byDef.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<AbilitySourceDeclaration>)kv.Value.AsReadOnly(), StringComparer.Ordinal);
+        }
+
+        private bool TryGetCachedPreview(string key, out (bool Ok, IList<EffectSpec> S1, IList<EffectSpec> S2, IList<EffectSpec> S3, CharacterModeContract Contract) cached)
+        {
+            lock (previewResultCacheLock)
+            {
+                return previewResultCache.TryGetValue(key, out cached);
+            }
+        }
+
+        private void StoreCachedPreview(string key, bool ok, IList<EffectSpec> s1, IList<EffectSpec> s2 = null, IList<EffectSpec> s3 = null, CharacterModeContract contract = null)
+        {
+            lock (previewResultCacheLock)
+            {
+                if (previewResultCache.Count >= MaxPreviewResultCacheEntries)
+                {
+                    previewResultCache.Clear();
+                }
+                previewResultCache[key] = (ok, s1 ?? Array.Empty<EffectSpec>(), s2 ?? Array.Empty<EffectSpec>(), s3 ?? Array.Empty<EffectSpec>(), contract);
+            }
+        }
+
+        public IReadOnlyList<AbilitySourceDeclaration> GetAbilityDeclarationsForDefinition(string definitionId)
+        {
+            if (string.IsNullOrEmpty(definitionId) || abilityDeclarations == null || abilityDeclarations.Count == 0)
+            {
+                return Array.Empty<AbilitySourceDeclaration>();
+            }
+
+            Dictionary<string, IReadOnlyList<AbilitySourceDeclaration>> index;
+            lock (previewIndexLock)
+            {
+                EnsureDeclarationCacheBuiltLocked();
+                index = declarationsByDefinitionIndex;
+            }
+
+            if (index != null)
+            {
+                return index.TryGetValue(definitionId, out var matched) ? matched : Array.Empty<AbilitySourceDeclaration>();
+            }
+
+            var fallback = new List<AbilitySourceDeclaration>();
+            for (int i = 0; i < abilityDeclarations.Count; i++)
+            {
+                var d = abilityDeclarations[i];
+                if (d != null && string.Equals(d.DefinitionId, definitionId, StringComparison.Ordinal))
+                    fallback.Add(d);
+            }
+            return fallback;
+        }
+
+        public IReadOnlyList<AbilitySourceDeclaration> GetAllAbilityDeclarationsSummary()
+        {
+            if (abilityDeclarations == null || abilityDeclarations.Count == 0)
+                return Array.Empty<AbilitySourceDeclaration>();
+
+            lock (previewIndexLock)
+            {
+                EnsureDeclarationCacheBuiltLocked();
+                if (cachedAllDeclarationsReadOnly != null)
+                    return cachedAllDeclarationsReadOnly;
+            }
+
+            return abilityDeclarations.AsReadOnly();
+        }
+
+        public bool TryPreviewAbilityActionSpecs(
+            GameState previewState,
+            AbilitySourceRef sourceRef,
+            string actionId,
+            NormalizedValue normalizedArgs,
+            out IList<EffectSpec> costSpecs,
+            out IList<EffectSpec> bodySpecs,
+            out IList<EffectSpec> afterSpecs)
+        {
+            costSpecs = Array.Empty<EffectSpec>();
+            bodySpecs = Array.Empty<EffectSpec>();
+            afterSpecs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || sourceRef == null || string.IsNullOrEmpty(actionId))
+                return false;
+
+            var decl = abilityDeclarations.FirstOrDefault(d =>
+                d != null &&
+                string.Equals(d.AbilityId, sourceRef.AbilityId, StringComparison.Ordinal) &&
+                (string.IsNullOrEmpty(sourceRef.DefinitionId) || string.Equals(d.DefinitionId, sourceRef.DefinitionId, StringComparison.Ordinal)));
+            var action = decl?.Actions?.FirstOrDefault(a => a != null && string.Equals(a.ActionId, actionId, StringComparison.Ordinal));
+            if (action == null) return false;
+
+            bool cacheable = normalizedArgs == null || normalizedArgs.Properties == null || normalizedArgs.Properties.Count == 0;
+            string cacheKey = cacheable
+                ? $"act|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{sourceRef.SourceKey}|{sourceRef.AbilityId}|{sourceRef.DefinitionId}|{sourceRef.ItemId}|{sourceRef.ActiveFaceId}|{sourceRef.AuthorizedPlayerId}|{actionId}"
+                : string.Empty;
+            if (cacheable && TryGetCachedPreview(cacheKey, out var cached))
+            {
+                costSpecs = cached.S1;
+                bodySpecs = cached.S2;
+                afterSpecs = cached.S3;
+                return cached.Ok;
+            }
+
+            bool any = false;
+            var args = normalizedArgs ?? NormalizedValue.CreateObject(new List<NormalizedValueEntry>());
+
+            if (!string.IsNullOrEmpty(action.EntryCostRef) && abilityBodies.TryGetValue(action.EntryCostRef, out var costBody))
+            {
+                if (InvokeWithLuaMemoryGuard(previewState, () => costBody(new AbilityActionCallContext
+                {
+                    State = previewState,
+                    SourceRef = sourceRef,
+                    Action = action,
+                    Arguments = args
+                }), out var c))
+                {
+                    costSpecs = c;
+                    any = true;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(action.BodyHandlerRef) && abilityBodies.TryGetValue(action.BodyHandlerRef, out var mainBody))
+            {
+                if (InvokeWithLuaMemoryGuard(previewState, () => mainBody(new AbilityActionCallContext
+                {
+                    State = previewState,
+                    SourceRef = sourceRef,
+                    Action = action,
+                    Arguments = args
+                }), out var b))
+                {
+                    bodySpecs = b;
+                    any = true;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(action.EntryAfterEffectsRef) && abilityBodies.TryGetValue(action.EntryAfterEffectsRef, out var afterBody))
+            {
+                if (InvokeWithLuaMemoryGuard(previewState, () => afterBody(new AbilityActionCallContext
+                {
+                    State = previewState,
+                    SourceRef = sourceRef,
+                    Action = action,
+                    Arguments = args
+                }), out var af))
+                {
+                    afterSpecs = af;
+                    any = true;
+                }
+            }
+
+            if (cacheable)
+                StoreCachedPreview(cacheKey, any, costSpecs, bodySpecs, afterSpecs);
+            return any;
+        }
+
+        public bool TryPreviewAbilityBodyByHandlerRef(
+            GameState previewState,
+            string handlerRef,
+            int playerId,
+            string itemId,
+            NormalizedValue arguments,
+            out IList<EffectSpec> specs)
+        {
+            specs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(handlerRef))
+                return false;
+
+            if (!abilityBodies.TryGetValue(handlerRef, out var body) || body == null)
+                return false;
+
+            var decl = abilityDeclarations?.FirstOrDefault(d =>
+                d != null &&
+                (string.Equals(d.HandlerRef, handlerRef, StringComparison.Ordinal) ||
+                 (d.Actions != null && d.Actions.Any(a => a != null && string.Equals(a.BodyHandlerRef, handlerRef, StringComparison.Ordinal))) ||
+                 (d.AllowedOperations != null && d.AllowedOperations.Contains("cleanup.defer:" + handlerRef))));
+
+            var sourceRef = new AbilitySourceRef
+            {
+                SourceKey = "ai-preview-handler:" + handlerRef + ":" + (itemId ?? string.Empty),
+                ItemId = itemId ?? string.Empty,
+                DefinitionId = decl?.DefinitionId ?? string.Empty,
+                AbilityId = decl?.AbilityId ?? handlerRef,
+                ActiveFaceId = decl?.ActiveFaceId ?? string.Empty,
+                DeclarationVersion = decl?.DeclarationVersion ?? string.Empty,
+                AuthorizedPlayerId = playerId,
+                AuthorizationRef = decl?.AuthorizationPolicy ?? string.Empty,
+                EffectiveZoneId = decl?.EffectiveZones?.FirstOrDefault() ?? string.Empty
+            };
+
+            return InvokeWithLuaMemoryGuard(previewState, () => body(new AbilityActionCallContext
+            {
+                State = previewState,
+                SourceRef = sourceRef,
+                Arguments = arguments ?? NormalizedValue.CreateObject(new List<NormalizedValueEntry>())
+            }), out specs);
+        }
+
+        public bool TryPreviewAuthorizedActionSpecs(
+            GameState previewState,
+            int playerId,
+            string itemId,
+            string actionId,
+            out IList<EffectSpec> costSpecs,
+            out IList<EffectSpec> bodySpecs,
+            out IList<EffectSpec> afterSpecs)
+        {
+            costSpecs = Array.Empty<EffectSpec>();
+            bodySpecs = Array.Empty<EffectSpec>();
+            afterSpecs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(actionId))
+                return false;
+
+            var item = !string.IsNullOrEmpty(itemId)
+                ? previewState.ItemZones?.Items?.FirstOrDefault(i => i != null && string.Equals(i.ItemId, itemId, StringComparison.Ordinal))
+                : null;
+            string defId = item?.DefinitionId ?? string.Empty;
+
+            var decl = abilityDeclarations?.FirstOrDefault(d =>
+                d != null &&
+                d.Actions != null &&
+                d.Actions.Any(a => a != null && string.Equals(a.ActionId, actionId, StringComparison.Ordinal)) &&
+                (string.IsNullOrEmpty(defId) || string.Equals(d.DefinitionId, defId, StringComparison.Ordinal)));
+
+            if (decl == null)
+                return false;
+
+            var sourceRef = new AbilitySourceRef
+            {
+                SourceKey = "ai-preview-auth-action:" + actionId + ":" + (itemId ?? string.Empty),
+                ItemId = itemId ?? string.Empty,
+                DefinitionId = decl.DefinitionId ?? defId,
+                AbilityId = decl.AbilityId ?? string.Empty,
+                ActiveFaceId = decl.ActiveFaceId ?? string.Empty,
+                DeclarationVersion = decl.DeclarationVersion ?? string.Empty,
+                AuthorizedPlayerId = playerId,
+                AuthorizationRef = decl.AuthorizationPolicy ?? string.Empty,
+                EffectiveZoneId = decl.EffectiveZones?.FirstOrDefault() ?? string.Empty
+            };
+
+            return TryPreviewAbilityActionSpecs(previewState, sourceRef, actionId, null, out costSpecs, out bodySpecs, out afterSpecs);
+        }
+
+        public bool TryPreviewAbilitySourceHandlerSpecs(
+            GameState previewState,
+            string abilityId,
+            int playerId,
+            string itemId,
+            string activeFaceId,
+            out IList<EffectSpec> specs)
+        {
+            specs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(abilityId))
+                return false;
+
+            string cacheKey = $"src|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{abilityId}|{playerId}|{itemId}|{activeFaceId}";
+            if (TryGetCachedPreview(cacheKey, out var cached))
+            {
+                specs = cached.S1;
+                return cached.Ok;
+            }
+
+            var decl = abilityDeclarations.FirstOrDefault(d => d != null && string.Equals(d.AbilityId, abilityId, StringComparison.Ordinal));
+            if (decl == null || string.IsNullOrEmpty(decl.HandlerRef))
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
+                return false;
+            }
+
+            if (!abilityBodies.TryGetValue(decl.HandlerRef, out var body))
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
+                return false;
+            }
+
+            var sourceRef = new AbilitySourceRef
+            {
+                SourceKey = "ai-preview:" + abilityId + ":" + (itemId ?? string.Empty),
+                ItemId = itemId ?? string.Empty,
+                DefinitionId = decl.DefinitionId,
+                AbilityId = decl.AbilityId,
+                ActiveFaceId = activeFaceId ?? decl.ActiveFaceId ?? string.Empty,
+                DeclarationVersion = decl.DeclarationVersion,
+                AuthorizedPlayerId = playerId,
+                AuthorizationRef = decl.AuthorizationPolicy,
+                EffectiveZoneId = decl.EffectiveZones.FirstOrDefault() ?? string.Empty
+            };
+
+            bool ok = InvokeWithLuaMemoryGuard(previewState, () => body(new AbilityActionCallContext
+            {
+                State = previewState,
+                SourceRef = sourceRef,
+                Arguments = NormalizedValue.CreateObject(new List<NormalizedValueEntry>())
+            }), out specs);
+            StoreCachedPreview(cacheKey, ok, specs);
+            return ok;
+        }
+
+        public bool TryPreviewCharacterModeSpecs(
+            GameState previewState,
+            int playerId,
+            string cardInstanceId,
+            string abilityId,
+            out CharacterModeContract contract,
+            out IList<EffectSpec> immediateSpecs,
+            out IList<EffectSpec> cleanupSpecs)
+        {
+            contract = null;
+            immediateSpecs = Array.Empty<EffectSpec>();
+            cleanupSpecs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(abilityId))
+                return false;
+
+            string cacheKey = $"char|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{cardInstanceId}|{abilityId}";
+            if (TryGetCachedPreview(cacheKey, out var cached))
+            {
+                contract = cached.Contract;
+                immediateSpecs = cached.S1;
+                cleanupSpecs = cached.S2;
+                return cached.Ok;
+            }
+
+            CharacterAbilityContracts.TryGetValue(abilityId, out contract);
+            if (!CharacterActivationSubscriptions.TryGetValue(abilityId, out var subscriptionId) || string.IsNullOrEmpty(subscriptionId))
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>(), Array.Empty<EffectSpec>(), contract: contract);
+                return false;
+            }
+
+            string effectiveCardId = string.IsNullOrEmpty(cardInstanceId)
+                ? ("ai-preview-item:" + abilityId)
+                : cardInstanceId;
+
+            var ownerNode = new EffectNodeRuntimeState
+            {
+                EffectId = "ai-preview-char-" + abilityId,
+                PlayerId = playerId,
+                EffectTypeId = CharacterAbilityEffectExecutor.ActivationEffectTypeId,
+                NormalizedArguments = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry
+                    {
+                        Name = "cardInstanceId",
+                        Value = NormalizedValue.CreateStableReference("item", effectiveCardId)
+                    }
+                })
+            };
+
+            bool ok = false;
+            var primaryReg = FindEventHandler(subscriptionId);
+            if (primaryReg != null)
+            {
+                var ev = new RuleEvent
+                {
+                    EventId = "ai-preview-ev-" + abilityId,
+                    EventType = CharacterAbilityEffectExecutor.CharacterEffectActivatedEventType,
+                    RouteKey = abilityId,
+                    PlayerId = playerId,
+                    OwnerNodeId = ownerNode.EffectId,
+                    SourceEffectId = ownerNode.EffectId,
+                    TargetEntityId = effectiveCardId,
+                    Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                    {
+                        new NormalizedValueEntry { Name = "abilityId", Value = NormalizedValue.CreateString(abilityId) },
+                        new NormalizedValueEntry { Name = "cardInstanceId", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) }
+                    })
+                };
+                if (InvokeWithLuaMemoryGuard(previewState,
+                    () => primaryReg.Handler(new EffectEventHandlerContext(previewState, ev, ownerNode, primaryReg)),
+                    out var imm))
+                {
+                    immediateSpecs = imm;
+                    ok = true;
+                }
+            }
+
+            var cleanupReg = FindEventHandler(subscriptionId + ".cleanup");
+            if (cleanupReg != null)
+            {
+                var cleanEv = new RuleEvent
+                {
+                    EventId = "ai-preview-cleanup-" + abilityId,
+                    EventType = "PlayerCleanupStarted",
+                    RouteKey = "*",
+                    PlayerId = playerId,
+                    OwnerNodeId = ownerNode.EffectId,
+                    SourceEffectId = ownerNode.EffectId,
+                    HostOnlyPayload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                    {
+                        new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) }
+                    })
+                };
+                if (InvokeWithLuaMemoryGuard(previewState,
+                    () => cleanupReg.Handler(new EffectEventHandlerContext(previewState, cleanEv, ownerNode, cleanupReg)),
+                    out var cln))
+                {
+                    cleanupSpecs = cln;
+                    ok = true;
+                }
+            }
+
+            StoreCachedPreview(cacheKey, ok, immediateSpecs, cleanupSpecs, contract: contract);
+            return ok;
+        }
+
+        public bool TryPreviewEnterpriseAbilitySpecs(
+            GameState previewState,
+            int playerId,
+            string enterpriseItemId,
+            string abilityId,
+            out IList<EffectSpec> specs)
+        {
+            specs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || EnterpriseDefinitions == null || string.IsNullOrEmpty(abilityId))
+                return false;
+
+            string cacheKey = $"ent|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{enterpriseItemId}|{abilityId}";
+            if (TryGetCachedPreview(cacheKey, out var cached))
+            {
+                specs = cached.S1;
+                return cached.Ok;
+            }
+
+            var ownerNode = new EffectNodeRuntimeState
+            {
+                EffectId = "ai-preview-ent-" + abilityId,
+                PlayerId = playerId,
+                EffectTypeId = "effect.enterprise.preview"
+            };
+            var ev = new RuleEvent
+            {
+                EventId = "ai-preview-ev-ent-" + abilityId,
+                EventType = "EnterpriseSpecialEffectActivated",
+                PlayerId = playerId,
+                OwnerNodeId = ownerNode.EffectId,
+                SourceEffectId = ownerNode.EffectId,
+                TargetEntityId = enterpriseItemId ?? string.Empty
+            };
+
+            bool ok = InvokeWithLuaMemoryGuard(previewState,
+                () => EnterpriseDefinitions.ResolveAbility(abilityId, new EffectEventHandlerContext(previewState, ev, ownerNode, null)),
+                out specs);
+            StoreCachedPreview(cacheKey, ok, specs);
+            return ok;
+        }
+
+        public bool TryPreviewFacilityEntrySpecs(
+            GameState previewState,
+            int playerId,
+            string facilityCardId,
+            out IList<EffectSpec> specs)
+        {
+            specs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(facilityCardId))
+                return false;
+
+            string cacheKey = $"fac|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{facilityCardId}";
+            if (TryGetCachedPreview(cacheKey, out var cached))
+            {
+                specs = cached.S1;
+                return cached.Ok;
+            }
+
+            if (!FacilityCardDatabase.TryGet(previewState, facilityCardId, out var def) || def == null)
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
+                return false;
+            }
+
+            var regInfo = FacilityContentRegistrationCatalog.Create(def);
+            if (!regInfo.HasEntryEffect)
+            {
+                StoreCachedPreview(cacheKey, true, Array.Empty<EffectSpec>());
+                return true;
+            }
+
+            var reg = FindEventHandler(regInfo.SubscriptionId);
+            if (reg == null)
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
+                return false;
+            }
+
+            var ownerNode = new EffectNodeRuntimeState
+            {
+                EffectId = "ai-preview-fac-" + facilityCardId,
+                PlayerId = playerId,
+                EffectTypeId = FacilityEntryEffectTypeIds.Build
+            };
+            var ev = new RuleEvent
+            {
+                EventId = "ai-preview-ev-fac-" + facilityCardId,
+                EventType = regInfo.EventType,
+                RouteKey = regInfo.RouteKey,
+                PlayerId = playerId,
+                OwnerNodeId = ownerNode.EffectId,
+                SourceEffectId = ownerNode.EffectId,
+                TargetEntityId = facilityCardId,
+                Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry { Name = "facilityId", Value = NormalizedValue.CreateString(facilityCardId) },
+                    new NormalizedValueEntry { Name = "effectId", Value = NormalizedValue.CreateString(def.EffectId ?? string.Empty) }
+                })
+            };
+
+            bool ok = InvokeWithLuaMemoryGuard(previewState,
+                () => reg.Handler(new EffectEventHandlerContext(previewState, ev, ownerNode, reg)),
+                out specs);
+            StoreCachedPreview(cacheKey, ok, specs);
+            return ok;
+        }
+
+        public bool TryPreviewEventCardSpecs(
+            GameState previewState,
+            int playerId,
+            string eventCardId,
+            string choiceId,
+            string primaryInfluenceSlotId,
+            out IList<EffectSpec> specs)
+        {
+            specs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(eventCardId))
+                return false;
+
+            string cacheKey = $"ev|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{eventCardId}|{choiceId}|{primaryInfluenceSlotId}";
+            if (TryGetCachedPreview(cacheKey, out var cached))
+            {
+                specs = cached.S1;
+                return cached.Ok;
+            }
+
+            string routeKey = string.IsNullOrEmpty(choiceId)
+                ? StableIdFactory.Create("event-choice-immediate", eventCardId)
+                : EventCardOptionIdFactory.CreateChoice(eventCardId, choiceId);
+
+            string indexKey = CreateHandlerIndexKey(EventCardEffectEventTypeIds.Resolved, routeKey, EffectHandlerRole.Primary);
+            EffectEventHandlerRegistration reg = null;
+            if (eventHandlerIndex.TryGetValue(indexKey, out var list) && list != null && list.Count > 0)
+            {
+                reg = list[0];
+            }
+            if (reg == null)
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
+                return false;
+            }
+
+            var ownerNode = new EffectNodeRuntimeState
+            {
+                EffectId = "ai-preview-event-" + routeKey,
+                PlayerId = playerId,
+                EffectTypeId = EventCardEffectTypeIds.Resolve
+            };
+            var card = EventCardDatabase.Get(previewState, eventCardId);
+            var ev = new RuleEvent
+            {
+                EventId = "ai-preview-ev-" + routeKey,
+                EventType = EventCardEffectEventTypeIds.Resolved,
+                RouteKey = routeKey,
+                PlayerId = playerId,
+                OwnerNodeId = ownerNode.EffectId,
+                SourceEffectId = ownerNode.EffectId,
+                Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry { Name = "cardId", Value = NormalizedValue.CreateString(eventCardId) },
+                    new NormalizedValueEntry { Name = "choiceId", Value = NormalizedValue.CreateString(choiceId ?? string.Empty) },
+                    new NormalizedValueEntry { Name = "optionId", Value = NormalizedValue.CreateString(string.IsNullOrEmpty(choiceId) ? string.Empty : routeKey) },
+                    new NormalizedValueEntry { Name = "eventColor", Value = NormalizedValue.CreateString(card != null ? card.Color.ToString() : string.Empty) },
+                    new NormalizedValueEntry { Name = "primaryInfluenceSlotId", Value = NormalizedValue.CreateString(primaryInfluenceSlotId ?? string.Empty) }
+                })
+            };
+
+            bool ok = InvokeWithLuaMemoryGuard(previewState,
+                () => reg.Handler(new EffectEventHandlerContext(previewState, ev, ownerNode, reg)),
+                out specs);
+            StoreCachedPreview(cacheKey, ok, specs);
+            return ok;
+        }
+
+        /// <summary>
+        /// 轻量非终局区域计分修正预览：跳过完整基线克隆与哈希校验，仅对活跃非公司自定义 scoringModifiers.v1 来源求值。
+        /// </summary>
+        public sealed class LightweightRegionScoringPreview
+        {
+            public string RegionId = string.Empty;
+            public int ScoreValue;
+            public Dictionary<int, int> EffectiveCounts = new Dictionary<int, int>();
+            public Dictionary<int, int> CityCounts = new Dictionary<int, int>();
+            public List<int> TieClaimPlayerIds = new List<int>();
+            public Dictionary<int, int> TieWinValueDeltaByPlayer = new Dictionary<int, int>();
+        }
+
+        public bool TryPreviewRegionScoringModifiers(
+            GameState previewState,
+            YC.Domain.Maps.IMapQueryService mapQuery,
+            out Dictionary<string, LightweightRegionScoringPreview> regionsById)
+        {
+            regionsById = null;
+            if (previewState?.EffectRuntime == null || mapQuery?.Map?.Regions == null)
+                return false;
+
+            YC.Domain.Scoring.ScoringModifierQueryService.Register(this);
+
+            List<AbilitySourceRef> sources;
+            try
+            {
+                sources = QuerySources(previewState, -1, "ruleQuery", queryKind: YC.Domain.Scoring.ScoringModifierProtocol.QueryKind)
+                    .Where(s => s != null && !string.Equals(s.DefinitionId, YC.Domain.Influence.CompanyInfluenceRules.ContractDefinitionId, StringComparison.Ordinal))
+                    .OrderBy(s => s.SourceKey, StringComparer.Ordinal)
+                    .ToList();
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (sources.Count == 0)
+                return false;
+
+            var runtime = previewState.EffectRuntime;
+            int prevVersion = runtime.LuaMemoryProtocolVersion;
+            bool hadMemories = runtime.LuaMemories != null && runtime.LuaMemories.Count > 0;
+            List<LuaEntryMemoryState> prevMemories = hadMemories
+                ? runtime.LuaMemories.Select(m => m == null ? null : new LuaEntryMemoryState
+                {
+                    EntryId = m.EntryId,
+                    EntryPoint = m.EntryPoint,
+                    ContentHash = m.ContentHash,
+                    Value = m.Value?.Clone()
+                }).ToList()
+                : null;
+
+            try
+            {
+                ExecutionWorkRetentionScope.NoteExternalStateCallback(previewState);
+                using var queryScope = ReadOnlyStateQueryScope.Begin(previewState);
+
+                var declBySourceKey = new Dictionary<string, AbilitySourceDeclaration>(StringComparer.Ordinal);
+                var influenceSources = new List<AbilitySourceRef>();
+                var tieSources = new List<AbilitySourceRef>();
+                var valueSources = new List<AbilitySourceRef>();
+                foreach (var src in sources)
+                {
+                    var decl = abilityDeclarations?.FirstOrDefault(d => d != null && string.Equals(d.AbilityId, src.AbilityId, StringComparison.Ordinal));
+                    if (decl == null || decl.AllowedOperations == null) continue;
+                    declBySourceKey[src.SourceKey] = decl;
+                    if (decl.AllowedOperations.Contains(YC.Domain.Scoring.ScoringModifierProtocol.Permission(YC.Domain.Scoring.ScoringModifierProtocol.Influence)))
+                        influenceSources.Add(src);
+                    if (decl.AllowedOperations.Contains(YC.Domain.Scoring.ScoringModifierProtocol.Permission(YC.Domain.Scoring.ScoringModifierProtocol.Tie)))
+                        tieSources.Add(src);
+                    if (decl.AllowedOperations.Contains(YC.Domain.Scoring.ScoringModifierProtocol.Permission(YC.Domain.Scoring.ScoringModifierProtocol.Value)))
+                        valueSources.Add(src);
+                }
+
+                if (influenceSources.Count == 0 && tieSources.Count == 0 && valueSources.Count == 0)
+                    return false;
+
+                var orderedPlayers = previewState.Players?.Where(p => p != null && p.PlayerId > 0).OrderBy(p => p.PlayerId).ToList()
+                    ?? new List<PlayerState>();
+                var playerIds = orderedPlayers.Select(p => p.PlayerId).ToList();
+
+                // 统计各区基础玩家影响力与公司契约影响力
+                var physicalByRegion = new Dictionary<string, Dictionary<int, int>>(StringComparer.Ordinal);
+                var companyRules = new YC.Domain.Influence.CompanyInfluenceRules(mapQuery);
+                var contractPlayers = new List<int>();
+                foreach (int pid in playerIds)
+                {
+                    if (YC.Domain.Influence.CompanyInfluenceRules.HasContract(previewState, pid))
+                        contractPlayers.Add(pid);
+                }
+
+                if (YC.Domain.Items.ItemZoneLegacyProjection.IsActive(previewState))
+                {
+                    var itemQuery = new YC.Domain.Items.ItemZoneQuery();
+                    foreach (var item in previewState.ItemZones.Items)
+                    {
+                        if (item == null || !itemQuery.IsInfluence(previewState, item.ItemId)) continue;
+                        if (item.OwnerSubject == null || item.OwnerSubject.Kind != YC.Domain.Items.ItemSubjectKind.Player || item.OwnerSubject.PlayerId <= 0)
+                            continue;
+                        string regId = YC.Domain.Influence.InfluenceSubjectQuery.GetRegionId(previewState, item.ItemId);
+                        if (string.IsNullOrEmpty(regId)) continue;
+                        if (!physicalByRegion.TryGetValue(regId, out var counts))
+                        {
+                            counts = new Dictionary<int, int>();
+                            physicalByRegion[regId] = counts;
+                        }
+                        int ownerPid = item.OwnerSubject.PlayerId;
+                        counts[ownerPid] = counts.TryGetValue(ownerPid, out int cur) ? cur + 1 : 1;
+                    }
+                }
+                else if (previewState.Map?.Influences != null)
+                {
+                    foreach (var inf in previewState.Map.Influences)
+                    {
+                        if (inf == null || inf.PlayerId <= 0) continue;
+                        if (inf.OwnerSubject?.SubjectType == "company") continue;
+                        var reg = mapQuery.Map.Regions.FirstOrDefault(r =>
+                            r != null && ((!string.IsNullOrEmpty(inf.LocationId) && r.LocationIds != null && r.LocationIds.Contains(inf.LocationId)) ||
+                                          (!string.IsNullOrEmpty(inf.RouteId) && r.RouteIds != null && r.RouteIds.Contains(inf.RouteId))));
+                        if (reg == null) continue;
+                        if (!physicalByRegion.TryGetValue(reg.RegionId, out var counts))
+                        {
+                            counts = new Dictionary<int, int>();
+                            physicalByRegion[reg.RegionId] = counts;
+                        }
+                        counts[inf.PlayerId] = counts.TryGetValue(inf.PlayerId, out int cur) ? cur + 1 : 1;
+                    }
+                }
+
+                var resultDict = new Dictionary<string, LightweightRegionScoringPreview>(StringComparer.Ordinal);
+                foreach (var region in mapQuery.Map.Regions.OrderBy(r => r.RegionId, StringComparer.Ordinal))
+                {
+                    if (region == null || string.IsNullOrEmpty(region.RegionId)) continue;
+                    var physCounts = new Dictionary<int, int>();
+                    var cityCounts = new Dictionary<int, int>();
+                    var effCounts = new Dictionary<int, int>();
+                    physicalByRegion.TryGetValue(region.RegionId, out var regionPhys);
+
+                    foreach (var pl in orderedPlayers)
+                    {
+                        int p = regionPhys != null && regionPhys.TryGetValue(pl.PlayerId, out int pc) ? pc : 0;
+                        int comp = contractPlayers.Contains(pl.PlayerId)
+                            ? companyRules.GetControlContribution(previewState, region.RegionId, pl.PlayerId)
+                            : 0;
+                        int c = !string.IsNullOrEmpty(pl.CityLocationId) && region.LocationIds != null && region.LocationIds.Contains(pl.CityLocationId) ? 2 : 0;
+                        physCounts[pl.PlayerId] = p;
+                        cityCounts[pl.PlayerId] = c;
+                        effCounts[pl.PlayerId] = p + comp + c;
+                    }
+
+                    var itemPreview = new LightweightRegionScoringPreview
+                    {
+                        RegionId = region.RegionId,
+                        ScoreValue = region.ScoreValue,
+                        EffectiveCounts = effCounts,
+                        CityCounts = cityCounts
+                    };
+
+                    if (influenceSources.Count > 0)
+                    {
+                        var infFacts = BuildLightweightRegionFacts(
+                            YC.Domain.Scoring.ScoringModifierProtocol.Influence,
+                            region.RegionId,
+                            region.ScoreValue,
+                            physCounts,
+                            cityCounts,
+                            effCounts,
+                            Array.Empty<int>(),
+                            -1,
+                            string.Empty,
+                            Array.Empty<(string SourceKey, string RuleId, int PlayerId)>());
+
+                        foreach (var src in influenceSources)
+                        {
+                            try
+                            {
+                                var qCtx = new AbilityQueryContext
+                                {
+                                    QueryKind = YC.Domain.Scoring.ScoringModifierProtocol.QueryKind,
+                                    Purpose = YC.Domain.Scoring.ScoringModifierProtocol.Influence,
+                                    QueryId = "ai-scoring-inf-" + region.RegionId + "-" + src.SourceKey,
+                                    FactsDigest = "ai-preview",
+                                    MapId = previewState.MapId,
+                                    ContentVersion = ContentPackHash,
+                                    StateRevision = runtime.StateRevision,
+                                    SubjectPlayerId = src.AuthorizedPlayerId,
+                                    SourceRef = src,
+                                    Facts = infFacts
+                                };
+                                foreach (var row in QueryRules(previewState, qCtx))
+                                {
+                                    if (row?.Items?.Items == null) continue;
+                                    foreach (var item in row.Items.Items)
+                                    {
+                                        if (ItemTransferEffectExecutor.Text(item, "kind") != YC.Domain.Scoring.ScoringModifierProtocol.Influence)
+                                            continue;
+                                        int targetPid = ItemTransferEffectExecutor.Number(item, "playerId", -1);
+                                        int delta = ItemTransferEffectExecutor.Number(item, "delta", 0);
+                                        if (targetPid > 0 && delta != 0)
+                                        {
+                                            effCounts[targetPid] = (effCounts.TryGetValue(targetPid, out int v) ? v : 0) + delta;
+                                            if (cityCounts.TryGetValue(targetPid, out int cw) && cw > 0)
+                                                cityCounts[targetPid] = cw + delta;
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (tieSources.Count > 0)
+                    {
+                        foreach (var src in tieSources)
+                        {
+                            int srcPid = src.AuthorizedPlayerId;
+                            if (srcPid <= 0) continue;
+                            int otherPid = playerIds.FirstOrDefault(id => id != srcPid);
+                            if (otherPid <= 0) otherPid = srcPid + 1;
+                            var probePositive = new[] { Math.Min(srcPid, otherPid), Math.Max(srcPid, otherPid) };
+                            var tieFacts = BuildLightweightRegionFacts(
+                                YC.Domain.Scoring.ScoringModifierProtocol.Tie,
+                                region.RegionId,
+                                region.ScoreValue,
+                                physCounts,
+                                cityCounts,
+                                effCounts,
+                                probePositive,
+                                -1,
+                                string.Empty,
+                                Array.Empty<(string SourceKey, string RuleId, int PlayerId)>());
+
+                            string claimedRuleId = string.Empty;
+                            string claimedSourceKey = string.Empty;
+                            try
+                            {
+                                var qCtx = new AbilityQueryContext
+                                {
+                                    QueryKind = YC.Domain.Scoring.ScoringModifierProtocol.QueryKind,
+                                    Purpose = YC.Domain.Scoring.ScoringModifierProtocol.Tie,
+                                    QueryId = "ai-scoring-tie-" + region.RegionId + "-" + src.SourceKey,
+                                    FactsDigest = "ai-preview",
+                                    MapId = previewState.MapId,
+                                    ContentVersion = ContentPackHash,
+                                    StateRevision = runtime.StateRevision,
+                                    SubjectPlayerId = srcPid,
+                                    SourceRef = src,
+                                    Facts = tieFacts
+                                };
+                                foreach (var row in QueryRules(previewState, qCtx))
+                                {
+                                    if (row?.Items?.Items == null) continue;
+                                    foreach (var item in row.Items.Items)
+                                    {
+                                        if (ItemTransferEffectExecutor.Text(item, "kind") != YC.Domain.Scoring.ScoringModifierProtocol.Tie)
+                                            continue;
+                                        int claimPid = ItemTransferEffectExecutor.Number(item, "playerId", -1);
+                                        if (claimPid > 0)
+                                        {
+                                            if (!itemPreview.TieClaimPlayerIds.Contains(claimPid))
+                                                itemPreview.TieClaimPlayerIds.Add(claimPid);
+                                            if (claimPid == srcPid && string.IsNullOrEmpty(claimedRuleId))
+                                            {
+                                                claimedRuleId = ItemTransferEffectExecutor.Text(item, "ruleId");
+                                                claimedSourceKey = row.SourceRef?.SourceKey ?? src.SourceKey;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+
+                            if (!string.IsNullOrEmpty(claimedRuleId) && valueSources.Count > 0)
+                            {
+                                var tieValFacts = BuildLightweightRegionFacts(
+                                    YC.Domain.Scoring.ScoringModifierProtocol.Value,
+                                    region.RegionId,
+                                    region.ScoreValue,
+                                    physCounts,
+                                    cityCounts,
+                                    effCounts,
+                                    probePositive,
+                                    srcPid,
+                                    "tie_claim",
+                                    new[] { (claimedSourceKey, claimedRuleId, srcPid) });
+
+                                int tieDeltaSum = 0;
+                                foreach (var vSrc in valueSources)
+                                {
+                                    try
+                                    {
+                                        var vCtx = new AbilityQueryContext
+                                        {
+                                            QueryKind = YC.Domain.Scoring.ScoringModifierProtocol.QueryKind,
+                                            Purpose = YC.Domain.Scoring.ScoringModifierProtocol.Value,
+                                            QueryId = "ai-scoring-tie-val-" + region.RegionId + "-" + vSrc.SourceKey,
+                                            FactsDigest = "ai-preview",
+                                            MapId = previewState.MapId,
+                                            ContentVersion = ContentPackHash,
+                                            StateRevision = runtime.StateRevision,
+                                            SubjectPlayerId = -1,
+                                            SourceRef = vSrc,
+                                            Facts = tieValFacts
+                                        };
+                                        foreach (var row in QueryRules(previewState, vCtx))
+                                        {
+                                            if (row?.Items?.Items == null) continue;
+                                            foreach (var item in row.Items.Items)
+                                            {
+                                                if (ItemTransferEffectExecutor.Text(item, "kind") == YC.Domain.Scoring.ScoringModifierProtocol.Value)
+                                                    tieDeltaSum += ItemTransferEffectExecutor.Number(item, "delta", 0);
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                                if (tieDeltaSum != 0)
+                                    itemPreview.TieWinValueDeltaByPlayer[srcPid] = tieDeltaSum;
+                            }
+                        }
+                    }
+
+                    if (valueSources.Count > 0)
+                    {
+                        var uncondValFacts = BuildLightweightRegionFacts(
+                            YC.Domain.Scoring.ScoringModifierProtocol.Value,
+                            region.RegionId,
+                            region.ScoreValue,
+                            physCounts,
+                            cityCounts,
+                            effCounts,
+                            Array.Empty<int>(),
+                            -1,
+                            string.Empty,
+                            Array.Empty<(string SourceKey, string RuleId, int PlayerId)>());
+
+                        foreach (var vSrc in valueSources)
+                        {
+                            try
+                            {
+                                var vCtx = new AbilityQueryContext
+                                {
+                                    QueryKind = YC.Domain.Scoring.ScoringModifierProtocol.QueryKind,
+                                    Purpose = YC.Domain.Scoring.ScoringModifierProtocol.Value,
+                                    QueryId = "ai-scoring-val-" + region.RegionId + "-" + vSrc.SourceKey,
+                                    FactsDigest = "ai-preview",
+                                    MapId = previewState.MapId,
+                                    ContentVersion = ContentPackHash,
+                                    StateRevision = runtime.StateRevision,
+                                    SubjectPlayerId = -1,
+                                    SourceRef = vSrc,
+                                    Facts = uncondValFacts
+                                };
+                                foreach (var row in QueryRules(previewState, vCtx))
+                                {
+                                    if (row?.Items?.Items == null) continue;
+                                    foreach (var item in row.Items.Items)
+                                    {
+                                        if (ItemTransferEffectExecutor.Text(item, "kind") == YC.Domain.Scoring.ScoringModifierProtocol.Value)
+                                            itemPreview.ScoreValue += ItemTransferEffectExecutor.Number(item, "delta", 0);
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+
+                    resultDict[region.RegionId] = itemPreview;
+                }
+
+                regionsById = resultDict;
+                return resultDict.Count > 0;
+            }
+            catch
+            {
+                regionsById = null;
+                return false;
+            }
+            finally
+            {
+                runtime.LuaMemoryProtocolVersion = prevVersion;
+                if (hadMemories)
+                {
+                    runtime.LuaMemories = prevMemories;
+                }
+                else if (runtime.LuaMemories != null && runtime.LuaMemories.Count > 0)
+                {
+                    runtime.LuaMemories.Clear();
+                }
+            }
+        }
+
+        private static NormalizedValue BuildLightweightRegionFacts(
+            string pass,
+            string regionId,
+            int baseValue,
+            Dictionary<int, int> physicalCounts,
+            Dictionary<int, int> cityCounts,
+            Dictionary<int, int> effectiveCounts,
+            IEnumerable<int> positiveHighest,
+            int controllerPlayerId,
+            string controlReason,
+            IEnumerable<(string SourceKey, string RuleId, int PlayerId)> controlClaims)
+        {
+            NormalizedValue EncodeCounts(Dictionary<int, int> counts) =>
+                NormalizedValue.CreateArray(counts.OrderBy(p => p.Key).Select(p =>
+                    ItemTransferEffectExecutor.Object(
+                        "playerId", NormalizedValue.CreateInteger(p.Key),
+                        "count", NormalizedValue.CreateInteger(p.Value))).ToList());
+
+            return ItemTransferEffectExecutor.Object(
+                "pass", NormalizedValue.CreateString(pass ?? string.Empty),
+                "regionId", NormalizedValue.CreateString(regionId ?? string.Empty),
+                "playerId", NormalizedValue.CreateInteger(-1),
+                "baseValue", NormalizedValue.CreateInteger(baseValue),
+                "physicalCounts", EncodeCounts(physicalCounts),
+                "cityCounts", EncodeCounts(cityCounts),
+                "effectiveCounts", EncodeCounts(effectiveCounts),
+                "positiveHighest", NormalizedValue.CreateArray(positiveHighest.Select(v => NormalizedValue.CreateInteger(v)).ToList()),
+                "controllerPlayerId", NormalizedValue.CreateInteger(controllerPlayerId),
+                "controlReason", NormalizedValue.CreateString(controlReason ?? string.Empty),
+                "controlClaims", NormalizedValue.CreateArray(controlClaims.Select(c =>
+                    ItemTransferEffectExecutor.Object(
+                        "sourceKey", NormalizedValue.CreateString(c.SourceKey ?? string.Empty),
+                        "ruleId", NormalizedValue.CreateString(c.RuleId ?? string.Empty),
+                        "playerId", NormalizedValue.CreateInteger(c.PlayerId))).ToList()));
+        }
+
+        private static bool InvokeWithLuaMemoryGuard(
+            GameState previewState,
+            Func<IList<EffectSpec>> invoke,
+            out IList<EffectSpec> specs)
+        {
+            specs = Array.Empty<EffectSpec>();
+            if (previewState?.EffectRuntime == null || invoke == null) return false;
+
+            var runtime = previewState.EffectRuntime;
+            int prevVersion = runtime.LuaMemoryProtocolVersion;
+            bool hadMemories = runtime.LuaMemories != null && runtime.LuaMemories.Count > 0;
+            List<LuaEntryMemoryState> prevMemories = hadMemories
+                ? runtime.LuaMemories.Select(m => m == null ? null : new LuaEntryMemoryState
+                {
+                    EntryId = m.EntryId,
+                    EntryPoint = m.EntryPoint,
+                    ContentHash = m.ContentHash,
+                    Value = m.Value?.Clone()
+                }).ToList()
+                : null;
+
+            try
+            {
+                ExecutionWorkRetentionScope.NoteExternalStateCallback(previewState);
+                var raw = invoke();
+                specs = raw ?? Array.Empty<EffectSpec>();
+                return true;
+            }
+            catch
+            {
+                specs = Array.Empty<EffectSpec>();
+                return false;
+            }
+            finally
+            {
+                runtime.LuaMemoryProtocolVersion = prevVersion;
+                if (hadMemories)
+                {
+                    runtime.LuaMemories = prevMemories;
+                }
+                else if (runtime.LuaMemories != null && runtime.LuaMemories.Count > 0)
+                {
+                    runtime.LuaMemories.Clear();
+                }
+            }
+        }
+    }
+}

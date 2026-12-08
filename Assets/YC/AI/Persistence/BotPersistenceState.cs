@@ -12,10 +12,15 @@ namespace YC.AI.Persistence
         public int PlayerId;
         public string DifficultyId = "hard";
         public string StyleId = "balanced";
+        public string RouteStrategyId = "redzone";
+        public string DisplayName = string.Empty;
+        public Dictionary<string, double> EffectValueOverrides = new Dictionary<string, double>(StringComparer.Ordinal);
         public string ValueProfileVersion = "yc.value_profile.v1";
         public string StrategyVersion = "yc.strategy.v1";
         public int BotRngSeed;
+        public ulong RandomState;
         public int SubmittedCommands;
+        public int MintedCommandSequence;
         public StrategicContext StrategicContext;
         public CurrentOperationIntent OperationIntent;
         public InteractionLedger Ledger;
@@ -31,12 +36,16 @@ namespace YC.AI.Persistence
 
     /// <summary>
     /// P7 人机私有状态持久化（随单文件存档 BotStateJson 保存与恢复）：
-    /// 保存参数包版本、长期上下文、当前操作意图、关系账本及已处理结算位置；
+    /// 保存参数包版本、席位配置、精确 PRNG 状态、长期上下文、当前操作意图、关系账本及已处理结算位置；
     /// 严禁广播至公网状态。
     /// </summary>
     public static class BotPersistenceState
     {
-        public static string Serialize(string gameId, BotSeatCoordinator coordinator, Func<int, (string Diff, string Style, int Seed)> metaLookup = null)
+        public static string Serialize(
+            string gameId,
+            BotSeatCoordinator coordinator,
+            Func<int, (string Diff, string Style, int Seed)> metaLookup = null,
+            Func<int, BotSeatConfiguration> configLookup = null)
         {
             if (coordinator == null || coordinator.Seats.Count == 0) return null;
             var dto = new BotMatchPersistenceDto
@@ -46,16 +55,33 @@ namespace YC.AI.Persistence
             foreach (var kv in coordinator.Seats)
             {
                 var rt = kv.Value;
-                var meta = metaLookup != null ? metaLookup(kv.Key) : (rt.Policy?.PolicyId ?? "hard", "balanced", kv.Key * 1009);
+                var cfg = configLookup?.Invoke(kv.Key);
+                string diff = cfg != null ? cfg.Difficulty.ToString().ToLowerInvariant()
+                    : (metaLookup != null ? metaLookup(kv.Key).Diff : (rt.Policy?.PolicyId ?? "hard"));
+                string style = cfg != null ? cfg.Style.ToString().ToLowerInvariant()
+                    : (metaLookup != null ? metaLookup(kv.Key).Style : "balanced");
+                int seed = cfg != null ? cfg.BotRngSeed
+                    : (metaLookup != null ? metaLookup(kv.Key).Seed : kv.Key * 1009);
+                string route = cfg != null ? cfg.RouteStrategy.ToString().ToLowerInvariant() : "redzone";
+                string displayName = cfg?.DisplayName ?? string.Empty;
+                var overrides = cfg?.EffectValueOverrides != null && cfg.EffectValueOverrides.Count > 0
+                    ? new Dictionary<string, double>(cfg.EffectValueOverrides, StringComparer.Ordinal)
+                    : new Dictionary<string, double>(StringComparer.Ordinal);
+
                 dto.Seats.Add(new BotSeatSnapshotDto
                 {
                     PlayerId = kv.Key,
-                    DifficultyId = meta.Item1,
-                    StyleId = meta.Item2,
+                    DifficultyId = diff,
+                    StyleId = style,
+                    RouteStrategyId = route,
+                    DisplayName = displayName,
+                    EffectValueOverrides = overrides,
                     ValueProfileVersion = "yc.value_profile.v1",
                     StrategyVersion = rt.StrategicContext?.StrategyVersion ?? "yc.strategy.v1",
-                    BotRngSeed = meta.Item3,
+                    BotRngSeed = seed,
+                    RandomState = rt.BotRandom?.State ?? 0UL,
                     SubmittedCommands = rt.SubmittedCommands,
+                    MintedCommandSequence = rt.MintedCommandSequence,
                     StrategicContext = rt.StrategicContext,
                     OperationIntent = rt.OperationIntent,
                     Ledger = rt.Ledger
@@ -70,11 +96,32 @@ namespace YC.AI.Persistence
             return JsonConvert.DeserializeObject<BotMatchPersistenceDto>(botStateJson);
         }
 
-        public static void RestoreSeatState(BotSeatRuntime runtime, BotSeatSnapshotDto snapshot)
+        public static void RestoreSeatState(
+            BotSeatRuntime runtime,
+            BotSeatSnapshotDto snapshot,
+            int? restoredStateRevision = null,
+            int? maxEventSequence = null)
         {
             if (runtime == null || snapshot == null) return;
-            if (snapshot.StrategicContext != null) runtime.StrategicContext = snapshot.StrategicContext;
-            if (snapshot.OperationIntent != null) runtime.OperationIntent = snapshot.OperationIntent;
+            if (snapshot.StrategicContext != null)
+            {
+                runtime.StrategicContext = snapshot.StrategicContext;
+                if (runtime.StrategicContext.SeatPlayerId <= 0)
+                    runtime.StrategicContext.SeatPlayerId = runtime.PlayerId;
+                if (restoredStateRevision.HasValue && runtime.StrategicContext.LastUpdatedRevision > restoredStateRevision.Value)
+                {
+                    runtime.StrategicContext.LastUpdatedRevision = 0;
+                    runtime.StrategicContext.Dirty = true;
+                }
+            }
+            if (snapshot.OperationIntent != null)
+            {
+                runtime.OperationIntent = snapshot.OperationIntent;
+                if (restoredStateRevision.HasValue && runtime.OperationIntent.StartedRevision > restoredStateRevision.Value)
+                {
+                    runtime.OperationIntent.Clear();
+                }
+            }
             if (snapshot.Ledger != null)
             {
                 runtime.Ledger = snapshot.Ledger;
@@ -82,9 +129,14 @@ namespace YC.AI.Persistence
                     runtime.Ledger.ProcessedSettledUpdateIds = new HashSet<string>(StringComparer.Ordinal);
                 if (runtime.Ledger.Relations == null)
                     runtime.Ledger.Relations = new Dictionary<int, double>();
+                if (maxEventSequence.HasValue && runtime.Ledger.LastProcessedEventSequence > maxEventSequence.Value)
+                    runtime.Ledger.LastProcessedEventSequence = maxEventSequence.Value;
             }
             runtime.SubmittedCommands = snapshot.SubmittedCommands;
-            runtime.BotRandom = new Random(snapshot.BotRngSeed + Math.Max(0, snapshot.SubmittedCommands));
+            runtime.MintedCommandSequence = snapshot.MintedCommandSequence;
+            runtime.BotRandom = SerializableBotRandom.FromRawState(
+                snapshot.RandomState,
+                snapshot.BotRngSeed + Math.Max(0, snapshot.SubmittedCommands));
         }
     }
 }

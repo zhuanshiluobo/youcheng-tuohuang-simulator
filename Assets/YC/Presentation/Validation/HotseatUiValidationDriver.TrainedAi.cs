@@ -6,16 +6,10 @@ using System.Globalization;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.UI;
-using YC.AI.Adapters;
 using YC.AI.Config;
 using YC.AI.Contracts;
-using YC.AI.Execution;
-using YC.AI.Ledger;
-using YC.AI.Observation;
-using YC.AI.Policies;
-using YC.AI.Strategic;
+using YC.AI.Coordination;
 using YC.AI.Tactical;
-using YC.AI.Valuation;
 using YC.Application.Gameplay;
 using YC.Application.Interactions;
 using YC.Domain.Cards;
@@ -42,16 +36,9 @@ namespace YC.Presentation.Validation
             public string GameId;
             public int PlayerId;
             public TacticalDecisionService Policy;
-            public BotCandidateAdapter CandidateAdapter;
-            public StrategicContextService StrategicService;
-            public InteractionLedgerService LedgerService;
-            public StrategicContext StrategicContext;
-            public InteractionLedger Ledger;
-            public CurrentOperationIntent Intent;
-            public System.Random Random;
-            public readonly RandomBaselinePolicy FallbackPolicy = new RandomBaselinePolicy();
-            public string LastAttemptScopeKey;
-            public readonly HashSet<string> FailedCandidateIds = new HashSet<string>(StringComparer.Ordinal);
+            public BotSeatCoordinator Coordinator;
+            public BotPreparedDecision LastPreparedDecision;
+            public bool LastPreparedMarkedFailed;
         }
 
         private readonly Dictionary<string, TrainedAiSeatState> trainedAiSeats = new Dictionary<string, TrainedAiSeatState>(StringComparer.Ordinal);
@@ -99,7 +86,7 @@ namespace YC.Presentation.Validation
             var publicDefinitions = Read(mobile, "sessionPublicDefinitions") as GameContentDefinitions ??
                                     State?.ContentDefinitions ?? new GameContentDefinitions();
             var textCatalog = Read(mobile, "sessionTextCatalog") as IGameplayTextCatalog;
-            var registry = Read(mobile, "effectRegistry") as EffectRegistry;
+            var registry = (Read(mobile, "sessionEffectRegistry") ?? Read(mobile, "effectRegistry")) as EffectRegistry;
 
             var bundle = BotDifficultyCatalog.CreateBundle(
                 BotDifficultyId.Hard,
@@ -110,18 +97,14 @@ namespace YC.Presentation.Validation
                 bundle.ValueProfile,
                 bundle.ScoringOptions,
                 "trained_ui_hard_balanced_auto");
+            var coordinator = new BotSeatCoordinator(mapQuery, publicDefinitions, textCatalog, registry);
+            coordinator.RegisterBotSeat(playerId, policy, ComputeTrainedAiSeed(key), gameId);
             var seat = new TrainedAiSeatState
             {
                 GameId = gameId,
                 PlayerId = playerId,
                 Policy = policy,
-                CandidateAdapter = new BotCandidateAdapter(mapQuery, publicDefinitions, textCatalog, registry),
-                StrategicService = new StrategicContextService(mapQuery, policy.ValueProfile),
-                LedgerService = new InteractionLedgerService(),
-                StrategicContext = new StrategicContext { SeatPlayerId = playerId },
-                Ledger = new InteractionLedger { GameId = gameId, ObserverPlayerId = playerId },
-                Intent = new CurrentOperationIntent(),
-                Random = new System.Random(ComputeTrainedAiSeed(key))
+                Coordinator = coordinator
             };
             trainedAiSeats[key] = seat;
             return seat;
@@ -159,27 +142,28 @@ namespace YC.Presentation.Validation
                 return false;
 
             var seat = GetTrainedAiSeat(visible, LocalPlayer);
-            string scopeKey = $"{visible.GameId}:{visible.Round}:{(int)visible.Phase}:{visible.ActionRound}:{visible.StateRevision}:{Request?.InteractionId ?? ""}";
-            if (!string.Equals(seat.LastAttemptScopeKey, scopeKey, StringComparison.Ordinal))
+            if (seat.LastPreparedDecision != null &&
+                !seat.LastPreparedMarkedFailed &&
+                visible.StateRevision > seat.LastPreparedDecision.Observation.StateRevision)
             {
-                seat.LastAttemptScopeKey = scopeKey;
-                seat.FailedCandidateIds.Clear();
+                seat.Coordinator.RecordSubmissionOutcome(LocalPlayer, seat.LastPreparedDecision, accepted: true);
+                seat.LastPreparedDecision = null;
             }
 
-            var observation = BotObservationBuilder.Build(visible, LocalPlayer);
-            seat.LedgerService.SyncFromView(seat.Ledger, visible, seat.Policy.ValueProfile);
-            if (seat.Policy.Options.EnableStrategicBonus)
-                seat.StrategicService.UpdateIfNeeded(seat.StrategicContext, observation);
-
-            List<BotCandidate> candidates;
+            BotPreparedDecision prepared;
+            string skipReason;
             try
             {
-                candidates = seat.CandidateAdapter.EnumerateCandidates(
-                    observation,
-                    seat.Intent,
-                    allowOptionalInsertions,
-                    seat.Policy.ValueProfile,
-                    seat.StrategicContext);
+                if (!seat.Coordinator.TryPrepareDecision(
+                        visible,
+                        LocalPlayer,
+                        out prepared,
+                        out skipReason,
+                        allowOptionalInsertions,
+                        filter))
+                {
+                    return false;
+                }
             }
             catch (Exception ex)
             {
@@ -187,57 +171,16 @@ namespace YC.Presentation.Validation
                 {
                     visible.GameId, visible.Round, visible.ActionRound, Phase = visible.Phase.ToString(),
                     PlayerId = LocalPlayer, Context = contextTag ?? Request?.InteractionTypeId ?? "action",
-                    Error = "enumerate_exception:" + ex.Message, Fallback = true
+                    Error = "prepare_exception:" + ex.Message, Fallback = true
                 });
                 return false;
             }
 
-            if (candidates == null || candidates.Count == 0) return false;
-
-            var selectable = candidates.Where(c =>
-                c != null &&
-                !seat.FailedCandidateIds.Contains(c.CandidateId) &&
-                (filter == null || filter(c))).ToList();
-            if (selectable.Count == 0) return false;
-
-            BotDecision decision = null;
-            try
-            {
-                decision = seat.Policy.SelectDecision(
-                    observation,
-                    selectable,
-                    seat.StrategicContext,
-                    seat.Ledger,
-                    seat.Intent,
-                    seat.Random);
-            }
-            catch (Exception ex)
-            {
-                Append("训练人机决策.jsonl", new
-                {
-                    visible.GameId, visible.Round, visible.ActionRound, Phase = visible.Phase.ToString(),
-                    PlayerId = LocalPlayer, Context = contextTag ?? Request?.InteractionTypeId ?? "action",
-                    Error = "policy_exception:" + ex.Message, Fallback = true
-                });
-                decision = null;
-            }
-
-            if (decision != null)
-            {
-                selected = selectable.FirstOrDefault(c => c.CandidateId == decision.SelectedCandidateId);
-                breakdown = decision.Breakdown;
-            }
-            if (selected == null)
-            {
-                var fb = seat.FallbackPolicy.SelectDecision(
-                    observation,
-                    selectable,
-                    seat.StrategicContext,
-                    seat.Ledger,
-                    seat.Intent,
-                    seat.Random);
-                selected = selectable.FirstOrDefault(c => c.CandidateId == fb?.SelectedCandidateId) ?? selectable[0];
-            }
+            seat.LastPreparedDecision = prepared;
+            seat.LastPreparedMarkedFailed = false;
+            selected = prepared.SelectedCandidate;
+            breakdown = prepared.Decision?.Breakdown;
+            seat.Coordinator.Seats.TryGetValue(LocalPlayer, out var runtime);
 
             Append("训练人机决策.jsonl", new
             {
@@ -249,8 +192,8 @@ namespace YC.Presentation.Validation
                 Revision = visible.StateRevision,
                 Context = contextTag ?? Request?.InteractionTypeId ?? "action",
                 PolicyId = seat.Policy.PolicyId,
-                RouteStance = seat.StrategicContext?.RouteStance.ToString(),
-                CandidateCount = selectable.Count,
+                RouteStance = runtime?.StrategicContext?.RouteStance.ToString(),
+                CandidateCount = prepared.SelectableCandidates?.Count ?? 0,
                 SelectedCandidateId = selected.CandidateId,
                 selected.Category,
                 CommandKind = selected.CommandKind.ToString(),
@@ -268,7 +211,17 @@ namespace YC.Presentation.Validation
             var visible = CurrentPaymentView();
             if (visible == null) return;
             var seat = GetTrainedAiSeat(visible, LocalPlayer);
-            seat.FailedCandidateIds.Add(candidate.CandidateId);
+            if (seat.LastPreparedDecision != null &&
+                seat.LastPreparedDecision.SelectedCandidate?.CandidateId == candidate.CandidateId)
+            {
+                seat.LastPreparedMarkedFailed = true;
+                seat.Coordinator.RecordSubmissionOutcome(
+                    LocalPlayer,
+                    seat.LastPreparedDecision,
+                    accepted: false,
+                    errorCode: CommandErrorCode.WrongPhase,
+                    reason: reason ?? "ui_unavailable");
+            }
             Append("训练人机决策.jsonl", new
             {
                 visible.GameId, visible.Round, visible.ActionRound, Phase = visible.Phase.ToString(),

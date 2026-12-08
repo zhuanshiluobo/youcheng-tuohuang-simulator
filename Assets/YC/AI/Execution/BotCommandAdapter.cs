@@ -99,23 +99,32 @@ namespace YC.AI.Execution
         public static BotCommandSubmissionOutcome SubmitWithRevalidation(
             GameSession session,
             BotObservation observation,
-            BotCandidate candidate)
+            BotCandidate candidate,
+            GameCommand preMintedCommand = null)
         {
             if (session == null) throw new ArgumentNullException(nameof(session));
             if (!PreVerifyCandidate(observation, candidate, out string preReason))
             {
+                bool isStale = preReason == "interaction_not_open" ||
+                               preReason == "interaction_revision_stale" ||
+                               preReason == "settlement_end_action_stale";
                 return new BotCommandSubmissionOutcome
                 {
                     Submitted = false,
                     Accepted = false,
-                    NeedsRefresh = true,
-                    ErrorCode = CommandErrorCode.StateRevisionMismatch,
+                    NeedsRefresh = isStale,
+                    ErrorCode = isStale ? CommandErrorCode.StateRevisionMismatch : CommandErrorCode.InvalidTarget,
                     Reason = preReason
                 };
             }
 
-            var cmd = GameCommandDto.FromCommand(candidate.Command).ToCommand();
-            cmd.CommandId = Guid.NewGuid().ToString("N");
+            var cmd = preMintedCommand != null
+                ? GameCommandDto.FromCommand(preMintedCommand).ToCommand()
+                : GameCommandDto.FromCommand(candidate.Command).ToCommand();
+            if (string.IsNullOrEmpty(cmd.CommandId))
+            {
+                cmd.CommandId = Guid.NewGuid().ToString("N");
+            }
             var result = session.Submit(cmd);
             if (result.Succeeded)
             {

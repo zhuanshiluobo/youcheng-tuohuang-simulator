@@ -4089,7 +4089,8 @@ namespace YC.Domain.Effects
                 }
                 if (window.Context.Kind == SettlementEntryService.PlayerCleanup && window.Entries.Count > 0 &&
                     !CleanupSourceService.Sources(window).Any() &&
-                    window.Entries.All(e => e.SettlementState == "resolved" || e.SettlementState == "declined")) window.IsClosed = true;
+                    window.Entries.All(e => e.SettlementState == "resolved" || e.SettlementState == "declined") &&
+                    CleanupSourceService.CanClose(work, window, out _)) window.IsClosed = true;
                 if (window.IsClosed && runtime.ActiveSettlementWindowId == window.Context.Id)
                     runtime.ActiveSettlementWindowId = SettlementHostProtocol.FindAncestorWindowId(runtime, windowOwner.ParentEffectId);
             }

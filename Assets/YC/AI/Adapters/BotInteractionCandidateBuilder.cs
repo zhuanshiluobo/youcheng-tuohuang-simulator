@@ -1,0 +1,2435 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using YC.AI.Contracts;
+using YC.AI.Strategic;
+using YC.AI.Tactical;
+using YC.AI.Valuation;
+using YC.Application.Interactions;
+using YC.Domain.Cards;
+using YC.Domain.Commands;
+using YC.Domain.Economy;
+using YC.Domain.Effects;
+using YC.Domain.Enterprises;
+using YC.Domain.Facilities;
+using YC.Domain.Influence;
+using YC.Domain.Interactions;
+using YC.Domain.Items;
+using YC.Domain.Rules;
+using YC.Domain.State;
+
+namespace YC.AI.Adapters
+{
+    /// <summary>
+    /// 开放交互请求（OpenRequests）候选构建器（0 正则、0 中文散文解析、0 卡名硬编码）：
+    /// 完整保留全部原生 GameCommand 协议（AnswerInteraction / PreparePaymentDraft / InvokeSettlementOption），
+    /// 通过 EffectSpec 预览递归分析与结构化领域元数据估值。
+    /// </summary>
+    internal static class BotInteractionCandidateBuilder
+    {
+        public static void EnumerateSingleOpenRequest(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> result)
+        {
+            if (ctx.AllowOptionalInsertions && request.AnswerSchema != "boolean_accept")
+            {
+                foreach (var ins in ctx.Observation.SettlementOptions.Where(o =>
+                    o != null && o.EntryKind == "optional_insertion" && o.InteractionId == request.InteractionId))
+                {
+                    var cmd = EffectInteractionCommands.InvokeSettlementOption(ctx.PlayerId, ins.OptionId, ins.TargetUseId, ins.StateRevision);
+                    var insSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "settlement_insertion",
+                        SourceDefinitionId = ins.SourceDefinitionId ?? string.Empty,
+                        IsOptional = true,
+                        CoverageLevel = ValuationCoverageLevel.Partial,
+                        CoverageGaps = { "settlement_insertion_option:" + ins.LocalId }
+                    };
+                    EnrichSettlementOptionSummary(ctx, ins, activeRequest: request, insSummary, isOptionalInsertion: true);
+                    result.Add(new BotCandidate
+                    {
+                        CandidateId = "insertion:" + ins.OptionId,
+                        Category = "settlement.optional_insertion",
+                        CommandKind = cmd.Kind,
+                        Command = cmd,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        SourceId = ins.SourceDefinitionId ?? string.Empty,
+                        EffectSummary = insSummary
+                    });
+                }
+            }
+
+            EnumerateInteractionCandidates(ctx, request, result);
+        }
+
+        public static void EnrichSettlementOptionSummary(
+            CandidateEvaluationContext ctx,
+            CharacterSettlementOption opt,
+            InteractionView activeRequest,
+            CandidateEffectSummary summary,
+            bool isOptionalInsertion)
+        {
+            if (opt == null || summary == null) return;
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var vp = ctx.ValueProfile;
+
+            if (opt.RequiredGoldVoucherAmount > 0)
+            {
+                summary.SelfDelta.GoldVoucher -= opt.RequiredGoldVoucherAmount;
+            }
+
+            // 1. 角色双发可选插入（已扣 GoldVoucher，边际收益仅计入第二模式 min(strat, tact)）
+            if (isOptionalInsertion &&
+                !string.IsNullOrEmpty(opt.OptionId) &&
+                opt.OptionId.IndexOf(CharacterSettlementOptionQuery.DoubleUseActionId, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                string activeCharDef = CandidateEvaluationContext.ResolveActiveCharacterDefinitionId(view, activeRequest, playerId, out string cardInstId);
+                var preview = ctx.PreviewStateOrNull;
+                double stratVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                    preview, view, playerId, activeCharDef, CharacterEffectModes.Strategy, vp, ctx.StrategicContext, cardInstId);
+                double tactVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                    preview, view, playerId, activeCharDef, CharacterEffectModes.Tactic, vp, ctx.StrategicContext, cardInstId);
+                double marginalSecondMode = Math.Max(0.0, Math.Min(stratVal, tactVal));
+                bool canAffordGold = (ctx.Self?.Resources?.GoldVoucher ?? 0) >= opt.RequiredGoldVoucherAmount;
+                summary.MechanismScoreBonus = canAffordGold ? marginalSecondMode : -30.0;
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            // 2. 支付窗口可选插入标记：不盲目硬加固定分数，继续走结构化预览并与被替代资源的边际价值对比
+            bool isPaymentInsertionWindow = isOptionalInsertion && activeRequest != null &&
+                (activeRequest.Kind == "effect.resource.payment_confirmation" ||
+                 activeRequest.Kind == ResourcePaymentChoiceEffectExecutor.InteractionTypeId ||
+                 activeRequest.Kind == FacilitySelectionEffectExecutor.NormalBuildInteractionType);
+
+            // 3. 结构化预览收尾 / 奖励来源 EffectSpec
+            var previewState = ctx.PreviewStateOrNull;
+            if (ctx.EffectRegistry != null && previewState != null && !string.IsNullOrEmpty(opt.SourceDefinitionId))
+            {
+                var decls = ctx.EffectRegistry.GetAbilityDeclarationsForDefinition(opt.SourceDefinitionId);
+                var cleanupOrSourceDecls = decls.Where(d => d != null &&
+                    (isOptionalInsertion || d.Kind == "cleanup" ||
+                     (d.ObservedEvents != null && d.ObservedEvents.Contains("PlayerCleanupStarted")))).ToList();
+                if (cleanupOrSourceDecls.Count == 0 && decls.Count > 0)
+                    cleanupOrSourceDecls = decls.ToList();
+
+                bool analyzedAny = false;
+                var aggregatedSpecs = new List<EffectSpec>();
+                foreach (var d in cleanupOrSourceDecls)
+                {
+                    if (isPaymentInsertionWindow && d.QueryKinds != null && d.QueryKinds.Contains(ResourcePaymentSourceService.QueryKind) &&
+                        !string.IsNullOrEmpty(d.HandlerRef) &&
+                        ctx.EffectRegistry.TryPreviewAbilitySourceHandlerSpecs(previewState, d.AbilityId, playerId, opt.SourceItemId ?? string.Empty, d.ActiveFaceId, out var paySpecs) &&
+                        paySpecs != null && paySpecs.Count > 0)
+                    {
+                        aggregatedSpecs.AddRange(paySpecs);
+                    }
+                    else if (d.ObservedEvents != null && d.ObservedEvents.Contains("PlayerCleanupStarted") &&
+                        d.AbilityId != null &&
+                        ctx.EffectRegistry.TryPreviewCharacterModeSpecs(previewState, playerId, opt.SourceItemId ?? string.Empty,
+                            CharacterAbilitySpecIdFromCleanup(d.AbilityId), out _, out _, out var clnSpecs) &&
+                        clnSpecs != null && clnSpecs.Count > 0)
+                    {
+                        aggregatedSpecs.AddRange(clnSpecs);
+                    }
+                    else if (!string.IsNullOrEmpty(d.HandlerRef) &&
+                             ctx.EffectRegistry.TryPreviewAbilitySourceHandlerSpecs(previewState, d.AbilityId, playerId, opt.SourceItemId ?? string.Empty, d.ActiveFaceId, out var hSpecs) &&
+                             hSpecs != null && hSpecs.Count > 0)
+                    {
+                        aggregatedSpecs.AddRange(hSpecs);
+                    }
+                    else if (d.Actions != null)
+                    {
+                        foreach (var act in d.Actions)
+                        {
+                            var sref = new AbilitySourceRef { AbilityId = d.AbilityId, DefinitionId = d.DefinitionId, ItemId = opt.SourceItemId ?? string.Empty, AuthorizedPlayerId = playerId };
+                            if (ctx.EffectRegistry.TryPreviewAbilityActionSpecs(previewState, sref, act.ActionId, null, out var c, out var b, out var a))
+                            {
+                                if (c != null) aggregatedSpecs.AddRange(c);
+                                if (b != null) aggregatedSpecs.AddRange(b);
+                                if (a != null) aggregatedSpecs.AddRange(a);
+                            }
+                        }
+                    }
+                }
+
+                if (aggregatedSpecs.Count > 0)
+                {
+                    var specSum = ctx.SpecAnalyzer.AnalyzeSpecs(
+                        aggregatedSpecs,
+                        view,
+                        playerId,
+                        ctx.Round,
+                        vp,
+                        isCleanupContext: !isOptionalInsertion,
+                        cacheKey: "settle_opt:" + opt.OptionId + ":" + opt.SourceDefinitionId,
+                        sourceCategory: summary.SourceCategory,
+                        sourceDefinitionId: opt.SourceDefinitionId,
+                        effectRegistry: ctx.EffectRegistry,
+                        previewState: previewState);
+
+                    EffectSpecValuationAnalyzer.MergeSummary(summary, specSum);
+                    if (isPaymentInsertionWindow)
+                    {
+                        double savedUnitVal = EstimatePaymentInsertionSavedUnitValue(ctx, activeRequest, vp);
+                        summary.MechanismScoreBonus += savedUnitVal;
+                    }
+                    if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
+                    {
+                        summary.MechanismScoreBonus -= 30.0;
+                    }
+
+                    // 第三层载体蓄能兑换节奏协同（R1-R4 等待未来折扣抉择面；拿到折扣或终局兑现）
+                    var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
+                    if (entPlan != null && entPlan.HasPrestigeEngine && summary.SelfDelta.Score > 0)
+                    {
+                        if (entPlan.HoldPrestigeForDiscount) summary.MechanismScoreBonus -= 22.0;
+                        else if (entPlan.HasPrestigeDiscount || ctx.Round >= 7) summary.MechanismScoreBonus += entPlan.HasPrestigeDiscount ? 8.0 : 4.0;
+                    }
+
+                    if (specSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                    {
+                        summary.CoverageLevel = specSum.CoverageLevel;
+                        summary.CoverageGaps.Clear();
+                        if (specSum.CoverageGaps.Count > 0) summary.CoverageGaps.AddRange(specSum.CoverageGaps);
+                        analyzedAny = true;
+                    }
+                }
+
+                if (analyzedAny) return;
+            }
+
+            if (isPaymentInsertionWindow)
+            {
+                if (EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
+                {
+                    double savedUnitVal = EstimatePaymentInsertionSavedUnitValue(ctx, activeRequest, vp);
+                    summary.MechanismScoreBonus += savedUnitVal;
+                }
+                else
+                {
+                    summary.MechanismScoreBonus -= 30.0;
+                }
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            // 回退：查 SHA-256 绑定的 Lua 摘要表
+            if (!string.IsNullOrEmpty(opt.SourceDefinitionId) &&
+                EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(opt.SourceDefinitionId, out var luaFallback))
+            {
+                EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, luaFallback.SelfDelta);
+                summary.MechanismScoreBonus += luaFallback.MechanismScoreBonus;
+                summary.IsExchange |= luaFallback.IsExchange;
+                summary.CoverageLevel = luaFallback.CoverageLevel;
+                summary.CoverageGaps.Clear();
+            }
+        }
+
+        private static double EstimatePaymentInsertionSavedUnitValue(
+            CandidateEvaluationContext ctx,
+            InteractionView activeRequest,
+            ValueProfileService vp)
+        {
+            double defaultUnit = vp.GetEffectiveUnitPrice(AssetValueKind.Originium, ctx.Round);
+            var paramsObj = activeRequest?.PromptParameters;
+            if (paramsObj?.Kind != NormalizedValueKind.Object || paramsObj.Properties == null)
+                return defaultUnit;
+
+            var rem = paramsObj.Properties.FirstOrDefault(p => p.Name == "remainingCost")?.Value
+                   ?? paramsObj.Properties.FirstOrDefault(p => p.Name == "cost")?.Value;
+            if (rem?.Kind != NormalizedValueKind.Object || rem.Properties == null)
+                return defaultUnit;
+
+            double bestSaved = 0.0;
+            foreach (var prop in rem.Properties)
+            {
+                if (prop.Value?.Kind != NormalizedValueKind.Integer || prop.Value.IntegerValue <= 0)
+                    continue;
+                if (!Enum.TryParse<ResourceType>(prop.Name, true, out var rt)) continue;
+                double u;
+                if (ctx.Round >= 7)
+                {
+                    var unitGain = new AssetDelta();
+                    unitGain.AddResource(rt, 1);
+                    u = vp.EvaluateEndgameRoundingDelta(ctx.Self?.Resources, unitGain).TotalValue;
+                }
+                else
+                {
+                    u = vp.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(rt), ctx.Round);
+                }
+                if (u > bestSaved) bestSaved = u;
+            }
+            return bestSaved > 0.0 ? bestSaved : defaultUnit;
+        }
+
+        private static string CharacterAbilitySpecIdFromCleanup(string cleanupAbilityId)
+        {
+            if (string.IsNullOrEmpty(cleanupAbilityId)) return string.Empty;
+            const string suffix = ".cleanup";
+            return cleanupAbilityId.EndsWith(suffix, StringComparison.Ordinal)
+                ? cleanupAbilityId.Substring(0, cleanupAbilityId.Length - suffix.Length)
+                : cleanupAbilityId;
+        }
+
+        private static void EnumerateInteractionCandidates(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+
+            if (request.Kind == "route_resource.selection")
+            {
+                BotRouteCandidateBuilder.EnumerateRouteSelectionCandidates(ctx, request, output);
+                return;
+            }
+
+            if (request.Kind == ResourcePaymentChoiceEffectExecutor.InteractionTypeId)
+            {
+                bool isV2TotalDraft = request.PromptParameters?.Properties != null &&
+                                      request.PromptParameters.Properties.Any(p => p.Name == "paymentDemand");
+                string currentDraftCandidateId = request.PromptParameters?.Properties
+                    ?.FirstOrDefault(p => p.Name == "paymentDraft")?.Value?.Properties
+                    ?.FirstOrDefault(p => p.Name == "candidateId")?.Value?.StringValue ?? string.Empty;
+
+                foreach (string candidateId in request.CandidateIds)
+                {
+                    bool confirmDirectly = isV2TotalDraft ||
+                                           (!string.IsNullOrEmpty(currentDraftCandidateId) &&
+                                            string.Equals(currentDraftCandidateId, candidateId, StringComparison.Ordinal));
+                    GameCommand cmd;
+                    if (confirmDirectly)
+                    {
+                        cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                        cmd.OptionIds.Add(candidateId);
+                    }
+                    else
+                    {
+                        cmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.PreparePaymentDraft };
+                        cmd.Parameters["operation"] = "select_cost";
+                        cmd.Parameters["ownerEffectId"] = request.OwnerEffectId;
+                        cmd.Parameters["interactionId"] = request.InteractionId;
+                        cmd.Parameters["candidateId"] = candidateId;
+                        cmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
+                    }
+
+                    var costDelta = TryParsePaymentChoiceDelta(candidateId);
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "payment_choice:" + candidateId,
+                        Category = "payment.choice",
+                        CommandKind = cmd.Kind,
+                        Command = cmd,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        OptionIds = new List<string> { candidateId },
+                        KnownCost = costDelta,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = "payment_choice",
+                            SelfDelta = CandidateEvaluationContext.NegateDelta(costDelta),
+                            CoverageLevel = costDelta.IsZero() ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full
+                        }
+                    });
+                }
+
+                if (request.AllowDecline)
+                    CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                return;
+            }
+
+            if (request.Kind == FacilitySelectionEffectExecutor.NormalBuildInteractionType)
+            {
+                EnumerateNormalEffectBuildCandidates(ctx, request, output);
+                return;
+            }
+
+            if (request.AnswerSchema == "boolean" || request.AnswerSchema == "boolean_accept" || request.AnswerSchema == "bool")
+            {
+                CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "true", "accept", output);
+                if (output.Count > 0 && ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
+                        ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, ctx.ValueProfile, out var boolSum))
+                {
+                    var acceptCand = output[output.Count - 1];
+                    EffectSpecValuationAnalyzer.MergeSummary(acceptCand.EffectSummary, boolSum);
+                    acceptCand.EffectSummary.CoverageLevel = boolSum.CoverageLevel;
+                    acceptCand.EffectSummary.CoverageGaps.Clear();
+                }
+
+                if (request.AllowDecline)
+                    CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                return;
+            }
+
+            if (request.AnswerSchema == "bounded_amount")
+            {
+                long minVal = CandidateEvaluationContext.ReadParamInt(request, "minAmount", 0);
+                long maxVal = CandidateEvaluationContext.ReadParamInt(request, "maxAmount", minVal);
+                string amountKind = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "amountKind")?.Value?.StringValue ?? string.Empty;
+                bool preferLower = amountKind.IndexOf("pay", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   amountKind.IndexOf("discard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   amountKind.IndexOf("remove", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   amountKind.IndexOf("cost", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                var amounts = new HashSet<long> { minVal, maxVal };
+                if (maxVal - minVal <= 6)
+                {
+                    for (long v = minVal; v <= maxVal; v++) amounts.Add(v);
+                }
+                else if (maxVal > minVal + 1)
+                {
+                    amounts.Add((minVal + maxVal) / 2);
+                }
+
+                foreach (long amount in amounts.OrderBy(a => a))
+                {
+                    var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                    cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = amount.ToString(CultureInfo.InvariantCulture);
+                    double dirBonus = maxVal > minVal
+                        ? (preferLower ? (maxVal - amount) * 1.5 : (amount - minVal) * 1.5)
+                        : 0.0;
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = $"amount:{amount}",
+                        Category = "interaction.bounded_amount",
+                        CommandKind = GameCommandKind.AnswerInteraction,
+                        Command = cmd,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = request.Kind,
+                            MechanismScoreBonus = dirBonus,
+                            CoverageLevel = ValuationCoverageLevel.Partial,
+                            CoverageGaps = { "bounded_amount:" + request.Kind }
+                        }
+                    });
+                }
+                if (request.AllowDecline)
+                    CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                return;
+            }
+
+            if (request.AnswerSchema == AllocationEffects.AnswerSchema || request.Kind == AllocationEffects.InteractionType)
+            {
+                EnumerateAllocationSequenceCandidates(ctx, request, output);
+                return;
+            }
+
+            if (request.AnswerSchema == ResourceAllocationAnswer.BoundedAnswerSchema)
+            {
+                EnumerateBoundedResourceAllocations(ctx, request, output);
+                if (request.AllowDecline)
+                    CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                return;
+            }
+
+            if (request.AnswerSchema == "resource_allocation")
+            {
+                EnumerateFixedResourceAllocations(ctx, request, output);
+                if (request.AllowDecline)
+                    CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                return;
+            }
+
+            if (request.AnswerSchema == "candidate_id" ||
+                request.AnswerSchema == "candidate_ids" ||
+                request.AnswerSchema == "candidate_id_array")
+            {
+                EnumerateCandidateIdSelections(ctx, request, output);
+                return;
+            }
+
+            if (request.AllowDecline)
+                CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline_unknown", output);
+
+            if (request.CandidateIds != null && request.CandidateIds.Count > 0)
+            {
+                var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                cmd.OptionIds.Add(request.CandidateIds[0]);
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "fallback:" + request.CandidateIds[0],
+                    Category = "interaction.unknown_schema",
+                    CommandKind = GameCommandKind.AnswerInteraction,
+                    Command = cmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    OptionIds = new List<string> { request.CandidateIds[0] },
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = request.Kind,
+                        CoverageLevel = ValuationCoverageLevel.Uncovered,
+                        CoverageGaps = { $"unknown_schema:{request.Kind}/{request.AnswerSchema}" }
+                    }
+                });
+            }
+        }
+
+        private static void EnumerateCandidateIdSelections(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var ids = request.CandidateIds ?? new List<string>();
+            if (ids.Count == 0 && request.MinSelections == 0)
+            {
+                if (request.AllowDecline)
+                    CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                return;
+            }
+
+            string semantic = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "interactionSemantic")?.Value?.StringValue ?? string.Empty;
+            if (request.PromptKey == "effect.resource.sell" ||
+                semantic == ContentPrimitiveEffectExecutor.ResourceSaleSemantic ||
+                ids.Any(id => id.StartsWith("sale|", StringComparison.Ordinal)))
+            {
+                EnumerateResourceSaleCandidates(ctx, request, output);
+                return;
+            }
+
+            int minSel = Math.Max(0, request.MinSelections);
+            int maxSel = Math.Max(minSel, request.MaxSelections);
+
+            if (minSel == 1 && maxSel == 1)
+            {
+                foreach (string cid in ids)
+                {
+                    var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                    cmd.OptionIds.Add(cid);
+                    string defId = CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, cid);
+                    bool isSkip = cid == "choice.skip" || cid == "decline" ||
+                                  (request.Kind == CharacterLifecycleService.ModeInteractionTypeId && cid == CharacterLifecycleService.CancelChoiceId) ||
+                                  (request.Kind == CharacterLifecycleService.OrderInteractionTypeId && cid == CharacterLifecycleService.CancelChoiceId) ||
+                                  (request.Kind == CharacterLifecycleService.SecondModeInteractionTypeId && cid == CharacterLifecycleService.FinishChoiceId);
+
+                    var summary = new CandidateEffectSummary
+                    {
+                        SourceCategory = request.Kind,
+                        SourceDefinitionId = defId,
+                        TargetLocationId = CandidateEvaluationContext.LooksLikeLocationId(cid) ? cid : string.Empty,
+                        TargetSlotId = cid.Contains(":") ? cid : string.Empty,
+                        IsDeclineOrEnd = isSkip,
+                        IsOptional = request.AllowDecline || isSkip,
+                        CoverageLevel = isSkip ? ValuationCoverageLevel.Full : ValuationCoverageLevel.Partial,
+                        CoverageGaps = isSkip ? new List<string>() : new List<string> { "candidate:" + request.Kind + ":" + defId }
+                    };
+
+                    if (!isSkip)
+                    {
+                        EnrichSingleChoiceSummary(ctx, request, cid, defId, summary);
+                    }
+
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "answer:" + cid,
+                        Category = "interaction." + request.Kind,
+                        CommandKind = GameCommandKind.AnswerInteraction,
+                        Command = cmd,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        SourceId = defId,
+                        TargetId = cid,
+                        OptionIds = new List<string> { cid },
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        EffectSummary = summary
+                    });
+                }
+            }
+            else
+            {
+                int minCount = Math.Min(ids.Count, Math.Max(1, minSel));
+                int maxCount = Math.Min(ids.Count, Math.Max(minCount, maxSel));
+                if (minCount == 0 || ids.Count == 0)
+                {
+                    if (!request.AllowDecline && ids.Count == 0 && request.MinSelections == 0 && request.MaxSelections == 0)
+                    {
+                        var emptyCmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                        emptyCmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "false";
+                        output.Add(new BotCandidate
+                        {
+                            CandidateId = "answer:empty",
+                            Category = "interaction." + request.Kind,
+                            CommandKind = GameCommandKind.AnswerInteraction,
+                            Command = emptyCmd,
+                            RequestId = request.InteractionId,
+                            RequestKind = request.Kind,
+                            EffectSummary = new CandidateEffectSummary
+                            {
+                                IsDeclineOrEnd = true,
+                                IsOptional = true,
+                                SourceCategory = request.Kind,
+                                CoverageLevel = ValuationCoverageLevel.Full
+                            }
+                        });
+                    }
+                }
+                else
+                {
+                    var selectable = ids.Where(id => id != "choice.skip" && id != "decline").ToList();
+                    if (selectable.Count < minCount) selectable = new List<string>(ids);
+
+                    bool isDiscardChoice = request.Kind == ExpansionSetupFlow.BasicCharacterInteraction ||
+                                           request.Kind.IndexOf("discard", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool isSpecialOrderChoice = request.Kind == "enterprise.special.order";
+
+                    var itemSummaries = new Dictionary<string, CandidateEffectSummary>(StringComparer.Ordinal);
+                    var itemScores = new Dictionary<string, double>(StringComparer.Ordinal);
+                    if (isSpecialOrderChoice)
+                    {
+                        var specArr = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "candidateSpecialIds")?.Value;
+                        var entItemArr = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "candidateEnterpriseItemIds")?.Value;
+                        var prodFirst = new List<(string Cid, double OrderKey, CandidateEffectSummary Sum)>();
+                        for (int idx = 0; idx < selectable.Count; idx++)
+                        {
+                            string itemCid = selectable[idx];
+                            string specId = specArr?.Kind == NormalizedValueKind.Array && idx < specArr.Items.Count ? (specArr.Items[idx]?.StringValue ?? string.Empty) : string.Empty;
+                            string entItemId = entItemArr?.Kind == NormalizedValueKind.Array && idx < entItemArr.Items.Count ? (entItemArr.Items[idx]?.StringValue ?? string.Empty) : string.Empty;
+                            var tmp = new CandidateEffectSummary
+                            {
+                                SourceCategory = request.Kind,
+                                SourceDefinitionId = specId,
+                                CoverageLevel = ValuationCoverageLevel.Full
+                            };
+                            if (!string.IsNullOrEmpty(specId) &&
+                                ctx.EntFacValuation.TryPreviewEnterpriseAbilitySummary(ctx.PreviewStateOrNull, view, playerId, ctx.Round, entItemId, specId, ctx.ValueProfile, out var spSum) &&
+                                spSum != null)
+                            {
+                                EffectSpecValuationAnalyzer.MergeSummary(tmp, spSum);
+                            }
+                            int resGain = Math.Max(0, tmp.SelfDelta.Originium) + Math.Max(0, tmp.SelfDelta.OriginiumShard) +
+                                          Math.Max(0, tmp.SelfDelta.Iron) + Math.Max(0, tmp.SelfDelta.GoldVoucher) +
+                                          Math.Max(0, tmp.SelfDelta.EnterpriseUpgradeCount) * 4;
+                            int resSpend = Math.Max(0, -tmp.SelfDelta.Originium) + Math.Max(0, -tmp.SelfDelta.OriginiumShard) +
+                                           Math.Max(0, -tmp.SelfDelta.Iron) + Math.Max(0, -tmp.SelfDelta.GoldVoucher) +
+                                           Math.Max(0, -tmp.SelfDelta.PureOriginium) * 3;
+                            double orderScore = resGain * 3.0 - resSpend * 2.5 + EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(tmp, ctx.ValueProfile, view, playerId, ctx.Round) * 0.1;
+                            prodFirst.Add((itemCid, orderScore, tmp));
+                        }
+
+                        var bestOrder = prodFirst.OrderByDescending(x => x.OrderKey).ThenBy(x => x.Cid, StringComparer.Ordinal).ToList();
+                        var seqLists = new List<(string Label, List<string> Seq, double OrderBonus)>
+                        {
+                            ("prod_first", bestOrder.Select(x => x.Cid).ToList(), 8.0)
+                        };
+                        if (bestOrder.Count >= 2)
+                        {
+                            var rev = bestOrder.Select(x => x.Cid).Reverse().ToList();
+                            if (!rev.SequenceEqual(seqLists[0].Seq))
+                                seqLists.Add(("reverse", rev, 0.0));
+                        }
+
+                        foreach (var (lbl, seq, orderBonus) in seqLists)
+                        {
+                            var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                            cmd.OptionIds.AddRange(seq);
+                            var comboSum = new CandidateEffectSummary
+                            {
+                                SourceCategory = request.Kind,
+                                SourceDefinitionId = seq.Count > 0 ? seq[0] : string.Empty,
+                                MechanismScoreBonus = orderBonus,
+                                CoverageLevel = ValuationCoverageLevel.Full
+                            };
+                            foreach (var entry in bestOrder)
+                                EffectSpecValuationAnalyzer.MergeSummary(comboSum, entry.Sum);
+                            output.Add(new BotCandidate
+                            {
+                                CandidateId = $"order:{lbl}:" + string.Join(",", seq),
+                                Category = "interaction." + request.Kind,
+                                CommandKind = GameCommandKind.AnswerInteraction,
+                                Command = cmd,
+                                RequestId = request.InteractionId,
+                                RequestKind = request.Kind,
+                                TargetId = seq.Count > 0 ? seq[0] : string.Empty,
+                                OptionIds = seq,
+                                MinSelections = minSel,
+                                MaxSelections = maxSel,
+                                EffectSummary = comboSum
+                            });
+                        }
+                        if (request.AllowDecline && !ids.Contains("decline"))
+                            CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                        return;
+                    }
+
+                    foreach (string itemCid in selectable)
+                    {
+                        string itemDef = CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, itemCid);
+                        var tmp = new CandidateEffectSummary
+                        {
+                            SourceCategory = request.Kind,
+                            SourceDefinitionId = itemDef,
+                            CoverageLevel = ValuationCoverageLevel.Partial
+                        };
+                        EnrichSingleChoiceSummary(ctx, request, itemCid, itemDef, tmp);
+                        double itemVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(tmp, ctx.ValueProfile, view, playerId, ctx.Round);
+                        itemSummaries[itemCid] = tmp;
+                        itemScores[itemCid] = itemVal;
+                    }
+
+                    var orderedPool = isDiscardChoice
+                        ? selectable.OrderBy(id => itemScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList()
+                        : selectable.OrderByDescending(id => itemScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList();
+
+                    var countsToExplore = new List<int>();
+                    int cappedMax = Math.Min(orderedPool.Count, maxCount);
+                    if (cappedMax - minCount <= 4)
+                    {
+                        for (int k = minCount; k <= cappedMax; k++) countsToExplore.Add(k);
+                    }
+                    else
+                    {
+                        countsToExplore.Add(minCount);
+                        countsToExplore.Add((minCount + cappedMax) / 2);
+                        countsToExplore.Add(cappedMax);
+                    }
+
+                    var seenCombos = new HashSet<string>(StringComparer.Ordinal);
+                    int emittedCombos = 0;
+                    int perCountBudget = Math.Max(4, 24 / Math.Max(1, countsToExplore.Count));
+                    foreach (int k in countsToExplore)
+                    {
+                        if (emittedCombos >= 24) break;
+                        var combinations = BuildRepresentativeCombinations(orderedPool, k, maxCombinations: perCountBudget);
+                        foreach (var combo in combinations)
+                        {
+                            if (emittedCombos >= 24) break;
+                            string comboKey = string.Join(",", combo);
+                            if (!seenCombos.Add(comboKey)) continue;
+
+                            var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                            cmd.OptionIds.AddRange(combo);
+                            string firstDefId = CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, combo[0]);
+                            bool allFull = true;
+                            var comboSummary = new CandidateEffectSummary
+                            {
+                                SourceCategory = request.Kind,
+                                SourceDefinitionId = firstDefId,
+                                CoverageLevel = ValuationCoverageLevel.Partial
+                            };
+                            double totalBonus = 0.0;
+                            foreach (string itemCid in combo)
+                            {
+                                var tmp = itemSummaries[itemCid];
+                                if (tmp.CoverageLevel != ValuationCoverageLevel.Full) allFull = false;
+                                if (isDiscardChoice)
+                                {
+                                    totalBonus -= itemScores[itemCid];
+                                }
+                                else
+                                {
+                                    EffectSpecValuationAnalyzer.AddAssetDelta(comboSummary.SelfDelta, tmp.SelfDelta);
+                                    totalBonus += tmp.MechanismScoreBonus;
+                                    if (tmp.DirectPlayerImpacts != null && tmp.DirectPlayerImpacts.Count > 0)
+                                        comboSummary.DirectPlayerImpacts.AddRange(tmp.DirectPlayerImpacts);
+                                }
+                            }
+                            comboSummary.MechanismScoreBonus = totalBonus;
+                            if (allFull) comboSummary.CoverageLevel = ValuationCoverageLevel.Full;
+                            else comboSummary.CoverageGaps.Add("multi_select:" + request.Kind);
+
+                            output.Add(new BotCandidate
+                            {
+                                CandidateId = $"combo:{emittedCombos}:{comboKey}",
+                                Category = "interaction." + request.Kind,
+                                CommandKind = GameCommandKind.AnswerInteraction,
+                                Command = cmd,
+                                RequestId = request.InteractionId,
+                                RequestKind = request.Kind,
+                                TargetId = combo[0],
+                                OptionIds = combo,
+                                MinSelections = minSel,
+                                MaxSelections = maxSel,
+                                EffectSummary = comboSummary
+                            });
+                            emittedCombos++;
+                        }
+                    }
+                }
+            }
+
+            if (request.AllowDecline && !ids.Contains("decline"))
+            {
+                CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+                if (request.Kind == "operator.dispatch.choose" && output.Count > 0)
+                {
+                    var declineCand = output[output.Count - 1];
+                    declineCand.EffectSummary.IsDeclineOrEnd = false;
+                    declineCand.EffectSummary.SelfDelta.Score = 1;
+                    declineCand.EffectSummary.CoverageLevel = ValuationCoverageLevel.Full;
+                }
+                else if (request.Kind == "operator.replace.choose" && output.Count > 0)
+                {
+                    var ownerNode = view?.Effects?.FirstOrDefault(n => n != null && n.EffectId == request.OwnerEffectId);
+                    bool allowDeclineForScore = ownerNode?.NormalizedArguments?.Properties?.Any(p =>
+                        p.Name == "allowDeclineForScore" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true;
+                    if (allowDeclineForScore || ownerNode?.EffectTypeId == OperatorDispatchFlow.ReplaceTypeId)
+                    {
+                        var declineCand = output[output.Count - 1];
+                        declineCand.EffectSummary.IsDeclineOrEnd = false;
+                        declineCand.EffectSummary.SelfDelta.Score = 1;
+                        declineCand.EffectSummary.CoverageLevel = ValuationCoverageLevel.Full;
+                    }
+                }
+            }
+        }
+
+        private static void EnrichSingleChoiceSummary(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            string cid,
+            string defId,
+            CandidateEffectSummary summary)
+        {
+            if (summary == null || request == null) return;
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var vp = ctx.ValueProfile;
+
+            // 0. 条件式 / 可选确认（action.decline_effect）：仅通过 EffectRegistry 预览并递归核实后才置 Full；否则交 ConditionPairEvaluator
+            if (request.Kind == "action.decline_effect" && cid == "continue")
+            {
+                if (ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
+                        ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, vp, out var condSum) &&
+                    condSum.CoverageLevel == ValuationCoverageLevel.Full)
+                {
+                    double condVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(condSum, vp, view, playerId, ctx.Round);
+                    if (condVal > 0.5)
+                    {
+                        EffectSpecValuationAnalyzer.MergeSummary(summary, condSum);
+                        summary.CoverageLevel = ValuationCoverageLevel.Full;
+                        summary.CoverageGaps.Clear();
+                        return;
+                    }
+                }
+                return;
+            }
+
+            // 1. 事件卡选项（先查 EffectRegistry 事件 Spec 预览 + EventCardDefinition 结构化字段）
+            if (request.Kind == "event_card.option")
+            {
+                TryPopulateEventOptionSummary(ctx, cid, summary);
+                return;
+            }
+
+            // 1b. 非标准可分配影响力令牌循环优选（移除/替换己方影响力时优先选自定义指示物，触发回收循环）
+            if ((request.Kind == "effect.influence.remove.target" || request.Kind == "effect.influence.replace.target") &&
+                ctx.StrategicContext?.EntrepreneurPlan?.HasGangRecycleLoop == true &&
+                view?.ItemZones?.Items != null)
+            {
+                var targetItem = view.ItemZones.Items.FirstOrDefault(i => i != null && string.Equals(i.ItemId, cid, StringComparison.Ordinal));
+                if (targetItem != null &&
+                    targetItem.OwnerSubject?.PlayerId == playerId &&
+                    !string.Equals(targetItem.TypeId, "core.player_marker", StringComparison.Ordinal) &&
+                    CandidateEvaluationContext.BuiltInItemTypes.IsAssignableTo(targetItem.TypeId, "core.influence_marker"))
+                {
+                    summary.MechanismScoreBonus += 14.0;
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+
+            // 2. 角色使用模式 / 顺序
+            if (request.Kind == CharacterLifecycleService.ModeInteractionTypeId ||
+                request.Kind == CharacterLifecycleService.SecondModeInteractionTypeId ||
+                request.Kind == LuaDomainEffectTypeIds.CharacterCardModeInteraction)
+            {
+                string cardDefId = CandidateEvaluationContext.ResolveActiveCharacterDefinitionId(view, request, playerId, out string cardInstId);
+                var preview = ctx.PreviewStateOrNull;
+                double stratVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                    preview, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, ctx.StrategicContext, cardInstId);
+                double tactVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                    preview, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, ctx.StrategicContext, cardInstId);
+                if (cid == CharacterEffectModes.Both)
+                    summary.MechanismScoreBonus = stratVal + tactVal + 4.0;
+                else if (cid == CharacterEffectModes.Strategy)
+                    summary.MechanismScoreBonus = stratVal;
+                else if (cid == CharacterEffectModes.Tactic)
+                    summary.MechanismScoreBonus = tactVal;
+                else
+                    summary.MechanismScoreBonus = 8.0;
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            if (request.Kind == CharacterLifecycleService.OrderInteractionTypeId)
+            {
+                summary.MechanismScoreBonus = cid == CharacterEffectOrders.StrategyFirst ? 10.5 : 10.0;
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            // 3. 设施落位
+            if (request.Kind == FacilityBuildEffectExecutor.PlacementInteractionType)
+            {
+                string facDefId = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "facilityId")?.Value?.StringValue ?? string.Empty;
+                if (!string.IsNullOrEmpty(facDefId) && int.TryParse(cid, NumberStyles.Integer, CultureInfo.InvariantCulture, out int slotIdx))
+                {
+                    summary.FacilityDefinitionId = facDefId;
+                    summary.CityBoardSlotIndex = slotIdx;
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+
+            // 4. 设施选牌
+            if (request.Kind == "facility.build.normal" ||
+                request.Kind == "facility.entry.choice" ||
+                request.Kind == "facility.supply.select")
+            {
+                string facId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                if (!string.IsNullOrEmpty(facId) &&
+                    OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, facId, out var facDef, ctx.PublicDefinitions) &&
+                    facDef != null)
+                {
+                    summary.FacilityDefinitionId = facDef.FacilityId;
+                    summary.CityBoardSlotIndex = -2;
+                    summary.SelfDelta.Score += facDef.Score;
+                    if (facDef.OnBuiltReward != null)
+                    {
+                        foreach (var kv in facDef.OnBuiltReward.Enumerate())
+                            summary.SelfDelta.AddResource(kv.Key, kv.Value);
+                    }
+
+                    if (request.Kind == "facility.build.normal")
+                    {
+                        string reqMode = ResolveRequestedBuildPaymentMode(view, request);
+                        bool allowRes = string.Equals(reqMode, "auto", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(reqMode, "resources", StringComparison.OrdinalIgnoreCase);
+                        bool allowGold = string.Equals(reqMode, "auto", StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals(reqMode, "gold", StringComparison.OrdinalIgnoreCase);
+                        var resCostDelta = ComputeEffectiveFacilityResourceCost(ctx, request, facDef, vp);
+                        var goldCostDelta = new AssetDelta { GoldVoucher = -facDef.GoldVoucherCost };
+                        bool canPayRes = allowRes && EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, resCostDelta);
+                        bool canPayGold = allowGold && facDef.GoldVoucherCost >= 0 && EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, goldCostDelta);
+                        if (canPayRes && canPayGold)
+                        {
+                            double rCost = ctx.Round >= 7
+                                ? -vp.EvaluateEndgameRoundingDelta(ctx.Self?.Resources, resCostDelta).TotalValue
+                                : -vp.EvaluateDelta(resCostDelta, ctx.Round, isExchange: false).TotalValue;
+                            double gCost = ctx.Round >= 7
+                                ? -vp.EvaluateEndgameRoundingDelta(ctx.Self?.Resources, goldCostDelta).TotalValue
+                                : -vp.EvaluateDelta(goldCostDelta, ctx.Round, isExchange: false).TotalValue;
+                            EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, rCost <= gCost ? resCostDelta : goldCostDelta);
+                        }
+                        else if (canPayRes) EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, resCostDelta);
+                        else if (canPayGold) EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, goldCostDelta);
+                        else if (!allowRes && allowGold) EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, goldCostDelta);
+                        else EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, resCostDelta);
+                    }
+
+                    ApplyBlueprintAndFacilityEntryBonus(ctx, request, facDef, summary);
+                    return;
+                }
+            }
+
+            // 4b. 供应区设施淘汰
+            if (request.Kind == ExpansionSetupFlow.SupplyRetirementInteraction)
+            {
+                string facId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                if (!string.IsNullOrEmpty(facId) &&
+                    OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, facId, out var facDef, ctx.PublicDefinitions) &&
+                    facDef != null)
+                {
+                    var selfStyleFit = ctx.StyleEvaluator.EvaluateBestSlotForFacility(view, playerId, facDef.FacilityId, string.Empty);
+                    double selfNeed = (selfStyleFit?.BonusScore ?? 0.0) + (facDef.HasEntryEffect ? 4.0 : 0.0);
+                    double denyValue = facDef.Score * 1.5;
+                    summary.MechanismScoreBonus = denyValue - selfNeed * 0.8;
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+
+            // 4c. 面板设施选择（通过 PromptParameters.operationProfile 区分退休拆除 vs 增益复制）
+            if (request.Kind == FacilityPanelSelectionRequest.InteractionType)
+            {
+                FacilityCardDefinition facDef = null;
+                if (int.TryParse(cid, NumberStyles.Integer, CultureInfo.InvariantCulture, out int slotIdx))
+                {
+                    var built = view?.Map?.Facilities?.FirstOrDefault(f => f.PlayerId == playerId && f.CityBoardSlotIndex == slotIdx);
+                    if (built != null && !string.IsNullOrEmpty(built.FacilityCardId))
+                        OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, built.FacilityCardId, out facDef, ctx.PublicDefinitions);
+                }
+                if (facDef == null)
+                {
+                    string facId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                    if (!string.IsNullOrEmpty(facId))
+                        OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, facId, out facDef, ctx.PublicDefinitions);
+                }
+                if (facDef != null)
+                {
+                    string opProfile = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "operationProfile")?.Value?.StringValue ?? string.Empty;
+                    bool isDestructive = string.Equals(opProfile, ContentLifecycleEffectExecutor.RetireFacilityTypeId, StringComparison.OrdinalIgnoreCase);
+                    double facVal = facDef.Score * 3.0 + (facDef.HasEntryEffect ? 4.0 : 0.0);
+                    if (isDestructive)
+                    {
+                        var feat = ctx.CapabilityInspector.ClassifyFacility(ctx.PreviewStateOrNull, view, playerId, ctx.Round, facDef.FacilityId, vp, out _);
+                        // 万能可退环境设施拆除本身腾槽且得返还
+                        summary.MechanismScoreBonus = feat.IsWildcardRetirable ? 6.0 : -facVal;
+                    }
+                    else
+                    {
+                        summary.MechanismScoreBonus = facVal;
+                    }
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+
+            // 4d. 授勋 / 奖励选择（结构化预览 EffectSpec）
+            if (request.Kind == RewardAcquisitionFlow.InteractionTypeId)
+            {
+                string awardDefId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                if (!string.IsNullOrEmpty(awardDefId) && ctx.EffectRegistry != null && ctx.PreviewStateOrNull != null)
+                {
+                    var decls = ctx.EffectRegistry.GetAbilityDeclarationsForDefinition(awardDefId);
+                    var allSpecs = new List<EffectSpec>();
+                    foreach (var d in decls)
+                    {
+                        if (d == null) continue;
+                        if (!string.IsNullOrEmpty(d.HandlerRef) &&
+                            ctx.EffectRegistry.TryPreviewAbilitySourceHandlerSpecs(ctx.PreviewStateOrNull, d.AbilityId, playerId, cid, d.ActiveFaceId, out var hs) &&
+                            hs != null)
+                        {
+                            allSpecs.AddRange(hs);
+                        }
+                        if (d.Actions != null)
+                        {
+                            foreach (var act in d.Actions)
+                            {
+                                var sref = new AbilitySourceRef { AbilityId = d.AbilityId, DefinitionId = d.DefinitionId, ItemId = cid, AuthorizedPlayerId = playerId };
+                                if (ctx.EffectRegistry.TryPreviewAbilityActionSpecs(ctx.PreviewStateOrNull, sref, act.ActionId, null, out var c, out var b, out var a))
+                                {
+                                    if (c != null) allSpecs.AddRange(c);
+                                    if (b != null) allSpecs.AddRange(b);
+                                    if (a != null) allSpecs.AddRange(a);
+                                }
+                            }
+                        }
+                    }
+                    if (allSpecs.Count > 0)
+                    {
+                        var awardSum = ctx.SpecAnalyzer.AnalyzeSpecs(allSpecs, view, playerId, ctx.Round, vp, cacheKey: "award:" + awardDefId, sourceDefinitionId: awardDefId,
+                            effectRegistry: ctx.EffectRegistry, previewState: ctx.PreviewStateOrNull);
+                        EffectSpecValuationAnalyzer.MergeSummary(summary, awardSum);
+                        if (awardSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            summary.CoverageLevel = awardSum.CoverageLevel;
+                            summary.CoverageGaps.Clear();
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 5. 企业升级选择与科室选择
+            if (request.Kind == "enterprise.department" || request.Kind == "setup.department.choose")
+            {
+                string deptDefId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                if (!string.IsNullOrEmpty(deptDefId))
+                {
+                    double deptScore = EvaluateDepartmentCandidateScore(ctx, deptDefId, cid, summary);
+                    summary.MechanismScoreBonus += deptScore;
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+            if (request.Kind == "enterprise.upgrade" || request.Kind == "round.enterprise.upgrade")
+            {
+                int level = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseLevel(view, playerId, cid);
+                if (level >= 0)
+                {
+                    string entDefId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                    var allEntStates = ctx.GetPlayerEnterpriseStates();
+                    var preview = ctx.PreviewStateOrNull;
+                    double curBestSpecial = ctx.EntFacValuation.ComputeBestUnlockedEnterpriseSpecialValue(preview, view, playerId, allEntStates, vp);
+                    int maxNonFullLevel = 0;
+                    foreach (var st in allEntStates)
+                    {
+                        if (st.Level < 5 && st.Level > maxNonFullLevel) maxNonFullLevel = st.Level;
+                    }
+                    summary.MechanismScoreBonus = EvaluateEnterpriseUpgradeTargetScore(ctx, preview, cid, entDefId, level, maxNonFullLevel, curBestSpecial);
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
+
+            // 6. 企业特效选择（含多企业特效组选择）
+            if (request.Kind == "enterprise.special.group")
+            {
+                double grpScore = ctx.EntFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                    ctx.PreviewStateOrNull, view, playerId,
+                    ctx.GetPlayerEnterpriseStates().Where(s => string.Equals(s.ItemId, cid, StringComparison.Ordinal)).ToList(),
+                    vp, ctx.StrategicContext, out bool canUseGrp, topCount: 1);
+                summary.MechanismScoreBonus = canUseGrp ? Math.Max(4.0, grpScore) : -25.0;
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "enterprise.special")
+            {
+                int idx = request.CandidateIds.IndexOf(cid);
+                var specArr = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "candidateSpecialIds")?.Value;
+                string specId = idx >= 0 && specArr?.Kind == NormalizedValueKind.Array && idx < specArr.Items.Count && specArr.Items[idx]?.Kind == NormalizedValueKind.String
+                    ? specArr.Items[idx].StringValue
+                    : string.Empty;
+                int specialLevel = EnterpriseAndFacilityValuationService.ExtractEnterpriseSpecialLevel(specId, cid);
+
+                bool affordable = true;
+                bool analyzed = false;
+                if (!string.IsNullOrEmpty(specId) &&
+                    ctx.EntFacValuation.TryPreviewEnterpriseAbilitySummary(
+                        ctx.PreviewStateOrNull, view, playerId, ctx.Round, cid, specId, vp, out var specSum) &&
+                    specSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                {
+                    affordable = EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, specSum.SelfDelta) &&
+                                 (specSum.SelfDelta.Score >= 0 || (ctx.Self?.Score ?? 0) >= -specSum.SelfDelta.Score);
+                    EffectSpecValuationAnalyzer.MergeSummary(summary, specSum);
+                    analyzed = true;
+                }
+
+                if (!affordable)
+                {
+                    summary.MechanismScoreBonus = -35.0;
+                }
+                else
+                {
+                    summary.MechanismScoreBonus += analyzed ? specialLevel * 3.8 : 6.0 + specialLevel * 5.2;
+                    if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                    {
+                        summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
+                        if (ctx.Round <= 5 && ctx.GetPlayerEnterpriseStates().Count(s => s.Level < 5) >= 2)
+                        {
+                            summary.MechanismScoreBonus += 4.0;
+                        }
+                    }
+                    var consSpec = ctx.StrategicContext?.Consumption;
+                    if (consSpec != null && consSpec.ScoreConversionBoost > 0.0 &&
+                        (summary.SelfDelta.Score > 0 || summary.SelfDelta.PureOriginium > 0) &&
+                        (summary.SelfDelta.GoldVoucher < 0 || summary.SelfDelta.Originium < 0 || summary.SelfDelta.Iron < 0 || summary.SelfDelta.OriginiumShard < 0))
+                    {
+                        summary.MechanismScoreBonus += consSpec.ScoreConversionBoost;
+                    }
+                }
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            // 6b. 企业家每回合抉择
+            if (request.Kind == EntrepreneurFlow.FaceInteraction)
+            {
+                var candsArr = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "abilitySourceCandidates")?.Value;
+                if (candsArr?.Kind == NormalizedValueKind.Array && candsArr.Items != null)
+                {
+                    foreach (var entry in candsArr.Items)
+                    {
+                        if (entry?.Kind != NormalizedValueKind.Object) continue;
+                        string entryCid = entry.Properties.FirstOrDefault(p => p.Name == "candidateId")?.Value?.StringValue ?? string.Empty;
+                        if (entryCid != cid) continue;
+                        string faceId = entry.Properties.FirstOrDefault(p => p.Name == "faceId")?.Value?.StringValue ?? string.Empty;
+                        string faceDefId = entry.Properties.FirstOrDefault(p => p.Name == "definitionId")?.Value?.StringValue ?? string.Empty;
+                        double score = ctx.CapabilityInspector.EvaluateEntrepreneurFaceSynergyScore(
+                            ctx.PreviewStateOrNull, view, playerId, ctx.Round, faceDefId, faceId, vp, out var faceSum);
+                        EffectSpecValuationAnalyzer.MergeSummary(summary, faceSum);
+                        if (faceSum.CoverageLevel == ValuationCoverageLevel.Full)
+                        {
+                            summary.CoverageLevel = ValuationCoverageLevel.Full;
+                            summary.CoverageGaps.Clear();
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 7. 角色盖牌 / 干员特派选牌与退还 / 开局基础角色选择
+            if (request.Kind == "character.cover.card")
+            {
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                summary.MechanismScoreBonus = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: true);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "operator.dispatch.choose" || request.Kind == "operator.replace.choose")
+            {
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                double candVal = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
+                double minReturnVal = EstimateWeakestReturnableCharacterValue(ctx);
+                int deckCount = ctx.StrategicContext?.CardTracker?.OwnTotalCharacterCount ?? 6;
+                double expectedUses = StrategicContextService.GetOperatorDispatchExpectedUses(ctx.Round, view?.Phase ?? GamePhase.ActionRound1, deckCount);
+                double dispScale = vp.Profile?.StrategicTuning?.DispatchExpectedUsesScale ?? 1.0;
+                double dispEffRatio = vp.GetEffectConversionRatio("operator.dispatch", ctx.Round);
+                double netUpgrade = Math.Max(0.0, candVal - minReturnVal);
+                summary.MechanismScoreBonus = netUpgrade * expectedUses * dispScale * Math.Max(0.3, 1.0 + dispEffRatio);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
+            {
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                summary.MechanismScoreBonus = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "operator.dispatch.return" || request.Kind == "operator.replace.hand")
+            {
+                string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                summary.MechanismScoreBonus = -ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "character.card.destination")
+            {
+                summary.MechanismScoreBonus = EvaluateCharacterCardDestinationScore(view, cid);
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+            if (request.Kind == "effect.map.location.target")
+            {
+                summary.TargetLocationId = cid;
+                summary.SourceCategory = "map.location";
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            // 8. 通用资源单选（如 ChooseResources 候选）
+            if (TryApplyResourceCandidateDelta(cid, summary))
+            {
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+                return;
+            }
+
+            // 9. 动态 Choice 分支执行预览
+            if ((request.Kind == LuaDomainEffectTypeIds.ChoiceExecutionInteraction || request.Kind == "lua.choice") &&
+                ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
+                    ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, vp, out var choiceSum))
+            {
+                EffectSpecValuationAnalyzer.MergeSummary(summary, choiceSum);
+                if (choiceSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                {
+                    summary.CoverageLevel = choiceSum.CoverageLevel;
+                    summary.CoverageGaps.Clear();
+                }
+            }
+        }
+
+        private static void ApplyBlueprintAndFacilityEntryBonus(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            FacilityCardDefinition facDef,
+            CandidateEffectSummary summary)
+        {
+            var entPlanFac = ctx.StrategicContext?.EntrepreneurPlan;
+            if (entPlanFac != null && entPlanFac.HasBlueprintStackPlan)
+            {
+                bool isRedOrBlue = string.Equals(facDef.Color, "red", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(facDef.Color, "blue", StringComparison.OrdinalIgnoreCase);
+                bool hasResReward = facDef.OnBuiltReward != null && facDef.OnBuiltReward.Enumerate().Any(kv => kv.Value > 0);
+
+                if (request.Kind == "facility.supply.select" &&
+                    !string.IsNullOrEmpty(request.PromptKey) &&
+                    request.PromptKey.IndexOf("blueprint.choose_supply", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    entPlanFac.PreferUrbanizationRedBlueInBlueprint)
+                {
+                    if (isRedOrBlue && facDef.Score >= 2) summary.MechanismScoreBonus += 9.5;
+                    else if (isRedOrBlue || facDef.Score >= 2) summary.MechanismScoreBonus += 5.5;
+                }
+                else if (request.Kind == "facility.build.normal" && entPlanFac.PreferResourceFacilitiesForStackBase && ctx.Round <= 4 && hasResReward)
+                {
+                    summary.MechanismScoreBonus += 4.5;
+                }
+            }
+
+            if (facDef.HasEntryEffect)
+            {
+                summary.SourceCategory = "facility.entry_effect";
+                if (ctx.EntFacValuation.TryEvaluateFacilityEntry(
+                        ctx.PreviewStateOrNull, ctx.View, ctx.PlayerId, ctx.Round, facDef.FacilityId, ctx.ValueProfile,
+                        out var entrySum, out double entryVal) &&
+                    entryVal >= 8.0)
+                {
+                    EffectSpecValuationAnalyzer.MergeSummary(summary, entrySum);
+                    summary.CoverageLevel = entrySum.CoverageLevel;
+                    summary.CoverageGaps.Clear();
+                }
+                else
+                {
+                    summary.CoverageLevel = ValuationCoverageLevel.Partial;
+                }
+            }
+            else
+            {
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+            }
+        }
+
+        private static double EvaluateEnterpriseUpgradeTargetScore(
+            CandidateEvaluationContext ctx,
+            GameState previewState,
+            string entItemId,
+            string entDefId,
+            int curLevel,
+            int maxNonFullLevel,
+            double curBestSpecial)
+        {
+            if (curLevel < 0 || curLevel >= 5) return -5.0;
+            double score = ctx.EntFacValuation.EvaluateEnterpriseUpgradeRawProgressionValue(
+                previewState, ctx.View, ctx.PlayerId, entItemId, entDefId, curLevel, curBestSpecial, ctx.ValueProfile);
+
+            var focus = ctx.StrategicContext?.EnterpriseFocus;
+            if (focus != null && !string.IsNullOrEmpty(entDefId))
+            {
+                if (string.Equals(entDefId, focus.PrimaryEnterpriseDefId, StringComparison.Ordinal))
+                    score += 4.5;
+                else if (string.Equals(entDefId, focus.SecondaryEnterpriseDefId, StringComparison.Ordinal))
+                    score += 1.5;
+
+                if (!string.IsNullOrEmpty(focus.OpeningAcceleratorDefId) &&
+                    string.Equals(entDefId, focus.OpeningAcceleratorDefId, StringComparison.Ordinal) &&
+                    curLevel < focus.AcceleratorTargetLevel &&
+                    ctx.Round <= 5)
+                {
+                    var allStates = ctx.GetPlayerEnterpriseStates();
+                    if (allStates.Any(s => !string.Equals(s.DefId, entDefId, StringComparison.Ordinal) && s.Level < 5))
+                    {
+                        double unlockBonus = focus.AcceleratorTargetLevel == 1 ? 8.5 : 5.0;
+                        if (ctx.HasEnterpriseSpecialTriggerInHandOrCovered())
+                            unlockBonus += 7.0;
+                        score += unlockBonus;
+                    }
+                }
+            }
+
+            if (maxNonFullLevel > 0)
+            {
+                if (curLevel == maxNonFullLevel) score += 3.5 + curLevel * 1.5;
+                else if (curLevel > 0) score += curLevel * 0.8;
+            }
+            return score;
+        }
+
+        private static double EstimateWeakestReturnableCharacterValue(CandidateEvaluationContext ctx)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null || playerId <= 0)
+                return 14.0;
+
+            var returnableZones = new HashSet<string>(
+                view.ItemZones.Zones
+                    .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == playerId &&
+                                (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_discard"))
+                    .Select(z => z.Zone.ZoneId),
+                StringComparer.Ordinal);
+            if (returnableZones.Count == 0) return 14.0;
+
+            double minVal = double.PositiveInfinity;
+            var preview = ctx.PreviewStateOrNull;
+            foreach (var it in view.ItemZones.Items)
+            {
+                if (it == null || !returnableZones.Contains(it.ZoneId) || string.IsNullOrEmpty(it.DefinitionId))
+                    continue;
+                if (!CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(it.TypeId, "core.character_card_use"))
+                    continue;
+                double v = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
+                    preview, view, playerId, it.DefinitionId, ctx.ValueProfile, ctx.StrategicContext, checkCurrentAffordability: false);
+                if (v < minVal) minVal = v;
+            }
+            return double.IsPositiveInfinity(minVal) ? 14.0 : minVal;
+        }
+
+        private static void TryPopulateEventOptionSummary(
+            CandidateEvaluationContext ctx,
+            string candidateId,
+            CandidateEffectSummary summary)
+        {
+            if (string.IsNullOrEmpty(candidateId) || summary == null) return;
+            if (!ctx.EventOptionIndex.TryGetValue(candidateId, out var entry)) return;
+
+            var card = entry.Card;
+            var choice = entry.Choice;
+            int idx = entry.Index;
+            bool extractedAny = false;
+
+            // 1. 优先通过 EffectRegistry 预览事件选项的完整 EffectSpec 树
+            string choiceId = choice?.ChoiceId ?? string.Empty;
+            var preview = ctx.PreviewStateOrNull;
+            if (ctx.EffectRegistry != null && preview != null &&
+                ctx.EffectRegistry.TryPreviewEventCardSpecs(preview, ctx.PlayerId, card.CardId, choiceId, string.Empty, out var evSpecs) &&
+                evSpecs != null && evSpecs.Count > 0)
+            {
+                var evSum = ctx.SpecAnalyzer.AnalyzeSpecs(
+                    evSpecs,
+                    ctx.View,
+                    ctx.PlayerId,
+                    ctx.Round,
+                    ctx.ValueProfile,
+                    cacheKey: "event_opt:" + candidateId,
+                    sourceCategory: "event_card.option",
+                    sourceDefinitionId: card.CardId,
+                    effectRegistry: ctx.EffectRegistry,
+                    previewState: preview);
+                EffectSpecValuationAnalyzer.MergeSummary(summary, evSum);
+                if (evSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                {
+                    extractedAny = true;
+                }
+            }
+
+            // 2. 回退读取 EventCardDefinition 内建结构化 ChoiceRewards / ChoicePendingEffects
+            if (!extractedAny)
+            {
+                if (card.ChoiceRewards != null && idx >= 0 && idx < card.ChoiceRewards.Count && card.ChoiceRewards[idx] != null)
+                {
+                    foreach (var kv in card.ChoiceRewards[idx].Enumerate())
+                    {
+                        if (kv.Value != 0)
+                        {
+                            summary.SelfDelta.AddResource(kv.Key, kv.Value);
+                            extractedAny = true;
+                        }
+                    }
+                }
+                if (card.ChoicePendingEffects != null && idx >= 0 && idx < card.ChoicePendingEffects.Count && card.ChoicePendingEffects[idx] != null)
+                {
+                    foreach (var eff in card.ChoicePendingEffects[idx])
+                    {
+                        if (eff == null) continue;
+                        if (eff.Kind == EventEffectKind.GainScore && eff.TargetScope == EventEffectTargetScope.Self)
+                        {
+                            summary.SelfDelta.Score += eff.Amount;
+                            extractedAny = true;
+                        }
+                        else if (eff.Kind == EventEffectKind.GrantResource && eff.TargetScope == EventEffectTargetScope.Self)
+                        {
+                            summary.SelfDelta.AddResource(eff.ResourceType, eff.Amount);
+                            extractedAny = true;
+                        }
+                        else if (eff.Kind == EventEffectKind.PlaceInfluence)
+                        {
+                            summary.SelfDelta.PlaceInfluenceCount += Math.Max(1, eff.Amount);
+                            if (eff.CostAmount > 0) summary.SelfDelta.AddResource(eff.CostResourceType, -eff.CostAmount);
+                            extractedAny = true;
+                        }
+                    }
+                }
+            }
+
+            if (extractedAny)
+            {
+                if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                {
+                    summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
+                }
+                summary.SourceDefinitionId = card.CardId;
+                summary.CoverageLevel = ValuationCoverageLevel.Full;
+                summary.CoverageGaps.Clear();
+            }
+        }
+
+        private static void EnumerateAllocationSequenceCandidates(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            int total = Math.Max(1, (int)CandidateEvaluationContext.ReadParamInt(request, "totalExecutions", 1));
+            var allowEndVal = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "allowEndAction")?.Value;
+            bool allowEnd = allowEndVal?.Kind == NormalizedValueKind.Boolean && allowEndVal.BooleanValue;
+            var rowsVal = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "rowMaximums")?.Value;
+
+            var rowMax = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (rowsVal?.Kind == NormalizedValueKind.Object && rowsVal.Properties != null)
+            {
+                foreach (var p in rowsVal.Properties)
+                {
+                    if (p.Value?.Kind == NormalizedValueKind.Integer)
+                        rowMax[p.Name] = Math.Max(0, checked((int)p.Value.IntegerValue));
+                }
+            }
+
+            var optionIds = request.CandidateIds ?? new List<string>();
+            var vp = ctx.ValueProfile;
+
+            // 结构化评估每个 Allocation row 选项的单步净值（零中文文本解析）
+            var optSummaries = new Dictionary<string, CandidateEffectSummary>(StringComparer.Ordinal);
+            var optStepScores = new Dictionary<string, double>(StringComparer.Ordinal);
+
+            ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
+                ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, vp, out var allocOverall);
+
+            foreach (string optId in optionIds)
+            {
+                var stepSum = new CandidateEffectSummary
+                {
+                    SourceCategory = request.Kind,
+                    SourceDefinitionId = optId,
+                    CoverageLevel = ValuationCoverageLevel.Partial
+                };
+                if (EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(optId, out var luaOpt))
+                {
+                    EffectSpecValuationAnalyzer.MergeSummary(stepSum, luaOpt);
+                    stepSum.CoverageLevel = ValuationCoverageLevel.Full;
+                }
+                else if (allocOverall != null && allocOverall.CoverageLevel == ValuationCoverageLevel.Full && optionIds.Count == 1)
+                {
+                    EffectSpecValuationAnalyzer.MergeSummary(stepSum, allocOverall);
+                    stepSum.CoverageLevel = ValuationCoverageLevel.Full;
+                }
+                optSummaries[optId] = stepSum;
+                double v = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(stepSum, vp, view, playerId, ctx.Round);
+                if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, stepSum.SelfDelta)) v -= 40.0;
+                optStepScores[optId] = v;
+            }
+
+            var sortedOptionIds = optionIds.OrderByDescending(id => optStepScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList();
+            var emittedJson = new HashSet<string>(StringComparer.Ordinal);
+
+            void TryEmit(List<string> seq, string submitKind, string label)
+            {
+                var nv = ItemTransferEffectExecutor.Object(
+                    "sequence", ItemTransferEffectExecutor.Strings(seq),
+                    "submitKind", NormalizedValue.CreateString(submitKind),
+                    "candidateSetId", NormalizedValue.CreateString(request.CandidateSetId ?? string.Empty),
+                    "candidateSetVersion", NormalizedValue.CreateInteger(Math.Max(1, request.CandidateSetVersion)));
+                string json = AllocationSequenceAnswerJson.Encode(nv);
+                if (!emittedJson.Add(json)) return;
+
+                var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                cmd.Parameters[AllocationSequenceAnswerJson.Parameter] = json;
+                bool isEnd = submitKind == "end_action" && seq.Count == 0;
+                var summary = new CandidateEffectSummary
+                {
+                    SourceCategory = request.Kind,
+                    SourceDefinitionId = seq.Count > 0 ? seq[0] : string.Empty,
+                    IsDeclineOrEnd = isEnd,
+                    IsOptional = allowEnd,
+                    CoverageLevel = isEnd ? ValuationCoverageLevel.Full : ValuationCoverageLevel.Partial
+                };
+
+                if (!isEnd)
+                {
+                    bool allFull = seq.Count > 0;
+                    foreach (string stepId in seq)
+                    {
+                        if (optSummaries.TryGetValue(stepId, out var ss))
+                        {
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, ss);
+                            if (ss.CoverageLevel != ValuationCoverageLevel.Full) allFull = false;
+                        }
+                        else
+                        {
+                            allFull = false;
+                        }
+                    }
+                    if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
+                        summary.MechanismScoreBonus -= 50.0;
+
+                    if (allFull) summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    else summary.CoverageGaps.Add("alloc_seq:" + string.Join(",", seq));
+                }
+
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "alloc_seq:" + label,
+                    Category = isEnd ? "interaction.decline" : "interaction." + request.Kind,
+                    CommandKind = GameCommandKind.AnswerInteraction,
+                    Command = cmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    TargetId = seq.Count > 0 ? seq[0] : string.Empty,
+                    EffectSummary = summary
+                });
+            }
+
+            foreach (string primary in sortedOptionIds)
+            {
+                int primaryCap = rowMax.TryGetValue(primary, out int pc) ? pc : total;
+                if (primaryCap <= 0) continue;
+
+                var seq = new List<string>(total);
+                for (int k = 0; k < primaryCap && seq.Count < total; k++) seq.Add(primary);
+                foreach (string other in sortedOptionIds)
+                {
+                    if (other == primary || seq.Count >= total) continue;
+                    int otherCap = rowMax.TryGetValue(other, out int oc) ? oc : total;
+                    for (int k = 0; k < otherCap && seq.Count < total; k++) seq.Add(other);
+                }
+
+                if (seq.Count == total) TryEmit(seq, "confirm", "confirm_" + primary);
+                else if (allowEnd && seq.Count > 0) TryEmit(seq, "end_action", "partial_end_" + primary);
+            }
+
+            if (allowEnd)
+            {
+                var positivePrefix = new List<string>(total);
+                var runningDelta = new AssetDelta();
+                foreach (string opt in sortedOptionIds)
+                {
+                    if (optStepScores[opt] <= 0.0) break;
+                    int cap = rowMax.TryGetValue(opt, out int c) ? c : total;
+                    var ss = optSummaries[opt];
+                    for (int k = 0; k < cap && positivePrefix.Count < total; k++)
+                    {
+                        var trial = new AssetDelta();
+                        EffectSpecValuationAnalyzer.AddAssetDelta(trial, runningDelta);
+                        EffectSpecValuationAnalyzer.AddAssetDelta(trial, ss.SelfDelta);
+                        if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, trial)) break;
+                        runningDelta = trial;
+                        positivePrefix.Add(opt);
+                    }
+                }
+                if (positivePrefix.Count > 0 && positivePrefix.Count < total)
+                    TryEmit(positivePrefix, "end_action", "best_affordable_prefix");
+            }
+
+            if (sortedOptionIds.Count > 1)
+            {
+                var used = new Dictionary<string, int>(StringComparer.Ordinal);
+                var alt = new List<string>(total);
+                bool added = true;
+                while (alt.Count < total && added)
+                {
+                    added = false;
+                    foreach (string opt in sortedOptionIds)
+                    {
+                        if (alt.Count >= total) break;
+                        int cap = rowMax.TryGetValue(opt, out int c) ? c : total;
+                        used.TryGetValue(opt, out int cur);
+                        if (cur < cap)
+                        {
+                            alt.Add(opt);
+                            used[opt] = cur + 1;
+                            added = true;
+                        }
+                    }
+                }
+                if (alt.Count == total) TryEmit(alt, "confirm", "confirm_interleaved");
+                else if (allowEnd && alt.Count > 0) TryEmit(alt, "end_action", "partial_end_interleaved");
+            }
+
+            if (allowEnd) TryEmit(new List<string>(), "end_action", "end_empty");
+        }
+
+        private static void EnumerateBoundedResourceAllocations(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            var min = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "minAmount")?.Value;
+            var max = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "maxAmount")?.Value;
+            var rows = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "rowMaximums")?.Value;
+            if (min?.Kind != NormalizedValueKind.Integer || max?.Kind != NormalizedValueKind.Integer || rows?.Kind != NormalizedValueKind.Object)
+                return;
+
+            var limits = rows.Properties
+                .Where(p => p.Value?.Kind == NormalizedValueKind.Integer)
+                .ToDictionary(p => p.Name, p => checked((int)p.Value.IntegerValue), StringComparer.Ordinal);
+
+            int minAmt = checked((int)min.IntegerValue);
+            int maxAmt = checked((int)max.IntegerValue);
+
+            double UnitPayCost(string resName)
+            {
+                if (!Enum.TryParse(resName, out ResourceType rt)) return 10.0;
+                var d = new AssetDelta();
+                d.AddResource(rt, -1);
+                return ctx.Round >= 7
+                    ? -ctx.ValueProfile.EvaluateEndgameRoundingDelta(ctx.Self?.Resources, d).TotalValue
+                    : -ctx.ValueProfile.EvaluateDelta(d, ctx.Round, isExchange: false).TotalValue;
+            }
+
+            var cheapestOrder = request.CandidateIds.OrderBy(UnitPayCost).ThenBy(id => id, StringComparer.Ordinal).ToList();
+            var orders = new List<IEnumerable<string>>
+            {
+                cheapestOrder,
+                request.CandidateIds,
+                request.CandidateIds.AsEnumerable().Reverse()
+            };
+
+            var targets = new HashSet<int> { minAmt, maxAmt };
+            foreach (int total in targets.OrderBy(t => t))
+            {
+                foreach (var order in orders)
+                {
+                    int remaining = total;
+                    var parts = new Dictionary<string, int>(StringComparer.Ordinal);
+                    var cost = new AssetDelta();
+                    foreach (string id in order)
+                    {
+                        int limit = limits.TryGetValue(id, out int l) ? l : 0;
+                        int take = Math.Min(remaining, limit);
+                        remaining -= take;
+                        parts[id] = take;
+                        if (Enum.TryParse(id, out ResourceType rt)) cost.AddResource(rt, take);
+                    }
+                    if (remaining != 0) continue;
+
+                    string encoded = string.Join(",", request.CandidateIds.Select(id => id + "=" + (parts.TryGetValue(id, out int v) ? v : 0).ToString(CultureInfo.InvariantCulture)));
+                    if (!ResourceAllocationAnswer.TryParseBounded(encoded, request.CandidateIds, minAmt, maxAmt, limits, out _, out _))
+                        continue;
+
+                    if (output.Any(c => c.CandidateId == "alloc:" + encoded)) continue;
+                    var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
+                    cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = encoded;
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = "alloc:" + encoded,
+                        Category = "interaction.bounded_resource_allocation",
+                        CommandKind = GameCommandKind.AnswerInteraction,
+                        Command = cmd,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        KnownCost = cost,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = request.Kind,
+                            SelfDelta = CandidateEvaluationContext.NegateDelta(cost),
+                            CoverageLevel = ValuationCoverageLevel.Full
+                        }
+                    });
+                }
+            }
+        }
+
+        private static void EnumerateFixedResourceAllocations(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            string totalEntry = request.CandidateIds.FirstOrDefault(id => id.StartsWith("total:", StringComparison.Ordinal));
+            if (totalEntry == null || !int.TryParse(totalEntry.Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out int total))
+                return;
+            var resourceNames = request.CandidateIds.Where(id => !id.StartsWith("total:", StringComparison.Ordinal)).ToList();
+            var emitted = new HashSet<string>(StringComparer.Ordinal);
+
+            void TryEmitAllocation(Dictionary<string, int> alloc)
+            {
+                string encoded = string.Join(",", alloc.Where(kv => kv.Value > 0).Select(kv => kv.Key + "=" + kv.Value.ToString(CultureInfo.InvariantCulture)));
+                if (string.IsNullOrEmpty(encoded) || !emitted.Add(encoded)) return;
+                if (!ResourceAllocationAnswer.TryParse(encoded, resourceNames, total, out _, out _)) return;
+
+                var delta = new AssetDelta();
+                foreach (var kv in alloc)
+                {
+                    if (kv.Value > 0 && Enum.TryParse(kv.Key, out ResourceType rt))
+                        delta.AddResource(rt, kv.Value);
+                }
+                var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
+                cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = encoded;
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "gain_alloc:" + encoded,
+                    Category = "interaction.resource_allocation",
+                    CommandKind = GameCommandKind.AnswerInteraction,
+                    Command = cmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = request.Kind,
+                        SelfDelta = delta,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
+
+            foreach (string res in resourceNames)
+            {
+                TryEmitAllocation(new Dictionary<string, int>(StringComparer.Ordinal) { [res] = total });
+            }
+
+            if (total >= 2 && resourceNames.Count >= 2)
+            {
+                var selfRes = ctx.Self?.Resources;
+                if (selfRes != null)
+                {
+                    var thresholds = new List<(string Name, int Need, double GainPerUnit)>();
+                    foreach (string res in resourceNames)
+                    {
+                        if (!Enum.TryParse(res, out ResourceType rt)) continue;
+                        int step = rt == ResourceType.Originium ? 9 : rt == ResourceType.OriginiumShard ? 8 : rt == ResourceType.Iron ? 6 : 0;
+                        if (step <= 0) continue;
+                        int have = rt == ResourceType.Originium ? selfRes.Originium : rt == ResourceType.OriginiumShard ? selfRes.OriginiumShard : selfRes.Iron;
+                        int rem = have % step;
+                        int need = rem == 0 ? step : (step - rem);
+                        if (need > 0 && need <= total)
+                            thresholds.Add((res, need, 1.0 / need));
+                    }
+                    if (thresholds.Count > 0)
+                    {
+                        var mix = new Dictionary<string, int>(StringComparer.Ordinal);
+                        int left = total;
+                        foreach (var th in thresholds.OrderByDescending(x => x.GainPerUnit))
+                        {
+                            if (left >= th.Need)
+                            {
+                                mix[th.Name] = (mix.TryGetValue(th.Name, out int prev) ? prev : 0) + th.Need;
+                                left -= th.Need;
+                            }
+                        }
+                        if (left > 0)
+                        {
+                            string bestRes = resourceNames.OrderByDescending(r =>
+                            {
+                                if (!Enum.TryParse(r, out ResourceType rt)) return 0.0;
+                                var d = new AssetDelta();
+                                d.AddResource(rt, 1);
+                                return ctx.ValueProfile.EvaluateDelta(d, ctx.Round, isExchange: false).TotalValue;
+                            }).First();
+                            mix[bestRes] = (mix.TryGetValue(bestRes, out int prev) ? prev : 0) + left;
+                        }
+                        TryEmitAllocation(mix);
+                    }
+                }
+
+                var topRes = resourceNames.Take(3).ToList();
+                int half = total / 2;
+                for (int i = 0; i < topRes.Count; i++)
+                {
+                    for (int j = i + 1; j < topRes.Count; j++)
+                    {
+                        TryEmitAllocation(new Dictionary<string, int>(StringComparer.Ordinal)
+                        {
+                            [topRes[i]] = half,
+                            [topRes[j]] = total - half
+                        });
+                    }
+                }
+            }
+        }
+
+        private static void EnumerateResourceSaleCandidates(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            var ids = request.CandidateIds ?? new List<string>();
+            var idSet = new HashSet<string>(ids, StringComparer.Ordinal);
+            string[] resKeys = { "originium", "originium-shard", "iron", "pure-originium" };
+            var maxByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (string key in resKeys) maxByKey[key] = 0;
+
+            foreach (string cid in ids)
+            {
+                var parts = cid.Split('|');
+                if (parts.Length == 3 && parts[0] == "sale" && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int amt))
+                {
+                    if (maxByKey.TryGetValue(parts[1], out int prev) && amt > prev)
+                        maxByKey[parts[1]] = amt;
+                }
+            }
+
+            var emitted = new HashSet<string>(StringComparer.Ordinal);
+            void TryEmitSale(int o, int s, int i, int p, string tag)
+            {
+                var chosen = new List<string>();
+                if (o > 0) chosen.Add("sale|originium|" + o.ToString(CultureInfo.InvariantCulture));
+                if (s > 0) chosen.Add("sale|originium-shard|" + s.ToString(CultureInfo.InvariantCulture));
+                if (i > 0) chosen.Add("sale|iron|" + i.ToString(CultureInfo.InvariantCulture));
+                if (p > 0) chosen.Add("sale|pure-originium|" + p.ToString(CultureInfo.InvariantCulture));
+                if (chosen.Count == 0)
+                {
+                    if (!idSet.Contains("sale|originium|0")) return;
+                    chosen.Add("sale|originium|0");
+                }
+                if (chosen.Count < request.MinSelections || chosen.Count > request.MaxSelections) return;
+                if (chosen.Any(c => !idSet.Contains(c))) return;
+
+                string key = string.Join(",", chosen);
+                if (!emitted.Add(key)) return;
+
+                int revenue = o * ResourceSaleService.OriginiumUnitPrice
+                            + s * ResourceSaleService.OriginiumShardUnitPrice
+                            + i * ResourceSaleService.IronUnitPrice
+                            + p * ResourceSaleService.PureOriginiumUnitPrice;
+                var delta = new AssetDelta
+                {
+                    Originium = -o,
+                    OriginiumShard = -s,
+                    Iron = -i,
+                    PureOriginium = -p,
+                    GoldVoucher = revenue
+                };
+
+                var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
+                cmd.OptionIds.AddRange(chosen);
+                double saleLiqBonus = 0.0;
+                var cons = ctx.StrategicContext?.Consumption;
+                var selfResNow = ctx.Self?.Resources;
+                if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && revenue > 0)
+                {
+                    int curGold = selfResNow?.GoldVoucher ?? 0;
+                    if (cons.HasGoldToScoreOutlet && curGold < cons.GoldReserveTarget)
+                        saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(10.0, revenue * 0.28);
+                    else
+                        saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(6.0, revenue * 0.16);
+                }
+                if (cons != null && selfResNow != null && ctx.Round <= 7 && (o + s + i) > 0)
+                {
+                    int breach = 0;
+                    if (o > 0 && cons.ReservedOriginium > 0 && selfResNow.Originium - o < cons.ReservedOriginium)
+                        breach += Math.Min(o, cons.ReservedOriginium - (selfResNow.Originium - o));
+                    if (s > 0 && cons.ReservedShard > 0 && selfResNow.OriginiumShard - s < cons.ReservedShard)
+                        breach += Math.Min(s, cons.ReservedShard - (selfResNow.OriginiumShard - s));
+                    if (i > 0 && cons.ReservedIron > 0 && selfResNow.Iron - i < cons.ReservedIron)
+                        breach += Math.Min(i, cons.ReservedIron - (selfResNow.Iron - i));
+                    if (breach > 0)
+                    {
+                        double resScale = ctx.ValueProfile.Profile?.StrategicTuning?.ReservationWeightScale ?? 1.0;
+                        saleLiqBonus -= breach * 4.5 * resScale;
+                    }
+                }
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "sell:" + tag,
+                    Category = "interaction.resource_sell",
+                    CommandKind = GameCommandKind.AnswerInteraction,
+                    Command = cmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    OptionIds = chosen,
+                    MinSelections = request.MinSelections,
+                    MaxSelections = request.MaxSelections,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "resource_sell",
+                        SelfDelta = delta,
+                        MechanismScoreBonus = saleLiqBonus,
+                        IsExchange = true,
+                        IsDeclineOrEnd = (o == 0 && s == 0 && i == 0 && p == 0),
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
+
+            int maxO = maxByKey["originium"];
+            int maxS = maxByKey["originium-shard"];
+            int maxI = maxByKey["iron"];
+            int maxP = maxByKey["pure-originium"];
+
+            TryEmitSale(0, 0, 0, 0, "none");
+            foreach (int v in new[] { 1, maxO % 9, maxO / 2, maxO })
+                if (v > 0 && v <= maxO) TryEmitSale(v, 0, 0, 0, "o_" + v);
+            foreach (int v in new[] { 1, maxS % 8, maxS / 2, maxS })
+                if (v > 0 && v <= maxS) TryEmitSale(0, v, 0, 0, "s_" + v);
+            foreach (int v in new[] { 1, maxI % 6, maxI / 2, maxI })
+                if (v > 0 && v <= maxI) TryEmitSale(0, 0, v, 0, "i_" + v);
+            if (maxP > 0) TryEmitSale(0, 0, 0, 1, "p_1");
+
+            int remO = maxO % 9, remS = maxS % 8, remI = maxI % 6;
+            if (remO + remS + remI > 0) TryEmitSale(remO, remS, remI, 0, "remainders");
+
+            int surO = Math.Max(0, maxO - 2), surS = Math.Max(0, maxS - 2), surI = Math.Max(0, maxI - 2);
+            if (surO + surS + surI > 0) TryEmitSale(surO, surS, surI, 0, "surplus_keep2");
+
+            if (maxO + maxS + maxI > 0) TryEmitSale(maxO, maxS, maxI, 0, "all_basic");
+        }
+
+        private static void EnumerateNormalEffectBuildCandidates(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            string promptExpectedZone = request.PromptParameters?.Properties
+                ?.FirstOrDefault(p => p.Name == "expectedSourceZoneId")?.Value?.StringValue ?? string.Empty;
+            bool hasPaymentSub = ctx.CapabilityInspector.HasActivePaymentSubstitution(view, playerId);
+
+            var builtUniqueGroups = new HashSet<string>(StringComparer.Ordinal);
+            var occupiedSlots = new HashSet<int>();
+            if (view?.Map?.Facilities != null)
+            {
+                foreach (var bf in view.Map.Facilities)
+                {
+                    if (bf == null || bf.PlayerId != playerId) continue;
+                    if (bf.CityBoardSlotIndex >= 0) occupiedSlots.Add(bf.CityBoardSlotIndex);
+                    if (!string.IsNullOrEmpty(bf.FacilityCardId) &&
+                        OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, bf.FacilityCardId, out var builtDef, ctx.PublicDefinitions) &&
+                        builtDef != null && builtDef.Unique)
+                    {
+                        builtUniqueGroups.Add(string.IsNullOrEmpty(builtDef.UniqueGroupId) ? builtDef.FacilityId : builtDef.UniqueGroupId);
+                    }
+                }
+            }
+            bool boardFull = occupiedSlots.Count >= BuildFacilityService.CityBoardSlotCount;
+            bool hasFormalSlotQueries = ctx.EffectRegistry?.FacilityBuildQueries != null && ctx.PreviewStateOrNull != null;
+            string requestedPaymentMode = ResolveRequestedBuildPaymentMode(view, request);
+            bool allowResMode = string.Equals(requestedPaymentMode, "auto", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(requestedPaymentMode, "resources", StringComparison.OrdinalIgnoreCase);
+            bool allowGoldMode = string.Equals(requestedPaymentMode, "auto", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(requestedPaymentMode, "gold", StringComparison.OrdinalIgnoreCase);
+
+            int addedPayable = 0;
+            BotCandidate fallbackCandidate = null;
+            foreach (string cid in request.CandidateIds)
+            {
+                if (string.IsNullOrEmpty(cid) || cid == "choice.skip" || cid == "decline") continue;
+                var item = view?.ItemZones?.Items?.FirstOrDefault(i => i != null && string.Equals(i.ItemId, cid, StringComparison.Ordinal));
+                string sourceZoneId = !string.IsNullOrEmpty(promptExpectedZone) ? promptExpectedZone : (item?.ZoneId ?? string.Empty);
+                if (string.IsNullOrEmpty(sourceZoneId)) continue;
+
+                string defId = !string.IsNullOrEmpty(item?.DefinitionId) ? item.DefinitionId : CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, cid);
+                FacilityCardDefinition facDef = null;
+                if (!string.IsNullOrEmpty(defId))
+                    OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, defId, out facDef, ctx.PublicDefinitions);
+                if (facDef != null && facDef.Unique && builtUniqueGroups.Contains(string.IsNullOrEmpty(facDef.UniqueGroupId) ? facDef.FacilityId : facDef.UniqueGroupId))
+                    continue;
+
+                bool overlayOnlyForCid = false;
+                int overlayRemoveOwnCount = 0;
+                if (hasFormalSlotQueries)
+                {
+                    try
+                    {
+                        var resolvedSlots = ctx.EffectRegistry.FacilityBuildQueries.ResolveSlots(
+                            ctx.PreviewStateOrNull, playerId, cid, request.OwnerEffectId ?? string.Empty);
+                        if (resolvedSlots == null || resolvedSlots.Count == 0) continue;
+                        if (resolvedSlots.All(s => s.IsOverlay))
+                        {
+                            overlayOnlyForCid = true;
+                            overlayRemoveOwnCount = ComputeMinimumOverlayOwnRemovalCount(ctx, resolvedSlots);
+                        }
+                    }
+                    catch
+                    {
+                        if (boardFull) continue;
+                    }
+                }
+                else if (boardFull)
+                {
+                    continue;
+                }
+
+                var resCostDelta = facDef != null
+                    ? ComputeEffectiveFacilityResourceCost(ctx, request, facDef, ctx.ValueProfile)
+                    : new AssetDelta();
+                var goldCostDelta = new AssetDelta { GoldVoucher = -(facDef?.GoldVoucherCost ?? 0) };
+                bool canPayRes = allowResMode && facDef != null && EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, resCostDelta);
+                bool canPayGold = allowGoldMode && facDef != null && facDef.GoldVoucherCost >= 0 && EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, goldCostDelta);
+
+                var modesToEmit = new List<(string Mode, AssetDelta CostDelta)>();
+                if (canPayRes) modesToEmit.Add(("resources", resCostDelta));
+                if (canPayGold) modesToEmit.Add(("gold", goldCostDelta));
+                if (modesToEmit.Count == 0 && hasPaymentSub && facDef != null)
+                {
+                    if (allowResMode) modesToEmit.Add(("resources", resCostDelta));
+                    else if (allowGoldMode) modesToEmit.Add(("gold", goldCostDelta));
+                }
+                if (modesToEmit.Count == 0 && !request.AllowDecline && fallbackCandidate == null)
+                {
+                    if (!allowResMode && allowGoldMode) modesToEmit.Add(("gold", goldCostDelta));
+                    else modesToEmit.Add(("resources", resCostDelta));
+                }
+
+                foreach (var (mode, costDelta) in modesToEmit)
+                {
+                    var cmd = new GameCommand
+                    {
+                        PlayerId = playerId,
+                        Kind = GameCommandKind.PreparePaymentDraft,
+                        TargetId = cid
+                    };
+                    cmd.Parameters["operation"] = "prepare_effect_build";
+                    cmd.Parameters["selectionOwnerEffectId"] = request.OwnerEffectId;
+                    cmd.Parameters["selectionInteractionId"] = request.InteractionId;
+                    cmd.Parameters["selectionCandidateSetId"] = request.CandidateSetId ?? string.Empty;
+                    cmd.Parameters["selectionCandidateSetVersion"] = Math.Max(1, request.CandidateSetVersion).ToString(CultureInfo.InvariantCulture);
+                    cmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
+                    cmd.Parameters["paymentMode"] = mode;
+                    cmd.Parameters["expectedSourceZoneId"] = sourceZoneId;
+
+                    var summary = new CandidateEffectSummary
+                    {
+                        SourceCategory = request.Kind,
+                        SourceDefinitionId = defId ?? string.Empty,
+                        IsOverlayBuild = overlayOnlyForCid,
+                        CoverageLevel = ValuationCoverageLevel.Partial
+                    };
+                    if (facDef != null)
+                    {
+                        summary.FacilityDefinitionId = facDef.FacilityId;
+                        summary.CityBoardSlotIndex = -2;
+                        summary.SelfDelta = new AssetDelta
+                        {
+                            Score = facDef.Score,
+                            RemoveOwnInfluenceCount = overlayRemoveOwnCount
+                        };
+                        if (facDef.OnBuiltReward != null)
+                        {
+                            foreach (var kv in facDef.OnBuiltReward.Enumerate())
+                                summary.SelfDelta.AddResource(kv.Key, kv.Value);
+                        }
+                        EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, costDelta);
+                        ApplyBlueprintAndFacilityEntryBonus(ctx, request, facDef, summary);
+                    }
+
+                    var candidate = new BotCandidate
+                    {
+                        CandidateId = $"effect_build:{cid}:{mode}",
+                        Category = "interaction." + request.Kind,
+                        CommandKind = GameCommandKind.PreparePaymentDraft,
+                        Command = cmd,
+                        TargetId = cid,
+                        RequestId = request.InteractionId,
+                        RequestKind = request.Kind,
+                        SourceId = defId ?? string.Empty,
+                        OptionIds = new List<string> { cid },
+                        KnownCost = CandidateEvaluationContext.NegateDelta(costDelta),
+                        EffectSummary = summary
+                    };
+
+                    if (canPayRes || canPayGold || hasPaymentSub)
+                    {
+                        output.Add(candidate);
+                        addedPayable++;
+                    }
+                    else if (fallbackCandidate == null)
+                    {
+                        fallbackCandidate = candidate;
+                    }
+                }
+            }
+
+            if (addedPayable == 0 && fallbackCandidate != null && !request.AllowDecline)
+                output.Add(fallbackCandidate);
+            if (request.AllowDecline)
+                CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+        }
+
+        private static string ResolveRequestedBuildPaymentMode(GameStateView view, InteractionView request)
+        {
+            string pMode = request?.PromptParameters?.Properties?.FirstOrDefault(p => p.Name == "paymentMode")?.Value?.StringValue;
+            if (!string.IsNullOrEmpty(pMode)) return pMode;
+
+            if (!string.IsNullOrEmpty(request?.OwnerEffectId) && view?.Effects != null)
+            {
+                var ownerNode = view.Effects.FirstOrDefault(n => n != null && n.EffectId == request.OwnerEffectId);
+                string nMode = ownerNode?.NormalizedArguments?.Properties?.FirstOrDefault(p => p.Name == "paymentMode")?.Value?.StringValue;
+                if (!string.IsNullOrEmpty(nMode)) return nMode;
+            }
+            return "auto";
+        }
+
+        private static int ComputeMinimumOverlayOwnRemovalCount(
+            CandidateEvaluationContext ctx,
+            IReadOnlyList<FacilityBuildSlotCandidate> resolvedSlots)
+        {
+            if (resolvedSlots == null || resolvedSlots.Count == 0) return 0;
+            int minReq = int.MaxValue;
+            foreach (var slot in resolvedSlots)
+            {
+                if (slot == null || !slot.IsOverlay || slot.RemovalPrecondition == null) continue;
+                string filter = slot.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "ownerFilter")?.Value?.StringValue ?? "self";
+                int req = checked((int)(slot.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "requiredCount")?.Value?.IntegerValue ?? 1));
+                if (string.Equals(filter, "self", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (req < minReq) minReq = req;
+                }
+                else if (string.Equals(filter, "any", StringComparison.OrdinalIgnoreCase))
+                {
+                    int oppCnt = ctx.View?.Map?.Influences?.Count(i => i != null && i.PlayerId > 0 && i.PlayerId != ctx.PlayerId) ?? 0;
+                    int ownReq = oppCnt >= req ? 0 : (req - oppCnt);
+                    if (ownReq < minReq) minReq = ownReq;
+                }
+                else
+                {
+                    if (0 < minReq) minReq = 0;
+                }
+            }
+            return minReq == int.MaxValue ? 0 : Math.Max(0, minReq);
+        }
+
+        private static AssetDelta ComputeEffectiveFacilityResourceCost(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            FacilityCardDefinition facDef,
+            ValueProfileService vp)
+        {
+            var delta = new AssetDelta();
+            if (facDef == null) return delta;
+
+            ResourceSet baseCost = null;
+            var preview = ctx.PreviewStateOrNull;
+            var previewPlayer = preview?.FindPlayer(ctx.PlayerId);
+            if (preview != null && previewPlayer != null)
+            {
+                try
+                {
+                    baseCost = new FacilityBuildCostService().GetEffectiveResourceCost(preview, previewPlayer, facDef);
+                }
+                catch
+                {
+                    baseCost = null;
+                }
+            }
+            baseCost ??= facDef.ResourceCost;
+
+            int ori = baseCost?.Get(ResourceType.Originium) ?? 0;
+            int shard = baseCost?.Get(ResourceType.OriginiumShard) ?? 0;
+            int iron = baseCost?.Get(ResourceType.Iron) ?? 0;
+            int pure = baseCost?.Get(ResourceType.PureOriginium) ?? 0;
+            int gold = baseCost?.Get(ResourceType.GoldVoucher) ?? 0;
+
+            int genericDiscount = 0;
+            void ApplyDiscountVal(NormalizedValue val)
+            {
+                if (val == null) return;
+                if (val.Kind == NormalizedValueKind.Integer)
+                {
+                    genericDiscount += Math.Max(0, checked((int)val.IntegerValue));
+                }
+                else if (val.Kind == NormalizedValueKind.Object && val.Properties != null)
+                {
+                    foreach (var p in val.Properties)
+                    {
+                        if (p.Value?.Kind != NormalizedValueKind.Integer) continue;
+                        int amt = Math.Max(0, checked((int)p.Value.IntegerValue));
+                        if (Enum.TryParse<ResourceType>(p.Name, true, out var rt))
+                        {
+                            switch (rt)
+                            {
+                                case ResourceType.Originium: ori = Math.Max(0, ori - amt); break;
+                                case ResourceType.OriginiumShard: shard = Math.Max(0, shard - amt); break;
+                                case ResourceType.Iron: iron = Math.Max(0, iron - amt); break;
+                                case ResourceType.PureOriginium: pure = Math.Max(0, pure - amt); break;
+                                case ResourceType.GoldVoucher: gold = Math.Max(0, gold - amt); break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (request?.PromptParameters?.Properties != null)
+            {
+                var pDisc = request.PromptParameters.Properties.FirstOrDefault(p => p.Name == "resourceDiscount")?.Value;
+                ApplyDiscountVal(pDisc);
+            }
+            if (!string.IsNullOrEmpty(request?.OwnerEffectId) && ctx.View?.Effects != null)
+            {
+                var ownerNode = ctx.View.Effects.FirstOrDefault(n => n != null && n.EffectId == request.OwnerEffectId);
+                var nDisc = ownerNode?.NormalizedArguments?.Properties?.FirstOrDefault(p => p.Name == "resourceDiscount")?.Value;
+                if (nDisc != null && (request?.PromptParameters?.Properties?.Any(p => p.Name == "resourceDiscount") != true))
+                    ApplyDiscountVal(nDisc);
+            }
+
+            if (genericDiscount > 0)
+            {
+                var inv = ctx.Self?.Resources;
+                int dIronDeficit = Math.Min(genericDiscount, Math.Max(0, iron - (inv?.Iron ?? 0)));
+                iron -= dIronDeficit;
+                genericDiscount -= dIronDeficit;
+
+                int dShardDeficit = Math.Min(genericDiscount, Math.Max(0, shard - (inv?.OriginiumShard ?? 0)));
+                shard -= dShardDeficit;
+                genericDiscount -= dShardDeficit;
+
+                int dOriDeficit = Math.Min(genericDiscount, Math.Max(0, ori - (inv?.Originium ?? 0)));
+                ori -= dOriDeficit;
+                genericDiscount -= dOriDeficit;
+
+                if (genericDiscount > 0)
+                {
+                    int dIron = Math.Min(genericDiscount, iron);
+                    iron -= dIron;
+                    genericDiscount -= dIron;
+                }
+                if (genericDiscount > 0)
+                {
+                    int dShard = Math.Min(genericDiscount, shard);
+                    shard -= dShard;
+                    genericDiscount -= dShard;
+                }
+                if (genericDiscount > 0)
+                {
+                    int dOri = Math.Min(genericDiscount, ori);
+                    ori -= dOri;
+                    genericDiscount -= dOri;
+                }
+            }
+
+            delta.Originium = -ori;
+            delta.OriginiumShard = -shard;
+            delta.Iron = -iron;
+            delta.PureOriginium = -pure;
+            delta.GoldVoucher = -gold;
+            return delta;
+        }
+
+        private static double EvaluateDepartmentCandidateScore(
+            CandidateEvaluationContext ctx,
+            string deptDefId,
+            string deptItemId,
+            CandidateEffectSummary summary)
+        {
+            double baseVal = 6.0;
+            if (ctx.EffectRegistry == null || ctx.PreviewStateOrNull == null)
+                return baseVal;
+
+            var decls = ctx.EffectRegistry.GetAbilityDeclarationsForDefinition(deptDefId);
+            if (decls == null || decls.Count == 0)
+                return baseVal;
+
+            var preview = ctx.PreviewStateOrNull;
+            var allSpecs = new List<EffectSpec>();
+            foreach (var d in decls)
+            {
+                if (d == null) continue;
+                if (!string.IsNullOrEmpty(d.HandlerRef) &&
+                    ctx.EffectRegistry.TryPreviewAbilitySourceHandlerSpecs(preview, d.AbilityId, ctx.PlayerId, deptItemId ?? string.Empty, d.ActiveFaceId, out var hs) &&
+                    hs != null)
+                {
+                    allSpecs.AddRange(hs);
+                }
+                if (d.Actions != null)
+                {
+                    foreach (var act in d.Actions)
+                    {
+                        if (act == null) continue;
+                        var sref = new AbilitySourceRef
+                        {
+                            AbilityId = d.AbilityId,
+                            DefinitionId = d.DefinitionId,
+                            ItemId = deptItemId ?? string.Empty,
+                            AuthorizedPlayerId = ctx.PlayerId
+                        };
+                        if (ctx.EffectRegistry.TryPreviewAbilityActionSpecs(preview, sref, act.ActionId, null, out var c, out var b, out var a))
+                        {
+                            if (c != null) allSpecs.AddRange(c);
+                            if (b != null) allSpecs.AddRange(b);
+                            if (a != null) allSpecs.AddRange(a);
+                        }
+                    }
+                }
+            }
+
+            if (allSpecs.Count > 0)
+            {
+                var deptSum = ctx.SpecAnalyzer.AnalyzeSpecs(allSpecs, ctx.View, ctx.PlayerId, ctx.Round, ctx.ValueProfile,
+                    cacheKey: "dept:" + deptDefId, sourceCategory: "enterprise.department", sourceDefinitionId: deptDefId,
+                    effectRegistry: ctx.EffectRegistry, previewState: preview);
+                EffectSpecValuationAnalyzer.MergeSummary(summary, deptSum);
+                return Math.Max(4.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(deptSum, ctx.ValueProfile, ctx.View, ctx.PlayerId, ctx.Round));
+            }
+            return baseVal + decls.Count * 3.0;
+        }
+
+        private static double EvaluateCharacterCardDestinationScore(GameStateView view, string cid)
+        {
+            string zoneToken = cid ?? string.Empty;
+            var zone = view?.ItemZones?.Zones?.FirstOrDefault(z => z?.Zone != null && string.Equals(z.Zone.ZoneId, cid, StringComparison.Ordinal))?.Zone;
+            string loc = zone?.LocalZoneId ?? string.Empty;
+            string tpl = zone?.TemplateId ?? string.Empty;
+            if (string.Equals(loc, "character_hand", StringComparison.OrdinalIgnoreCase) ||
+                zoneToken.IndexOf("hand", StringComparison.OrdinalIgnoreCase) >= 0) return 8.0;
+            if (string.Equals(tpl, "core.zone.character_persistent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "character_persistent", StringComparison.OrdinalIgnoreCase) ||
+                zoneToken.IndexOf("persistent", StringComparison.OrdinalIgnoreCase) >= 0) return 6.0;
+            if (string.Equals(loc, "character_discard", StringComparison.OrdinalIgnoreCase) ||
+                zoneToken.IndexOf("discard", StringComparison.OrdinalIgnoreCase) >= 0) return 2.0;
+            if (string.Equals(loc, "character_covered", StringComparison.OrdinalIgnoreCase) ||
+                zoneToken.IndexOf("covered", StringComparison.OrdinalIgnoreCase) >= 0) return 0.0;
+            if (zoneToken.IndexOf("retired", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                tpl.IndexOf("box", StringComparison.OrdinalIgnoreCase) >= 0) return -8.0;
+            return 1.0;
+        }
+
+        private static bool TryApplyResourceCandidateDelta(string cid, CandidateEffectSummary summary)
+        {
+            if (string.IsNullOrEmpty(cid) || summary == null) return false;
+            string low = cid.Trim().ToLowerInvariant();
+            if (low == "originium" || low.EndsWith(".originium", StringComparison.Ordinal)) { summary.SelfDelta.Originium += 1; return true; }
+            if (low == "originium-shard" || low == "originium_shard" || low == "originiumshard" || low.EndsWith(".originium-shard", StringComparison.Ordinal)) { summary.SelfDelta.OriginiumShard += 1; return true; }
+            if (low == "iron" || low.EndsWith(".iron", StringComparison.Ordinal)) { summary.SelfDelta.Iron += 1; return true; }
+            if (low == "pure-originium" || low == "pure_originium" || low == "pureoriginium" || low.EndsWith(".pure-originium", StringComparison.Ordinal)) { summary.SelfDelta.PureOriginium += 1; return true; }
+            if (low == "gold" || low == "gold-voucher" || low == "gold_voucher" || low == "goldvoucher") { summary.SelfDelta.GoldVoucher += 1; return true; }
+            return false;
+        }
+
+        private static AssetDelta TryParsePaymentChoiceDelta(string candidateId)
+        {
+            var delta = new AssetDelta();
+            if (string.IsNullOrEmpty(candidateId) || !candidateId.StartsWith("pay|", StringComparison.Ordinal))
+                return delta;
+            var parts = candidateId.Split('|');
+            if (parts.Length >= 6 &&
+                int.TryParse(parts[1], out int originium) &&
+                int.TryParse(parts[2], out int iron) &&
+                int.TryParse(parts[3], out int shard) &&
+                int.TryParse(parts[4], out int gold) &&
+                int.TryParse(parts[5], out int pure))
+            {
+                delta.Originium = originium;
+                delta.Iron = iron;
+                delta.OriginiumShard = shard;
+                delta.GoldVoucher = gold;
+                delta.PureOriginium = pure;
+            }
+            return delta;
+        }
+
+        private static List<List<string>> BuildRepresentativeCombinations(IReadOnlyList<string> pool, int count, int maxCombinations)
+        {
+            var combos = new List<List<string>>();
+            if (count <= 0 || pool.Count < count) return combos;
+            if (count == 1)
+            {
+                foreach (var id in pool.Take(maxCombinations))
+                    combos.Add(new List<string> { id });
+                return combos;
+            }
+
+            void Search(int start, List<string> current)
+            {
+                if (combos.Count >= maxCombinations) return;
+                if (current.Count == count)
+                {
+                    combos.Add(new List<string>(current));
+                    return;
+                }
+                for (int i = start; i < pool.Count && combos.Count < maxCombinations; i++)
+                {
+                    current.Add(pool[i]);
+                    Search(i + 1, current);
+                    current.RemoveAt(current.Count - 1);
+                }
+            }
+
+            Search(0, new List<string>());
+            return combos;
+        }
+    }
+}
