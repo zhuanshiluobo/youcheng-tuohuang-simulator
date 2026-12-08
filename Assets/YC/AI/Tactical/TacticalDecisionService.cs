@@ -165,7 +165,8 @@ namespace YC.AI.Tactical
                 if (effectiveProfileCache.TryGetValue(cacheKey, out var cached))
                     return cached;
 
-                var composed = ValueProfileFactory.ComposeEffectiveProfile(routeBase, envKey, entId);
+                bool useCamp = useRoute && strategicContext.RouteStance == StrategicRouteStance.Camp;
+                var composed = ValueProfileFactory.ComposeEffectiveProfile(routeBase, envKey, entId, useRouteOverlay: useRoute, useCampOverlay: useCamp);
                 var svc = new ValueProfileService(composed);
                 effectiveProfileCache[cacheKey] = svc;
                 return svc;

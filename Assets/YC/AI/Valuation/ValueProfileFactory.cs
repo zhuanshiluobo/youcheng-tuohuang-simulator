@@ -134,6 +134,20 @@ namespace YC.AI.Valuation
                     EnvironmentKey = key,
                     RoundConversionCurves = curves,
                     Ar1CharacterHoldThresholdScale = profile.Ar1CharacterHoldThresholdScale,
+                    RedZoneOverlay = new RouteOverlaySpec(),
+                    CampOverlay = new RouteOverlaySpec
+                    {
+                        ActionOpportunityCostScale = 0.84,
+                        RedZoneApproachPotential = 0.90,
+                        RedZoneEntryBonus = 3.10,
+                        CityMoveBaseBonus = 4.25,
+                        UnrevealedCityMoveEventScale = 1.3380,
+                        HarvestSpatialScale = 0.49,
+                        RegionControlScale = 1.1340,
+                        CityStyleGapScale = 1.89,
+                        BuildFacilityBoardProgressBonus = 4.75,
+                        SpecialActionScale = 1.2065
+                    },
                     StrategicTuning = new StrategicTuningParams()
                 };
             }
@@ -199,13 +213,15 @@ namespace YC.AI.Valuation
         /// <summary>
         /// 组合最终生效的 ValueProfile：
         /// - 第一层静态 ReferencePrices / EffectReferenceValues 永久锁定共享；
-        /// - 第二层即时战术权重与 RedZone/Camp 即时姿态参数全模式统一（直接取 routeBaseProfile）；
-        /// - 第三层按「规则环境第三层 -> 企业家第三层」叠加上去（仅覆写资源回合预期曲线、AR1 留牌与 StrategicTuning）。
+        /// - 第二层即时评估算法全局统一；
+        /// - 第三层按「规则环境第三层（含 RedZone/Camp 路线姿态、资源曲线、效果曲线与 StrategicTuning）-> 企业家第三层」叠加上去驱动二层判断。
         /// </summary>
         public static ValueProfile ComposeEffectiveProfile(
             ValueProfile routeBaseProfile,
             string envKey,
-            string entrepreneurId)
+            string entrepreneurId,
+            bool useRouteOverlay = false,
+            bool useCampOverlay = false)
         {
             if (routeBaseProfile == null) throw new ArgumentNullException(nameof(routeBaseProfile));
 
@@ -247,8 +263,11 @@ namespace YC.AI.Valuation
             }
 
             var tuning = (envProfile?.StrategicTuning ?? routeBaseProfile.StrategicTuning ?? new StrategicTuningParams()).Clone();
+            RouteOverlaySpec envRoute = (useRouteOverlay && envProfile != null)
+                ? (useCampOverlay ? envProfile.CampOverlay : envProfile.RedZoneOverlay)
+                : null;
 
-            // 2. 二层即时战术参数 100% 统一继承 routeBaseProfile，不按模式/企业家分裂
+            // 2. 应用第三层环境路线姿态驱动第二层即时价值判断
             var composed = new ValueProfile
             {
                 ProfileVersion = routeBaseProfile.ProfileVersion + (string.IsNullOrEmpty(envKey) ? "" : ":" + envKey),
@@ -264,16 +283,16 @@ namespace YC.AI.Valuation
                 RegionEarlyWeight = routeBaseProfile.RegionEarlyWeight,
                 RegionAbandonDeficit = routeBaseProfile.RegionAbandonDeficit,
                 RegionSafeLead = routeBaseProfile.RegionSafeLead,
-                ActionOpportunityCostScale = routeBaseProfile.ActionOpportunityCostScale,
-                RedZoneApproachPotential = routeBaseProfile.RedZoneApproachPotential,
-                RedZoneEntryBonus = routeBaseProfile.RedZoneEntryBonus,
-                CityMoveBaseBonus = routeBaseProfile.CityMoveBaseBonus,
-                UnrevealedCityMoveEventScale = routeBaseProfile.UnrevealedCityMoveEventScale,
-                HarvestSpatialScale = routeBaseProfile.HarvestSpatialScale,
-                RegionControlScale = routeBaseProfile.RegionControlScale,
-                CityStyleGapScale = routeBaseProfile.CityStyleGapScale,
-                BuildFacilityBoardProgressBonus = routeBaseProfile.BuildFacilityBoardProgressBonus,
-                SpecialActionScale = routeBaseProfile.SpecialActionScale,
+                ActionOpportunityCostScale = envRoute != null ? envRoute.ActionOpportunityCostScale : routeBaseProfile.ActionOpportunityCostScale,
+                RedZoneApproachPotential = envRoute != null ? envRoute.RedZoneApproachPotential : routeBaseProfile.RedZoneApproachPotential,
+                RedZoneEntryBonus = envRoute != null ? envRoute.RedZoneEntryBonus : routeBaseProfile.RedZoneEntryBonus,
+                CityMoveBaseBonus = envRoute != null ? envRoute.CityMoveBaseBonus : routeBaseProfile.CityMoveBaseBonus,
+                UnrevealedCityMoveEventScale = envRoute != null ? envRoute.UnrevealedCityMoveEventScale : routeBaseProfile.UnrevealedCityMoveEventScale,
+                HarvestSpatialScale = envRoute != null ? envRoute.HarvestSpatialScale : routeBaseProfile.HarvestSpatialScale,
+                RegionControlScale = envRoute != null ? envRoute.RegionControlScale : routeBaseProfile.RegionControlScale,
+                CityStyleGapScale = envRoute != null ? envRoute.CityStyleGapScale : routeBaseProfile.CityStyleGapScale,
+                BuildFacilityBoardProgressBonus = envRoute != null ? envRoute.BuildFacilityBoardProgressBonus : routeBaseProfile.BuildFacilityBoardProgressBonus,
+                SpecialActionScale = envRoute != null ? envRoute.SpecialActionScale : routeBaseProfile.SpecialActionScale,
                 Ar1CharacterHoldThresholdScale = envProfile != null ? envProfile.Ar1CharacterHoldThresholdScale : routeBaseProfile.Ar1CharacterHoldThresholdScale,
                 StrategicTuning = tuning,
                 EnvironmentProfiles = routeBaseProfile.EnvironmentProfiles,
@@ -303,6 +322,10 @@ namespace YC.AI.Valuation
                     tuning.LiquidationPressureScale = Math.Max(0.2, tuning.LiquidationPressureScale * ep.LiquidationScaleMult);
                     tuning.ScoreConversionScale = Math.Max(0.2, tuning.ScoreConversionScale * ep.ScoreConversionScaleMult);
                     tuning.EnterpriseCoopBonusScale = Math.Max(0.2, tuning.EnterpriseCoopBonusScale * ep.EnterpriseCoopScaleMult);
+                    composed.RedZoneEntryBonus = Math.Max(0.0, composed.RedZoneEntryBonus + ep.RedZoneEntryDelta);
+                    composed.BuildFacilityBoardProgressBonus = Math.Max(0.0, composed.BuildFacilityBoardProgressBonus + ep.BuildProgressDelta);
+                    composed.CityStyleGapScale = Math.Max(0.4, composed.CityStyleGapScale * ep.CityStyleGapScaleMult);
+                    composed.SpecialActionScale = Math.Max(0.6, Math.Min(1.5, composed.SpecialActionScale * ep.SpecialActionScaleMult));
                     composed.Ar1CharacterHoldThresholdScale = Math.Max(0.0, Math.Min(1.8, composed.Ar1CharacterHoldThresholdScale * ep.Ar1HoldScaleMult));
 
                     void ShiftCurve(AssetValueKind kind, double r1d, double r4d, double r8d, double lo, double hi, double r8Max)

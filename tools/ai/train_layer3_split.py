@@ -82,6 +82,27 @@ MODE_L3_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("wild_build_late",      5.00,  0.00, 12.00, 2.00, "inf"),
     ("wild_retire_bonus",    4.00,  0.00, 12.00, 2.00, "inf"),
     ("dispatch_uses_scale",  1.00,  0.50,  1.65, 0.20, "inf"),
+    # --- D. 第三层路线方向盘（RedZone / Camp 姿态如何调节第二层价值判断实现路线区分） ---
+    ("rz_opp_cost",          1.45,  0.70,  1.80, 0.16, "all"),
+    ("rz_approach",          9.20,  2.00, 20.00, 2.20, "all"),
+    ("rz_entry",            12.13,  3.00, 24.00, 2.50, "all"),
+    ("rz_move_base",         2.00,  0.00, 14.00, 2.00, "all"),
+    ("rz_unrev_scale",       1.10,  0.70,  2.00, 0.18, "all"),
+    ("rz_harvest_scale",     0.70,  0.40,  1.35, 0.14, "all"),
+    ("rz_region_scale",      0.68,  0.45,  1.60, 0.16, "all"),
+    ("rz_style_gap",         0.97,  0.65,  2.00, 0.18, "all"),
+    ("rz_build_prog",       13.67,  2.00, 18.00, 2.00, "all"),
+    ("rz_special_scale",     1.08,  0.75,  1.35, 0.10, "all"),
+    ("cp_opp_cost",          0.84,  0.70,  1.80, 0.16, "all"),
+    ("cp_approach",          0.90,  0.00,  9.00, 1.40, "all"),
+    ("cp_entry",             3.10,  0.00,  9.00, 1.50, "all"),
+    ("cp_move_base",         4.25,  0.00,  9.00, 1.40, "all"),
+    ("cp_unrev_scale",       1.34,  0.50,  1.65, 0.18, "all"),
+    ("cp_harvest_scale",     0.49,  0.35,  1.25, 0.14, "all"),
+    ("cp_region_scale",      1.13,  0.45,  1.60, 0.16, "all"),
+    ("cp_style_gap",         1.89,  0.85,  2.30, 0.22, "all"),
+    ("cp_build_prog",        4.75,  2.00, 16.00, 2.00, "all"),
+    ("cp_special_scale",     1.21,  0.75,  1.38, 0.10, "all"),
 ]
 
 # ==============================================================================
@@ -109,6 +130,10 @@ ENT_L3_SPECS: list[tuple[str, float, float, float, float]] = [
     ("fuel_gain_scale",    1.00,  0.45,  1.85, 0.22),
     ("fuel_spend_scale",   1.00,  0.35,  1.80, 0.22),
     ("route_rz_delta",     0.00, -5.00,  5.00, 1.40),
+    ("rz_entry_delta",     0.00, -6.00,  6.00, 1.60),
+    ("build_prog_delta",   0.00, -5.00,  6.00, 1.50),
+    ("style_gap_mult",     1.00,  0.60,  1.50, 0.16),
+    ("special_scale_mult", 1.00,  0.75,  1.30, 0.10),
     ("ar1_hold_mult",      1.00,  0.30,  1.80, 0.25),
     ("style_cell_delta",   0.00, -3.50,  3.50, 0.90),
     ("wild_build_delta",   0.00, -6.00,  6.00, 1.60),
@@ -169,6 +194,10 @@ def clamp_vec(vec: dict[str, float], specs: list[tuple[str, float, float, float,
         out["pure_r4"] = out["pure_r1"]
     if "pure_r8" in out and "pure_r4" in out and out["pure_r8"] > out["pure_r4"]:
         out["pure_r8"] = out["pure_r4"]
+    if "rz_entry" in out and "cp_entry" in out and out["rz_entry"] < out["cp_entry"] + 1.0:
+        out["rz_entry"] = round(min(24.0, out["cp_entry"] + 1.0), 4)
+    if "rz_approach" in out and "cp_approach" in out and out["rz_approach"] < out["cp_approach"] + 1.0:
+        out["rz_approach"] = round(min(20.0, out["cp_approach"] + 1.0), 4)
     return out
 
 
@@ -292,6 +321,31 @@ def build_mode_bundle(mode: str, vec: dict[str, float], version_tag: str) -> dic
     if "eff_disp_r1" in vec:
         eff_curves["operator.dispatch"] = interp3(vec["eff_disp_r1"], vec["eff_disp_r4"], vec["eff_disp_r8"], -0.65, 0.85)
 
+    rz_ov = {
+        "ActionOpportunityCostScale": round(vec["rz_opp_cost"], 4),
+        "RedZoneApproachPotential": round(vec["rz_approach"], 4),
+        "RedZoneEntryBonus": round(vec["rz_entry"], 4),
+        "CityMoveBaseBonus": round(vec["rz_move_base"], 4),
+        "UnrevealedCityMoveEventScale": round(vec["rz_unrev_scale"], 4),
+        "HarvestSpatialScale": round(vec["rz_harvest_scale"], 4),
+        "RegionControlScale": round(vec["rz_region_scale"], 4),
+        "CityStyleGapScale": round(vec["rz_style_gap"], 4),
+        "BuildFacilityBoardProgressBonus": round(vec["rz_build_prog"], 4),
+        "SpecialActionScale": round(vec["rz_special_scale"], 4),
+    }
+    cp_ov = {
+        "ActionOpportunityCostScale": round(vec["cp_opp_cost"], 4),
+        "RedZoneApproachPotential": round(vec["cp_approach"], 4),
+        "RedZoneEntryBonus": round(vec["cp_entry"], 4),
+        "CityMoveBaseBonus": round(vec["cp_move_base"], 4),
+        "UnrevealedCityMoveEventScale": round(vec["cp_unrev_scale"], 4),
+        "HarvestSpatialScale": round(vec["cp_harvest_scale"], 4),
+        "RegionControlScale": round(vec["cp_region_scale"], 4),
+        "CityStyleGapScale": round(vec["cp_style_gap"], 4),
+        "BuildFacilityBoardProgressBonus": round(vec["cp_build_prog"], 4),
+        "SpecialActionScale": round(vec["cp_special_scale"], 4),
+    }
+
     env_key = "infected" if mode in ("standard", "enterprise_infected") else mode
     env_profile = {
         "EnvironmentKey": env_key,
@@ -305,6 +359,8 @@ def build_mode_bundle(mode: str, vec: dict[str, float], version_tag: str) -> dic
         },
         "EffectRoundCurves": eff_curves,
         "Ar1CharacterHoldThresholdScale": round(vec["ar1_hold_scale"], 4),
+        "RedZoneOverlay": rz_ov,
+        "CampOverlay": cp_ov,
         "StrategicTuning": {
             "RouteStanceRedZoneBias": round(vec["route_rz_bias"], 4),
             "StyleCellPenalty": round(vec["style_cell_penalty"], 4),
@@ -350,6 +406,8 @@ def build_mode_bundle(mode: str, vec: dict[str, float], version_tag: str) -> dic
             "RelationHalfScale": 30.0,
             "RelationClampLimit": 12.0,
             "Temperature": 0.0,
+            "RedZoneOverlay": rz_ov,
+            "CampOverlay": cp_ov,
         },
     }
 
@@ -362,6 +420,10 @@ def vec_to_ent_l3_obj(ent_id: str, v: dict[str, float]) -> dict[str, Any]:
         "FuelTokenGainScale": round(v["fuel_gain_scale"], 4),
         "FuelTokenSpendScale": round(v["fuel_spend_scale"], 4),
         "RouteStanceRedZoneBiasDelta": round(v["route_rz_delta"], 4),
+        "RedZoneEntryDelta": round(v["rz_entry_delta"], 4),
+        "BuildProgressDelta": round(v["build_prog_delta"], 4),
+        "CityStyleGapScaleMult": round(v["style_gap_mult"], 4),
+        "SpecialActionScaleMult": round(v["special_scale_mult"], 4),
         "Ar1HoldScaleMult": round(v["ar1_hold_mult"], 4),
         "StyleCellPenaltyDelta": round(v["style_cell_delta"], 4),
         "WildcardBuildBonusDelta": round(v["wild_build_delta"], 4),

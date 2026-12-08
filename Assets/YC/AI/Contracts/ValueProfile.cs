@@ -144,8 +144,29 @@ namespace YC.AI.Contracts
     }
 
     /// <summary>
+    /// 第三层路线方向盘参数块（RedZone 或 Camp 姿态如何驱动第二层即时价值判断）。
+    /// </summary>
+    [Serializable]
+    public sealed class RouteOverlaySpec
+    {
+        public double ActionOpportunityCostScale = 1.45;
+        public double RedZoneApproachPotential = 9.20;
+        public double RedZoneEntryBonus = 12.13;
+        public double CityMoveBaseBonus = 1.9996;
+        public double UnrevealedCityMoveEventScale = 1.10;
+        public double HarvestSpatialScale = 0.70;
+        public double RegionControlScale = 0.68;
+        public double CityStyleGapScale = 0.9724;
+        public double BuildFacilityBoardProgressBonus = 13.67;
+        public double SpecialActionScale = 1.08;
+
+        public RouteOverlaySpec Clone() => (RouteOverlaySpec)MemberwiseClone();
+    }
+
+    /// <summary>
     /// 规则环境第三层独立规划包（core / enterprise / infected / entrepreneur）。
-    /// 一层静态参考价与二层即时战术权重全模式统一共享；本层仅覆写第三层长期规划参数与 5 条资源回合预期曲线。
+    /// 一层静态参考价与二层即时评估算法全模式统一；本层包含第三层路线姿态（RedZone/Camp）、
+    /// 5 条资源回合预期曲线、核心效果价值曲线与第三层战略参数。
     /// </summary>
     [Serializable]
     public sealed class RuleEnvironmentProfile
@@ -155,12 +176,14 @@ namespace YC.AI.Contracts
         /// <summary>第三层效果回合价值曲线（键如 influence.place / influence.remove / enterprise.upgrade / facility.build / city.move / operator.dispatch）。</summary>
         public Dictionary<string, double[]> EffectRoundCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
         public double Ar1CharacterHoldThresholdScale = 0.60;
+        public RouteOverlaySpec RedZoneOverlay;
+        public RouteOverlaySpec CampOverlay;
         public StrategicTuningParams StrategicTuning;
     }
 
     /// <summary>
     /// 单个企业家的第三层独立规划包（覆盖 5 位官方企业家 A01/D09/M13/P09/T09；DIY 企业家自动回退 default）。
-    /// 严格仅调节第三层长期规划、资源预期曲线与效果价值曲线，绝不改动一层静态价与二层即时战术权重。
+    /// 严格仅调节第三层长期规划、路线驱动偏移、资源预期曲线与效果价值曲线，绝不改动一层静态价与二层算法引擎。
     /// </summary>
     [Serializable]
     public sealed class EntrepreneurLayer3Params
@@ -171,6 +194,10 @@ namespace YC.AI.Contracts
         public double FuelTokenGainScale = 1.0;
         public double FuelTokenSpendScale = 1.0;
         public double RouteStanceRedZoneBiasDelta = 0.0;
+        public double RedZoneEntryDelta = 0.0;
+        public double BuildProgressDelta = 0.0;
+        public double CityStyleGapScaleMult = 1.0;
+        public double SpecialActionScaleMult = 1.0;
         public double Ar1HoldScaleMult = 1.0;
         public double StyleCellPenaltyDelta = 0.0;
         public double WildcardBuildBonusDelta = 0.0;
