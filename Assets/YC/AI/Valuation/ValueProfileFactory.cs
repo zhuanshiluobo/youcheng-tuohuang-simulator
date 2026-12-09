@@ -153,8 +153,8 @@ namespace YC.AI.Valuation
             }
 
             // 4 档官方合法规则环境第三层规划包（core / enterprise / infected / entrepreneur；一层静态价与二层即时战术全模式统一共享）
-            // core 与 infected 已回填 2026-12-08 阶段 1 新架构 L3 独立分流优胜参数（32/32 Quiz + 独立盲测超越新基线）；
-            // enterprise 与 entrepreneur 阶段 1 小样本盲测暂未超越新基线，保留基座默认待夜间大样本验证后再回填。
+            // core 与 infected 已保留 2026-12-08 阶段 1 优胜参数；enterprise 2026-12-09 日间基线默认即达 36.22（24 局盲测 33.44 未超新基线），保留默认待夜间大样本；
+            // entrepreneur 已回填 2026-12-09 日间纯随机盲测胜出包 proto_liquid_endgame（32/32 Quiz PASS，15/16 盲测均分 38.28 vs 新基线 36.69，残余金券 31.31 -> 15.18）。
             var coreEnv = MakeEnv("core");
             coreEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.2987, 0.3474, 0.3961, 0.2074, 0.0186, -0.1702, -0.3589 };
             coreEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3664, -0.4328, -0.4992, -0.5656 };
@@ -201,7 +201,16 @@ namespace YC.AI.Valuation
             infectedEnv.StrategicTuning.WildcardBuildBonusEarly = 7.3553;
             profile.EnvironmentProfiles["infected"] = infectedEnv;
 
-            profile.EnvironmentProfiles["entrepreneur"] = MakeEnv("entrepreneur");
+            var entrepreneurEnv = MakeEnv("entrepreneur");
+            entrepreneurEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.3200, 0.3733, 0.4267, 0.4800, 0.2100, -0.0600, -0.3300, -0.6000 };
+            entrepreneurEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { -0.1000, -0.1833, -0.2667, -0.3500, -0.4075, -0.4650, -0.5225, -0.5800 };
+            entrepreneurEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1800, 0.2033, 0.2267, 0.2500, 0.0675, -0.1150, -0.2975, -0.4800 };
+            entrepreneurEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.1500, -0.1500, -0.1500, -0.1500, -0.2175, -0.2850, -0.3525, -0.4200 };
+            entrepreneurEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.9200, 0.7800, 0.6400, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
+            entrepreneurEnv.StrategicTuning.ReservationWeightScale = 1.2500;
+            entrepreneurEnv.StrategicTuning.LiquidationPressureScale = 1.6500;
+            entrepreneurEnv.StrategicTuning.ScoreConversionScale = 1.5500;
+            profile.EnvironmentProfiles["entrepreneur"] = entrepreneurEnv;
 
             // 5 位官方企业家第三层独立参数层 + DIY 默认兜底（初始为中性 0/1 偏移，待独立共演化训练回填）
             string[] entIds =
