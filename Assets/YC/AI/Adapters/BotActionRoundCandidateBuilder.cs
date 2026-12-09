@@ -482,6 +482,14 @@ namespace YC.AI.Adapters
                         ["usedCityBoardSlotIndexes"] = string.Join(",", match.UsedCityBoardSlotIndexes)
                     }
                 };
+                var styleDelta = new AssetDelta { Score = def.Score };
+                if (def.DeclarationReward != null)
+                {
+                    foreach (var kv in def.DeclarationReward.Enumerate())
+                    {
+                        if (kv.Value > 0) styleDelta.AddResource(kv.Key, kv.Value);
+                    }
+                }
                 output.Add(new BotCandidate
                 {
                     CandidateId = "declare_style:" + styleItemId,
@@ -493,7 +501,7 @@ namespace YC.AI.Adapters
                     {
                         SourceCategory = "declare_city_style",
                         CityStyleId = styleItemId,
-                        SelfDelta = new AssetDelta { Score = def.Score },
+                        SelfDelta = styleDelta,
                         CoverageLevel = ValuationCoverageLevel.Full
                     }
                 });
@@ -874,8 +882,12 @@ namespace YC.AI.Adapters
                         }
                         if (bodySpecs != null && bodySpecs.Count > 0)
                         {
+                            bool singleConditionBody = (costSpecs == null || costSpecs.Count == 0) &&
+                                                       bodySpecs.Count == 1 &&
+                                                       bodySpecs[0] != null &&
+                                                       bodySpecs[0].EffectTypeId == EffectTypeIds.Condition;
                             var bodySum = ctx.SpecAnalyzer.AnalyzeSpecs(bodySpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_body:" + ability.OptionId,
-                                effectRegistry: ctx.EffectRegistry, previewState: preview);
+                                effectRegistry: ctx.EffectRegistry, previewState: preview, preserveDirectConditionNetValue: singleConditionBody);
                             EffectSpecValuationAnalyzer.MergeSummary(summary, bodySum);
                             combinedSpecs.AddRange(bodySpecs);
                             analyzed = bodySum.CoverageLevel != ValuationCoverageLevel.Uncovered || analyzed;
@@ -950,6 +962,20 @@ namespace YC.AI.Adapters
                         if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
                         {
                             summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
+                        }
+                        if (summary.SelfDelta.EnterpriseSpecialCount > 0)
+                        {
+                            double staticSpec = summary.SelfDelta.EnterpriseSpecialCount * ctx.ValueProfile.GetEffectValue("enterprise.special", ctx.Round);
+                            double realSpec = ctx.EntFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                                preview, view, playerId, ctx.GetPlayerEnterpriseStates(), ctx.ValueProfile, ctx.StrategicContext,
+                                out bool hasSpec,
+                                topCount: summary.SelfDelta.EnterpriseSpecialCount,
+                                bonusLevelsBeforeSpecial: summary.SelfDelta.EnterpriseUpgradeCount);
+                            if (!hasSpec && summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                            {
+                                realSpec = 12.0;
+                            }
+                            summary.MechanismScoreBonus += (realSpec - staticSpec);
                         }
                         ApplyEntrepreneurAbilitySynergy(ctx, defId, abilityId, combinedSpecs, summary);
                         summary.CoverageLevel = ValuationCoverageLevel.Full;

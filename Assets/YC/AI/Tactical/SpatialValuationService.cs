@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using YC.AI.Contracts;
 using YC.AI.Valuation;
+using YC.Domain.Influence;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
 using YC.Domain.State;
@@ -144,6 +145,34 @@ namespace YC.AI.Tactical
                     if (!string.IsNullOrEmpty(candidate.EffectSummary?.TargetLocationId))
                     {
                         return EvaluateLocationHarvestValue(view, candidate.EffectSummary.TargetLocationId, remainingHarvestRounds, valueProfile, round) * 0.5;
+                    }
+                    bool supportsUnboundSpatial =
+                        candidate.Category == "ability_action" ||
+                        candidate.Category == "use_special_action" ||
+                        candidate.Category == "settlement.option" ||
+                        candidate.Category == "interaction.accept" ||
+                        candidate.Category == "interaction.action.decline_effect" ||
+                        candidate.RequestKind == "action.decline_effect" ||
+                        candidate.RequestKind == "effect.condition.confirm" ||
+                        candidate.RequestKind == "enterprise.special" ||
+                        candidate.RequestKind == "character.use.mode";
+                    if (supportsUnboundSpatial &&
+                        candidate.EffectSummary != null &&
+                        !candidate.EffectSummary.IsDeclineOrEnd &&
+                        (candidate.EffectSummary.UnboundCityMoveCount > 0 ||
+                         candidate.EffectSummary.UnboundExploreCount > 0 ||
+                         candidate.EffectSummary.SelfDelta.PlaceInfluenceCount > 0 ||
+                         candidate.EffectSummary.SelfDelta.ReplaceInfluenceCount > 0 ||
+                         candidate.EffectSummary.SelfDelta.RemoveInfluenceCount > 0))
+                    {
+                        return EvaluateUnboundAbilitySpatialDelta(
+                            view,
+                            observation.SeatPlayerId,
+                            candidate.EffectSummary,
+                            remainingHarvestRounds,
+                            valueProfile,
+                            round,
+                            regionSnapshots);
                     }
                     return 0.0;
             }
@@ -885,6 +914,278 @@ namespace YC.AI.Tactical
             }
             catch (ArgumentException) { }
             return value * valueProfile.Profile.HarvestSpatialScale;
+        }
+
+        /// <summary>
+        /// 为尚未指定具体落点/终点的通用能力与特殊行动（如军工区放 1~3 子、复合动力移城+铺路、拓荒前哨探索等）
+        /// 按真实地图空槽与邻接可停靠点计算轻量 Top-K 空间期望，消除与手动单次行动的估值不对称。
+        /// </summary>
+        private double EvaluateUnboundAbilitySpatialDelta(
+            GameStateView view,
+            int playerId,
+            CandidateEffectSummary summary,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots)
+        {
+            if (view == null || summary == null || mapQuery?.Map == null) return 0.0;
+
+            double total = 0.0;
+            var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+
+            // 1. 未定终点城市移动：用最优合法相邻可停靠点空间价值替换静态 city.move 占位分；若无合法终点给出不可执行惩罚
+            if (summary.UnboundCityMoveCount > 0)
+            {
+                string selfCity = self?.CityLocationId ?? string.Empty;
+                var otherCities = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Players != null)
+                {
+                    foreach (var p in view.Players)
+                    {
+                        if (p != null && p.PlayerId != playerId && !string.IsNullOrEmpty(p.CityLocationId))
+                            otherCities.Add(p.CityLocationId);
+                    }
+                }
+
+                string bestDest = string.Empty;
+                double bestMoveSpatial = double.NegativeInfinity;
+                if (!string.IsNullOrEmpty(selfCity))
+                {
+                    try
+                    {
+                        foreach (var adj in mapQuery.GetAdjacentLocations(selfCity))
+                        {
+                            if (adj == null || !adj.CanDockCity || otherCities.Contains(adj.LocationId)) continue;
+                            bool hasRes = view.Map?.ResourceTokens?.Any(t => t != null && t.LocationId == adj.LocationId) == true;
+                            if (adj.IsRedZone && round < 4 && !hasRes) continue;
+                            double moveVal = EvaluateCityMoveNetValue(view, playerId, adj.LocationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                            if (moveVal > bestMoveSpatial)
+                            {
+                                bestMoveSpatial = moveVal;
+                                bestDest = adj.LocationId;
+                            }
+                        }
+                    }
+                    catch (ArgumentException) { }
+                }
+
+                if (string.IsNullOrEmpty(bestDest))
+                {
+                    return -25.0;
+                }
+
+                double cityMoveStaticRef = valueProfile.GetEffectValue("city.move", round);
+                total += (bestMoveSpatial - cityMoveStaticRef);
+
+                // 若伴随额外自由放子/航道铺子（如驶过航道放置影响力），匹配对应航道空槽空间分
+                int extraMovePlacements = Math.Max(0, summary.SelfDelta.PlaceInfluenceCount - summary.UnboundCityMoveCount - summary.UnboundExploreCount);
+                if (extraMovePlacements > 0 && !string.IsNullOrEmpty(selfCity))
+                {
+                    try
+                    {
+                        var traversedRoute = mapQuery.FindRoute(selfCity, bestDest);
+                        bool hasRoad = view.Map?.RoadRouteIds?.Contains(traversedRoute.RouteId) == true;
+                        if (traversedRoute != null && !hasRoad)
+                        {
+                            string slotId = InfluenceService.GetRouteSlotId(traversedRoute.RouteId, 0);
+                            total += EvaluateSlotPlacementValue(view, playerId, slotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                            extraMovePlacements--;
+                        }
+                    }
+                    catch (ArgumentException) { }
+                    if (extraMovePlacements > 0)
+                    {
+                        total += EvaluateBestUnboundSlotPlacements(view, playerId, extraMovePlacements, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                    }
+                }
+
+                return total;
+            }
+
+            // 2. 未定目标探索：用合法未揭开探索点最优空间收益替换静态 10.0 期望事件占位
+            if (summary.UnboundExploreCount > 0)
+            {
+                var otherCities = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Players != null)
+                {
+                    foreach (var p in view.Players)
+                    {
+                        if (p != null && p.PlayerId != playerId && !string.IsNullOrEmpty(p.CityLocationId))
+                            otherCities.Add(p.CityLocationId);
+                    }
+                }
+                var revealed = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Map?.ResourceTokens != null)
+                {
+                    foreach (var tok in view.Map.ResourceTokens)
+                    {
+                        if (tok != null && !string.IsNullOrEmpty(tok.LocationId)) revealed.Add(tok.LocationId);
+                    }
+                }
+                var occupied = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Map?.Influences != null)
+                {
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf != null && !string.IsNullOrEmpty(inf.SlotId)) occupied.Add(inf.SlotId);
+                    }
+                }
+
+                double bestExplore = double.NegativeInfinity;
+                if (mapQuery.Map.Locations != null)
+                {
+                    foreach (var loc in mapQuery.Map.Locations)
+                    {
+                        if (loc == null || revealed.Contains(loc.LocationId) || otherCities.Contains(loc.LocationId)) continue;
+                        if (loc.IsRedZone && round < 4) continue;
+                        bool hasSlot = false;
+                        for (int idx = 0; idx < loc.InfluenceSlotCount; idx++)
+                        {
+                            if (!occupied.Contains(InfluenceService.GetLocationSlotId(loc.LocationId, idx)))
+                            {
+                                hasSlot = true;
+                                break;
+                            }
+                        }
+                        if (!hasSlot) continue;
+                        double ev = EvaluateExploreLocationValue(view, playerId, loc.LocationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        if (ev > bestExplore) bestExplore = ev;
+                    }
+                }
+                if (!double.IsNegativeInfinity(bestExplore))
+                {
+                    total += (bestExplore - 10.0);
+                }
+            }
+
+            // 3. 未定落点自由放置影响力（如军工化区域 1~3 子）
+            int purePlaceCount = Math.Max(0, summary.SelfDelta.PlaceInfluenceCount - summary.UnboundExploreCount);
+            if (purePlaceCount > 0)
+            {
+                total += EvaluateBestUnboundSlotPlacements(view, playerId, purePlaceCount, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+            }
+
+            // 4. 未定目标替换 / 移除对手影响力
+            if (summary.SelfDelta.ReplaceInfluenceCount > 0 && view.Map?.Influences != null)
+            {
+                var repScores = new List<double>();
+                foreach (var inf in view.Map.Influences)
+                {
+                    if (inf == null || inf.PlayerId <= 0 || inf.PlayerId == playerId || inf.OwnerSubject?.SubjectType == "company") continue;
+                    double rv = EvaluateInfluenceReplaceValue(view, playerId, inf.InfluenceId ?? inf.SlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                    if (rv > 0.0) repScores.Add(rv);
+                }
+                repScores.Sort((a, b) => b.CompareTo(a));
+                int takeRep = Math.Min(summary.SelfDelta.ReplaceInfluenceCount, repScores.Count);
+                for (int i = 0; i < takeRep; i++)
+                    total += repScores[i] * (i == 0 ? 1.0 : 0.85);
+            }
+            if (summary.SelfDelta.RemoveInfluenceCount > 0 && view.Map?.Influences != null)
+            {
+                var remScores = new List<double>();
+                foreach (var inf in view.Map.Influences)
+                {
+                    if (inf == null || inf.PlayerId <= 0 || inf.PlayerId == playerId || inf.OwnerSubject?.SubjectType == "company") continue;
+                    double rv = EvaluateInfluenceRemovalValue(view, playerId, inf.InfluenceId ?? inf.SlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                    if (rv > 0.0) remScores.Add(rv);
+                }
+                remScores.Sort((a, b) => b.CompareTo(a));
+                int takeRem = Math.Min(summary.SelfDelta.RemoveInfluenceCount, remScores.Count);
+                for (int i = 0; i < takeRem; i++)
+                    total += remScores[i] * (i == 0 ? 1.0 : 0.85);
+            }
+
+            return total;
+        }
+
+        private double EvaluateBestUnboundSlotPlacements(
+            GameStateView view,
+            int playerId,
+            int count,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots)
+        {
+            if (count <= 0 || view?.Map == null || mapQuery?.Map == null) return 0.0;
+
+            var occupied = new HashSet<string>(StringComparer.Ordinal);
+            if (view.Map.Influences != null)
+            {
+                foreach (var inf in view.Map.Influences)
+                {
+                    if (inf != null && !string.IsNullOrEmpty(inf.SlotId))
+                        occupied.Add(inf.SlotId);
+                }
+            }
+            var otherCities = new HashSet<string>(StringComparer.Ordinal);
+            if (view.Players != null)
+            {
+                foreach (var p in view.Players)
+                {
+                    if (p != null && p.PlayerId != playerId && !string.IsNullOrEmpty(p.CityLocationId))
+                        otherCities.Add(p.CityLocationId);
+                }
+            }
+            var resourceLocs = new HashSet<string>(StringComparer.Ordinal);
+            if (view.Map.ResourceTokens != null)
+            {
+                foreach (var t in view.Map.ResourceTokens)
+                {
+                    if (t != null && !string.IsNullOrEmpty(t.LocationId))
+                        resourceLocs.Add(t.LocationId);
+                }
+            }
+            var roads = new HashSet<string>(view.Map.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
+
+            // 按地理实体（单地点/单航道）各自取最佳空槽，避免多子重复累加同一地点最高分
+            var entityBestScores = new List<double>();
+            if (mapQuery.Map.Locations != null)
+            {
+                foreach (var loc in mapQuery.Map.Locations)
+                {
+                    if (loc == null || !resourceLocs.Contains(loc.LocationId) || otherCities.Contains(loc.LocationId)) continue;
+                    string freeSlot = null;
+                    for (int idx = 0; idx < loc.InfluenceSlotCount; idx++)
+                    {
+                        string sid = InfluenceService.GetLocationSlotId(loc.LocationId, idx);
+                        if (!occupied.Contains(sid)) { freeSlot = sid; break; }
+                    }
+                    if (!string.IsNullOrEmpty(freeSlot))
+                    {
+                        entityBestScores.Add(EvaluateSlotPlacementValue(view, playerId, freeSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots));
+                    }
+                }
+            }
+            if (mapQuery.Map.Routes != null)
+            {
+                foreach (var route in mapQuery.Map.Routes)
+                {
+                    if (route == null || roads.Contains(route.RouteId)) continue;
+                    string freeSlot = null;
+                    for (int idx = 0; idx < route.InfluenceSlotCount; idx++)
+                    {
+                        string sid = InfluenceService.GetRouteSlotId(route.RouteId, idx);
+                        if (!occupied.Contains(sid)) { freeSlot = sid; break; }
+                    }
+                    if (!string.IsNullOrEmpty(freeSlot))
+                    {
+                        entityBestScores.Add(EvaluateSlotPlacementValue(view, playerId, freeSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots));
+                    }
+                }
+            }
+
+            if (entityBestScores.Count == 0) return 0.0;
+            entityBestScores.Sort((a, b) => b.CompareTo(a));
+            double sum = 0.0;
+            int take = Math.Min(count, entityBestScores.Count);
+            for (int i = 0; i < take; i++)
+            {
+                double discount = i == 0 ? 1.0 : (i == 1 ? 0.90 : 0.80);
+                sum += entityBestScores[i] * discount;
+            }
+            return sum;
         }
     }
 }

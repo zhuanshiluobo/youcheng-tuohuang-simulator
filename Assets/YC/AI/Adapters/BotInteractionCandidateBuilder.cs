@@ -362,6 +362,13 @@ namespace YC.AI.Adapters
                     EffectSpecValuationAnalyzer.MergeSummary(acceptCand.EffectSummary, boolSum);
                     acceptCand.EffectSummary.CoverageLevel = boolSum.CoverageLevel;
                     acceptCand.EffectSummary.CoverageGaps.Clear();
+                    if (request.Kind == "effect.condition.confirm" &&
+                        acceptCand.EffectSummary.CoverageLevel == ValuationCoverageLevel.Full &&
+                        acceptCand.EffectSummary.SelfDelta.IsZero() &&
+                        Math.Abs(acceptCand.EffectSummary.MechanismScoreBonus) < 1e-6)
+                    {
+                        acceptCand.EffectSummary.MechanismScoreBonus = -2.0;
+                    }
                 }
 
                 if (request.AllowDecline)
@@ -675,12 +682,13 @@ namespace YC.AI.Adapters
                         EnrichSingleChoiceSummary(ctx, request, itemCid, itemDef, tmp);
                         double itemVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(tmp, ctx.ValueProfile, view, playerId, ctx.Round);
                         itemSummaries[itemCid] = tmp;
-                        itemScores[itemCid] = itemVal;
+                        itemScores[itemCid] = isDiscardChoice
+                            ? (itemVal > 0.0 ? -itemVal : itemVal)
+                            : itemVal;
                     }
 
-                    var orderedPool = isDiscardChoice
-                        ? selectable.OrderBy(id => itemScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList()
-                        : selectable.OrderByDescending(id => itemScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList();
+                    // 弃牌（isDiscardChoice）的 itemScores 已为负损耗值，统一降序排列使损耗最小（最接近 0）的弱牌排在最前
+                    var orderedPool = selectable.OrderByDescending(id => itemScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList();
 
                     var countsToExplore = new List<int>();
                     int cappedMax = Math.Min(orderedPool.Count, maxCount);
@@ -725,7 +733,7 @@ namespace YC.AI.Adapters
                                 if (tmp.CoverageLevel != ValuationCoverageLevel.Full) allFull = false;
                                 if (isDiscardChoice)
                                 {
-                                    totalBonus -= itemScores[itemCid];
+                                    totalBonus += itemScores[itemCid];
                                 }
                                 else
                                 {
@@ -802,16 +810,17 @@ namespace YC.AI.Adapters
             {
                 if (ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
                         ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, vp, out var condSum) &&
-                    condSum.CoverageLevel == ValuationCoverageLevel.Full)
+                    condSum != null &&
+                    condSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
                 {
-                    double condVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(condSum, vp, view, playerId, ctx.Round);
-                    if (condVal > 0.5)
+                    EffectSpecValuationAnalyzer.MergeSummary(summary, condSum);
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    if (summary.SelfDelta.IsZero() && Math.Abs(summary.MechanismScoreBonus) < 1e-6)
                     {
-                        EffectSpecValuationAnalyzer.MergeSummary(summary, condSum);
-                        summary.CoverageLevel = ValuationCoverageLevel.Full;
-                        summary.CoverageGaps.Clear();
-                        return;
+                        summary.MechanismScoreBonus = -2.0;
                     }
+                    return;
                 }
                 return;
             }
@@ -1098,10 +1107,12 @@ namespace YC.AI.Adapters
                 bool analyzed = false;
                 if (!string.IsNullOrEmpty(specId) &&
                     ctx.EntFacValuation.TryPreviewEnterpriseAbilitySummary(
-                        ctx.PreviewStateOrNull, view, playerId, ctx.Round, cid, specId, vp, out var specSum) &&
+                        ctx.PreviewStateOrNull, view, playerId, ctx.Round, cid, specId, vp, out var specSum,
+                        ignoreCurrentAffordability: false, preserveDirectConditionNetValue: true) &&
                     specSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
                 {
-                    affordable = EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, specSum.SelfDelta) &&
+                    affordable = specSum.MechanismScoreBonus > -30.0 &&
+                                 EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, specSum.SelfDelta) &&
                                  (specSum.SelfDelta.Score >= 0 || (ctx.Self?.Score ?? 0) >= -specSum.SelfDelta.Score);
                     EffectSpecValuationAnalyzer.MergeSummary(summary, specSum);
                     analyzed = true;
@@ -1109,11 +1120,12 @@ namespace YC.AI.Adapters
 
                 if (!affordable)
                 {
-                    summary.MechanismScoreBonus = -35.0;
+                    summary.MechanismScoreBonus = Math.Min(summary.MechanismScoreBonus, -35.0);
                 }
                 else
                 {
-                    summary.MechanismScoreBonus += analyzed ? specialLevel * 3.8 : 6.0 + specialLevel * 5.2;
+                    // 已完整解析真实 EffectSpec 时仅保留极小同分破平 bias，严禁凭等级数字虚高掩盖 L1 纯正收益并把 AI 推进后续必弃条件式
+                    summary.MechanismScoreBonus += analyzed ? specialLevel * 0.25 : 6.0 + specialLevel * 3.0;
                     if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
                     {
                         summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
@@ -1190,7 +1202,7 @@ namespace YC.AI.Adapters
             if (request.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
             {
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
-                summary.MechanismScoreBonus = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
+                summary.MechanismScoreBonus = -ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
                     ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();

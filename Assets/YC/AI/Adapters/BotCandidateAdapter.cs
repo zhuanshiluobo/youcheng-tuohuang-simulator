@@ -25,7 +25,7 @@ namespace YC.AI.Adapters
         private readonly EffectRegistry effectRegistry;
         private readonly ValueProfileService defaultValueProfile = new ValueProfileService();
         private readonly OneStepCityStyleEvaluator styleEvaluator;
-        private readonly EffectSpecValuationAnalyzer specAnalyzer = new EffectSpecValuationAnalyzer();
+        private readonly EffectSpecValuationAnalyzer specAnalyzer;
         private readonly EnterpriseAndFacilityValuationService entFacValuation;
         private readonly ContentCapabilityInspector capabilityInspector;
         private readonly Dictionary<string, (EventCardDefinition Card, EventCardChoice Choice, int Index)> eventOptionIndex;
@@ -46,6 +46,7 @@ namespace YC.AI.Adapters
             this.effectRegistry = effectRegistry;
             if (this.effectRegistry != null)
                 YC.Domain.Scoring.ScoringModifierQueryService.Register(this.effectRegistry);
+            specAnalyzer = new EffectSpecValuationAnalyzer(this.mapQuery);
             styleEvaluator = new OneStepCityStyleEvaluator(this.publicDefinitions);
             entFacValuation = new EnterpriseAndFacilityValuationService(this.effectRegistry, specAnalyzer);
             capabilityInspector = new ContentCapabilityInspector(this.publicDefinitions, this.effectRegistry, specAnalyzer, entFacValuation);

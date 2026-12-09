@@ -267,6 +267,21 @@ namespace YC.AI.Tactical
                 breakdown.Sources.Add("intent:skip_duplicate_committed_cost");
             }
 
+            // 1b. 补动估值：效果消耗主行动数少于实际执行动数（如免费/额外建房、前期移城/探索、企业办事处触发海德/雷神等），
+            // 净补出的动数按长期规划的溢出动数用途（OverflowActionPlan）实际价值计入
+            double overflowActionVal = Math.Max(5.0, strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
+            if (!summary.IncludesWholeActionBudget && summary.ExtraActionCount > 0)
+            {
+                breakdown.BaseNetValue += summary.ExtraActionCount * overflowActionVal;
+                breakdown.Sources.Add("extra_action:overflow_plan");
+            }
+            else if (summary.IncludesWholeActionBudget && summary.SelfDelta != null && summary.SelfDelta.MainActionCount > 1)
+            {
+                double mainRef = routeProfileSvc.GetEffectValue("action.main", round);
+                breakdown.BaseNetValue += (summary.SelfDelta.MainActionCount - 1) * (overflowActionVal - mainRef);
+                breakdown.Sources.Add("extra_action:multi_main_overflow");
+            }
+
             // 2. 未知效果按来源类别施加可调先验兜底值（保留未覆盖标记）
             if (summary.CoverageLevel != ValuationCoverageLevel.Full && !summary.IsDeclineOrEnd)
             {
@@ -539,38 +554,78 @@ namespace YC.AI.Tactical
                     scored.Add((c, ScoreCandidate(observation, c, strategicContext, ledger, operationIntent)));
             }
 
-            // 复合特殊行动动态主行动下界：若某特殊行动附带额外/立即执行主行动（如“白嫖资源+立即执行1次建设/探索/移城”），
-            // 当本回合已有评分高于静态 action.main 的实际基础主行动时，按差值抬升该复合特殊行动，避免 AI 放着严格占优的特殊行动不用去裸建房/裸移城。
+            // 复合特殊行动动态主行动对齐：若某特殊行动附带“白嫖收益 + 立即/额外执行 1 次指定主行动”，
+            // 按其允许的主行动类别在当前允许池中取实际最高分并补足与静态 action.main 的差值（不设 18 分硬封顶），
+            // 确保核心商业区等严格占优特殊行动在要建房/开车/探索时不会被高分裸动作反向压过。
             if (observation.OpenRequests.Count == 0 && scored.Count > 1)
             {
-                double bestBasicMain = double.NegativeInfinity;
-                for (int i = 0; i < scored.Count; i++)
+                string MapAllowedActionCategory(string actType)
                 {
-                    string cat = scored[i].Candidate.Category;
-                    if (cat == "build_facility" || cat == "explore_location" || cat == "move_city" ||
-                        cat == "deploy_influence" || cat == "dispatch_influence")
+                    if (string.IsNullOrEmpty(actType)) return string.Empty;
+                    switch (actType.Trim().ToLowerInvariant())
                     {
-                        if (scored[i].Breakdown.FinalScore > bestBasicMain)
-                            bestBasicMain = scored[i].Breakdown.FinalScore;
+                        case "build": return "build_facility";
+                        case "explore": return "explore_location";
+                        case "move_city": return "move_city";
+                        case "deploy": return "deploy_influence";
+                        case "dispatch": return "dispatch_influence";
+                        default: return string.Empty;
                     }
                 }
+
+                bool IsBasicMainCategory(string cat) =>
+                    cat == "build_facility" || cat == "explore_location" || cat == "move_city" ||
+                    cat == "deploy_influence" || cat == "dispatch_influence";
+
                 double mainRef = valueProfileService.Profile.EffectReferenceValues.TryGetValue("action.main", out var mainRefEntry) && mainRefEntry != null
                     ? mainRefEntry.DefaultValue
                     : 20.0;
-                if (bestBasicMain > mainRef)
+
+                for (int i = 0; i < scored.Count; i++)
                 {
-                    double uplift = Math.Min(18.0, bestBasicMain - mainRef);
-                    for (int i = 0; i < scored.Count; i++)
+                    var cand = scored[i].Candidate;
+                    var sum = cand.EffectSummary;
+                    if ((cand.Category != "ability_action" && cand.Category != "use_special_action") ||
+                        sum == null || !sum.ConsumesMainAction || sum.SelfDelta == null || sum.SelfDelta.MainActionCount <= 0)
                     {
-                        var cand = scored[i].Candidate;
-                        var sum = cand.EffectSummary;
-                        if ((cand.Category == "ability_action" || cand.Category == "use_special_action") &&
-                            sum != null && sum.ConsumesMainAction && sum.SelfDelta != null && sum.SelfDelta.MainActionCount > 0)
+                        continue;
+                    }
+
+                    HashSet<string> allowedCats = null;
+                    if (sum.AllowedWrappedMainActions != null && sum.AllowedWrappedMainActions.Count > 0)
+                    {
+                        allowedCats = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var actType in sum.AllowedWrappedMainActions)
                         {
-                            scored[i].Breakdown.BaseNetValue += uplift * sum.SelfDelta.MainActionCount;
-                            scored[i].Breakdown.FinalScore += uplift * sum.SelfDelta.MainActionCount;
-                            scored[i].Breakdown.Sources.Add("composite_special:best_main_floor");
+                            string mapped = MapAllowedActionCategory(actType);
+                            if (!string.IsNullOrEmpty(mapped)) allowedCats.Add(mapped);
                         }
+                        if (allowedCats.Count == 0) allowedCats = null;
+                    }
+
+                    double bestAllowedGross = double.NegativeInfinity;
+                    for (int j = 0; j < scored.Count; j++)
+                    {
+                        string cat = scored[j].Candidate.Category;
+                        if (allowedCats != null ? !allowedCats.Contains(cat) : !IsBasicMainCategory(cat))
+                            continue;
+                        // 使用扣除 ActionOpportunityCost 之前的毛值，避免“外层特殊行动 + 被包装主行动”双扣机会成本
+                        double gross = scored[j].Breakdown.FinalScore + scored[j].Breakdown.ActionOpportunityCost;
+                        if (gross > bestAllowedGross)
+                            bestAllowedGross = gross;
+                    }
+
+                    double specialScale = scored[i].Breakdown.Sources.Contains("profile:special_action_scale")
+                        ? ResolveProfileForObservation(observation, strategicContext).Profile.SpecialActionScale
+                        : 1.0;
+                    double currentMainContrib = mainRef * specialScale;
+
+                    if (bestAllowedGross > currentMainContrib)
+                    {
+                        double uplift = bestAllowedGross - currentMainContrib;
+                        scored[i].Breakdown.BaseNetValue += uplift;
+                        scored[i].Breakdown.FinalScore += uplift;
+                        scored[i].Breakdown.Sources.Add("composite_special:best_main_floor");
                     }
                 }
             }

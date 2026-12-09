@@ -172,7 +172,9 @@ namespace YC.AI.Valuation
             string enterpriseItemId,
             string abilityId,
             ValueProfileService vp,
-            out CandidateEffectSummary summary)
+            out CandidateEffectSummary summary,
+            bool ignoreCurrentAffordability = false,
+            bool preserveDirectConditionNetValue = false)
         {
             summary = null;
             if (effectRegistry == null || previewState == null || string.IsNullOrEmpty(abilityId))
@@ -194,7 +196,9 @@ namespace YC.AI.Valuation
                 sourceCategory: "enterprise.ability",
                 sourceDefinitionId: abilityId,
                 effectRegistry: effectRegistry,
-                previewState: previewState);
+                previewState: previewState,
+                ignoreCurrentAffordability: ignoreCurrentAffordability,
+                preserveDirectConditionNetValue: preserveDirectConditionNetValue);
             return summary != null;
         }
 
@@ -228,9 +232,12 @@ namespace YC.AI.Valuation
             }
 
             double specVal = 0.0;
+            int curEntLevel = GetPlayerEnterpriseLevel(view, playerId, entItemId);
+            bool ignoreAff = curEntLevel < 0 || level > curEntLevel;
             string abId = ResolveEnterpriseLevelAbilityId(view, entItemId, entDef, level);
             if (!string.IsNullOrEmpty(abId) &&
-                TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, round, entItemId, abId, vp, out var abilitySum) &&
+                TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, round, entItemId, abId, vp, out var abilitySum,
+                    ignoreCurrentAffordability: ignoreAff) &&
                 abilitySum.CoverageLevel != ValuationCoverageLevel.Uncovered)
             {
                 double raw = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(abilitySum, vp, view, playerId, round);
@@ -239,8 +246,8 @@ namespace YC.AI.Valuation
 
             if (isSpecial)
             {
-                double tierFloor = 6.0 + level * 4.5;
-                return specVal > 0.0 ? Math.Max(tierFloor, specVal + level * 2.2) : tierFloor;
+                double tierFloor = 6.0 + level * 2.2;
+                return specVal > 0.0 ? Math.Max(tierFloor, specVal + level * 0.4) : tierFloor;
             }
 
             if (isReward)
@@ -281,7 +288,8 @@ namespace YC.AI.Valuation
             ValueProfileService vp,
             StrategicContext strategicContext,
             out bool hasAffordableSpecial,
-            int topCount = 1)
+            int topCount = 1,
+            int bonusLevelsBeforeSpecial = 0)
         {
             hasAffordableSpecial = false;
             if (view == null || playerId <= 0 || topCount <= 0) return 0.0;
@@ -290,13 +298,16 @@ namespace YC.AI.Valuation
             int round = Math.Max(1, view.Round);
             var cons = strategicContext?.Consumption;
             var tracker = strategicContext?.CardTracker;
+            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
             var affordableValues = new List<double>();
 
             foreach (var st in allStates)
             {
-                if (st.Level <= 0) continue;
+                if (st.Level <= 0 && bonusLevelsBeforeSpecial <= 0) continue;
+                int maxReachableLv = Math.Min(5, Math.Max(0, st.Level) + Math.Max(0, bonusLevelsBeforeSpecial));
+                if (maxReachableLv <= 0) continue;
                 var entDef = effectRegistry?.EnterpriseDefinitions?.FindEnterprise(st.DefId);
-                for (int lv = 1; lv <= st.Level && lv <= 5; lv++)
+                for (int lv = 1; lv <= maxReachableLv; lv++)
                 {
                     var lvDef = entDef?.Levels?.FirstOrDefault(x => x != null && x.Level == lv);
                     if (lvDef == null || !string.Equals(lvDef.Kind, "special", StringComparison.OrdinalIgnoreCase))
@@ -322,16 +333,19 @@ namespace YC.AI.Valuation
                             sourceCategory: "enterprise.special",
                             sourceDefinitionId: lvDef.AbilityId,
                             effectRegistry: effectRegistry,
-                            previewState: previewState);
+                            previewState: previewState,
+                            ignoreCurrentAffordability: false,
+                            preserveDirectConditionNetValue: true);
 
                         var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
-                        affordable = EffectSpecValuationAnalyzer.CanAffordDelta(self?.Resources, sum.SelfDelta) &&
+                        affordable = sum.MechanismScoreBonus > -30.0 &&
+                                     EffectSpecValuationAnalyzer.CanAffordDelta(self?.Resources, sum.SelfDelta) &&
                                      (sum.SelfDelta.Score >= 0 || (self?.Score ?? 0) >= -sum.SelfDelta.Score);
                         if (!affordable) continue;
 
                         if (sum.CoverageLevel != ValuationCoverageLevel.Uncovered)
                         {
-                            specVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, vp, view, playerId, round);
+                            specVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, vp, view, playerId, round, overflowVal);
                             if (cons != null && cons.ScoreConversionBoost > 0.0 &&
                                 (sum.SelfDelta.Score > 0 || sum.SelfDelta.PureOriginium > 0) &&
                                 (sum.SelfDelta.GoldVoucher < 0 || sum.SelfDelta.Originium < 0 || sum.SelfDelta.Iron < 0 || sum.SelfDelta.OriginiumShard < 0))
@@ -342,6 +356,7 @@ namespace YC.AI.Valuation
                             {
                                 specVal += 10.0;
                             }
+                            if (specVal <= 0.0) continue;
                             analyzed = true;
                         }
                     }
@@ -441,10 +456,10 @@ namespace YC.AI.Valuation
                 if (raw > bestRawProg) bestRawProg = raw;
             }
 
-            double neutralRef = baseRef * 1.45;
-            double delta = (bestRawProg - neutralRef) * 0.30;
+            double neutralRef = baseRef * 1.15;
+            double delta = (bestRawProg - neutralRef) * 0.45;
             double minDelta = round >= 7 ? -2.0 : 0.0;
-            double perUpgradeDelta = Math.Max(minDelta, Math.Min(5.5, delta));
+            double perUpgradeDelta = Math.Max(minDelta, Math.Min(10.0, delta));
             return perUpgradeDelta * clampedCount;
         }
 

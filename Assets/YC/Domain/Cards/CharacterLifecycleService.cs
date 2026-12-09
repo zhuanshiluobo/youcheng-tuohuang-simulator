@@ -874,7 +874,7 @@ namespace YC.Domain.Cards
                         if (Number(context.Event.Payload, "eventProtocolVersion") == 2 && eventType == InfluenceEventTypeIds.InfluenceReplaced) continue;
                         var departure = context.State.EffectRuntime.EffectNodes.Find(node => node.EffectId == context.Event.SourceEffectId);
                         var cube = context.State.ItemZones.Items.Find(value => value.ItemId == (Text(context.Event.Payload, "departureId").Length > 0 ? Text(context.Event.Payload, "influenceId") : Text(departure?.ContinuationData, "pendingItemId")));
-                        if (cube == null || cube.PhysicalKind != ItemPhysicalKind.Cube || cube.OwnerSubject.Kind == ItemSubjectKind.Player && cube.OwnerSubject.PlayerId != item.ControllerSubject.PlayerId ||
+                        if (cube == null || cube.PhysicalKind != ItemPhysicalKind.Cube || cube.OwnerSubject.Kind != ItemSubjectKind.Player || cube.OwnerSubject.PlayerId != item.ControllerSubject.PlayerId ||
                             !context.State.ItemZones.Zones.Any(zone => zone.ParentKind == ZoneParentKind.Item && zone.ParentId == item.ItemId && zone.Configuration?.EntryPolicyId == "core.removed_owned_influence")) continue;
                     }
                     if (eventType == "PlayerCleanupStarted")

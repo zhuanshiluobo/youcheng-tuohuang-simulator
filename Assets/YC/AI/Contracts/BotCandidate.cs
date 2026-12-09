@@ -88,8 +88,12 @@ namespace YC.AI.Contracts
         public string FacilityDefinitionId = string.Empty;
         public int CityBoardSlotIndex = -1;
         public bool IsOverlayBuild;
+        public int ExtraActionCount;
+        public int UnboundCityMoveCount;
+        public int UnboundExploreCount;
         public string CityStyleId = string.Empty;
         public double MechanismScoreBonus;
+        public List<string> AllowedWrappedMainActions = new List<string>();
         public List<DirectPlayerImpact> DirectPlayerImpacts = new List<DirectPlayerImpact>();
         public ValuationCoverageLevel CoverageLevel = ValuationCoverageLevel.Full;
         public List<string> CoverageGaps = new List<string>();

@@ -1017,5 +1017,79 @@ namespace YC.Tests.EditMode.AI
             var unpayDecision = tactical.SelectDecision(unpayObs, unpayCands, null, null, null, new Random(1));
             Assert.That(unpayDecision.SelectedCandidateId, Does.Contain("decline"));
         }
+
+        [Test]
+        public void BasicCharacterDiscardSignAndBoardHarvestValuationMatchRules()
+        {
+            var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var mapQuery = new MapQueryService(map);
+            var analyzer = new EffectSpecValuationAnalyzer(mapQuery);
+            var vp = new ValueProfileService(ValueProfileFactory.CreateDefault());
+
+            // 1. 第二层实际采集收益应根据盘面真实矿产变化（无矿为 0，2 纯源石 >> 1 源石）
+            var harvestSpec = EffectSpec.Create(ResourceCollectionEffectExecutor.TypeId, ItemTransferEffectExecutor.Object(
+                "apiVersion", NormalizedValue.CreateInteger(1),
+                "player", NormalizedValue.CreateString("1"),
+                "scope", NormalizedValue.CreateString("extra")), 1);
+            var sampleLoc = mapQuery.Map.Locations.First();
+
+            var emptyView = new GameStateView
+            {
+                GameId = "editmode-harvest-empty",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = sampleLoc.LocationId, Resources = new ResourceSet() }
+                },
+                Map = new PublicMapStateView()
+            };
+            var emptySum = analyzer.AnalyzeSpecs(new[] { harvestSpec }, emptyView, 1, 4, vp);
+            Assert.That(EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(emptySum, vp, emptyView, 1, 4), Is.EqualTo(0.0).Within(1e-6));
+
+            var richView = new GameStateView
+            {
+                GameId = "editmode-harvest-rich",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = emptyView.Players,
+                Map = new PublicMapStateView
+                {
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView
+                        {
+                            LocationId = sampleLoc.LocationId,
+                            ResourceType = ResourceType.PureOriginium,
+                            Amount = 2
+                        }
+                    }
+                }
+            };
+            var richSum = analyzer.AnalyzeSpecs(new[] { harvestSpec }, richView, 1, 4, vp);
+            Assert.That(richSum.SelfDelta.PureOriginium, Is.EqualTo(2));
+            Assert.That(EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(richSum, vp, richView, 1, 4), Is.GreaterThan(20.0));
+
+            // 2. 条件溯源断链预防 & 未绑定 ability_action 空间估值
+            var spatial = new SpatialValuationService(mapQuery);
+            var unboundMil = new BotCandidate
+            {
+                CandidateId = "ability:test_mil",
+                Category = "ability_action",
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "ability_action",
+                    ConsumesMainAction = true,
+                    SelfDelta = new AssetDelta { PlaceInfluenceCount = 2 }
+                }
+            };
+            Assert.That(spatial.EvaluateCandidateSpatialDelta(BotObservationBuilder.Build(richView, 1), unboundMil, vp), Is.GreaterThan(1.0));
+        }
     }
 }

@@ -131,7 +131,8 @@ namespace YC.AI.Valuation
                         sourceCategory: "enterprise.capability",
                         sourceDefinitionId: abId,
                         effectRegistry: effectRegistry,
-                        previewState: previewState);
+                        previewState: previewState,
+                        ignoreCurrentAffordability: true);
 
                     InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
                 }
@@ -292,11 +293,12 @@ namespace YC.AI.Valuation
                         round,
                         effVp,
                         isCleanupContext: false,
-                        cacheKey: "char_imm:" + abilityId + ":" + (cardInstanceId ?? string.Empty),
+                        cacheKey: "char_imm:" + abilityId + ":" + (cardInstanceId ?? string.Empty) + (checkCurrentAffordability ? ":live" : ":intr"),
                         sourceCategory: "character." + mode,
                         sourceDefinitionId: abilityId,
                         effectRegistry: effectRegistry,
-                        previewState: previewState);
+                        previewState: previewState,
+                        ignoreCurrentAffordability: !checkCurrentAffordability);
                     EffectSpecValuationAnalyzer.MergeSummary(combined, immSum);
                     if (immSum.CoverageLevel != ValuationCoverageLevel.Uncovered) anyFull = true;
                 }
@@ -310,11 +312,12 @@ namespace YC.AI.Valuation
                         round,
                         effVp,
                         isCleanupContext: true,
-                        cacheKey: "char_cln:" + abilityId + ":" + (cardInstanceId ?? string.Empty),
+                        cacheKey: "char_cln:" + abilityId + ":" + (cardInstanceId ?? string.Empty) + (checkCurrentAffordability ? ":live" : ":intr"),
                         sourceCategory: "character." + mode + ".cleanup",
                         sourceDefinitionId: abilityId,
                         effectRegistry: effectRegistry,
-                        previewState: previewState);
+                        previewState: previewState,
+                        ignoreCurrentAffordability: !checkCurrentAffordability);
                     EffectSpecValuationAnalyzer.MergeSummary(combined, clnSum);
                     if (clnSum.CoverageLevel != ValuationCoverageLevel.Uncovered) anyFull = true;
                 }
@@ -349,7 +352,8 @@ namespace YC.AI.Valuation
                 if (checkCurrentAffordability && !EffectSpecValuationAnalyzer.CanAffordDelta(self?.Resources, resolvedSum.SelfDelta))
                     return 2.0;
 
-                double val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(resolvedSum, effVp, view, playerId, round);
+                double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+                double val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(resolvedSum, effVp, view, playerId, round, overflowVal);
 
                 int remOwn = Math.Max(0, resolvedSum.SelfDelta.RemoveOwnInfluenceCount) +
                              Math.Max(0, resolvedSum.SelfDelta.DelayedRemoveOwnInfluenceCount);
@@ -365,10 +369,12 @@ namespace YC.AI.Valuation
                     double staticSpec = resolvedSum.SelfDelta.EnterpriseSpecialCount * effVp.GetEffectReferenceValue("enterprise.special");
                     var allEntStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, playerId);
                     double realSpec = entFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
-                        previewState, view, playerId, allEntStates, effVp, strategicContext, out bool hasSpec, topCount: resolvedSum.SelfDelta.EnterpriseSpecialCount);
+                        previewState, view, playerId, allEntStates, effVp, strategicContext, out bool hasSpec,
+                        topCount: resolvedSum.SelfDelta.EnterpriseSpecialCount,
+                        bonusLevelsBeforeSpecial: resolvedSum.SelfDelta.EnterpriseUpgradeCount);
                     if (!hasSpec && resolvedSum.SelfDelta.EnterpriseUpgradeCount > 0)
                     {
-                        realSpec = 10.0;
+                        realSpec = 12.0;
                     }
                     val = val - staticSpec + realSpec;
                 }
@@ -566,7 +572,7 @@ namespace YC.AI.Valuation
                     if (cln != null) merged.AddRange(cln);
                     allModeSpecs = merged;
                     sum = specAnalyzer.AnalyzeSpecs(merged, view, playerId, round, effVp, cacheKey: "char_cap:" + abId, sourceDefinitionId: abId,
-                        effectRegistry: effectRegistry, previewState: previewState);
+                        effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
                 }
                 else
                 {
@@ -625,7 +631,7 @@ namespace YC.AI.Valuation
                         handlerSpecs != null && handlerSpecs.Count > 0)
                     {
                         var hSum = specAnalyzer.AnalyzeSpecs(handlerSpecs, view, playerId, round, effVp, cacheKey: "trig_rem:" + decl.AbilityId,
-                            effectRegistry: effectRegistry, previewState: previewState);
+                            effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
                         double net = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(hSum, effVp, view, playerId, round);
                         if (net > 1.0)
                         {
@@ -649,7 +655,7 @@ namespace YC.AI.Valuation
                                 if (b != null) all.AddRange(b);
                                 if (a != null) all.AddRange(a);
                                 var actSum = specAnalyzer.AnalyzeSpecs(all, view, playerId, round, effVp, cacheKey: "trig_act:" + act.ActionId,
-                                    effectRegistry: effectRegistry, previewState: previewState);
+                                    effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
                                 if (actSum.SelfDelta.PlaceInfluenceCount > 0)
                                 {
                                     bonus = Math.Max(bonus, placeRef * 0.5);

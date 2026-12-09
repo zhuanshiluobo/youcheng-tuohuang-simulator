@@ -175,6 +175,13 @@ namespace YC.AI.Contracts
     }
 
     [Serializable]
+    public sealed class OverflowActionPlan
+    {
+        public double MarginalActionValue = 10.0;
+        public string BestOverflowPurpose = string.Empty;
+    }
+
+    [Serializable]
     public sealed class StrategicContext
     {
         public string StrategyVersion = "yc.strategy.v5";
@@ -194,6 +201,7 @@ namespace YC.AI.Contracts
         public EntrepreneurStrategicPlan EntrepreneurPlan;
         public CharacterTimingPlan CharacterTiming;
         public ComboSynergyPlan ComboSynergy;
+        public OverflowActionPlan OverflowAction;
         public PublicCardTracker CardTracker;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;

@@ -184,6 +184,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T2_BeforeEntrance:
@@ -195,6 +196,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T3_RoundPrepare:
@@ -208,6 +210,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T5_ConditionInvalidated:
@@ -218,6 +221,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T6_EndgameTransition:
@@ -227,6 +231,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                 }
@@ -1318,6 +1323,159 @@ namespace YC.AI.Strategic
             }
 
             ctx.CardTracker = tracker;
+        }
+
+        private void EvaluateOverflowActionPlan(StrategicContext ctx, BotObservation obs, GameState previewState)
+        {
+            var view = obs?.View;
+            var self = obs?.Self;
+            if (view == null || self == null)
+            {
+                ctx.OverflowAction = new OverflowActionPlan();
+                return;
+            }
+
+            int round = Math.Max(1, obs.Round);
+            double bestVal = 5.0;
+            string bestPurpose = "floor";
+
+            bool hasFreeMapSlot = false;
+            if (mapQuery?.Map?.Locations != null)
+            {
+                foreach (var loc in mapQuery.Map.Locations)
+                {
+                    if (loc == null || loc.InfluenceSlotCount <= 0) continue;
+                    int occupied = view.Map?.Influences?.Count(inf => inf != null && string.Equals(inf.LocationId, loc.LocationId, StringComparison.Ordinal)) ?? 0;
+                    if (occupied < loc.InfluenceSlotCount)
+                    {
+                        hasFreeMapSlot = true;
+                        break;
+                    }
+                }
+            }
+            if (self.InfluenceSupply > 0 && hasFreeMapSlot)
+            {
+                double deployVal = ActiveProfile.GetEffectValue("influence.place", round) * (round >= 7 ? 0.72 : 0.88);
+                if (deployVal > bestVal)
+                {
+                    bestVal = deployVal;
+                    bestPurpose = "deploy_influence";
+                }
+            }
+
+            int ownOnBoard = view.Map?.Influences?.Count(inf =>
+                inf != null && inf.PlayerId == self.PlayerId && inf.OwnerSubject?.SubjectType != "company") ?? 0;
+            if (ownOnBoard > 0)
+            {
+                double dispatchVal = ActiveProfile.GetEffectValue("influence.move", round);
+                if (dispatchVal > bestVal)
+                {
+                    bestVal = dispatchVal;
+                    bestPurpose = "dispatch_influence";
+                }
+            }
+
+            var tracker = ctx.CardTracker;
+            int unrevealedTotal = tracker != null
+                ? tracker.UnrevealedRedLocations + tracker.UnrevealedYellowLocations + tracker.UnrevealedGreenLocations
+                : 0;
+            if (self.InfluenceSupply > 0 && unrevealedTotal > 0)
+            {
+                double exploreVal = round <= 6 ? 10.0 : 7.0;
+                if (exploreVal > bestVal)
+                {
+                    bestVal = exploreVal;
+                    bestPurpose = "explore";
+                }
+            }
+
+            // 以当前基础边际行动值为基准，再检查己方已激活的可重复特殊行动（排除 1 换 1 主行动外壳）
+            ctx.OverflowAction = new OverflowActionPlan
+            {
+                MarginalActionValue = Math.Max(5.0, Math.Min(22.0, bestVal)),
+                BestOverflowPurpose = bestPurpose
+            };
+
+            if (obs.AbilityActions != null && obs.AbilityActions.Count > 0)
+            {
+                var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, self.PlayerId);
+                foreach (var ability in obs.AbilityActions)
+                {
+                    if (ability == null || !string.Equals(ability.EntryKind, "special", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string defId = ability.SourceRef?.DefinitionId ?? string.Empty;
+                    string abilityId = ability.SourceRef?.AbilityId ?? string.Empty;
+                    string actionId = ability.ActionId ?? string.Empty;
+                    bool isCityStyle = defId.IndexOf("city_style", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool isUpgrade = !isCityStyle &&
+                                     (actionId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      abilityId.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0);
+                    bool isEntSpecial = !isCityStyle &&
+                                        (abilityId.IndexOf(".special", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                         actionId.IndexOf("enterprise.special", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                        defId.IndexOf("enterprise", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    double spVal = 0.0;
+                    if (isUpgrade)
+                    {
+                        double baseUpg = ActiveProfile.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, false).TotalValue;
+                        double prog = entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
+                            previewState, view, self.PlayerId, entStates, ActiveProfile, 1);
+                        spVal = (baseUpg + prog) * 0.85;
+                    }
+                    else if (isEntSpecial)
+                    {
+                        double entSpec = entFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                            previewState, view, self.PlayerId, entStates, ActiveProfile, ctx, out bool hasSpec, topCount: 1);
+                        if (hasSpec) spVal = entSpec * 0.85;
+                    }
+                    else if (effectRegistry != null && previewState != null && ability.SourceRef != null && !string.IsNullOrEmpty(actionId) &&
+                             effectRegistry.TryPreviewAbilityActionSpecs(previewState, ability.SourceRef, actionId, null, out var costSpecs, out var bodySpecs, out var afterSpecs))
+                    {
+                        var combined = new CandidateEffectSummary();
+                        if (costSpecs != null && costSpecs.Count > 0)
+                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(costSpecs, view, self.PlayerId, round, ActiveProfile, defaultAsCost: true, effectRegistry: effectRegistry, previewState: previewState));
+                        if (bodySpecs != null && bodySpecs.Count > 0)
+                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(bodySpecs, view, self.PlayerId, round, ActiveProfile, effectRegistry: effectRegistry, previewState: previewState));
+                        if (afterSpecs != null && afterSpecs.Count > 0)
+                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(afterSpecs, view, self.PlayerId, round, ActiveProfile, effectRegistry: effectRegistry, previewState: previewState));
+
+                        // 跳过“1 换 1 包装主行动”（自身并没有补出额外溢出行动）
+                        if (combined.IncludesWholeActionBudget && combined.SelfDelta.MainActionCount <= 1 && combined.ExtraActionCount == 0)
+                            continue;
+                        if (combined.CoverageLevel == ValuationCoverageLevel.Uncovered ||
+                            !EffectSpecValuationAnalyzer.CanAffordDelta(self.Resources, combined.SelfDelta))
+                            continue;
+
+                        double net = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(combined, ActiveProfile, view, self.PlayerId, round, bestVal);
+                        if (combined.SelfDelta.EnterpriseUpgradeCount > 0)
+                        {
+                            net += entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
+                                previewState, view, self.PlayerId, entStates, ActiveProfile, combined.SelfDelta.EnterpriseUpgradeCount);
+                        }
+                        if (combined.SelfDelta.EnterpriseSpecialCount > 0)
+                        {
+                            double staticSpec = combined.SelfDelta.EnterpriseSpecialCount * ActiveProfile.GetEffectValue("enterprise.special", round);
+                            double realSpec = entFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                                previewState, view, self.PlayerId, entStates, ActiveProfile, ctx, out bool hasS,
+                                topCount: combined.SelfDelta.EnterpriseSpecialCount,
+                                bonusLevelsBeforeSpecial: combined.SelfDelta.EnterpriseUpgradeCount);
+                            if (hasS) net = net - staticSpec + realSpec;
+                        }
+                        spVal = net * 0.85;
+                    }
+
+                    if (spVal > bestVal)
+                    {
+                        bestVal = spVal;
+                        bestPurpose = string.IsNullOrEmpty(actionId) ? defId : actionId;
+                    }
+                }
+
+                ctx.OverflowAction.MarginalActionValue = Math.Max(5.0, Math.Min(22.0, bestVal));
+                ctx.OverflowAction.BestOverflowPurpose = bestPurpose;
+            }
         }
     }
 }

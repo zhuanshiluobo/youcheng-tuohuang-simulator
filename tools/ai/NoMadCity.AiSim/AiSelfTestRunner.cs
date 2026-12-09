@@ -23,6 +23,7 @@ using YC.Domain.Maps;
 using YC.Domain.Movement;
 using YC.Domain.Rules;
 using YC.Domain.State;
+using YC.Infrastructure.Lua;
 
 namespace NoMadCity.AiSim
 {
@@ -61,6 +62,8 @@ namespace NoMadCity.AiSim
             RunCase("public_marker_filter_registry_and_config_preservation", TestPublicMarkerFilterRegistryAndConfigPreservation);
             RunCase("cleanup_order_deferred_response_barrier", TestCleanupOrderDeferredResponseBarrier);
             RunCase("second_pass_audit_regressions", TestSecondPassAuditRegressions);
+            RunCase("valuation_hard_defects_and_board_harvest", TestValuationHardDefectsAndBoardHarvest);
+            RunCase("bonus_action_overflow_and_pioneer_outpost_physics", TestBonusActionOverflowAndPioneerOutpostPhysics);
 
             var payload = new
             {
@@ -1350,6 +1353,602 @@ namespace NoMadCity.AiSim
             var unpayDecision = tactical.SelectDecision(unpayObs, unpayCands, null, null, null, new Random(1));
             AssertTrue(unpayDecision != null && unpayDecision.SelectedCandidateId != null && unpayDecision.SelectedCandidateId.Contains("decline"),
                 $"Expected unpayable payment_confirmation to select decline, got {unpayDecision?.SelectedCandidateId}");
+        }
+
+        private static void TestValuationHardDefectsAndBoardHarvest()
+        {
+            string contentRoot = HeadlessMatchSessionFactory.ResolveDefaultContentRoot();
+            var pack = ExternalContentPack.Load(contentRoot);
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "standard",
+                EnabledExpansionIds = new List<string> { "core", "enterprise" },
+                ExplicitSeed = 1001,
+                GameId = "self-test-valuation-defects",
+                FastMode = false,
+                FullValidationMode = false
+            });
+
+            var registry = headless.EffectRegistry;
+            var defs = headless.ActiveCatalog.ContentDefinitions;
+            var mapQuery = headless.MapQuery;
+            var analyzer = new EffectSpecValuationAnalyzer(mapQuery);
+            var entFac = new EnterpriseAndFacilityValuationService(registry, analyzer);
+            var inspector = new ContentCapabilityInspector(defs, registry, analyzer, entFac);
+            var vp = new ValueProfileService(ValueProfileFactory.CreateDefault());
+            var previewState = headless.Session.State;
+
+            // Test A: T0 空钱包状态下 mountain 固有留牌估值显著高于 elysium，且单选与多选 setup.basic_character.discard 均不会弃掉 mountain
+            var t0View = new GameStateView
+            {
+                GameId = "self-test-t0-discard",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 1,
+                Phase = GamePhase.Setup,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, InfluenceSupply = 18, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 2, InfluenceSupply = 18, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 3, InfluenceSupply = 18, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 4, InfluenceSupply = 18, Resources = new ResourceSet() }
+                },
+                Map = new PublicMapStateView(),
+                ItemZones = new ItemZoneStateView
+                {
+                    Items = new List<ItemInstanceState>
+                    {
+                        new ItemInstanceState { ItemId = "ch_mountain", DefinitionId = "mountain", ZoneId = "z_hand_1" },
+                        new ItemInstanceState { ItemId = "ch_elysium", DefinitionId = "elysium", ZoneId = "z_hand_1" },
+                        new ItemInstanceState { ItemId = "ch_texas", DefinitionId = "texas", ZoneId = "z_hand_1" },
+                        new ItemInstanceState { ItemId = "ch_cannot", DefinitionId = "cannot", ZoneId = "z_hand_1" }
+                    }
+                }
+            };
+
+            double mountainVal = inspector.EstimateCharacterDefinitionValue(previewState, t0View, 1, "mountain", vp, null, checkCurrentAffordability: false);
+            double elysiumVal = inspector.EstimateCharacterDefinitionValue(previewState, t0View, 1, "elysium", vp, null, checkCurrentAffordability: false);
+            AssertTrue(mountainVal > 24.0 && mountainVal > elysiumVal + 5.0,
+                $"Expected T0 mountain intrinsic value > 24 and >> elysium, got mountain={mountainVal:F2}, elysium={elysiumVal:F2}");
+
+            t0View.Interactions.Add(new InteractionView
+            {
+                InteractionId = "req_discard_single",
+                Kind = ExpansionSetupFlow.BasicCharacterInteraction,
+                AnswerSchema = "candidate_ids",
+                MinSelections = 1,
+                MaxSelections = 1,
+                Status = "open",
+                AnsweringPlayerId = 1,
+                CandidateIds = new List<string> { "ch_mountain", "ch_elysium" }
+            });
+            var adapter = new BotCandidateAdapter(mapQuery, defs, headless.ActiveCatalog.TextCatalog, registry);
+            var tactical = new TacticalDecisionService(mapQuery, vp.Profile, new TacticalScoringOptions
+            {
+                EnableStrategicBonus = false,
+                EnableRelationBonus = false
+            });
+            var singleObs = BotObservationBuilder.Build(t0View, 1);
+            var singleDecision = tactical.SelectDecision(singleObs, adapter.EnumerateCandidates(singleObs), null, null, null, new Random(1));
+            AssertTrue(singleDecision != null && singleDecision.SelectedCandidateId == "answer:ch_elysium",
+                $"Single discard should discard elysium and keep mountain, got {singleDecision?.SelectedCandidateId}");
+
+            t0View.Interactions[0] = new InteractionView
+            {
+                InteractionId = "req_discard_multi",
+                Kind = ExpansionSetupFlow.BasicCharacterInteraction,
+                AnswerSchema = "candidate_ids",
+                MinSelections = 2,
+                MaxSelections = 2,
+                Status = "open",
+                AnsweringPlayerId = 1,
+                CandidateIds = new List<string> { "ch_mountain", "ch_elysium", "ch_texas", "ch_cannot" }
+            };
+            var multiObs = BotObservationBuilder.Build(t0View, 1);
+            var multiDecision = tactical.SelectDecision(multiObs, adapter.EnumerateCandidates(multiObs), null, null, null, new Random(1));
+            AssertTrue(multiDecision != null && !multiDecision.SelectedCandidateId.Contains("ch_mountain"),
+                $"Multi discard should not discard mountain, got {multiDecision?.SelectedCandidateId}");
+
+            // Test B1: 企业特效条件确认溯源（含 UpgradeThenActivateTypeId + Event payload）
+            var traceView = new GameStateView
+            {
+                GameId = "self-test-ent-trace",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, Score = 5, InfluenceSupply = 15, CityLocationId = "L1", Resources = new ResourceSet { Originium = 8 } }
+                },
+                Effects = new List<EffectNodeView>
+                {
+                    new EffectNodeView
+                    {
+                        EffectId = "eff_ent_parent",
+                        EffectTypeId = YC.Domain.Enterprises.EnterpriseSpecialSelectionExecutor.UpgradeThenActivateTypeId,
+                        PlayerId = 1
+                    }
+                },
+                Events = new List<RuleEventView>
+                {
+                    new RuleEventView
+                    {
+                        EventId = StableIdFactory.Create("event", "eff_ent_parent", "special_activated"),
+                        EventType = "EnterpriseSpecialEffectActivated",
+                        PlayerId = 1,
+                        TargetEntityId = "ent_hyde",
+                        Payload = ItemTransferEffectExecutor.Object(
+                            "specialId", NormalizedValue.CreateString("enterprise.hyde_brothers.level_2.special"))
+                    }
+                },
+                Interactions = new List<InteractionView>
+                {
+                    new InteractionView
+                    {
+                        InteractionId = "req_ent_cond",
+                        OwnerEffectId = "eff_ent_parent",
+                        Kind = "action.decline_effect",
+                        AnswerSchema = "candidate_id",
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        Status = "open",
+                        AnsweringPlayerId = 1,
+                        AllowDecline = true,
+                        CandidateIds = new List<string> { "continue", "decline" }
+                    }
+                }
+            };
+            bool resolvedTrace = analyzer.TryAnalyzeOpenRequest(registry, previewState, traceView, traceView.Interactions[0], 1, 4, vp, out var traceSum);
+            AssertTrue(resolvedTrace && traceSum != null && traceSum.CoverageLevel == ValuationCoverageLevel.Full && traceSum.SelfDelta.GoldVoucher == 15,
+                $"Expected Hyde L2 Condition trace to resolve +15 GoldVoucher, got resolved={resolvedTrace} gold={traceSum?.SelfDelta?.GoldVoucher}");
+
+            // Test B2: 第二层实际采集收益判断 & 雷姆必拓 L4 降级选 / 雷神工业 L3 买不起降级选
+            var sampleLoc = mapQuery.Map.Locations.First(l => l.LocationId != "L1");
+            var supplyFacIds = defs.Facilities.Take(4).Select(f => f.FacilityId).ToList();
+            var poorView = new GameStateView
+            {
+                GameId = "self-test-rim-poor",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView
+                    {
+                        PlayerId = 1,
+                        Score = 5,
+                        InfluenceSupply = 15,
+                        CityLocationId = sampleLoc.LocationId,
+                        Resources = new ResourceSet { OriginiumShard = 2, GoldVoucher = 0 }
+                    }
+                },
+                Map = new PublicMapStateView
+                {
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView
+                        {
+                            LocationId = sampleLoc.LocationId,
+                            ResourceType = ResourceType.Originium,
+                            Amount = 1
+                        }
+                    }
+                },
+                Decks = new PublicDeckStateView { PublicFacilitySupplyIds = new List<string>(supplyFacIds) },
+                Interactions = new List<InteractionView>
+                {
+                    new InteractionView
+                    {
+                        InteractionId = "req_rim_choice_poor",
+                        Kind = "enterprise.special",
+                        AnswerSchema = "candidate_id",
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        Status = "open",
+                        AnsweringPlayerId = 1,
+                        CandidateIds = new List<string> { "c_l1", "c_l4" },
+                        PromptParameters = ItemTransferEffectExecutor.Object(
+                            "candidateSpecialIds", NormalizedValue.CreateArray(new List<NormalizedValue>
+                            {
+                                NormalizedValue.CreateString("enterprise.rim_billiton.level_1.special"),
+                                NormalizedValue.CreateString("enterprise.rim_billiton.level_4.special")
+                            }))
+                    }
+                }
+            };
+            var poorObs = BotObservationBuilder.Build(poorView, 1);
+            var poorDec = tactical.SelectDecision(poorObs, adapter.EnumerateCandidates(poorObs), null, null, null, new Random(1));
+            AssertTrue(poorDec != null && poorDec.SelectedCandidateId == "answer:c_l1",
+                $"Poor harvest board should downgrade rim_billiton from L4 to L1, got {poorDec?.SelectedCandidateId}");
+
+            var richView = new GameStateView
+            {
+                GameId = "self-test-rim-rich",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView
+                    {
+                        PlayerId = 1,
+                        Score = 5,
+                        InfluenceSupply = 15,
+                        CityLocationId = sampleLoc.LocationId,
+                        Resources = new ResourceSet { Originium = 4, OriginiumShard = 2, GoldVoucher = 0 }
+                    }
+                },
+                Map = new PublicMapStateView
+                {
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView
+                        {
+                            LocationId = sampleLoc.LocationId,
+                            ResourceType = ResourceType.PureOriginium,
+                            Amount = 2
+                        }
+                    }
+                },
+                Decks = new PublicDeckStateView { PublicFacilitySupplyIds = new List<string>(supplyFacIds) },
+                Interactions = new List<InteractionView>
+                {
+                    new InteractionView
+                    {
+                        InteractionId = "req_rim_choice_rich",
+                        Kind = "enterprise.special",
+                        AnswerSchema = "candidate_id",
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        Status = "open",
+                        AnsweringPlayerId = 1,
+                        CandidateIds = new List<string> { "c_l1", "c_l4" },
+                        PromptParameters = ItemTransferEffectExecutor.Object(
+                            "candidateSpecialIds", NormalizedValue.CreateArray(new List<NormalizedValue>
+                            {
+                                NormalizedValue.CreateString("enterprise.rim_billiton.level_1.special"),
+                                NormalizedValue.CreateString("enterprise.rim_billiton.level_4.special")
+                            }))
+                    }
+                }
+            };
+            var richObs = BotObservationBuilder.Build(richView, 1);
+            var richDec = tactical.SelectDecision(richObs, adapter.EnumerateCandidates(richObs), null, null, null, new Random(1));
+            AssertTrue(richDec != null && richDec.SelectedCandidateId == "answer:c_l4",
+                $"Rich 2-PureOriginium harvest board should prefer rim_billiton L4, got {richDec?.SelectedCandidateId}");
+
+            // Test B3: Raythean L3 (Pay 2 OriginiumShard -> Build auto) 扣完 2 源岩后买不起任何供应区设施，应降级选 L1 (+3 Iron)
+            var rayView = new GameStateView
+            {
+                GameId = "self-test-ray-downgrade",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView
+                    {
+                        PlayerId = 1,
+                        Score = 5,
+                        InfluenceSupply = 15,
+                        CityLocationId = sampleLoc.LocationId,
+                        Resources = new ResourceSet { OriginiumShard = 2, Originium = 0, Iron = 0, PureOriginium = 0, GoldVoucher = 0 }
+                    }
+                },
+                Map = new PublicMapStateView(),
+                Decks = new PublicDeckStateView { PublicFacilitySupplyIds = new List<string>(supplyFacIds) },
+                Interactions = new List<InteractionView>
+                {
+                    new InteractionView
+                    {
+                        InteractionId = "req_ray_choice",
+                        Kind = "enterprise.special",
+                        AnswerSchema = "candidate_id",
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        Status = "open",
+                        AnsweringPlayerId = 1,
+                        CandidateIds = new List<string> { "c_ray1", "c_ray3" },
+                        PromptParameters = ItemTransferEffectExecutor.Object(
+                            "candidateSpecialIds", NormalizedValue.CreateArray(new List<NormalizedValue>
+                            {
+                                NormalizedValue.CreateString("enterprise.raythean.level_1.special"),
+                                NormalizedValue.CreateString("enterprise.raythean.level_3.special")
+                            }))
+                    }
+                }
+            };
+            var rayObs = BotObservationBuilder.Build(rayView, 1);
+            var rayDec = tactical.SelectDecision(rayObs, adapter.EnumerateCandidates(rayObs), null, null, null, new Random(1));
+            AssertTrue(rayDec != null && rayDec.SelectedCandidateId == "answer:c_ray1",
+                $"Raythean with only 2 OriginiumShard cannot afford facility after paying 2 shards and should pick L1, got {rayDec?.SelectedCandidateId}");
+
+            // Test C: 复合动力系统 EffectCompleted 续接预览 + 军工区未定落点空间估值
+            AssertTrue(registry.TryPreviewAbilityActionSpecs(
+                    previewState,
+                    new AbilitySourceRef { AbilityId = "city_styles.composite", DefinitionId = "city_style_composite_power_system", AuthorizedPlayerId = 1 },
+                    "special_action.city_style.composite_power_system",
+                    null, out _, out var compBody, out _),
+                "Failed to preview composite_power_system body specs");
+            var compSum = analyzer.AnalyzeSpecs(compBody, richView, 1, 4, vp, effectRegistry: registry, previewState: previewState, preserveDirectConditionNetValue: true);
+            AssertTrue(compSum.CoverageLevel == ValuationCoverageLevel.Full && compSum.SelfDelta.PlaceInfluenceCount >= 2 && compSum.UnboundCityMoveCount == 1,
+                $"Expected composite_power_system continuation to resolve full coverage + route placement (>=2 total placements), got cov={compSum.CoverageLevel} place={compSum.SelfDelta.PlaceInfluenceCount} move={compSum.UnboundCityMoveCount}");
+
+            var spatial = new SpatialValuationService(mapQuery);
+            var compObs = BotObservationBuilder.Build(richView, 1);
+            var compAbilityCand = new BotCandidate
+            {
+                CandidateId = "ability:composite",
+                Category = "ability_action",
+                EffectSummary = compSum
+            };
+            var compDeclineContinueCand = new BotCandidate
+            {
+                CandidateId = "answer:continue",
+                Category = "interaction.action.decline_effect",
+                RequestKind = "action.decline_effect",
+                TargetId = "continue",
+                EffectSummary = compSum
+            };
+            var compConfirmAcceptCand = new BotCandidate
+            {
+                CandidateId = "accept:req_comp",
+                Category = "interaction.accept",
+                RequestKind = "effect.condition.confirm",
+                EffectSummary = compSum
+            };
+            double compAbSpatial = spatial.EvaluateCandidateSpatialDelta(compObs, compAbilityCand, vp);
+            double compContSpatial = spatial.EvaluateCandidateSpatialDelta(compObs, compDeclineContinueCand, vp);
+            double compAccSpatial = spatial.EvaluateCandidateSpatialDelta(compObs, compConfirmAcceptCand, vp);
+            AssertTrue(compAbSpatial > 0.0 && Math.Abs(compContSpatial - compAbSpatial) < 1e-6 && Math.Abs(compAccSpatial - compAbSpatial) < 1e-6,
+                $"Expected composite_power_system confirm/continue spatial delta to match ability_action (>0), got ab={compAbSpatial:F2}, cont={compContSpatial:F2}, acc={compAccSpatial:F2}");
+
+            var compPoorView = new GameStateView
+            {
+                GameId = "self-test-comp-poor",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView
+                    {
+                        PlayerId = 1,
+                        Score = 5,
+                        InfluenceSupply = 15,
+                        CityLocationId = sampleLoc.LocationId,
+                        Resources = new ResourceSet()
+                    }
+                },
+                Map = new PublicMapStateView()
+            };
+            var compPoorSum = analyzer.AnalyzeSpecs(compBody, compPoorView, 1, 4, vp, effectRegistry: registry, previewState: previewState, preserveDirectConditionNetValue: true);
+            var compPoorCand = new BotCandidate
+            {
+                CandidateId = "ability:composite_poor",
+                Category = "ability_action",
+                EffectSummary = compPoorSum
+            };
+            double compPoorTotal = tactical.ScoreCandidate(BotObservationBuilder.Build(compPoorView, 1), compPoorCand, null, null, null).FinalScore;
+            AssertTrue(compPoorTotal < 0.0,
+                $"Expected composite_power_system with empty wallet to score < 0, got {compPoorTotal:F2}");
+
+            var milCand = new BotCandidate
+            {
+                CandidateId = "ability:military_2",
+                Category = "ability_action",
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "ability_action",
+                    ConsumesMainAction = true,
+                    SelfDelta = new AssetDelta { PlaceInfluenceCount = 2 },
+                    CoverageLevel = ValuationCoverageLevel.Full
+                }
+            };
+            double milSpatial = spatial.EvaluateCandidateSpatialDelta(BotObservationBuilder.Build(richView, 1), milCand, vp);
+            AssertTrue(milSpatial > 3.0, $"Expected unbound military 2-placement spatial bonus > 3.0, got {milSpatial:F2}");
+        }
+
+        private static void TestBonusActionOverflowAndPioneerOutpostPhysics()
+        {
+            string contentRoot = HeadlessMatchSessionFactory.ResolveDefaultContentRoot();
+            var pack = ExternalContentPack.Load(contentRoot);
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "standard",
+                EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" },
+                ExplicitSeed = 202612099,
+                GameId = "self-test-bonus-overflow",
+                FastMode = true,
+                FullValidationMode = false
+            });
+            var registry = headless.EffectRegistry;
+            var mapQuery = headless.MapQuery;
+            var vp = new ValueProfileService();
+            var analyzer = new EffectSpecValuationAnalyzer(mapQuery);
+            var entFac = new EnterpriseAndFacilityValuationService(registry, analyzer);
+            var tactical = new TacticalDecisionService(mapQuery, vp.Profile);
+            var previewState = GameStateCloneService.DeepClone(headless.Session.State);
+            if (previewState.ContentDefinitions == null) previewState.ContentDefinitions = headless.ActiveCatalog.ContentDefinitions;
+            if (previewState.EffectRuntime == null) previewState.EffectRuntime = new EffectRuntimeState();
+
+            var twoSlotLoc = mapQuery.Map.Locations.First(l => l.InfluenceSlotCount >= 2);
+
+            // 1. 拓荒者据点：脚下无空位时不应计入 2 次放子；X=1 有 1 枚滞留扣分且不与移走重复加分
+            var fullFootBody = new List<EffectSpec>
+            {
+                EffectSpec.Create(InfluenceEffectTypeIds.PlaceInfluence, ItemTransferEffectExecutor.Object(
+                    "targetLocationId", NormalizedValue.CreateString(twoSlotLoc.LocationId)), 1),
+                EffectSpec.Create(InfluenceEffectTypeIds.PlaceInfluence, ItemTransferEffectExecutor.Object(
+                    "targetLocationId", NormalizedValue.CreateString(twoSlotLoc.LocationId)), 1),
+                EffectSpec.Create(InfluenceEffectTypeIds.MoveInfluence, ItemTransferEffectExecutor.Object(
+                    "subjectFilter", NormalizedValue.CreateString("self"),
+                    "count", NormalizedValue.CreateInteger(1)), 1)
+            };
+            var fullFootView = new GameStateView
+            {
+                GameId = "st-pioneer-full",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, InfluenceSupply = 15, CityLocationId = twoSlotLoc.LocationId, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 2, Score = 5 }
+                },
+                Map = new PublicMapStateView
+                {
+                    Influences = Enumerable.Range(0, twoSlotLoc.InfluenceSlotCount)
+                        .Select(i => new InfluencePlacementView
+                        {
+                            InfluenceId = "inf_opp_" + i,
+                            PlayerId = 2,
+                            LocationId = twoSlotLoc.LocationId
+                        }).ToList()
+                }
+            };
+            var fullFootSum = analyzer.AnalyzeSpecs(fullFootBody, fullFootView, 1, 4, vp, effectRegistry: registry, previewState: previewState);
+            AssertTrue(fullFootSum.SelfDelta.PlaceInfluenceCount == 0 && fullFootSum.SelfDelta.MoveInfluenceCount == 0,
+                $"Expected full-foot pioneer_outpost to place 0 and move 0 (no own inf on board), got place={fullFootSum.SelfDelta.PlaceInfluenceCount} move={fullFootSum.SelfDelta.MoveInfluenceCount}");
+
+            var openFootView = new GameStateView
+            {
+                GameId = "st-pioneer-open",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, InfluenceSupply = 15, CityLocationId = twoSlotLoc.LocationId, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 2, Score = 5 }
+                },
+                Map = new PublicMapStateView()
+            };
+            var openOneMarkerSum = analyzer.AnalyzeSpecs(fullFootBody, openFootView, 1, 4, vp, effectRegistry: registry, previewState: previewState);
+            double openOneVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(openOneMarkerSum, vp, openFootView, 1, 4);
+            AssertTrue(openOneMarkerSum.SelfDelta.PlaceInfluenceCount == 2 && openOneMarkerSum.SelfDelta.MoveInfluenceCount == 0 && openOneVal < 15.0,
+                $"Expected X=1 pioneer_outpost to rescue 1 move and discount 1 stranded token (<15), got place={openOneMarkerSum.SelfDelta.PlaceInfluenceCount}, move={openOneMarkerSum.SelfDelta.MoveInfluenceCount}, val={openOneVal:F2}");
+
+            // 2. 核心商业区 1 换 1 包装不设 18 分封顶：裸建房打 48 分时核心商业区必须胜出
+            var stratCtx = new StrategicContext
+            {
+                SeatPlayerId = 1,
+                OverflowAction = new OverflowActionPlan { MarginalActionValue = 16.0, BestOverflowPurpose = "special_action.city_style.military_industrial_area" }
+            };
+            var commercialObs = BotObservationBuilder.Build(openFootView, 1);
+            var buildCand = new BotCandidate
+            {
+                CandidateId = "build:fac_test:0",
+                Category = "build_facility",
+                CommandKind = GameCommandKind.BuildFacility,
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "build_facility",
+                    ConsumesMainAction = true,
+                    SelfDelta = new AssetDelta { Score = 3 },
+                    MechanismScoreBonus = 10.0,
+                    CoverageLevel = ValuationCoverageLevel.Full
+                }
+            };
+            var commCand = new BotCandidate
+            {
+                CandidateId = "ability:commercial",
+                Category = "ability_action",
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "ability_action",
+                    ConsumesMainAction = true,
+                    IncludesWholeActionBudget = true,
+                    SelfDelta = new AssetDelta { GoldVoucher = 4, MainActionCount = 1 },
+                    AllowedWrappedMainActions = new List<string> { "build", "explore", "move_city" },
+                    CoverageLevel = ValuationCoverageLevel.Full
+                }
+            };
+            var chosenComm = tactical.SelectDecision(commercialObs, new[] { buildCand, commCand }, stratCtx, null, null, new Random(1));
+            AssertTrue(chosenComm != null && chosenComm.SelectedCandidateId == "ability:commercial",
+                $"Expected core_commercial_area without 18pt cap to strictly beat 46pt build, got {chosenComm?.SelectedCandidateId}");
+
+            // 3. 补动价值随 OverflowAction.MarginalActionValue 变化（雷神 L3）
+            AssertTrue(registry.TryPreviewEnterpriseAbilitySpecs(previewState, 1, "ent_ray", "enterprise.raythean.level_3.special", out var ray3Specs) && ray3Specs.Count > 0,
+                "Failed to preview enterprise.raythean.level_3.special");
+            var ray3View = new GameStateView
+            {
+                GameId = "st-ray3",
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = previewState.MapId,
+                ContentPackHash = previewState.ContentPackHash,
+                Round = 4,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView
+                    {
+                        PlayerId = 1,
+                        Resources = new ResourceSet { OriginiumShard = 3, PureOriginium = 1, GoldVoucher = 20 }
+                    }
+                },
+                Map = new PublicMapStateView(),
+                Decks = new PublicDeckStateView
+                {
+                    PublicFacilitySupplyIds = headless.ActiveCatalog.ContentDefinitions.Facilities.Take(4).Select(f => f.FacilityId).ToList()
+                }
+            };
+            var ray3Sum = analyzer.AnalyzeSpecs(ray3Specs, ray3View, 1, 4, vp, effectRegistry: registry, previewState: previewState, preserveDirectConditionNetValue: true);
+            double vLow = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(ray3Sum, vp, ray3View, 1, 4, overflowActionValue: 8.0);
+            double vHigh = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(ray3Sum, vp, ray3View, 1, 4, overflowActionValue: 16.0);
+            AssertTrue(ray3Sum.ExtraActionCount >= 1 && vHigh - vLow >= 7.9,
+                $"Expected raythean.level_3 extra action to track OverflowAction value (8->16 gives +8), got extra={ray3Sum.ExtraActionCount}, low={vLow:F2}, high={vHigh:F2}");
+
+            // 4. 动员配套体系（空分支 + promptKey）正估值 + 莱茵生命科室板 Condition 兜底溯源
+            var mobChoiceSpec = EffectSpec.Create(LuaDomainEffectTypeIds.Choice, ItemTransferEffectExecutor.Object(
+                "player", NormalizedValue.CreateString("p1"),
+                "promptKey", NormalizedValue.CreateString("effect.influence.replace.target")), 1);
+            mobChoiceSpec.CompletionHandlerId = "city-styles.mobilization.after_target";
+            var mobSum = analyzer.AnalyzeSpecs(new[] { mobChoiceSpec }, fullFootView, 1, 4, vp, effectRegistry: registry, previewState: previewState);
+            AssertTrue(mobSum.SelfDelta.ReplaceInfluenceCount == 1,
+                $"Expected mobilization_support_system with opponent influence on board to resolve ReplaceInfluenceCount=1, got {mobSum.SelfDelta.ReplaceInfluenceCount}");
+
+            var deptReq = new InteractionView
+            {
+                InteractionId = "req_dept_eng5",
+                Kind = "action.decline_effect",
+                PromptKey = "core:condition.enterprise.department.engineering.level_5.reward",
+                OwnerEffectId = "missing_owner_fallback",
+                AnsweringPlayerId = 1
+            };
+            bool deptOk = analyzer.TryAnalyzeOpenRequest(registry, previewState, ray3View, deptReq, 1, 4, vp, out var deptSum);
+            AssertTrue(deptOk && deptSum != null && deptSum.ExtraActionCount >= 1,
+                $"Expected department engineering L5 condition to resolve via PromptKey with ExtraActionCount>=1, got ok={deptOk}, extra={deptSum?.ExtraActionCount}");
         }
     }
 }
