@@ -153,8 +153,9 @@ namespace YC.AI.Valuation
             }
 
             // 4 档官方合法规则环境第三层规划包（core / enterprise / infected / entrepreneur；一层静态价与二层即时战术全模式统一共享）
-            // core 与 infected 已保留 2026-12-08 阶段 1 优胜参数；enterprise 2026-12-09 日间基线默认即达 36.22（24 局盲测 33.44 未超新基线），保留默认待夜间大样本；
-            // entrepreneur 已回填 2026-12-09 日间纯随机盲测胜出包 proto_liquid_endgame（32/32 Quiz PASS，15/16 盲测均分 38.28 vs 新基线 36.69，残余金券 31.31 -> 15.18）。
+            // core 保留 2026-12-08 阶段 1 优胜参数；
+            // enterprise 与 infected 已回填 2026-12-10 328 纯随机种子第三层训练优胜包（enterprise 24/24 盲测 34.59，infected 24/24 盲测 31.43，均 32/32 Quiz PASS）；
+            // entrepreneur 保留 2026-12-09 日间纯随机盲测胜出包 proto_liquid_endgame，待夜间基座+5企业家共演化更新。
             var coreEnv = MakeEnv("core");
             coreEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.2987, 0.3474, 0.3961, 0.2074, 0.0186, -0.1702, -0.3589 };
             coreEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3664, -0.4328, -0.4992, -0.5656 };
@@ -177,28 +178,44 @@ namespace YC.AI.Valuation
             coreEnv.StrategicTuning.ScoreConversionScale = 1.3500;
             profile.EnvironmentProfiles["core"] = coreEnv;
 
-            profile.EnvironmentProfiles["enterprise"] = MakeEnv("enterprise");
+            var enterpriseEnv = MakeEnv("enterprise");
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3667, 0.4833, 0.6000, 0.3881, 0.1763, -0.0355, -0.2474 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3600, -0.4200, -0.4800, -0.5400 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1500, 0.2367, 0.3233, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.1667, -0.1333, -0.1000, -0.0625, -0.0250, 0.0125, 0.0500 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.9200, 0.7800, 0.6400, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
+            enterpriseEnv.EffectRoundCurves["influence.place"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, -0.0498, -0.0995, -0.1492, -0.1990 };
+            enterpriseEnv.EffectRoundCurves["city.move"] = new[] { 0.0000, -0.0292, -0.0584, -0.0876, -0.0657, -0.0438, -0.0219, 0.0000 };
+            enterpriseEnv.EffectRoundCurves["enterprise.upgrade"] = new[] { -0.1334, -0.0889, -0.0445, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            enterpriseEnv.EffectRoundCurves["enterprise.special"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, -0.0118, -0.0237, -0.0355, -0.0474 };
+            enterpriseEnv.Ar1CharacterHoldThresholdScale = 0.4806;
+            enterpriseEnv.RedZoneOverlay.RedZoneEntryBonus = 12.8104;
+            enterpriseEnv.RedZoneOverlay.CityMoveBaseBonus = 1.0367;
+            enterpriseEnv.RedZoneOverlay.UnrevealedCityMoveEventScale = 1.1653;
+            enterpriseEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.2268;
+            enterpriseEnv.CampOverlay.RegionControlScale = 1.1300;
+            enterpriseEnv.CampOverlay.SpecialActionScale = 1.2100;
+            enterpriseEnv.StrategicTuning.RouteStanceRedZoneBias = 0.1028;
+            enterpriseEnv.StrategicTuning.StyleCellPenalty = 7.0613;
+            enterpriseEnv.StrategicTuning.EnterpriseCoopBonusScale = 0.6988;
+            profile.EnvironmentProfiles["enterprise"] = enterpriseEnv;
 
             var infectedEnv = MakeEnv("infected");
-            infectedEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3667, 0.4833, 0.6000, 0.3875, 0.1750, -0.0375, -0.2500 };
-            infectedEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0459, -0.1379, -0.2298, -0.3074, -0.3849, -0.4625, -0.5400 };
-            infectedEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { -0.1147, 0.0602, 0.2351, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3667, 0.4833, 0.6000, 0.3625, 0.1250, -0.1125, -0.3500 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3600, -0.4200, -0.4800, -0.5400 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1500, 0.2367, 0.3233, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
             infectedEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.1667, -0.1333, -0.1000, -0.0625, -0.0250, 0.0125, 0.0500 };
-            infectedEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.6487, 0.5991, 0.5496, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
-            infectedEnv.EffectRoundCurves["influence.place"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0125, 0.0250, 0.0376, 0.0501 };
-            infectedEnv.EffectRoundCurves["influence.remove"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0021, 0.0042, 0.0062, 0.0083 };
-            infectedEnv.EffectRoundCurves["facility.build"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
-            infectedEnv.EffectRoundCurves["city.move"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
-            infectedEnv.EffectRoundCurves["enterprise.upgrade"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, -0.0200, -0.0399, -0.0599, -0.0799 };
-            infectedEnv.EffectRoundCurves["enterprise.special"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
-            infectedEnv.EffectRoundCurves["operator.dispatch"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
+            infectedEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.8000, 0.7400, 0.6800, 0.6200, 0.5275, 0.4350, 0.3425, 0.2500 };
+            infectedEnv.EffectRoundCurves["enterprise.upgrade"] = new[] { 0.3500, 0.3000, 0.2500, 0.2000, 0.0625, -0.0750, -0.2125, -0.3500 };
+            infectedEnv.EffectRoundCurves["enterprise.special"] = new[] { 0.0000, 0.0833, 0.1667, 0.2500, 0.2375, 0.2250, 0.2125, 0.2000 };
+            infectedEnv.EffectRoundCurves["operator.dispatch"] = new[] { 0.3000, 0.2500, 0.2000, 0.1500, 0.0125, -0.1250, -0.2625, -0.4000 };
+            infectedEnv.Ar1CharacterHoldThresholdScale = 0.9500;
             infectedEnv.RedZoneOverlay.CityMoveBaseBonus = 2.0000;
             infectedEnv.RedZoneOverlay.CityStyleGapScale = 0.9700;
-            infectedEnv.RedZoneOverlay.BuildFacilityBoardProgressBonus = 14.5882;
             infectedEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.3400;
             infectedEnv.CampOverlay.RegionControlScale = 1.1300;
             infectedEnv.CampOverlay.SpecialActionScale = 1.2100;
-            infectedEnv.StrategicTuning.WildcardBuildBonusEarly = 7.3553;
+            infectedEnv.StrategicTuning.EnterpriseCoopBonusScale = 1.4500;
             profile.EnvironmentProfiles["infected"] = infectedEnv;
 
             var entrepreneurEnv = MakeEnv("entrepreneur");
