@@ -90,21 +90,46 @@ namespace YC.AI.Contracts
     public sealed class EntrepreneurStrategicPlan
     {
         public string EntrepreneurDefId = string.Empty;
+        // 艾格尼丝（A01）指令与双模式战术引擎 + 终局影响力最多冲刺
+        public bool HasTacticalCommandEngine;
+        public int CurrentCommandCount;
+        public bool HasCleanupTacticReplay;
+        public bool HasInfluenceMajorityFinalCheck;
+        public int OwnBoardInfluenceCount;
+        public int MaxOpponentBoardInfluenceCount;
+        public bool NeedInfluenceMajoritySprint;
         // 骰子哥（D09）声望跨回合节奏：R1-R4 留声望等 5A 减费，拿到减费或终局集中兑现
         public bool HasPrestigeEngine;
         public bool HasPrestigeDiscount;
         public bool HoldPrestigeForDiscount;
         public int CurrentPrestigeCount;
-        // 保罗（P09）帮派循环闭环：移/换帮派触发脚下生子 -> 喂 1AB 调走或 5AB 刷资源
+        public int CleanupInvestmentGoldReserve;
+        public int CleanupInvestmentBasicReserve;
+        public int PrestigeGainPerInvestment = 1;
+        public bool HasQuickInvestmentAction;
+        // 第五号企业家（T09）移除回收保管载体（与 D09 声望彻底隔离）
+        public bool HasRemovalStorageEngine;
+        public int StoredRemovalTokenCount;
+        public bool PreferPureOriginiumFromStorage;
+        public bool PreferDeployFromStorage;
+        // 保罗（P09）帮派循环闭环：移/换帮派触发脚下生子 -> 喂 1AB 调走或 5AB 刷资源 + 区块分散
         public bool HasGangRecycleLoop;
         public int DeployedGangCount;
         public int NonGangAtCityCount;
-        // 马丁（M13）图纸与核心指挥塔节奏：1AB 塞红蓝城市化，等 R3 双核塔再建，多建资源建筑做叠放底
+        public int GangDistinctRegionCount;
+        public bool HasGangHarvestAction;
+        public bool HasGangResourceEndgameOverride;
+        public bool HasGangRegionScoringBonus;
+        // 马丁（M13）图纸与核心指挥塔节奏：1AB 塞红蓝城市化，等 R3 双核塔再建，多建资源建筑做叠放底 + 塔高/宽铺分化
         public bool HasBlueprintStackPlan;
         public int CoreTowerCount;
         public bool WaitForCoreTowersBeforeBlueprintBuild;
         public bool PreferUrbanizationRedBlueInBlueprint;
         public bool PreferResourceFacilitiesForStackBase;
+        public bool PreferTallSingleStack;
+        public bool PreferWideMultipleStacks;
+        // 通用标志：当前席位已激活的企业家专属快速/特殊行动数
+        public int ActiveEntrepreneurActionCount;
     }
 
     [Serializable]
@@ -181,10 +206,57 @@ namespace YC.AI.Contracts
         public string BestOverflowPurpose = string.Empty;
     }
 
+    public enum TempoVariationKind
+    {
+        Standard,
+        CompositePowerRush,
+        ShardStarvedOutpost,
+        TripleMilitaryEngine,
+        ResourceSmoothCamp,
+        Level2TimedEngine
+    }
+
+    [Serializable]
+    public sealed class TempoVariationPlan
+    {
+        public TempoVariationKind Kind = TempoVariationKind.Standard;
+        public string TargetStyleId = string.Empty;
+        public int TargetDeclareRound;
+        public int TargetDeclareActionRound;
+        public int PlannedUsesRemaining;
+        public int ReservedOriginium;
+        public int ReservedShard;
+        public int ReservedIron;
+        public double RedZoneApproachBoost;
+        public double StrandedCityTokenDispatchBonus;
+        public bool StopLossTriggered;
+        public string Reason = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class CityStyleBoardPlan
+    {
+        public int ExpectedWildcardCount;
+        public List<string> PriorityEngineStyleIds = new List<string>();
+        public List<string> DeclareOnlyStyleIds = new List<string>();
+        public Dictionary<string, int> TargetDeclareCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        public string PrimaryPlannedStyleId = string.Empty;
+        public List<int> ReservedPrimarySlots = new List<int>();
+        public bool ProtectBoardFromSmallConsume;
+        public List<int> AdjacencyReserveSlots = new List<int>();
+        public string TargetLevel2StyleId = string.Empty;
+        public int TargetLevel2LatestRound = 5;
+        public bool Level2WindowMissed;
+        public bool PreferDeclareBeforeOverlay;
+        public int BlueprintRemainingCount;
+        public bool HoldLowScoreUrbanizationForDualTowers;
+        public string Summary = string.Empty;
+    }
+
     [Serializable]
     public sealed class StrategicContext
     {
-        public string StrategyVersion = "yc.strategy.v5";
+        public string StrategyVersion = "yc.strategy.v6";
         public int SeatPlayerId = -1;
         public StrategicTriggerNode LastTriggerNode = StrategicTriggerNode.None;
         public int LastUpdatedRound;
@@ -202,6 +274,8 @@ namespace YC.AI.Contracts
         public CharacterTimingPlan CharacterTiming;
         public ComboSynergyPlan ComboSynergy;
         public OverflowActionPlan OverflowAction;
+        public TempoVariationPlan TempoVariation;
+        public CityStyleBoardPlan StyleBoardPlan;
         public PublicCardTracker CardTracker;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;

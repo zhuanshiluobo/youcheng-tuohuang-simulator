@@ -80,6 +80,8 @@ namespace YC.AI.Contracts
         public bool ConsumesMainAction;
         public bool IsDeclineOrEnd;
         public bool IsOptional;
+        public bool GrantsActionRoundCharacterDoubleUse;
+        public bool ActionRoundDoubleUseFallbackAdded;
         public string SourceCategory = string.Empty;
         public string SourceDefinitionId = string.Empty;
         public string TargetLocationId = string.Empty;
@@ -91,6 +93,7 @@ namespace YC.AI.Contracts
         public int ExtraActionCount;
         public int UnboundCityMoveCount;
         public int UnboundExploreCount;
+        public bool HasTraversedRoutePlacement;
         public string CityStyleId = string.Empty;
         public double MechanismScoreBonus;
         public List<string> AllowedWrappedMainActions = new List<string>();

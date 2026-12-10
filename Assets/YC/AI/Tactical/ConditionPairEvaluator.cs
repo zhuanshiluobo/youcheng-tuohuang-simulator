@@ -110,13 +110,26 @@ namespace YC.AI.Tactical
                     Iron = -leftCost.Iron,
                     PureOriginium = -leftCost.PureOriginium,
                     GoldVoucher = -leftCost.GoldVoucher,
-                    Score = -leftCost.Score
+                    Score = -leftCost.Score,
+                    PlaceInfluenceCount = -leftCost.PlaceInfluenceCount,
+                    RemoveInfluenceCount = -leftCost.RemoveInfluenceCount,
+                    RemoveOwnInfluenceCount = -leftCost.RemoveOwnInfluenceCount,
+                    DelayedRemoveOwnInfluenceCount = -leftCost.DelayedRemoveOwnInfluenceCount,
+                    ReplaceInfluenceCount = -leftCost.ReplaceInfluenceCount,
+                    MoveInfluenceCount = -leftCost.MoveInfluenceCount,
+                    MainActionCount = -leftCost.MainActionCount,
+                    EnterpriseUpgradeCount = -leftCost.EnterpriseUpgradeCount,
+                    EnterpriseSpecialCount = -leftCost.EnterpriseSpecialCount,
+                    CoverCharacterCount = -leftCost.CoverCharacterCount,
+                    BuildFacilityCount = -leftCost.BuildFacilityCount
                 };
-                result.LeftCostValue = Math.Abs(valueProfile.EvaluateEndgameRoundingDelta(observation.Self?.Resources, negCost).TotalValue);
+                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDeltaWithEndgame(
+                    observation.Self?.Resources, negCost, round, isExchange: false, includeActionBudget: false, useEndgameRounding: true).TotalValue);
             }
             else
             {
-                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDelta(leftCost, round, isExchange: false).TotalValue);
+                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDeltaWithEndgame(
+                    observation.Self?.Resources, leftCost, round, isExchange: false, includeActionBudget: false, useEndgameRounding: false).TotalValue);
             }
 
             // 2. 若是玩家已主动选择的主行动/建设支付确认且可支付，不应在支付门口自我反悔

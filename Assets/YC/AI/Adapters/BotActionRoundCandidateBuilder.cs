@@ -490,6 +490,55 @@ namespace YC.AI.Adapters
                         if (kv.Value > 0) styleDelta.AddResource(kv.Key, kv.Value);
                     }
                 }
+                double declStratBonus = 0.0;
+                var boardPlan = ctx.StrategicContext?.StyleBoardPlan;
+                var variation = ctx.StrategicContext?.TempoVariation;
+                if (boardPlan != null &&
+                    boardPlan.ProtectBoardFromSmallConsume &&
+                    ctx.Round <= 6 &&
+                    !string.Equals(def.CityStyleId, boardPlan.PrimaryPlannedStyleId, StringComparison.Ordinal))
+                {
+                    int reqCells = def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
+                    if (reqCells > 0 && reqCells <= 2 &&
+                        boardPlan.ReservedPrimarySlots != null &&
+                        match.UsedCityBoardSlotIndexes.Any(s => boardPlan.ReservedPrimarySlots.Contains(s)))
+                    {
+                        declStratBonus -= 11.0;
+                    }
+                }
+                bool variationMatched = variation != null &&
+                    !string.IsNullOrEmpty(variation.TargetStyleId) &&
+                    string.Equals(def.CityStyleId, variation.TargetStyleId, StringComparison.Ordinal) &&
+                    ctx.Round <= variation.TargetDeclareRound;
+                if (variationMatched)
+                {
+                    declStratBonus += variation.Kind == TempoVariationKind.TripleMilitaryEngine ? 4.0 : 8.0;
+                    if (variation.TargetDeclareActionRound == 1 && ctx.View.Phase == GamePhase.ActionRound1)
+                        declStratBonus += 2.0;
+                }
+                if (boardPlan?.TargetDeclareCounts != null &&
+                    boardPlan.TargetDeclareCounts.TryGetValue(def.CityStyleId, out int targetDeclCnt))
+                {
+                    int alreadyDeclared = ctx.Self?.DeclaredCityStyles?.Count(d =>
+                        d != null && string.Equals(d.CityStyleId, def.CityStyleId, StringComparison.Ordinal)) ?? 0;
+                    if (alreadyDeclared < targetDeclCnt)
+                    {
+                        if (variationMatched)
+                        {
+                            if (alreadyDeclared >= 1)
+                                declStratBonus += 2.5;
+                        }
+                        else
+                        {
+                            declStratBonus += 4.5;
+                        }
+                    }
+                }
+                if (boardPlan?.PreferDeclareBeforeOverlay == true)
+                {
+                    declStratBonus += 5.0;
+                }
+
                 output.Add(new BotCandidate
                 {
                     CandidateId = "declare_style:" + styleItemId,
@@ -502,6 +551,7 @@ namespace YC.AI.Adapters
                         SourceCategory = "declare_city_style",
                         CityStyleId = styleItemId,
                         SelfDelta = styleDelta,
+                        MechanismScoreBonus = declStratBonus,
                         CoverageLevel = ValuationCoverageLevel.Full
                     }
                 });
@@ -566,6 +616,35 @@ namespace YC.AI.Adapters
                 {
                     expectedSourceZoneByItemId = null;
                 }
+            }
+
+            var boardPlanBuild = ctx.StrategicContext?.StyleBoardPlan;
+            HashSet<int> readyDeclarableSlots = null;
+            HashSet<string> blueprintZoneIds = null;
+            if (boardPlanBuild?.PreferDeclareBeforeOverlay == true)
+            {
+                readyDeclarableSlots = new HashSet<int>();
+                var readyMatcher = new CityStylePatternMatcher();
+                foreach (string stId in clientState.Decks.CityStyleSupply)
+                {
+                    var stDef = CityStyleDatabase.Get(clientState, stId);
+                    if (stDef == null) continue;
+                    var m = readyMatcher.Match(clientState, ctx.PlayerId, stDef);
+                    if (m.Succeeded && m.UsedCityBoardSlotIndexes != null)
+                    {
+                        foreach (int sl in m.UsedCityBoardSlotIndexes) readyDeclarableSlots.Add(sl);
+                    }
+                }
+            }
+            if (boardPlanBuild?.HoldLowScoreUrbanizationForDualTowers == true && ctx.View?.ItemZones?.Zones != null)
+            {
+                blueprintZoneIds = new HashSet<string>(
+                    ctx.View.ItemZones.Zones
+                        .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == ctx.PlayerId &&
+                                    (string.Equals(z.Zone.LocalZoneId, "blueprints", StringComparison.Ordinal) ||
+                                     string.Equals(z.Zone.TemplateId, "core.zone.card_facility_storage", StringComparison.Ordinal)))
+                        .Select(z => z.Zone.ZoneId),
+                    StringComparer.Ordinal);
             }
 
             try
@@ -714,6 +793,46 @@ namespace YC.AI.Adapters
                                     buildStratBonus += ctx.Round <= 6 ? wildEarly : wildLate;
                                     if (slot == 4 || slot == 1 || slot == 3 || slot == 5 || slot == 7)
                                         buildStratBonus += 2.0;
+                                }
+                                if (isOverlayBuild && boardPlanBuild?.PreferDeclareBeforeOverlay == true)
+                                {
+                                    bool isPrimaryReserved = boardPlanBuild.ReservedPrimarySlots != null &&
+                                                             boardPlanBuild.ReservedPrimarySlots.Contains(slot);
+                                    bool isDeclarableSlot = readyDeclarableSlots != null && readyDeclarableSlots.Contains(slot);
+                                    if (isDeclarableSlot || isPrimaryReserved)
+                                        buildStratBonus -= 12.0;
+                                }
+                                if (isOverlayBuild && ctx.StrategicContext?.EntrepreneurPlan != null)
+                                {
+                                    var epM = ctx.StrategicContext.EntrepreneurPlan;
+                                    int slotStackDepth = ctx.View?.Map?.Facilities?.Count(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex == slot) ?? 0;
+                                    if (epM.PreferTallSingleStack && slotStackDepth > 0)
+                                        buildStratBonus += 4.5 * slotStackDepth;
+                                    else if (epM.PreferWideMultipleStacks && slotStackDepth > 0)
+                                        buildStratBonus += slotStackDepth == 1 ? 4.5 : -1.5;
+                                }
+                                if (boardPlanBuild?.HoldLowScoreUrbanizationForDualTowers == true &&
+                                    facilityDef != null &&
+                                    facilityDef.Score <= 1 &&
+                                    string.Equals(facilityDef.Color?.Trim(), "yellow", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    bool fromBlueprints = false;
+                                    if (blueprintZoneIds != null && blueprintZoneIds.Count > 0)
+                                    {
+                                        if (expectedSourceZoneByItemId != null &&
+                                            expectedSourceZoneByItemId.TryGetValue(facilityItemId, out string bzId))
+                                        {
+                                            fromBlueprints = blueprintZoneIds.Contains(bzId);
+                                        }
+                                        else if (ctx.View?.ItemZones?.Items != null)
+                                        {
+                                            fromBlueprints = ctx.View.ItemZones.Items.Any(it =>
+                                                it != null && string.Equals(it.ItemId, facilityItemId, StringComparison.Ordinal) &&
+                                                blueprintZoneIds.Contains(it.ZoneId));
+                                        }
+                                    }
+                                    if (fromBlueprints)
+                                        buildStratBonus -= 10.0;
                                 }
 
                                 var buildSummary = new CandidateEffectSummary
@@ -880,6 +999,8 @@ namespace YC.AI.Adapters
                     bool analyzed = false;
                     var combinedSpecs = new List<EffectSpec>();
 
+                    double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+
                     // 1. 优先从冻结 EffectRegistry 实时预览 entryCost + body + entryAfterEffects 的 EffectSpec 树
                     if (ctx.EffectRegistry != null && preview != null && ability.SourceRef != null && !string.IsNullOrEmpty(actionId) &&
                         ctx.EffectRegistry.TryPreviewAbilityActionSpecs(preview, ability.SourceRef, actionId, null, out var costSpecs, out var bodySpecs, out var afterSpecs))
@@ -887,7 +1008,7 @@ namespace YC.AI.Adapters
                         if (costSpecs != null && costSpecs.Count > 0)
                         {
                             var costSum = ctx.SpecAnalyzer.AnalyzeSpecs(costSpecs, view, playerId, ctx.Round, ctx.ValueProfile, defaultAsCost: true, cacheKey: "ab_cost:" + ability.OptionId,
-                                effectRegistry: ctx.EffectRegistry, previewState: preview);
+                                effectRegistry: ctx.EffectRegistry, previewState: preview, overflowActionValue: overflowVal);
                             EffectSpecValuationAnalyzer.MergeSummary(summary, costSum);
                             combinedSpecs.AddRange(costSpecs);
                             analyzed = true;
@@ -899,7 +1020,8 @@ namespace YC.AI.Adapters
                                                        bodySpecs[0] != null &&
                                                        bodySpecs[0].EffectTypeId == EffectTypeIds.Condition;
                             var bodySum = ctx.SpecAnalyzer.AnalyzeSpecs(bodySpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_body:" + ability.OptionId,
-                                effectRegistry: ctx.EffectRegistry, previewState: preview, preserveDirectConditionNetValue: singleConditionBody);
+                                effectRegistry: ctx.EffectRegistry, previewState: preview, preserveDirectConditionNetValue: singleConditionBody, overflowActionValue: overflowVal,
+                                outerConsumesMainAction: isSpecial);
                             EffectSpecValuationAnalyzer.MergeSummary(summary, bodySum);
                             combinedSpecs.AddRange(bodySpecs);
                             analyzed = bodySum.CoverageLevel != ValuationCoverageLevel.Uncovered || analyzed;
@@ -907,7 +1029,7 @@ namespace YC.AI.Adapters
                         if (afterSpecs != null && afterSpecs.Count > 0)
                         {
                             var afterSum = ctx.SpecAnalyzer.AnalyzeSpecs(afterSpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_after:" + ability.OptionId,
-                                effectRegistry: ctx.EffectRegistry, previewState: preview);
+                                effectRegistry: ctx.EffectRegistry, previewState: preview, overflowActionValue: overflowVal);
                             EffectSpecValuationAnalyzer.MergeSummary(summary, afterSum);
                             combinedSpecs.AddRange(afterSpecs);
                             analyzed = true;
@@ -959,9 +1081,38 @@ namespace YC.AI.Adapters
                         if (matchedSpecial.LocksCharacterCard &&
                             ctx.Self != null &&
                             !ctx.Self.UsedCharacterThisRound &&
-                            ctx.Self.HasCoveredCharacterCard)
+                            ctx.Self.HasCoveredCharacterCard &&
+                            view != null)
                         {
-                            summary.MechanismScoreBonus -= 10.0;
+                            bool resolvedChar = TryResolveAvailableCoveredCharacter(ctx, out string lockCoveredId, out string lockCharDefId);
+                            if (view.Phase == GamePhase.ActionRound1)
+                            {
+                                // AR1 锁角色牌后 AR2 仍可出牌；仅当 AR1 存在当轮过期双发授权时计入失去副模式的机会成本
+                                if (HasActionRoundScopedDoubleUseRule(view, playerId) && resolvedChar)
+                                {
+                                    double sVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                                        preview, view, playerId, lockCharDefId, CharacterEffectModes.Strategy, ctx.ValueProfile, ctx.StrategicContext, lockCoveredId, checkCurrentAffordability: true);
+                                    double tVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                                        preview, view, playerId, lockCharDefId, CharacterEffectModes.Tactic, ctx.ValueProfile, ctx.StrategicContext, lockCoveredId, checkCurrentAffordability: true);
+                                    summary.MechanismScoreBonus -= Math.Max(0.0, Math.Min(sVal, tVal));
+                                }
+                            }
+                            else if (view.Phase == GamePhase.ActionRound2)
+                            {
+                                double lostCharVal = 10.0;
+                                if (resolvedChar)
+                                {
+                                    double sVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                                        preview, view, playerId, lockCharDefId, CharacterEffectModes.Strategy, ctx.ValueProfile, ctx.StrategicContext, lockCoveredId, checkCurrentAffordability: true);
+                                    double tVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                                        preview, view, playerId, lockCharDefId, CharacterEffectModes.Tactic, ctx.ValueProfile, ctx.StrategicContext, lockCoveredId, checkCurrentAffordability: true);
+                                    double bestNow = Math.Max(sVal, tVal);
+                                    lostCharVal = HasActiveActionRoundCharacterDoubleUse(view, playerId)
+                                        ? Math.Max(bestNow, sVal + tVal)
+                                        : bestNow;
+                                }
+                                summary.MechanismScoreBonus -= Math.Max(10.0, lostCharVal);
+                            }
                         }
                     }
 
@@ -989,7 +1140,71 @@ namespace YC.AI.Adapters
                             }
                             summary.MechanismScoreBonus += (realSpec - staticSpec);
                         }
-                        ApplyEntrepreneurAbilitySynergy(ctx, defId, abilityId, combinedSpecs, summary);
+                        if (summary.GrantsActionRoundCharacterDoubleUse)
+                        {
+                            if (summary.ActionRoundDoubleUseFallbackAdded)
+                            {
+                                summary.MechanismScoreBonus -= 10.0;
+                                summary.ActionRoundDoubleUseFallbackAdded = false;
+                            }
+                            if (TryResolveAvailableCoveredCharacter(ctx, out string coveredId, out string charDefId))
+                            {
+                                double stratNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                                    preview, view, playerId, charDefId, CharacterEffectModes.Strategy, ctx.ValueProfile, ctx.StrategicContext, coveredId, checkCurrentAffordability: true);
+                                double tactNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                                    preview, view, playerId, charDefId, CharacterEffectModes.Tactic, ctx.ValueProfile, ctx.StrategicContext, coveredId, checkCurrentAffordability: true);
+                                double secondModeVal = Math.Max(0.0, Math.Min(stratNow, tactNow));
+                                bool willBurnInAr1 = false;
+                                if (view != null && view.Phase == GamePhase.ActionRound1)
+                                {
+                                    double holdThreshold = ComputeAr1CharacterHoldThreshold(ctx, preview, charDefId, Math.Max(stratNow, tactNow));
+                                    if (stratNow + tactNow < holdThreshold)
+                                    {
+                                        willBurnInAr1 = true;
+                                    }
+                                }
+                                if (!willBurnInAr1)
+                                {
+                                    summary.MechanismScoreBonus += secondModeVal;
+                                }
+                            }
+                        }
+                        ApplyEntrepreneurAbilitySynergy(ctx, defId, abilityId, actionId, isQuick, combinedSpecs, summary);
+                        if (isSpecial && isCityStyleSource)
+                        {
+                            var variation = ctx.StrategicContext?.TempoVariation;
+                            if (variation?.Kind == TempoVariationKind.CompositePowerRush &&
+                                string.Equals(defId, variation.TargetStyleId, StringComparison.Ordinal) &&
+                                ctx.Round <= 3)
+                            {
+                                summary.MechanismScoreBonus += 3.0;
+                            }
+                            if (ctx.Self?.DeclaredCityStyles != null && ctx.Self.InfluenceSupply >= 2)
+                            {
+                                int sameStyleDeclared = ctx.Self.DeclaredCityStyles.Count(d =>
+                                    d != null && string.Equals(d.CityStyleId, defId, StringComparison.Ordinal));
+                                if (sameStyleDeclared >= 3)
+                                    summary.MechanismScoreBonus += 7.0;
+                                else if (sameStyleDeclared == 2)
+                                    summary.MechanismScoreBonus += 4.0;
+                            }
+                            if (ctx.Round <= 6 && ctx.Self?.DeclaredCityStyles != null)
+                            {
+                                var finiteDecl = ctx.Self.DeclaredCityStyles.FirstOrDefault(d =>
+                                    d != null &&
+                                    string.Equals(d.CityStyleId, defId, StringComparison.Ordinal) &&
+                                    (d.MarkerArea == CityStyleMarkerAreas.UsesTwo || d.MarkerArea == CityStyleMarkerAreas.UsesOne));
+                                if (finiteDecl != null)
+                                {
+                                    double prelimNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                                        summary, ctx.ValueProfile, view, playerId, ctx.Round, overflowVal);
+                                    if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesTwo && ctx.Round <= 4 && prelimNet < 18.0)
+                                        summary.MechanismScoreBonus -= 5.0;
+                                    else if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesOne && ctx.Round <= 6 && prelimNet < 22.0)
+                                        summary.MechanismScoreBonus -= 8.0;
+                                }
+                            }
+                        }
                         summary.CoverageLevel = ValuationCoverageLevel.Full;
                     }
                     else
@@ -1015,18 +1230,49 @@ namespace YC.AI.Adapters
             CandidateEvaluationContext ctx,
             string defId,
             string abilityId,
+            string actionId,
+            bool isQuick,
             IList<EffectSpec> specs,
             CandidateEffectSummary summary)
         {
             var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
             if (entPlan == null) return;
 
+            bool isEntSource = ((abilityId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
+                                (defId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase));
             var entL3 = ctx.ValueProfile.Profile?.ActiveEntrepreneurTuning;
-            if (entL3 != null && Math.Abs(entL3.AbilityActionFocusBonus) > 1e-6 &&
-                ((abilityId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
-                 (defId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase)))
+            if (entL3 != null && Math.Abs(entL3.AbilityActionFocusBonus) > 1e-6 && isEntSource)
             {
                 summary.MechanismScoreBonus += entL3.AbilityActionFocusBonus;
+            }
+
+            if (entPlan.HasTacticalCommandEngine)
+            {
+                bool isQuickTactic = isQuick || (actionId ?? string.Empty).EndsWith(".quick", StringComparison.OrdinalIgnoreCase);
+                if (entPlan.HasCleanupTacticReplay && isQuickTactic && isEntSource)
+                {
+                    if (entPlan.CurrentCommandCount <= 2 && ctx.View?.Phase != GamePhase.Cleanup)
+                        summary.MechanismScoreBonus -= 3.5;
+                    else if (entPlan.CurrentCommandCount >= 4)
+                        summary.MechanismScoreBonus += 3.5;
+                }
+                if (entPlan.NeedInfluenceMajoritySprint &&
+                    (summary.SelfDelta.PlaceInfluenceCount > 0 || summary.SelfDelta.RemoveInfluenceCount > 0 ||
+                     HasSpecType(specs, InfluenceEffectTypeIds.PlaceInfluence) || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)))
+                {
+                    summary.MechanismScoreBonus += 5.5;
+                }
+            }
+
+            if (entPlan.HasPrestigeEngine &&
+                entPlan.HasQuickInvestmentAction &&
+                isQuick &&
+                ctx.Round >= 7 &&
+                entPlan.CurrentPrestigeCount >= 3 &&
+                (ctx.Self?.Resources?.GoldVoucher ?? 0) >= Math.Max(2, entPlan.CleanupInvestmentGoldReserve) &&
+                isEntSource)
+            {
+                summary.MechanismScoreBonus += 6.5;
             }
 
             if (specs == null || specs.Count == 0) return;
@@ -1045,6 +1291,14 @@ namespace YC.AI.Adapters
             {
                 if (entPlan.DeployedGangCount > 0) summary.MechanismScoreBonus += 8.0;
                 else if (entPlan.NonGangAtCityCount >= 2) summary.MechanismScoreBonus += 5.5;
+
+                if (entPlan.HasGangHarvestAction &&
+                    entPlan.DeployedGangCount >= 2 &&
+                    entPlan.NonGangAtCityCount >= 2 &&
+                    (summary.SelfDelta.RemoveOwnInfluenceCount > 0 || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)))
+                {
+                    summary.MechanismScoreBonus += 3.5 * Math.Min(4, entPlan.DeployedGangCount);
+                }
             }
         }
 
@@ -1061,29 +1315,79 @@ namespace YC.AI.Adapters
             return false;
         }
 
-        private static double EvaluateCharacterUseTimingScore(
+        private static bool TryResolveAvailableCoveredCharacter(
+            CandidateEvaluationContext ctx,
+            out string coveredId,
+            out string charDefId)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            coveredId = ctx.Self?.CoveredCharacterCardId ?? string.Empty;
+            charDefId = !string.IsNullOrEmpty(coveredId)
+                ? CandidateEvaluationContext.ResolveItemDefinitionId(view, coveredId)
+                : string.Empty;
+            if (string.IsNullOrEmpty(charDefId) && view?.Characters != null)
+            {
+                var availChar = view.Characters.FirstOrDefault(c => c != null && c.ControllerPlayerId == playerId && c.CanUse);
+                if (availChar != null)
+                {
+                    coveredId = availChar.ItemId ?? string.Empty;
+                    charDefId = !string.IsNullOrEmpty(availChar.DefinitionId)
+                        ? availChar.DefinitionId
+                        : CandidateEvaluationContext.ResolveItemDefinitionId(view, coveredId);
+                }
+            }
+            return !string.IsNullOrEmpty(charDefId);
+        }
+
+        private static bool HasActionRoundScopedDoubleUseRule(GameStateView view, int playerId)
+        {
+            if (view == null || playerId <= 0 || view.Effects == null || view.Round < 1 ||
+                (view.Phase != GamePhase.ActionRound1 && view.Phase != GamePhase.ActionRound2))
+            {
+                return false;
+            }
+            int curSeq = (view.Round - 1) * 2 + (view.Phase == GamePhase.ActionRound2 ? 2 : 1);
+            foreach (var e in view.Effects)
+            {
+                if (e == null || e.PlayerId != playerId || e.Status != EffectNodeStatus.Completed ||
+                    e.EffectTypeId != LuaDomainEffectTypeIds.SetCharacterDoubleUseRule)
+                {
+                    continue;
+                }
+                var exp = e.NormalizedArguments?.Properties?.FirstOrDefault(p => string.Equals(p.Name, "expiresActionRoundSequence", StringComparison.Ordinal))?.Value;
+                if (exp != null && exp.Kind == NormalizedValueKind.Integer && exp.IntegerValue == curSeq)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasActiveActionRoundCharacterDoubleUse(GameStateView view, int playerId)
+        {
+            if (view == null || playerId <= 0) return false;
+            if (view.StartPlayerId == playerId) return true;
+            if (view.CharacterUses != null && view.CharacterUses.Any(u =>
+                    u != null && u.ExecutingPlayerId == playerId && u.DoubleUseGranted && !u.Finished))
+            {
+                return true;
+            }
+            return HasActionRoundScopedDoubleUseRule(view, playerId);
+        }
+
+        private static double ComputeAr1CharacterHoldThreshold(
             CandidateEvaluationContext ctx,
             GameState previewState,
             string cardDefId,
-            string cardInstanceId)
+            double bestNow)
         {
             var view = ctx.View;
             int playerId = ctx.PlayerId;
             var vp = ctx.ValueProfile;
-
-            double stratNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
-                previewState, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, ctx.StrategicContext, cardInstanceId, checkCurrentAffordability: true);
-            double tactNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
-                previewState, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, ctx.StrategicContext, cardInstanceId, checkCurrentAffordability: true);
-            double bestNow = Math.Max(stratNow, tactNow);
-            double charNowVal = bestNow + Math.Min(stratNow, tactNow) * 0.10;
-
-            bool isAr1 = view != null && view.Phase == GamePhase.ActionRound1;
-            if (!isAr1) return Math.Max(4.0, charNowVal);
-
             var timing = ctx.StrategicContext?.CharacterTiming;
             double scale = Math.Max(0.0, vp.Profile?.Ar1CharacterHoldThresholdScale ?? 1.0);
-            if (scale <= 1e-6) return Math.Max(4.0, charNowVal);
+            if (scale <= 1e-6) return 0.0;
 
             double holdThreshold = timing != null ? timing.BaseAr1HoldThreshold : (8.0 * scale);
             if (timing != null && timing.EnterpriseSpecialWaitBonus > 0.0 &&
@@ -1104,6 +1408,34 @@ namespace YC.AI.Adapters
             {
                 holdThreshold += timing.ConsumptionWaitBonus;
             }
+            return holdThreshold;
+        }
+
+        private static double EvaluateCharacterUseTimingScore(
+            CandidateEvaluationContext ctx,
+            GameState previewState,
+            string cardDefId,
+            string cardInstanceId)
+        {
+            var view = ctx.View;
+            int playerId = ctx.PlayerId;
+            var vp = ctx.ValueProfile;
+
+            double stratNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                previewState, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, ctx.StrategicContext, cardInstanceId, checkCurrentAffordability: true);
+            double tactNow = ctx.CapabilityInspector.EstimateCharacterModeValue(
+                previewState, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, ctx.StrategicContext, cardInstanceId, checkCurrentAffordability: true);
+            double bestNow = Math.Max(stratNow, tactNow);
+            bool doubleUseActive = HasActiveActionRoundCharacterDoubleUse(view, playerId);
+            double charNowVal = doubleUseActive
+                ? Math.Max(bestNow, stratNow + tactNow)
+                : bestNow + Math.Min(stratNow, tactNow) * 0.10;
+
+            bool isAr1 = view != null && view.Phase == GamePhase.ActionRound1;
+            if (!isAr1) return Math.Max(4.0, charNowVal);
+
+            double holdThreshold = ComputeAr1CharacterHoldThreshold(ctx, previewState, cardDefId, bestNow);
+            if (holdThreshold <= 1e-6) return Math.Max(4.0, charNowVal);
 
             return charNowVal < holdThreshold ? charNowVal - holdThreshold : charNowVal;
         }

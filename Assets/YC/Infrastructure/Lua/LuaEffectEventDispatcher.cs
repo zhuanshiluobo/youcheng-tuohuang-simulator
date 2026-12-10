@@ -430,6 +430,160 @@ namespace YC.Infrastructure.Lua
             return invocation.AbilityQueryResult;
         }
 
+        internal bool TryInvokeValuationPreview(
+            LuaHandlerDefinition definition,
+            string entryPoint,
+            ValuationPreviewQueryContext queryContext,
+            out ValuationPreviewNode compiledNode)
+        {
+            compiledNode = null;
+            if (definition == null || queryContext?.State?.EffectRuntime == null) return false;
+
+            var payloadEntries = new List<NormalizedValueEntry>
+            {
+                new NormalizedValueEntry { Name = "targetId", Value = NormalizedValue.CreateString(queryContext.TargetId ?? string.Empty) },
+                new NormalizedValueEntry { Name = "abilityId", Value = NormalizedValue.CreateString(string.IsNullOrEmpty(definition.AbilityId) ? (queryContext.TargetId ?? string.Empty) : definition.AbilityId) },
+                new NormalizedValueEntry { Name = "sourceItemId", Value = NormalizedValue.CreateString(queryContext.SourceItemId ?? string.Empty) },
+                new NormalizedValueEntry { Name = "activeFaceId", Value = NormalizedValue.CreateString(queryContext.ActiveFaceId ?? string.Empty) }
+            };
+            if (queryContext.TriggerSpec != null)
+            {
+                payloadEntries.Add(new NormalizedValueEntry { Name = "triggerEffectTypeId", Value = NormalizedValue.CreateString(queryContext.TriggerSpec.EffectTypeId ?? string.Empty) });
+                if (queryContext.TriggerSpec.NormalizedArguments != null)
+                    payloadEntries.Add(new NormalizedValueEntry { Name = "triggerArguments", Value = queryContext.TriggerSpec.NormalizedArguments.Clone() });
+            }
+            if (queryContext.ContinuationContext != null && queryContext.ContinuationContext.Kind != NormalizedValueKind.Null)
+            {
+                payloadEntries.Add(new NormalizedValueEntry { Name = "continuationContext", Value = queryContext.ContinuationContext.Clone() });
+            }
+            payloadEntries.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+
+            string ownerEffId = "ai-valuation-preview:" + (queryContext.TargetId ?? string.Empty);
+            var ownerNode = new EffectNodeRuntimeState
+            {
+                EffectId = ownerEffId,
+                PlayerId = queryContext.PlayerId,
+                EffectTypeId = "effect.ai.valuation_preview"
+            };
+            var ruleEvent = new RuleEvent
+            {
+                EventId = "ai-ev-valuation-preview:" + (queryContext.TargetId ?? string.Empty),
+                EventType = "ValuationPreview",
+                RouteKey = queryContext.TargetId ?? string.Empty,
+                PlayerId = queryContext.PlayerId,
+                OwnerNodeId = ownerEffId,
+                SourceEffectId = ownerEffId,
+                Payload = NormalizedValue.CreateObject(payloadEntries)
+            };
+
+            var handlerContext = new EffectEventHandlerContext(queryContext.State, ruleEvent, ownerNode, null);
+            var invocationContext = CreateInvocationContextCore(definition, handlerContext, allowDeferredQueries: true);
+            invocationContext.ResponseKind = "valuationPreview";
+            invocationContext.EntryPoint = string.IsNullOrEmpty(entryPoint) ? "PreviewValuation" : entryPoint;
+            invocationContext.AllowOtherPlayerReads = true;
+
+            // 若当前存在匹配的真实来源，挂载只读 SourceFacts，使共享 helper（如 SourceData.GetCurrentSources）可直接复用
+            try
+            {
+                var currentSources = registry.QuerySources(queryContext.State, queryContext.PlayerId);
+                var matchedSource = currentSources?.FirstOrDefault(s =>
+                    s != null &&
+                    ((!string.IsNullOrEmpty(queryContext.SourceItemId) && string.Equals(s.ItemId, queryContext.SourceItemId, StringComparison.Ordinal)) ||
+                     string.Equals(s.AbilityId, queryContext.TargetId, StringComparison.Ordinal) ||
+                     string.Equals(s.AbilityId, definition.AbilityId, StringComparison.Ordinal) ||
+                     (!string.IsNullOrEmpty(queryContext.ActiveFaceId) && string.Equals(s.ActiveFaceId, queryContext.ActiveFaceId, StringComparison.Ordinal))));
+                if (matchedSource != null)
+                {
+                    invocationContext.SourceFacts = SourceFactsLuaCatalog.Create(queryContext.State, registry, matchedSource, includeCallableActions: false);
+                }
+            }
+            catch
+            {
+                // T0 或未实例化载体时允许无 SourceFacts 继续纯查询预览
+            }
+
+            var invocation = InvokeScript(definition.Script, invocationContext);
+            if (!invocation.IsSuccess || invocation.ValuationPreview == null)
+                return false;
+
+            var compCtx = new LuaEffectCompilationContext
+            {
+                State = queryContext.State,
+                Registry = registry,
+                SourceId = definition.Script.ContentId,
+                ContentInstanceId = definition.ContentInstanceId,
+                AbilityId = string.IsNullOrEmpty(definition.AbilityId) ? definition.Script.AbilityId : definition.AbilityId,
+                CompletionHandlerId = string.Empty,
+                StableKeyPrefix = "vp:" + (queryContext.TargetId ?? string.Empty),
+                PlayerId = queryContext.PlayerId
+            };
+
+            compiledNode = CompileValuationPreviewNode(invocation.ValuationPreview, definition.Script, compCtx, depth: 0);
+            return compiledNode != null && compiledNode.TryValidate(out _);
+        }
+
+        private ValuationPreviewNode CompileValuationPreviewNode(
+            LuaValuationPreviewNode src,
+            LuaScriptDefinition scriptDef,
+            LuaEffectCompilationContext compCtx,
+            int depth)
+        {
+            if (src == null || depth > ValuationPreviewNode.MaxDepth) return null;
+            var dst = new ValuationPreviewNode
+            {
+                ProtocolVersion = src.ProtocolVersion,
+                Id = src.Id ?? string.Empty,
+                Mode = ValuationPreviewModes.Normalize(src.Mode),
+                Weight = src.Weight,
+                Rolls = src.Rolls,
+                Optional = src.Optional,
+                Summary = src.Summary?.Clone(),
+                Effects = new List<EffectSpec>(),
+                Branches = new List<ValuationPreviewNode>()
+            };
+
+            if (src.Effects != null && src.Effects.Count > 0)
+            {
+                var syntheticInvocation = LuaInvocationResult.Success(scriptDef, src.Effects);
+                var stepCtx = new LuaEffectCompilationContext
+                {
+                    State = compCtx.State,
+                    Registry = compCtx.Registry,
+                    SourceId = compCtx.SourceId,
+                    ContentInstanceId = compCtx.ContentInstanceId,
+                    AbilityId = compCtx.AbilityId,
+                    CompletionHandlerId = string.Empty,
+                    StableKeyPrefix = compCtx.StableKeyPrefix + ":d" + depth.ToString(CultureInfo.InvariantCulture) + ":" + (src.Id ?? string.Empty),
+                    PlayerId = compCtx.PlayerId
+                };
+                if (!compiler.TryCompile(syntheticInvocation, stepCtx, out var compiledSpecs, out _))
+                {
+                    return null;
+                }
+                if (compiledSpecs != null)
+                {
+                    // 预览分支内生成的 EffectSpec 不继承外层自循环 CompletionHandlerId，防止死循环
+                    for (int i = 0; i < compiledSpecs.Count; i++)
+                    {
+                        var sp = compiledSpecs[i];
+                        if (sp != null) dst.Effects.Add(sp);
+                    }
+                }
+            }
+
+            if (src.Branches != null && src.Branches.Count > 0)
+            {
+                for (int i = 0; i < src.Branches.Count; i++)
+                {
+                    var child = CompileValuationPreviewNode(src.Branches[i], scriptDef, compCtx, depth + 1);
+                    if (child == null) return null;
+                    dst.Branches.Add(child);
+                }
+            }
+
+            return dst;
+        }
+
         private LuaInvocationContext CreateInvocationContext(LuaHandlerDefinition definition,EffectEventHandlerContext handlerContext)
             => CreateInvocationContextCore(definition,handlerContext,false);
         private LuaInvocationContext CreateInvocationContextCore(

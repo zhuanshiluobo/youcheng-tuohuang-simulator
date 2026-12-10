@@ -147,7 +147,13 @@ namespace YC.Domain.Rules
                 var owner = state.EffectRuntime.EffectNodes.Find(n => n.SettlementWindow != null && !n.SettlementWindow.IsClosed &&
                     n.SettlementWindow.Context.Id == state.EffectRuntime.ActiveSettlementWindowId &&
                     n.SettlementWindow.Context.PlayerId == command.PlayerId && n.SettlementWindow.Entries.Any(e => e.OptionId == optionId));
-                if (owner != null) { source = model.NodeScope(owner); commandSource = owner; }
+                if (owner != null)
+                {
+                    var openReq = state.EffectRuntime.InteractionRequests.LastOrDefault(r =>
+                        r.Status == "open" && r.OwnerEffectId == owner.EffectId && r.AnsweringPlayerId == command.PlayerId);
+                    source = openReq != null ? model.RequestScope(openReq) : model.NodeScope(owner);
+                    commandSource = owner;
+                }
             }
             if (source == null && command.Kind == GameCommandKind.CollectResource && state.Phase == GamePhase.ResourceCollection)
             {
@@ -480,14 +486,24 @@ namespace YC.Domain.Rules
                                 shared.Window.AvailablePlayerIds.Add(child.PlayerId);
                         }
                     }
-                foreach (var response in runtime.DeferredResponses.Where(r => r.Status == DeferredResponseStatus.Pending && (r.ProtocolVersion == 0 || r.OriginMainOperationWindowId.Length > 0)))
+                foreach (var response in runtime.DeferredResponses.Where(r => r.Status == DeferredResponseStatus.Pending))
                 {
                     var root = Node(response.ResponseRootEffectId);
                     if (root == null || Terminal(root.Status) || !EffectTreeExecutor.TryFindDeferredResponse(state, root.EffectId, out _)) continue;
-                    var scope = Add(RequiredResponse, root.OperationContext.SourceMainNodeId, root.EffectId, "", response.OriginMainOperationWindowId,
-                        new[] { response.AnsweringPlayerId });
-                    scope.SourcePlayer = response.MainWindowPlayerIdAtCreation; scope.OriginId = response.OriginMainOperationWindowId;
-                    scope.DeferredResponse = response; effectScopes[root.EffectId] = scope;
+                    if (response.ProtocolVersion == 0 || response.OriginMainOperationWindowId.Length > 0)
+                    {
+                        var scope = Add(RequiredResponse, root.OperationContext.SourceMainNodeId, root.EffectId, "", response.OriginMainOperationWindowId,
+                            new[] { response.AnsweringPlayerId });
+                        scope.SourcePlayer = response.MainWindowPlayerIdAtCreation; scope.OriginId = response.OriginMainOperationWindowId;
+                        scope.DeferredResponse = response; effectScopes[root.EffectId] = scope;
+                    }
+                    else
+                    {
+                        // 非主窗触发的非旁路延迟响应（如在 effect_input 中触发）仍须由本人独立 effect_input 窗承接，避免把本人加入他人 AuthorizedPlayerIds。
+                        var scope = Add("effect_input", "", root.EffectId, "", "", new[] { response.AnsweringPlayerId });
+                        scope.SourcePlayer = response.AnsweringPlayerId;
+                        scope.DeferredResponse = response; effectScopes[root.EffectId] = scope;
+                    }
                 }
                 var directInputs = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var request in runtime.InteractionRequests.Where(r => r.Status == "open" && r.AnsweringPlayerId > 0))
@@ -545,7 +561,8 @@ namespace YC.Domain.Rules
                     baseScope.SourcePlayer = sourcePlayer;
                     if (sourcePlayer > 0) effectScopes[root.EffectId] = baseScope;
                 }
-                if (sourcePlayer < 1 || sourcePlayer == request.AnsweringPlayerId)
+                if (baseScope.Window.AuthorizedPlayerIds.Contains(request.AnsweringPlayerId) &&
+                    (sourcePlayer < 1 || sourcePlayer == request.AnsweringPlayerId))
                 {
                     // 并发窗口每次来源仍是本次真实玩家任务，而不是主链的CurrentPlayerId。
                     return new Scope { Window = baseScope.Window, SourcePlayer = sourcePlayer, OriginId = baseScope.Window.OperationWindowId };

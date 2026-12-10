@@ -1,3 +1,19 @@
+function PreviewValuation(ctx)
+    return {
+        protocolVersion = 1,
+        effects = {
+            Effect.ReplaceInfluence({
+                apiVersion = 3,
+                targetMode = 'select',
+                executingPlayer = ctx.playerId,
+                subjectFilter = 'opponent',
+                count = 1,
+                requiredCount = 0
+            })
+        }
+    }
+end
+
 return function(ctx)
     if ctx.eventType == 'EffectCompleted' then
         if ctx.payload.outcome ~= 'completed' then return {} end

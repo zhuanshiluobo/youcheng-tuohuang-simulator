@@ -19,6 +19,101 @@ namespace YC.Domain.Effects
             new Dictionary<string, (bool, IList<EffectSpec>, IList<EffectSpec>, IList<EffectSpec>, CharacterModeContract)>(StringComparer.Ordinal);
         private const int MaxPreviewResultCacheEntries = 4096;
 
+        private readonly object valuationPreviewLock = new object();
+        private readonly Dictionary<string, ValuationPreviewProvider> valuationPreviewProviders =
+            new Dictionary<string, ValuationPreviewProvider>(StringComparer.Ordinal);
+        private readonly Dictionary<string, (bool Ok, ValuationPreviewNode Node)> valuationPreviewCache =
+            new Dictionary<string, (bool, ValuationPreviewNode)>(StringComparer.Ordinal);
+
+        public void RegisterValuationPreview(string key, ValuationPreviewProvider provider, bool overwrite = false)
+        {
+            if (string.IsNullOrEmpty(key) || provider == null) return;
+            lock (valuationPreviewLock)
+            {
+                if (!overwrite && valuationPreviewProviders.ContainsKey(key)) return;
+                valuationPreviewProviders[key] = provider;
+                valuationPreviewCache.Clear();
+            }
+        }
+
+        public bool HasValuationPreview(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            lock (valuationPreviewLock)
+            {
+                return valuationPreviewProviders.ContainsKey(key);
+            }
+        }
+
+        public bool TryPreviewStructuredValuation(
+            GameState previewState,
+            int playerId,
+            string targetId,
+            out ValuationPreviewNode preview,
+            string sourceItemId = "",
+            string activeFaceId = "",
+            EffectSpec triggerSpec = null)
+        {
+            preview = null;
+            if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(targetId))
+                return false;
+
+            ValuationPreviewProvider provider;
+            lock (valuationPreviewLock)
+            {
+                if (!valuationPreviewProviders.TryGetValue(targetId, out provider) || provider == null)
+                    return false;
+            }
+
+            string trigType = triggerSpec?.EffectTypeId ?? string.Empty;
+            string trigArgsDigest = triggerSpec?.NormalizedArguments != null
+                ? triggerSpec.NormalizedArguments.ToDeterministicString()
+                : string.Empty;
+            string trigCtxDigest = triggerSpec?.ContinuationContext != null
+                ? triggerSpec.ContinuationContext.ToDeterministicString()
+                : string.Empty;
+            string cacheKey = $"vp|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{targetId}|{sourceItemId ?? string.Empty}|{activeFaceId ?? string.Empty}|{trigType}|{trigArgsDigest}|{trigCtxDigest}";
+            lock (valuationPreviewLock)
+            {
+                if (valuationPreviewCache.TryGetValue(cacheKey, out var cached))
+                {
+                    preview = cached.Node;
+                    return cached.Ok;
+                }
+            }
+
+            var qCtx = new ValuationPreviewQueryContext
+            {
+                State = previewState,
+                PlayerId = playerId,
+                TargetId = targetId,
+                SourceItemId = sourceItemId ?? string.Empty,
+                ActiveFaceId = activeFaceId ?? string.Empty,
+                TriggerSpec = triggerSpec,
+                ContinuationContext = triggerSpec?.ContinuationContext?.Clone()
+            };
+
+            ValuationPreviewNode resolved = null;
+            bool ok = InvokeWithLuaMemoryGuard(previewState, () =>
+            {
+                if (provider(qCtx, out var node) && node != null && node.TryValidate(out _))
+                {
+                    resolved = node;
+                }
+                return Array.Empty<EffectSpec>();
+            }, out _) && resolved != null;
+
+            lock (valuationPreviewLock)
+            {
+                if (valuationPreviewCache.Count >= MaxPreviewResultCacheEntries)
+                    valuationPreviewCache.Clear();
+                valuationPreviewCache[cacheKey] = (ok, resolved);
+            }
+
+            preview = resolved;
+            return ok;
+        }
+
         private void EnsureDeclarationCacheBuiltLocked()
         {
             if (cachedAllDeclarationsReadOnly != null || !HasAbilityCatalog || abilityDeclarations == null)
@@ -1137,6 +1232,7 @@ namespace YC.Domain.Effects
 
             var args = completedSpec.NormalizedArguments;
             var normResultEntries = new List<NormalizedValueEntry>();
+            NormalizedValue directNormResult = null;
 
             if (completedSpec.EffectTypeId == "effect.city.move")
             {
@@ -1173,10 +1269,7 @@ namespace YC.Domain.Effects
             else if (completedSpec.EffectTypeId == LuaDomainEffectTypeIds.Choice)
             {
                 var resCtx = GetArgProp(args, "resultContext");
-                if (resCtx != null)
-                {
-                    normResultEntries.Add(new NormalizedValueEntry { Name = "context", Value = resCtx.Clone() });
-                }
+                NormalizedValue chosenVal;
 
                 var rangeVal = GetArgProp(args, "amountRange");
                 if (rangeVal?.Kind == NormalizedValueKind.Object)
@@ -1203,15 +1296,38 @@ namespace YC.Domain.Effects
                             estAmt = Math.Max(minAmt, Math.Min(maxAmt, stock));
                         }
                     }
-                    normResultEntries.Add(new NormalizedValueEntry { Name = "value", Value = NormalizedValue.CreateInteger(estAmt) });
+                    chosenVal = NormalizedValue.CreateInteger(estAmt);
                 }
                 else
                 {
                     var opts = GetArgProp(args, "options");
-                    string firstOpt = opts?.Kind == NormalizedValueKind.Array && opts.Items != null
-                        ? opts.Items.Select(x => x?.StringValue).FirstOrDefault(x => !string.IsNullOrEmpty(x)) ?? string.Empty
-                        : string.Empty;
-                    normResultEntries.Add(new NormalizedValueEntry { Name = "value", Value = NormalizedValue.CreateString(firstOpt) });
+                    int maxSel = Math.Max(1, ReadArgInt(args, "maxSelections", 1));
+                    var validOpts = opts?.Kind == NormalizedValueKind.Array && opts.Items != null
+                        ? opts.Items.Select(x => x?.StringValue).Where(x => !string.IsNullOrEmpty(x)).ToList()
+                        : new List<string>();
+                    if (validOpts.Count == 0)
+                    {
+                        chosenVal = NormalizedValue.CreateNull();
+                    }
+                    else if (maxSel > 1)
+                    {
+                        chosenVal = NormalizedValue.CreateArray(validOpts.Take(maxSel).Select(NormalizedValue.CreateString).ToList());
+                    }
+                    else
+                    {
+                        chosenVal = NormalizedValue.CreateString(validOpts[0]);
+                    }
+                }
+
+                // 严格对齐 GenericLuaEffectExecutor.ChoiceResult：仅当存在 resultContext 时包成 { value, context }，否则返回原始标量/数组
+                if (resCtx != null && resCtx.Kind != NormalizedValueKind.Null)
+                {
+                    normResultEntries.Add(new NormalizedValueEntry { Name = "context", Value = resCtx.Clone() });
+                    normResultEntries.Add(new NormalizedValueEntry { Name = "value", Value = chosenVal });
+                }
+                else
+                {
+                    directNormResult = chosenVal;
                 }
             }
             else if (completedSpec.EffectTypeId == ResourceLossEffectExecutor.TypeId)
@@ -1228,13 +1344,67 @@ namespace YC.Domain.Effects
                 normResultEntries.Add(new NormalizedValueEntry { Name = "resourceType", Value = NormalizedValue.CreateString(resType) });
                 normResultEntries.Add(new NormalizedValueEntry { Name = "amount", Value = NormalizedValue.CreateInteger(amt) });
             }
+            else if (completedSpec.EffectTypeId == LuaDomainEffectTypeIds.ResourceSell)
+            {
+                normResultEntries.Add(new NormalizedValueEntry { Name = "finished", Value = NormalizedValue.CreateBoolean(true) });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "soldCount", Value = NormalizedValue.CreateInteger(0) });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "revenue", Value = NormalizedValue.CreateInteger(0) });
+            }
+            else if (completedSpec.EffectTypeId == EffectTypeIds.Condition)
+            {
+                normResultEntries.Add(new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("condition_met") });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "conditionMet", Value = NormalizedValue.CreateBoolean(true) });
+            }
+            else if (completedSpec.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction)
+            {
+                normResultEntries.Add(new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("completed") });
+            }
+            else if (completedSpec.EffectTypeId == ItemTransferEffectExecutor.TypeId ||
+                     completedSpec.EffectTypeId == LuaDomainEffectTypeIds.MoveCharacterCard ||
+                     completedSpec.EffectTypeId == LuaDomainEffectTypeIds.MoveFacilityCard)
+            {
+                var movedIds = new List<NormalizedValue>();
+                var itemIdsProp = GetArgProp(args, "itemIds") ?? GetArgProp(GetArgProp(args, "selector"), "itemIds");
+                if (itemIdsProp?.Kind == NormalizedValueKind.Array && itemIdsProp.Items != null)
+                {
+                    foreach (var it in itemIdsProp.Items)
+                    {
+                        if (!string.IsNullOrEmpty(it?.StringValue)) movedIds.Add(NormalizedValue.CreateString(it.StringValue));
+                    }
+                }
+                var itemRefsProp = GetArgProp(args, "itemRefs");
+                if (movedIds.Count == 0 && itemRefsProp?.Kind == NormalizedValueKind.Array && itemRefsProp.Items != null)
+                {
+                    foreach (var it in itemRefsProp.Items)
+                    {
+                        string iid = ReadArgText(it, "itemId", string.Empty);
+                        if (!string.IsNullOrEmpty(iid)) movedIds.Add(NormalizedValue.CreateString(iid));
+                    }
+                }
+                normResultEntries.Add(new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("completed") });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "changed", Value = NormalizedValue.CreateBoolean(true) });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "movedCount", Value = NormalizedValue.CreateInteger(Math.Max(1, movedIds.Count)) });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "movedItemIds", Value = NormalizedValue.CreateArray(movedIds) });
+            }
+            else if (completedSpec.EffectTypeId == CarrierTokenPairReturnChoice.TypeId ||
+                     completedSpec.EffectTypeId == CarrierTokenPairReturnChoice.SecondTypeId)
+            {
+                normResultEntries.Add(new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("completed") });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "changed", Value = NormalizedValue.CreateBoolean(true) });
+            }
+            else if (completedSpec.EffectTypeId == FacilityEntryEffectTypeIds.Build)
+            {
+                normResultEntries.Add(new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("built") });
+                normResultEntries.Add(new NormalizedValueEntry { Name = "builtItemId", Value = NormalizedValue.CreateString(ReadArgText(args, "facilityId", "preview_built_facility")) });
+            }
             else
             {
+                normResultEntries.Add(new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("completed") });
                 normResultEntries.Add(new NormalizedValueEntry { Name = "changed", Value = NormalizedValue.CreateBoolean(true) });
                 normResultEntries.Add(new NormalizedValueEntry { Name = "value", Value = NormalizedValue.CreateString(string.Empty) });
             }
 
-            var normResult = NormalizedValue.CreateObject(normResultEntries);
+            var normResult = directNormResult ?? NormalizedValue.CreateObject(normResultEntries);
             string ownerEffId = "ai-preview-cont-" + completedSpec.CompletionHandlerId;
             var payloadEntries = new List<NormalizedValueEntry>
             {

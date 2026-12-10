@@ -666,6 +666,37 @@ namespace NoMadCity.AiSim
                             .Select(n => $"{n.EffectId}:{n.EffectTypeId}:{n.Status}:{n.FlowStage}")
                             .ToList();
                         rep.FailureReason += $"[barrier=cleanups({string.Join("|", uncompletedCleanups)});obligations({string.Join("|", obligations)});batches({string.Join("|", unsealedBatches)});deferred({string.Join("|", deferred)});actions({string.Join("|", actions)});nonTermCleanup({string.Join("|", nonTermCleanupNodes)})]";
+                        if (verbose)
+                        {
+                            YC.Domain.Rules.OperationWindowService.TryValidate(st, out string owDiag);
+                            Console.Error.WriteLine($"[FAIL-DIAG s={seed}] OwDiag={owDiag} LastFault={rt.LastFaultCode}:{rt.LastFaultMessage}");
+                            foreach (var q in rt.InteractionRequests.Where(r => r != null && r.Status == "open"))
+                            {
+                                nodeById.TryGetValue(q.OwnerEffectId ?? "", out var onode);
+                                string payStr = onode?.Payment == null ? "" :
+                                    $" pay(v={onode.Payment.PaymentProtocolVersion},canSub={onode.Payment.AllowsSubstitution},cost={onode.Payment.PaymentCost?.GoldVoucher}/{onode.Payment.PaymentCost?.Originium}/{onode.Payment.PaymentCost?.OriginiumShard}/{onode.Payment.PaymentCost?.Iron}/{onode.Payment.PaymentCost?.PureOriginium},drafts={onode.Payment.SourceDrafts?.Count})";
+                                string qJson = "";
+                                if (onode?.Payment?.PaymentProtocolVersion == 2 && q.AnsweringPlayerId > 0)
+                                {
+                                    try { qJson = JsonConvert.SerializeObject(YC.Domain.Effects.ResourcePaymentDraftHost.QuerySources(st, headless.EffectRegistry, onode).Sources); }
+                                    catch (Exception ex) { qJson = "err:" + ex.Message; }
+                                }
+                                Console.Error.WriteLine($"  OPEN {q.Kind} id={q.GetStableInteractionId()} p={q.AnsweringPlayerId} owner={q.OwnerEffectId}({onode?.EffectTypeId}:{onode?.FlowStage}){payStr} pp={JsonConvert.SerializeObject(q.PromptParameters)} sources={qJson}");
+                            }
+                            foreach (var w in rt.OperationWindows.Where(w => w != null && w.Lifecycle == OperationWindowLifecycle.Open))
+                            {
+                                Console.Error.WriteLine($"  WIN id={w.OperationWindowId} kind={w.WindowKind} main={w.SourceMainNodeId} src={w.SourceEffectId} parent={w.ParentOperationWindowId} auth=[{string.Join(",", w.AuthorizedPlayerIds)}] avail=[{string.Join(",", w.AvailablePlayerIds)}] gen={w.WindowGeneration}");
+                            }
+                            foreach (var dr in rt.DeferredResponses.Where(d => d != null && d.Status == YC.Domain.Effects.DeferredResponseStatus.Pending))
+                            {
+                                nodeById.TryGetValue(dr.ResponseRootEffectId ?? "", out var rn);
+                                Console.Error.WriteLine($"  DEFERRED id={dr.DeferredResponseId} ability={dr.AbilityId} p={dr.AnsweringPlayerId} bypass={dr.IsBypass} originWin={dr.OriginMainOperationWindowId} mainP={dr.MainWindowPlayerIdAtCreation} rootCtxWin={rn?.OperationContext?.OperationWindowId} rootCtxOrig={rn?.OperationContext?.OriginMainOperationWindowId} rootCtxMainP={rn?.OperationContext?.MainWindowPlayerIdAtCreation} rootCtxSrcMain={rn?.OperationContext?.SourceMainNodeId}");
+                            }
+                            foreach (var fn in rt.EffectNodes.Where(n => n != null && (n.Status == EffectNodeStatus.Failed || n.Status == EffectNodeStatus.Faulted)).TakeLast(8))
+                            {
+                                Console.Error.WriteLine($"  FAILNODE id={fn.EffectId} type={fn.EffectTypeId} p={fn.PlayerId} parent={fn.ParentEffectId} status={fn.Status} reason={fn.FailureReason}");
+                            }
+                        }
                     }
                     var gameOut = new BenchmarkGameOutcome
                     {

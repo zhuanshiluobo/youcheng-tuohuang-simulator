@@ -43,6 +43,17 @@ local function moved(ctx, id)
     return ctx.payload.outcome == 'completed' and type(result) == 'table' and result.changed == true and result.movedCount == 1
         and type(result.movedItemIds) == 'table' and #result.movedItemIds == 1 and result.movedItemIds[1] == id
 end
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' and (saved.stage == 'selected' or saved.stage == 'recovered' or saved.stage == 'discarded') then
+        local handCount = #(PlayerData.GetHand(ctx.playerId) or {})
+        local penalty = handCount > 0 and (-3.0 * handCount) or 0
+        return { protocolVersion = 1, summary = { isExchange = true, mechanismBonus = 6.0 + penalty } }
+    end
+    return nil
+end
+
 return function(ctx)
     local c=state(ctx);if c==nil then return {} end
     if c.stage=='start' then

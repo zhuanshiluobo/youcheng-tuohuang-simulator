@@ -319,6 +319,12 @@ namespace YC.Infrastructure.Lua
                 Coroutine handlerCoroutine = script.CreateCoroutine(handler).Coroutine;
                 DynValue contextValue = settlementResponse ? CreateSettlementContext(script, context, guard) : CreateInvocationContext(script, context, guard);
                 DynValue rawResult = ResumeWithBudget(handlerCoroutine, new[] { contextValue }, guard);
+                if (context.ResponseKind == "valuationPreview")
+                {
+                    if (rawResult.Type == DataType.Table && !rawResult.Table.Get("memory").IsNil())
+                        return LuaInvocationResult.Failure(definition, LuaFailureCode.InvalidReturnShape, "lua_memory_effects_entry_required");
+                    return NormalizeValuationPreviewResponse(definition, context, rawResult);
+                }
                 if (context.ResponseKind != "effects" && rawResult.Type == DataType.Table &&
                     (!rawResult.Table.Get("memory").IsNil() || !rawResult.Table.Get("effects").IsNil()))
                     return LuaInvocationResult.Failure(definition, LuaFailureCode.InvalidReturnShape, "lua_memory_effects_entry_required");
@@ -412,7 +418,7 @@ namespace YC.Infrastructure.Lua
             }
 
             if (context.ResponseKind != "effects" && context.ResponseKind != "candidatePatches" && context.ResponseKind != "abilityRuleQuery" && context.ResponseKind != "influencePlaceAttaching" &&
-                context.ResponseKind != "operatorDispatchPatches" && context.ResponseKind != "settlementOffers" && context.ResponseKind != "settlementAvailability")
+                context.ResponseKind != "operatorDispatchPatches" && context.ResponseKind != "settlementOffers" && context.ResponseKind != "settlementAvailability" && context.ResponseKind != "valuationPreview")
             {
                 code = LuaFailureCode.InvalidDefinition;
                 diagnostic = "未知 Lua 返回合同。";

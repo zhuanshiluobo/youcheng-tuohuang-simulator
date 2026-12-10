@@ -51,6 +51,18 @@ local function moved(ctx, id)
     return ctx.payload.outcome == 'completed' and type(result) == 'table' and result.changed == true and result.movedCount == 1
         and type(result.movedItemIds) == 'table' and #result.movedItemIds == 1 and result.movedItemIds[1] == id
 end
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' and saved.stage == 'done' then
+        return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+    end
+    return {
+        protocolVersion = 1,
+        summary = { delta = { coverCharacter = 1 }, mechanismBonus = 10.0 }
+    }
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' then

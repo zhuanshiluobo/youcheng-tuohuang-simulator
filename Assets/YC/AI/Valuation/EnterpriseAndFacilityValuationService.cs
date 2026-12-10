@@ -174,7 +174,8 @@ namespace YC.AI.Valuation
             ValueProfileService vp,
             out CandidateEffectSummary summary,
             bool ignoreCurrentAffordability = false,
-            bool preserveDirectConditionNetValue = false)
+            bool preserveDirectConditionNetValue = false,
+            double overflowActionValue = 10.0)
         {
             summary = null;
             if (effectRegistry == null || previewState == null || string.IsNullOrEmpty(abilityId))
@@ -198,7 +199,8 @@ namespace YC.AI.Valuation
                 effectRegistry: effectRegistry,
                 previewState: previewState,
                 ignoreCurrentAffordability: ignoreCurrentAffordability,
-                preserveDirectConditionNetValue: preserveDirectConditionNetValue);
+                preserveDirectConditionNetValue: preserveDirectConditionNetValue,
+                overflowActionValue: overflowActionValue);
             return summary != null;
         }
 
@@ -211,10 +213,30 @@ namespace YC.AI.Valuation
             int level,
             ValueProfileService vp,
             out bool isSpecial,
-            out bool isReward)
+            out bool isReward,
+            double overflowActionValue = 10.0)
+        {
+            return EvaluateEnterpriseLevelDetails(
+                previewState, view, playerId, entItemId, entDefId, level, vp,
+                out isSpecial, out isReward, out _, overflowActionValue);
+        }
+
+        private double EvaluateEnterpriseLevelDetails(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            string entItemId,
+            string entDefId,
+            int level,
+            ValueProfileService vp,
+            out bool isSpecial,
+            out bool isReward,
+            out bool isExtraActionSpecial,
+            double overflowActionValue = 10.0)
         {
             isSpecial = false;
             isReward = false;
+            isExtraActionSpecial = false;
             if (string.IsNullOrEmpty(entDefId) || level < 1 || level > 5) return 0.0;
 
             int round = Math.Max(1, view?.Round ?? 1);
@@ -237,11 +259,15 @@ namespace YC.AI.Valuation
             string abId = ResolveEnterpriseLevelAbilityId(view, entItemId, entDef, level);
             if (!string.IsNullOrEmpty(abId) &&
                 TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, round, entItemId, abId, vp, out var abilitySum,
-                    ignoreCurrentAffordability: ignoreAff) &&
+                    ignoreCurrentAffordability: ignoreAff, overflowActionValue: overflowActionValue) &&
                 abilitySum.CoverageLevel != ValuationCoverageLevel.Uncovered)
             {
-                double raw = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(abilitySum, vp, view, playerId, round);
+                double raw = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(abilitySum, vp, view, playerId, round, overflowActionValue);
                 if (raw > 0.0) specVal = raw;
+                isExtraActionSpecial = isSpecial && (abilitySum.ExtraActionCount > 0 ||
+                                                     abilitySum.SelfDelta.BuildFacilityCount > 0 ||
+                                                     abilitySum.UnboundCityMoveCount > 0 ||
+                                                     abilitySum.UnboundExploreCount > 0);
             }
 
             if (isSpecial)
@@ -265,7 +291,8 @@ namespace YC.AI.Valuation
             GameStateView view,
             int playerId,
             IReadOnlyList<EnterpriseSeatState> allStates,
-            ValueProfileService vp)
+            ValueProfileService vp,
+            double overflowActionValue = 10.0)
         {
             double best = 0.0;
             if (allStates == null) return 0.0;
@@ -273,7 +300,7 @@ namespace YC.AI.Valuation
             {
                 for (int lv = 1; lv <= st.Level && lv <= 5; lv++)
                 {
-                    double v = EstimateEnterpriseLevelValue(previewState, view, playerId, st.ItemId, st.DefId, lv, vp, out bool isSpec, out _);
+                    double v = EstimateEnterpriseLevelValue(previewState, view, playerId, st.ItemId, st.DefId, lv, vp, out bool isSpec, out _, overflowActionValue);
                     if (isSpec && v > best) best = v;
                 }
             }
@@ -335,7 +362,8 @@ namespace YC.AI.Valuation
                             effectRegistry: effectRegistry,
                             previewState: previewState,
                             ignoreCurrentAffordability: false,
-                            preserveDirectConditionNetValue: true);
+                            preserveDirectConditionNetValue: true,
+                            overflowActionValue: overflowVal);
 
                         var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
                         affordable = sum.MechanismScoreBonus > -30.0 &&
@@ -352,9 +380,13 @@ namespace YC.AI.Valuation
                             {
                                 specVal += cons.ScoreConversionBoost;
                             }
-                            if (tracker != null && tracker.SupplyEnterpriseSpecialFacilityCount > 0 && sum.SelfDelta.BuildFacilityCount > 0)
+                            bool isExtraActionSpecial = sum.ExtraActionCount > 0 ||
+                                                        sum.SelfDelta.BuildFacilityCount > 0 ||
+                                                        sum.UnboundCityMoveCount > 0 ||
+                                                        sum.UnboundExploreCount > 0;
+                            if (tracker != null && tracker.SupplyEnterpriseSpecialFacilityCount > 0 && isExtraActionSpecial)
                             {
-                                specVal += 10.0;
+                                specVal += Math.Max(6.0, overflowVal * 0.65);
                             }
                             if (specVal <= 0.0) continue;
                             analyzed = true;
@@ -391,7 +423,9 @@ namespace YC.AI.Valuation
             string entDefId,
             int curLevel,
             double curBestSpecial,
-            ValueProfileService vp)
+            ValueProfileService vp,
+            double overflowActionValue = 10.0,
+            bool hasOfficeSpecialSynergy = false)
         {
             if (curLevel < 0 || curLevel >= 5) return -5.0;
             int round = Math.Max(1, view?.Round ?? 1);
@@ -402,26 +436,32 @@ namespace YC.AI.Valuation
             for (int lv = curLevel + 1; lv <= 5; lv++)
             {
                 int dist = lv - curLevel;
-                double v = EstimateEnterpriseLevelValue(previewState, view, playerId, entItemId, entDefId, lv, vp, out bool isSpec, out bool isRew);
+                double v = EvaluateEnterpriseLevelDetails(
+                    previewState, view, playerId, entItemId, entDefId, lv, vp,
+                    out bool isSpec, out bool isRew, out bool isExtraActionSpecial, overflowActionValue);
                 if (!isSpec && !isRew) continue;
 
                 double milestoneVal = 0.0;
                 if (isRew)
                 {
-                    milestoneVal = Math.Min(40.0, v);
+                    milestoneVal = Math.Min(52.0, v);
                 }
                 else if (isSpec)
                 {
                     double delayedTriggers = Math.Max(0.35, baseFutureTriggers - (dist - 1) * 0.25);
+                    if (hasOfficeSpecialSynergy && isExtraActionSpecial)
+                    {
+                        delayedTriggers += 0.45;
+                    }
                     double specialGain = Math.Max(0.0, v - curBestSpecial);
-                    milestoneVal = Math.Min(36.0, specialGain * delayedTriggers + v * 0.15);
+                    milestoneVal = Math.Min(48.0, specialGain * delayedTriggers + v * 0.15);
                 }
 
                 double stepWeight = dist == 1 ? 1.00
-                    : dist == 2 ? 0.22
-                    : dist == 3 ? 0.13
-                    : dist == 4 ? 0.07
-                    : 0.04;
+                    : dist == 2 ? 0.42
+                    : dist == 3 ? 0.26
+                    : dist == 4 ? 0.16
+                    : 0.10;
                 if (dist > maxReachableSteps)
                 {
                     stepWeight *= 0.25;
@@ -437,7 +477,9 @@ namespace YC.AI.Valuation
             int playerId,
             IReadOnlyList<EnterpriseSeatState> allStates,
             ValueProfileService vp,
-            int upgradeCount)
+            int upgradeCount,
+            double overflowActionValue = 10.0,
+            bool hasOfficeSpecialSynergy = false)
         {
             if (upgradeCount <= 0 || allStates == null || allStates.Count == 0) return 0.0;
             int clampedCount = Math.Min(2, upgradeCount);
@@ -447,19 +489,21 @@ namespace YC.AI.Valuation
             if (!allStates.Any(s => s.Level >= 0 && s.Level < 5))
                 return -baseRef * clampedCount;
 
-            double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(previewState, view, playerId, allStates, vp);
+            double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(previewState, view, playerId, allStates, vp, overflowActionValue);
             double bestRawProg = 0.0;
             foreach (var st in allStates)
             {
                 if (st.Level < 0 || st.Level >= 5) continue;
-                double raw = EvaluateEnterpriseUpgradeRawProgressionValue(previewState, view, playerId, st.ItemId, st.DefId, st.Level, curBestSpecial, vp);
+                double raw = EvaluateEnterpriseUpgradeRawProgressionValue(
+                    previewState, view, playerId, st.ItemId, st.DefId, st.Level, curBestSpecial, vp,
+                    overflowActionValue, hasOfficeSpecialSynergy);
                 if (raw > bestRawProg) bestRawProg = raw;
             }
 
             double neutralRef = baseRef * 1.15;
-            double delta = (bestRawProg - neutralRef) * 0.45;
+            double delta = (bestRawProg - neutralRef) * 0.55;
             double minDelta = round >= 7 ? -2.0 : 0.0;
-            double perUpgradeDelta = Math.Max(minDelta, Math.Min(10.0, delta));
+            double perUpgradeDelta = Math.Max(minDelta, Math.Min(18.0, delta));
             return perUpgradeDelta * clampedCount;
         }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Newtonsoft.Json;
 using YC.AI.Contracts;
 using YC.AI.Strategic;
 using YC.AI.Tactical;
@@ -35,6 +36,12 @@ namespace YC.AI.Adapters
         {
             if (ctx.AllowOptionalInsertions && request.AnswerSchema != "boolean_accept")
             {
+                bool isUnpayableSubstitutablePayment =
+                    (request.Kind == "effect.resource.payment_confirmation" ||
+                     request.Kind == ResourcePaymentChoiceEffectExecutor.InteractionTypeId ||
+                     request.Kind == "action.decline_effect") &&
+                    request.PromptParameters?.Properties?.Any(p => p.Name == "canPay" && p.Value?.Kind == NormalizedValueKind.Boolean && !p.Value.BooleanValue) == true &&
+                    request.PromptParameters?.Properties?.Any(p => p.Name == "canSubstitute" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true;
                 foreach (var ins in ctx.Observation.SettlementOptions.Where(o =>
                     o != null && o.EntryKind == "optional_insertion" && o.InteractionId == request.InteractionId))
                 {
@@ -48,6 +55,10 @@ namespace YC.AI.Adapters
                         CoverageGaps = { "settlement_insertion_option:" + ins.LocalId }
                     };
                     EnrichSettlementOptionSummary(ctx, ins, activeRequest: request, insSummary, isOptionalInsertion: true);
+                    if (isUnpayableSubstitutablePayment)
+                    {
+                        insSummary.MechanismScoreBonus += 30.0;
+                    }
                     result.Add(new BotCandidate
                     {
                         CandidateId = "insertion:" + ins.OptionId,
@@ -62,7 +73,163 @@ namespace YC.AI.Adapters
                 }
             }
 
+            EnumerateLegacyPaymentDraftCandidates(ctx, request, result);
             EnumerateInteractionCandidates(ctx, request, result);
+        }
+
+        private static void EnumerateLegacyPaymentDraftCandidates(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            if (request == null || ctx?.PreviewStateOrNull == null || ctx.EffectRegistry == null) return;
+            if (request.Kind != "effect.resource.payment_confirmation" &&
+                request.Kind != "action.decline_effect" &&
+                request.Kind != ResourcePaymentChoiceEffectExecutor.InteractionTypeId)
+            {
+                return;
+            }
+
+            bool canSubstitute = request.PromptParameters?.Properties?.Any(p =>
+                p.Name == "canSubstitute" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true;
+            if (!canSubstitute) return;
+
+            bool canPay = request.PromptParameters?.Properties?.Any(p =>
+                p.Name == "canPay" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true;
+
+            var payOwner = ctx.PreviewStateOrNull.EffectRuntime?.EffectNodes?.Find(n => n.EffectId == request.OwnerEffectId);
+            if (payOwner?.Payment == null || payOwner.Payment.PaymentProtocolVersion != 2 || !payOwner.Payment.BeforePaymentReady || payOwner.Payment.IsCommitted)
+                return;
+
+            PaymentSourceProjection srcView;
+            try
+            {
+                srcView = ResourcePaymentDraftHost.QuerySources(ctx.PreviewStateOrNull, ctx.EffectRegistry, payOwner);
+            }
+            catch
+            {
+                return;
+            }
+            if (srcView?.Sources == null || srcView.Sources.Count == 0) return;
+
+            var rem = ResourcePaymentPreparationService.Remaining(payOwner.Payment);
+            var deficit = new Dictionary<ResourceType, int>();
+            int totalDeficit = 0;
+            foreach (var rt in PaymentResources.Types)
+            {
+                int have = ctx.Self?.Resources?.Get(rt) ?? 0;
+                int def = Math.Max(0, rem.Get(rt) - have);
+                deficit[rt] = def;
+                totalDeficit += def;
+            }
+
+            if (srcView.Edit != null)
+            {
+                var cancelCmd = new GameCommand { PlayerId = ctx.PlayerId, Kind = GameCommandKind.PreparePaymentDraft };
+                cancelCmd.Parameters["operation"] = "cancel_source_edit";
+                cancelCmd.Parameters["ownerEffectId"] = payOwner.EffectId;
+                cancelCmd.Parameters["interactionId"] = request.InteractionId;
+                cancelCmd.Parameters["editId"] = srcView.Edit.EditId ?? string.Empty;
+                cancelCmd.Parameters["paymentGeneration"] = srcView.PaymentGeneration.ToString(CultureInfo.InvariantCulture);
+                cancelCmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "pay_src_cancel:" + srcView.Edit.EditId,
+                    Category = "payment.source_edit_cancel",
+                    CommandKind = GameCommandKind.PreparePaymentDraft,
+                    Command = cancelCmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "payment.source_edit_cancel",
+                        MechanismScoreBonus = !canPay ? 20.0 : -5.0,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+                return;
+            }
+
+            foreach (var row in srcView.Sources)
+            {
+                if (row?.Rule == null || !row.Eligible || row.MaxAmount <= 0 || row.Rule.Insertion != null) continue;
+                if (string.Equals(row.DraftStatus, "valid", StringComparison.Ordinal)) continue;
+
+                var alloc = new ResourceSet();
+                int used = 0;
+                // 先尽量补足玩家缺口，再视需要替换为最高价值资源
+                foreach (var rt in row.Rule.AllowedResourceTypes.OrderByDescending(t => deficit.TryGetValue(t, out int d) ? d : 0))
+                {
+                    if (used >= row.MaxAmount) break;
+                    int cap = Math.Min(row.MaxAmount - used, row.RowMaximums?.Get(rt) ?? 0);
+                    int want = totalDeficit > 0 ? deficit[rt] : Math.Min(cap, rem.Get(rt));
+                    if (want <= 0) continue;
+                    int take = Math.Min(cap, want);
+                    if (take > 0)
+                    {
+                        alloc.Set(rt, take);
+                        used += take;
+                    }
+                }
+                if (used == 0) continue;
+
+                var itemIds = new List<string>();
+                if (row.Rule.ItemCost != null)
+                {
+                    int reqItems = checked(used * row.Rule.ItemCost.CountPerUnit);
+                    if (row.AvailableItems == null || row.AvailableItems.Count < reqItems) continue;
+                    itemIds.AddRange(row.AvailableItems.Take(reqItems).Select(i => i.ItemId));
+                }
+
+                var cmd = new GameCommand { PlayerId = ctx.PlayerId, Kind = GameCommandKind.PreparePaymentDraft };
+                cmd.Parameters["operation"] = "save_source";
+                cmd.Parameters["ownerEffectId"] = payOwner.EffectId;
+                cmd.Parameters["interactionId"] = request.InteractionId;
+                cmd.Parameters["sourceKey"] = row.Rule.SourceRef?.SourceKey ?? string.Empty;
+                cmd.Parameters["ruleId"] = row.Rule.RuleId ?? string.Empty;
+                cmd.Parameters["paymentGeneration"] = srcView.PaymentGeneration.ToString(CultureInfo.InvariantCulture);
+                cmd.Parameters["draftRevision"] = row.DraftRevision.ToString(CultureInfo.InvariantCulture);
+                cmd.Parameters["allocation"] = string.Join(",", PaymentResources.Types.Select(t => $"{t}={alloc.Get(t)}"));
+                if (itemIds.Count > 0)
+                    cmd.Parameters["itemIds"] = JsonConvert.SerializeObject(itemIds);
+                cmd.Parameters["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture);
+
+                var delta = new AssetDelta();
+                int coveredDef = 0;
+                foreach (var rt in PaymentResources.Types)
+                {
+                    int sub = alloc.Get(rt);
+                    if (sub > 0)
+                    {
+                        delta.AddResource(rt, sub);
+                        coveredDef += Math.Min(sub, deficit[rt]);
+                    }
+                    int sur = row.Rule.UnitResourceCost != null ? row.Rule.UnitResourceCost.Get(rt) * used : 0;
+                    if (sur > 0) delta.AddResource(rt, -sur);
+                }
+
+                double bonus = 0.0;
+                if (!canPay && coveredDef > 0)
+                    bonus = coveredDef >= totalDeficit ? 45.0 : 20.0 * coveredDef;
+
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "pay_src_save:" + row.Rule.RuleId,
+                    Category = "payment.source_draft",
+                    CommandKind = GameCommandKind.PreparePaymentDraft,
+                    Command = cmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    SourceId = row.Rule.SourceRef?.DefinitionId ?? string.Empty,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "payment.source_draft",
+                        SelfDelta = delta,
+                        MechanismScoreBonus = bonus,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
         }
 
         public static void EnrichSettlementOptionSummary(
@@ -184,12 +351,19 @@ namespace YC.AI.Adapters
                         summary.MechanismScoreBonus -= 30.0;
                     }
 
-                    // 第三层载体蓄能兑换节奏协同（R1-R4 等待未来折扣抉择面；拿到折扣或终局兑现）
+                    // 第三层载体蓄能兑换节奏协同（D09 声望等减费/终局兑现；T09 收尾 3 标按终局目标兑纯源石或部署）
                     var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
                     if (entPlan != null && entPlan.HasPrestigeEngine && summary.SelfDelta.Score > 0)
                     {
                         if (entPlan.HoldPrestigeForDiscount) summary.MechanismScoreBonus -= 22.0;
                         else if (entPlan.HasPrestigeDiscount || ctx.Round >= 7) summary.MechanismScoreBonus += entPlan.HasPrestigeDiscount ? 8.0 : 4.0;
+                    }
+                    if (entPlan != null && entPlan.HasRemovalStorageEngine && entPlan.StoredRemovalTokenCount >= 3)
+                    {
+                        if (summary.SelfDelta.PureOriginium > 0 && entPlan.PreferPureOriginiumFromStorage)
+                            summary.MechanismScoreBonus += 5.5;
+                        if (summary.SelfDelta.PlaceInfluenceCount > 0 && entPlan.PreferDeployFromStorage)
+                            summary.MechanismScoreBonus += 5.5;
                     }
 
                     if (specSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
@@ -373,6 +547,23 @@ namespace YC.AI.Adapters
 
                 if (request.AllowDecline)
                     CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+
+                var entPlanBool = ctx.StrategicContext?.EntrepreneurPlan;
+                if (entPlanBool != null && entPlanBool.HasRemovalStorageEngine &&
+                    !string.IsNullOrEmpty(request.PromptKey) &&
+                    request.PromptKey.IndexOf("store", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var acceptCand = output.FirstOrDefault(c => c?.EffectSummary != null && !c.EffectSummary.IsDeclineOrEnd);
+                    var declineCand = output.FirstOrDefault(c => c?.EffectSummary != null && c.EffectSummary.IsDeclineOrEnd);
+                    if ((ctx.Self?.InfluenceSupply ?? 0) >= 2)
+                    {
+                        if (acceptCand != null) acceptCand.EffectSummary.MechanismScoreBonus += 6.0;
+                    }
+                    else
+                    {
+                        if (declineCand != null) declineCand.EffectSummary.MechanismScoreBonus += 4.0;
+                    }
+                }
                 return;
             }
 
@@ -535,6 +726,38 @@ namespace YC.AI.Adapters
                     if (!isSkip)
                     {
                         EnrichSingleChoiceSummary(ctx, request, cid, defId, summary);
+                        var epP = ctx.StrategicContext?.EntrepreneurPlan;
+                        if (epP != null && epP.HasGangRecycleLoop &&
+                            (epP.HasGangHarvestAction || epP.HasGangRegionScoringBonus) &&
+                            !string.IsNullOrEmpty(summary.TargetSlotId) &&
+                            view?.ItemZones?.Items != null && view?.Map?.Influences != null && ctx.MapQuery != null)
+                        {
+                            string locId = YC.AI.Tactical.SpatialValuationService.ExtractLocationIdFromSlotId(summary.TargetSlotId);
+                            string regId = !string.IsNullOrEmpty(locId) ? (ctx.MapQuery.GetLocation(locId)?.RegionId ?? string.Empty) : string.Empty;
+                            if (!string.IsNullOrEmpty(regId))
+                            {
+                                bool regionHasGang = false;
+                                var customIds = new HashSet<string>(
+                                    view.ItemZones.Items
+                                        .Where(it => it != null &&
+                                                     it.OwnerSubject?.PlayerId == playerId &&
+                                                     !string.Equals(it.TypeId, "core.player_marker", StringComparison.Ordinal) &&
+                                                     CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(it.TypeId, "core.influence_cube"))
+                                        .Select(it => it.ItemId),
+                                    StringComparer.Ordinal);
+                                foreach (var inf in view.Map.Influences)
+                                {
+                                    if (inf != null && inf.PlayerId == playerId && customIds.Contains(inf.InfluenceId) &&
+                                        string.Equals(ctx.MapQuery.GetLocation(inf.LocationId)?.RegionId, regId, StringComparison.Ordinal))
+                                    {
+                                        regionHasGang = true;
+                                        break;
+                                    }
+                                }
+                                if (!regionHasGang)
+                                    summary.MechanismScoreBonus += 3.5;
+                            }
+                        }
                     }
 
                     output.Add(new BotCandidate
@@ -841,7 +1064,7 @@ namespace YC.AI.Adapters
                 if (targetItem != null &&
                     targetItem.OwnerSubject?.PlayerId == playerId &&
                     !string.Equals(targetItem.TypeId, "core.player_marker", StringComparison.Ordinal) &&
-                    CandidateEvaluationContext.BuiltInItemTypes.IsAssignableTo(targetItem.TypeId, "core.influence_marker"))
+                    CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(targetItem.TypeId, "core.influence_cube"))
                 {
                     summary.MechanismScoreBonus += 14.0;
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
@@ -1069,7 +1292,8 @@ namespace YC.AI.Adapters
                     string entDefId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
                     var allEntStates = ctx.GetPlayerEnterpriseStates();
                     var preview = ctx.PreviewStateOrNull;
-                    double curBestSpecial = ctx.EntFacValuation.ComputeBestUnlockedEnterpriseSpecialValue(preview, view, playerId, allEntStates, vp);
+                    double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+                    double curBestSpecial = ctx.EntFacValuation.ComputeBestUnlockedEnterpriseSpecialValue(preview, view, playerId, allEntStates, vp, overflowVal);
                     int maxNonFullLevel = 0;
                     foreach (var st in allEntStates)
                     {
@@ -1105,10 +1329,12 @@ namespace YC.AI.Adapters
 
                 bool affordable = true;
                 bool analyzed = false;
+                double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
                 if (!string.IsNullOrEmpty(specId) &&
                     ctx.EntFacValuation.TryPreviewEnterpriseAbilitySummary(
                         ctx.PreviewStateOrNull, view, playerId, ctx.Round, cid, specId, vp, out var specSum,
-                        ignoreCurrentAffordability: false, preserveDirectConditionNetValue: true) &&
+                        ignoreCurrentAffordability: false, preserveDirectConditionNetValue: true,
+                        overflowActionValue: overflowVal) &&
                     specSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
                 {
                     affordable = specSum.MechanismScoreBonus > -30.0 &&
@@ -1316,8 +1542,11 @@ namespace YC.AI.Adapters
             double curBestSpecial)
         {
             if (curLevel < 0 || curLevel >= 5) return -5.0;
+            double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+            bool hasOfficeSynergy = (ctx.StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
             double score = ctx.EntFacValuation.EvaluateEnterpriseUpgradeRawProgressionValue(
-                previewState, ctx.View, ctx.PlayerId, entItemId, entDefId, curLevel, curBestSpecial, ctx.ValueProfile);
+                previewState, ctx.View, ctx.PlayerId, entItemId, entDefId, curLevel, curBestSpecial, ctx.ValueProfile,
+                overflowVal, hasOfficeSynergy);
 
             var focus = ctx.StrategicContext?.EnterpriseFocus;
             if (focus != null && !string.IsNullOrEmpty(entDefId))
@@ -1672,6 +1901,74 @@ namespace YC.AI.Adapters
 
             int minAmt = checked((int)min.IntegerValue);
             int maxAmt = checked((int)max.IntegerValue);
+            bool isSubstitution = string.Equals(request.Kind, ResourcePaymentSubstitutionEffectExecutor.InteractionTypeId, StringComparison.Ordinal);
+
+            var deficit = new Dictionary<ResourceType, int>();
+            int totalDeficit = 0;
+            bool canPayNow = true;
+            ResourceSet rem = null;
+            ResourceSet origCost = null;
+            ResourceSet unitSurcharge = null;
+            if (isSubstitution)
+            {
+                string paymentId = request.PromptParameters?.Properties.FirstOrDefault(p => p.Name == "paymentId")?.Value?.StringValue ?? string.Empty;
+                var payOwner = !string.IsNullOrEmpty(paymentId)
+                    ? ctx.PreviewStateOrNull?.EffectRuntime?.EffectNodes?.Find(n => n.EffectId == paymentId)
+                    : null;
+                if (payOwner?.Payment != null)
+                {
+                    rem = ResourcePaymentPreparationService.Remaining(payOwner.Payment);
+                    origCost = payOwner.Payment.PaymentCost?.Clone();
+                }
+                else
+                {
+                    TryResolvePaymentRemainingCost(ctx, paymentId, out rem, out origCost, out _);
+                }
+
+                if (payOwner != null && ctx.EffectRegistry != null && ctx.PreviewStateOrNull != null)
+                {
+                    try
+                    {
+                        var reqOwner = ctx.PreviewStateOrNull.EffectRuntime?.EffectNodes?.Find(n => n.EffectId == request.OwnerEffectId);
+                        string sk = reqOwner?.NormalizedArguments?.Properties?.FirstOrDefault(p => p.Name == "sourceKey")?.Value?.StringValue ?? string.Empty;
+                        string rid = reqOwner?.NormalizedArguments?.Properties?.FirstOrDefault(p => p.Name == "ruleId")?.Value?.StringValue ?? string.Empty;
+                        if (payOwner.Payment != null)
+                        {
+                            var srcView = ResourcePaymentDraftHost.QuerySources(ctx.PreviewStateOrNull, ctx.EffectRegistry, payOwner);
+                            var row = srcView?.Sources?.FirstOrDefault(s =>
+                                string.Equals(s?.Rule?.SourceRef?.SourceKey, sk, StringComparison.Ordinal) &&
+                                string.Equals(s?.Rule?.RuleId, rid, StringComparison.Ordinal));
+                            unitSurcharge = row?.Rule?.UnitResourceCost;
+                        }
+                        else if (origCost != null || rem != null)
+                        {
+                            var rules = ResourcePaymentSourceService.Query(ctx.PreviewStateOrNull, ctx.EffectRegistry, payOwner, origCost ?? rem);
+                            var matched = rules?.FirstOrDefault(r =>
+                                (string.IsNullOrEmpty(sk) || string.Equals(r?.SourceRef?.SourceKey, sk, StringComparison.Ordinal)) &&
+                                (string.IsNullOrEmpty(rid) || string.Equals(r?.RuleId, rid, StringComparison.Ordinal)));
+                            unitSurcharge = matched?.UnitResourceCost;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (rem != null)
+                {
+                    foreach (var rt in PaymentResources.Types)
+                    {
+                        int have = ctx.Self?.Resources?.Get(rt) ?? 0;
+                        int def = Math.Max(0, rem.Get(rt) - have);
+                        deficit[rt] = def;
+                        totalDeficit += def;
+                    }
+                    canPayNow = totalDeficit == 0;
+                }
+            }
+            bool draftCausedUnaffordableSurcharge = isSubstitution && !canPayNow && rem != null && origCost != null &&
+                PaymentResources.Types.Any(rt =>
+                    rem.Get(rt) > origCost.Get(rt) &&
+                    rem.Get(rt) > (ctx.Self?.Resources?.Get(rt) ?? 0) &&
+                    !request.CandidateIds.Contains(rt.ToString()));
 
             double UnitPayCost(string resName)
             {
@@ -1683,15 +1980,44 @@ namespace YC.AI.Adapters
                     : -ctx.ValueProfile.EvaluateDelta(d, ctx.Round, isExchange: false).TotalValue;
             }
 
-            var cheapestOrder = request.CandidateIds.OrderBy(UnitPayCost).ThenBy(id => id, StringComparer.Ordinal).ToList();
-            var orders = new List<IEnumerable<string>>
+            var orders = new List<IEnumerable<string>>();
+            if (isSubstitution)
             {
-                cheapestOrder,
-                request.CandidateIds,
-                request.CandidateIds.AsEnumerable().Reverse()
-            };
+                var deficitThenValuable = request.CandidateIds
+                    .OrderByDescending(id => Enum.TryParse(id, out ResourceType rt) && deficit.TryGetValue(rt, out int def) ? def : 0)
+                    .ThenByDescending(UnitPayCost)
+                    .ThenBy(id => id, StringComparer.Ordinal)
+                    .ToList();
+                var mostValuable = request.CandidateIds
+                    .OrderByDescending(UnitPayCost)
+                    .ThenBy(id => id, StringComparer.Ordinal)
+                    .ToList();
+                orders.Add(deficitThenValuable);
+                orders.Add(mostValuable);
+                orders.Add(request.CandidateIds);
+                orders.Add(request.CandidateIds.AsEnumerable().Reverse());
+            }
+            else
+            {
+                var cheapestOrder = request.CandidateIds.OrderBy(UnitPayCost).ThenBy(id => id, StringComparer.Ordinal).ToList();
+                orders.Add(cheapestOrder);
+                orders.Add(request.CandidateIds);
+                orders.Add(request.CandidateIds.AsEnumerable().Reverse());
+            }
 
             var targets = new HashSet<int> { minAmt, maxAmt };
+            if (isSubstitution)
+            {
+                if (maxAmt - minAmt <= 4)
+                {
+                    for (int t = minAmt; t <= maxAmt; t++) targets.Add(t);
+                }
+                else if (totalDeficit > minAmt && totalDeficit < maxAmt)
+                {
+                    targets.Add(totalDeficit);
+                }
+            }
+
             foreach (int total in targets.OrderBy(t => t))
             {
                 foreach (var order in orders)
@@ -1699,13 +2025,19 @@ namespace YC.AI.Adapters
                     int remaining = total;
                     var parts = new Dictionary<string, int>(StringComparer.Ordinal);
                     var cost = new AssetDelta();
+                    int coveredDef = 0;
                     foreach (string id in order)
                     {
                         int limit = limits.TryGetValue(id, out int l) ? l : 0;
                         int take = Math.Min(remaining, limit);
                         remaining -= take;
                         parts[id] = take;
-                        if (Enum.TryParse(id, out ResourceType rt)) cost.AddResource(rt, take);
+                        if (Enum.TryParse(id, out ResourceType rt))
+                        {
+                            cost.AddResource(rt, take);
+                            if (isSubstitution && deficit.TryGetValue(rt, out int def))
+                                coveredDef += Math.Min(take, def);
+                        }
                     }
                     if (remaining != 0) continue;
 
@@ -1716,6 +2048,51 @@ namespace YC.AI.Adapters
                     if (output.Any(c => c.CandidateId == "alloc:" + encoded)) continue;
                     var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
                     cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = encoded;
+
+                    AssetDelta selfDelta;
+                    double bonus = 0.0;
+                    if (isSubstitution)
+                    {
+                        // 替代配比分配的是省下来的资源（正收益），扣除单位额外附加资源成本
+                        selfDelta = new AssetDelta();
+                        EffectSpecValuationAnalyzer.AddAssetDelta(selfDelta, cost);
+                        if (unitSurcharge != null && total > 0)
+                        {
+                            foreach (var rt in PaymentResources.Types)
+                            {
+                                int sur = unitSurcharge.Get(rt) * total;
+                                if (sur > 0) selfDelta.AddResource(rt, -sur);
+                            }
+                        }
+                        bool surchargeUnaffordable = total > 0 && unitSurcharge != null && PaymentResources.Types.Any(rt =>
+                        {
+                            int sur = unitSurcharge.Get(rt) * total;
+                            if (sur <= 0) return false;
+                            int baseNeed = (origCost ?? rem)?.Get(rt) ?? 0;
+                            int subHere = parts.TryGetValue(rt.ToString(), out int pAmt) ? pAmt : 0;
+                            int have = ctx.Self?.Resources?.Get(rt) ?? 0;
+                            return baseNeed - subHere + sur > have;
+                        });
+                        if (draftCausedUnaffordableSurcharge && total == 0)
+                        {
+                            bonus = 60.0;
+                        }
+                        else if (surchargeUnaffordable)
+                        {
+                            bonus = -60.0;
+                        }
+                        else if (!canPayNow && totalDeficit > 0)
+                        {
+                            if (coveredDef >= totalDeficit) bonus = 45.0;
+                            else if (coveredDef > 0) bonus = 20.0 * coveredDef;
+                            else bonus = -30.0;
+                        }
+                    }
+                    else
+                    {
+                        selfDelta = CandidateEvaluationContext.NegateDelta(cost);
+                    }
+
                     output.Add(new BotCandidate
                     {
                         CandidateId = "alloc:" + encoded,
@@ -1724,16 +2101,124 @@ namespace YC.AI.Adapters
                         Command = cmd,
                         RequestId = request.InteractionId,
                         RequestKind = request.Kind,
-                        KnownCost = cost,
+                        KnownCost = isSubstitution ? new AssetDelta() : cost,
                         EffectSummary = new CandidateEffectSummary
                         {
                             SourceCategory = request.Kind,
-                            SelfDelta = CandidateEvaluationContext.NegateDelta(cost),
+                            SelfDelta = selfDelta,
+                            MechanismScoreBonus = bonus,
                             CoverageLevel = ValuationCoverageLevel.Full
                         }
                     });
                 }
             }
+        }
+
+        private static bool TryResolvePaymentRemainingCost(
+            CandidateEvaluationContext ctx,
+            string paymentId,
+            out ResourceSet remainingCost,
+            out ResourceSet originalCost,
+            out bool canPayNow)
+        {
+            remainingCost = null;
+            originalCost = null;
+            canPayNow = true;
+            if (ctx?.View == null || string.IsNullOrEmpty(paymentId))
+                return false;
+
+            static bool HasAnyPaymentResource(ResourceSet rs) => rs != null && PaymentResources.Types.Any(rt => rs.Get(rt) > 0);
+            static ResourceSet ParseResourceObj(NormalizedValue val)
+            {
+                if (val?.Kind != NormalizedValueKind.Object || val.Properties == null) return null;
+                var rs = new ResourceSet();
+                bool any = false;
+                foreach (var p in val.Properties)
+                {
+                    if (p.Value?.Kind == NormalizedValueKind.Integer &&
+                        Enum.TryParse(p.Name, true, out ResourceType rt) &&
+                        p.Value.IntegerValue > 0)
+                    {
+                        rs.Set(rt, checked((int)p.Value.IntegerValue));
+                        any = true;
+                    }
+                }
+                return any ? rs : null;
+            }
+
+            // 1. PreparedActionPayments（主机严格为玩家本人投影的剩余应付额与原始应付额）
+            var prep = ctx.View.PreparedActionPayments?.LastOrDefault(p =>
+                p != null &&
+                (string.Equals(p.PaymentId, paymentId, StringComparison.Ordinal) ||
+                 string.Equals(p.PaymentOwnerEffectId, paymentId, StringComparison.Ordinal)));
+            if (prep != null)
+            {
+                if (HasAnyPaymentResource(prep.OriginalCost))
+                    originalCost = prep.OriginalCost.Clone();
+                remainingCost = HasAnyPaymentResource(prep.RemainingCost)
+                    ? prep.RemainingCost.Clone()
+                    : (originalCost != null ? originalCost.Clone() : null);
+            }
+
+            // 2. View.Interactions 中开放的支付确认/拒绝请求的 PromptParameters（remainingCost / originalCost / cost）
+            if ((remainingCost == null || originalCost == null) && ctx.View.Interactions != null)
+            {
+                var payReq = ctx.View.Interactions.LastOrDefault(r =>
+                    r != null &&
+                    string.Equals(r.OwnerEffectId, paymentId, StringComparison.Ordinal) &&
+                    (r.Kind == "effect.resource.payment_confirmation" ||
+                     r.Kind == "action.decline_effect" ||
+                     r.Kind == ResourcePaymentChoiceEffectExecutor.InteractionTypeId));
+                if (payReq?.PromptParameters?.Properties != null)
+                {
+                    if (originalCost == null)
+                    {
+                        foreach (string key in new[] { "originalCost", "cost" })
+                        {
+                            var val = payReq.PromptParameters.Properties.FirstOrDefault(p => p.Name == key)?.Value;
+                            var parsed = ParseResourceObj(val);
+                            if (parsed != null)
+                            {
+                                originalCost = parsed;
+                                break;
+                            }
+                        }
+                    }
+                    if (remainingCost == null)
+                    {
+                        foreach (string key in new[] { "remainingCost", "cost", "originalCost" })
+                        {
+                            var val = payReq.PromptParameters.Properties.FirstOrDefault(p => p.Name == key)?.Value;
+                            var parsed = ParseResourceObj(val);
+                            if (parsed != null)
+                            {
+                                remainingCost = parsed;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. View.Effects 节点参数中的 cost 对象
+            if ((remainingCost == null || originalCost == null) && ctx.View.Effects != null)
+            {
+                var effNode = ctx.View.Effects.FirstOrDefault(e => e != null && string.Equals(e.EffectId, paymentId, StringComparison.Ordinal));
+                var costProp = effNode?.NormalizedArguments?.Properties?.FirstOrDefault(p => p.Name == "cost")?.Value;
+                var parsed = ParseResourceObj(costProp) ?? ParseResourceObj(effNode?.NormalizedArguments);
+                if (originalCost == null) originalCost = parsed?.Clone();
+                if (remainingCost == null) remainingCost = parsed;
+            }
+
+            if (remainingCost == null) return false;
+            int deficit = 0;
+            foreach (var rt in PaymentResources.Types)
+            {
+                int have = ctx.Self?.Resources?.Get(rt) ?? 0;
+                deficit += Math.Max(0, remainingCost.Get(rt) - have);
+            }
+            canPayNow = deficit == 0;
+            return true;
         }
 
         private static void EnumerateFixedResourceAllocations(

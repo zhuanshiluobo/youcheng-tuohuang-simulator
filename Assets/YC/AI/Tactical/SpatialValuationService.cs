@@ -72,10 +72,14 @@ namespace YC.AI.Tactical
             switch (candidate.Category)
             {
                 case "deploy_influence":
-                    return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                    if (string.IsNullOrEmpty(candidate.TargetId)) return 0.0;
+                    return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots) -
+                           valueProfile.GetEffectValue("influence.place", round);
 
                 case "dispatch_influence":
-                    return EvaluateInfluenceMoveValue(view, observation.SeatPlayerId, candidate.SourceId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                    if (string.IsNullOrEmpty(candidate.TargetId)) return 0.0;
+                    return EvaluateInfluenceMoveValue(view, observation.SeatPlayerId, candidate.SourceId, candidate.TargetId, remainingHarvestRounds, valueProfile, round, regionSnapshots) -
+                           valueProfile.GetEffectValue("influence.move", round);
 
                 case "explore_location":
                 case "explore.route_select":
@@ -163,7 +167,8 @@ namespace YC.AI.Tactical
                          candidate.EffectSummary.UnboundExploreCount > 0 ||
                          candidate.EffectSummary.SelfDelta.PlaceInfluenceCount > 0 ||
                          candidate.EffectSummary.SelfDelta.ReplaceInfluenceCount > 0 ||
-                         candidate.EffectSummary.SelfDelta.RemoveInfluenceCount > 0))
+                         candidate.EffectSummary.SelfDelta.RemoveInfluenceCount > 0 ||
+                         candidate.EffectSummary.SelfDelta.MoveInfluenceCount > 0))
                     {
                         return EvaluateUnboundAbilitySpatialDelta(
                             view,
@@ -476,6 +481,24 @@ namespace YC.AI.Tactical
                 return mapQuery.Map?.Regions?.FirstOrDefault(r => r != null && r.RegionId == route.RegionId);
             }
             catch (ArgumentException) { return null; }
+        }
+
+        public int GetDistanceToRedZone(string locationId)
+        {
+            if (string.IsNullOrEmpty(locationId)) return 99;
+            return redZoneDistances.TryGetValue(locationId, out int d) ? d : 99;
+        }
+
+        public static string ExtractLocationIdFromSlotId(string slotId)
+        {
+            if (string.IsNullOrEmpty(slotId)) return string.Empty;
+            if (slotId.StartsWith("location:", StringComparison.Ordinal))
+            {
+                var parts = slotId.Split(':');
+                return parts.Length >= 2 ? parts[1] : string.Empty;
+            }
+            if (slotId.StartsWith("route:", StringComparison.Ordinal)) return string.Empty;
+            return slotId;
         }
 
         private MapRegionDefinition ResolveRegionForSlot(string slotId)
@@ -810,9 +833,24 @@ namespace YC.AI.Tactical
             int round,
             Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
-            double destVal = EvaluateCityDestinationValue(view, playerId, destinationId, remainingHarvestRounds, valueProfile, round);
             var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
             string curLocId = self?.CityLocationId ?? string.Empty;
+            return EvaluateCityMoveNetValueFrom(
+                view, playerId, curLocId, destinationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+        }
+
+        private double EvaluateCityMoveNetValueFrom(
+            GameStateView view,
+            int playerId,
+            string fromLocationId,
+            string destinationId,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
+        {
+            double destVal = EvaluateCityDestinationValue(view, playerId, destinationId, remainingHarvestRounds, valueProfile, round);
+            string curLocId = fromLocationId ?? string.Empty;
             double curVal = !string.IsNullOrEmpty(curLocId)
                 ? EvaluateCityDestinationValue(view, playerId, curLocId, remainingHarvestRounds, valueProfile, round)
                 : 0.0;
@@ -916,6 +954,40 @@ namespace YC.AI.Tactical
             return value * valueProfile.Profile.HarvestSpatialScale;
         }
 
+        private bool TryFindFreeTraversedRouteSlot(
+            GameStateView view,
+            string fromLoc,
+            string toLoc,
+            HashSet<string> occupiedSlots,
+            HashSet<string> roads,
+            int spareSupply,
+            out string freeSlotId)
+        {
+            freeSlotId = string.Empty;
+            if (spareSupply <= 0 || string.IsNullOrEmpty(fromLoc) || string.IsNullOrEmpty(toLoc) || mapQuery == null)
+                return false;
+            try
+            {
+                var traversedRoute = mapQuery.FindRoute(fromLoc, toLoc);
+                if (traversedRoute == null || traversedRoute.InfluenceSlotCount <= 0)
+                    return false;
+                if (roads != null && roads.Contains(traversedRoute.RouteId))
+                    return false;
+
+                for (int idx = 0; idx < traversedRoute.InfluenceSlotCount; idx++)
+                {
+                    string sid = InfluenceService.GetRouteSlotId(traversedRoute.RouteId, idx);
+                    if (occupiedSlots == null || !occupiedSlots.Contains(sid))
+                    {
+                        freeSlotId = sid;
+                        return true;
+                    }
+                }
+            }
+            catch (ArgumentException) { }
+            return false;
+        }
+
         /// <summary>
         /// 为尚未指定具体落点/终点的通用能力与特殊行动（如军工区放 1~3 子、复合动力移城+铺路、拓荒前哨探索等）
         /// 按真实地图空槽与邻接可停靠点计算轻量 Top-K 空间期望，消除与手动单次行动的估值不对称。
@@ -934,7 +1006,7 @@ namespace YC.AI.Tactical
             double total = 0.0;
             var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
 
-            // 1. 未定终点城市移动：用最优合法相邻可停靠点空间价值替换静态 city.move 占位分；若无合法终点给出不可执行惩罚
+            // 1. 未定终点城市移动：用最优合法相邻可停靠点空间价值替换静态 city.move 占位分；支持两步连跳与经过航道铺子空槽实判
             if (summary.UnboundCityMoveCount > 0)
             {
                 string selfCity = self?.CityLocationId ?? string.Empty;
@@ -948,6 +1020,67 @@ namespace YC.AI.Tactical
                     }
                 }
 
+                var occupied = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Map?.Influences != null)
+                {
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf != null && !string.IsNullOrEmpty(inf.SlotId))
+                            occupied.Add(inf.SlotId);
+                    }
+                }
+                var roads = new HashSet<string>(view.Map?.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
+                int spareAfterDeparture = Math.Max(0, (self?.InfluenceSupply ?? 0) - (string.IsNullOrEmpty(selfCity) ? 0 : 1));
+                double cityMoveStaticRef = valueProfile.GetEffectValue("city.move", round);
+
+                if (summary.UnboundCityMoveCount >= 2 && !string.IsNullOrEmpty(selfCity))
+                {
+                    double bestPairVal = double.NegativeInfinity;
+                    try
+                    {
+                        foreach (var hop1 in mapQuery.GetAdjacentLocations(selfCity))
+                        {
+                            if (hop1 == null || !hop1.CanDockCity || otherCities.Contains(hop1.LocationId)) continue;
+                            bool hasRes1 = view.Map?.ResourceTokens?.Any(t => t != null && t.LocationId == hop1.LocationId) == true;
+                            if (hop1.IsRedZone && round < 4 && !hasRes1) continue;
+
+                            double v1 = EvaluateCityMoveNetValueFrom(
+                                view, playerId, selfCity, hop1.LocationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                            double bestHop2 = 0.0;
+                            try
+                            {
+                                foreach (var hop2 in mapQuery.GetAdjacentLocations(hop1.LocationId))
+                                {
+                                    if (hop2 == null || !hop2.CanDockCity ||
+                                        string.Equals(hop2.LocationId, selfCity, StringComparison.Ordinal) ||
+                                        otherCities.Contains(hop2.LocationId))
+                                    {
+                                        continue;
+                                    }
+                                    bool hasRes2 = view.Map?.ResourceTokens?.Any(t => t != null && t.LocationId == hop2.LocationId) == true;
+                                    if (hop2.IsRedZone && round < 4 && !hasRes2) continue;
+
+                                    double v2 = EvaluateCityMoveNetValueFrom(
+                                        view, playerId, hop1.LocationId, hop2.LocationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                                    if (v2 > bestHop2) bestHop2 = v2;
+                                }
+                            }
+                            catch (ArgumentException) { }
+
+                            double pairVal = v1 + Math.Max(0.0, bestHop2 * 0.90);
+                            if (pairVal > bestPairVal) bestPairVal = pairVal;
+                        }
+                    }
+                    catch (ArgumentException) { }
+
+                    if (double.IsNegativeInfinity(bestPairVal))
+                    {
+                        return -25.0;
+                    }
+                    total += (bestPairVal - summary.UnboundCityMoveCount * cityMoveStaticRef);
+                    return total;
+                }
+
                 string bestDest = string.Empty;
                 double bestMoveSpatial = double.NegativeInfinity;
                 if (!string.IsNullOrEmpty(selfCity))
@@ -959,7 +1092,12 @@ namespace YC.AI.Tactical
                             if (adj == null || !adj.CanDockCity || otherCities.Contains(adj.LocationId)) continue;
                             bool hasRes = view.Map?.ResourceTokens?.Any(t => t != null && t.LocationId == adj.LocationId) == true;
                             if (adj.IsRedZone && round < 4 && !hasRes) continue;
-                            double moveVal = EvaluateCityMoveNetValue(view, playerId, adj.LocationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                            double moveVal = EvaluateCityMoveNetValueFrom(view, playerId, selfCity, adj.LocationId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                            if (summary.HasTraversedRoutePlacement &&
+                                TryFindFreeTraversedRouteSlot(view, selfCity, adj.LocationId, occupied, roads, spareAfterDeparture, out string freeRouteSlot))
+                            {
+                                moveVal += Math.Max(0.0, EvaluateSlotPlacementValue(view, playerId, freeRouteSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots));
+                            }
                             if (moveVal > bestMoveSpatial)
                             {
                                 bestMoveSpatial = moveVal;
@@ -975,25 +1113,19 @@ namespace YC.AI.Tactical
                     return -25.0;
                 }
 
-                double cityMoveStaticRef = valueProfile.GetEffectValue("city.move", round);
                 total += (bestMoveSpatial - cityMoveStaticRef);
 
-                // 若伴随额外自由放子/航道铺子（如驶过航道放置影响力），匹配对应航道空槽空间分
+                // 若伴随额外自由放子/航道铺子，匹配对应航道空槽净空间增量（扣除第一层静态底价防重复计价）
                 int extraMovePlacements = Math.Max(0, summary.SelfDelta.PlaceInfluenceCount - summary.UnboundCityMoveCount - summary.UnboundExploreCount);
                 if (extraMovePlacements > 0 && !string.IsNullOrEmpty(selfCity))
                 {
-                    try
+                    double placeRef = valueProfile.GetEffectValue("influence.place", round);
+                    if (TryFindFreeTraversedRouteSlot(view, selfCity, bestDest, occupied, roads, spareAfterDeparture, out string freeSlotId))
                     {
-                        var traversedRoute = mapQuery.FindRoute(selfCity, bestDest);
-                        bool hasRoad = view.Map?.RoadRouteIds?.Contains(traversedRoute.RouteId) == true;
-                        if (traversedRoute != null && !hasRoad)
-                        {
-                            string slotId = InfluenceService.GetRouteSlotId(traversedRoute.RouteId, 0);
-                            total += EvaluateSlotPlacementValue(view, playerId, slotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
-                            extraMovePlacements--;
-                        }
+                        double rawSlotVal = EvaluateSlotPlacementValue(view, playerId, freeSlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        total += Math.Max(-placeRef, rawSlotVal - placeRef);
+                        extraMovePlacements--;
                     }
-                    catch (ArgumentException) { }
                     if (extraMovePlacements > 0)
                     {
                         total += EvaluateBestUnboundSlotPlacements(view, playerId, extraMovePlacements, remainingHarvestRounds, valueProfile, round, regionSnapshots);
@@ -1059,16 +1191,17 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 3. 未定落点自由放置影响力（如军工化区域 1~3 子）
+            // 3. 未定落点自由放置影响力（返回相对第一层静态底价的净空间增量，杜绝与 influence.place 重复计价）
             int purePlaceCount = Math.Max(0, summary.SelfDelta.PlaceInfluenceCount - summary.UnboundExploreCount);
             if (purePlaceCount > 0)
             {
                 total += EvaluateBestUnboundSlotPlacements(view, playerId, purePlaceCount, remainingHarvestRounds, valueProfile, round, regionSnapshots);
             }
 
-            // 4. 未定目标替换 / 移除对手影响力
+            // 4. 未定目标替换 / 移除对手影响力（返回相对第一层静态底价的净空间增量）
             if (summary.SelfDelta.ReplaceInfluenceCount > 0 && view.Map?.Influences != null)
             {
+                double replaceRef = valueProfile.GetEffectValue("influence.replace", round);
                 var repScores = new List<double>();
                 foreach (var inf in view.Map.Influences)
                 {
@@ -1079,10 +1212,14 @@ namespace YC.AI.Tactical
                 repScores.Sort((a, b) => b.CompareTo(a));
                 int takeRep = Math.Min(summary.SelfDelta.ReplaceInfluenceCount, repScores.Count);
                 for (int i = 0; i < takeRep; i++)
-                    total += repScores[i] * (i == 0 ? 1.0 : 0.85);
+                {
+                    double discount = i == 0 ? 1.0 : 0.85;
+                    total += Math.Max(-replaceRef, repScores[i] * discount - replaceRef);
+                }
             }
             if (summary.SelfDelta.RemoveInfluenceCount > 0 && view.Map?.Influences != null)
             {
+                double removeRef = valueProfile.GetEffectValue("influence.remove", round);
                 var remScores = new List<double>();
                 foreach (var inf in view.Map.Influences)
                 {
@@ -1093,22 +1230,31 @@ namespace YC.AI.Tactical
                 remScores.Sort((a, b) => b.CompareTo(a));
                 int takeRem = Math.Min(summary.SelfDelta.RemoveInfluenceCount, remScores.Count);
                 for (int i = 0; i < takeRem; i++)
-                    total += remScores[i] * (i == 0 ? 1.0 : 0.85);
+                {
+                    double discount = i == 0 ? 1.0 : 0.85;
+                    total += Math.Max(-removeRef, remScores[i] * discount - removeRef);
+                }
+            }
+
+            // 5. 未定目标移动己方影响力（例如黑钢 L2 移动 2 枚影响力）：按盘面最优可迁移源与目标空槽估算净空间增量
+            if (summary.SelfDelta.MoveInfluenceCount > 0)
+            {
+                total += EvaluateBestUnboundInfluenceMoves(view, playerId, summary.SelfDelta.MoveInfluenceCount, remainingHarvestRounds, valueProfile, round, regionSnapshots);
             }
 
             return total;
         }
 
-        private double EvaluateBestUnboundSlotPlacements(
+        private List<(string SlotId, double PlacementScore)> CollectOpenEntitySlotScores(
             GameStateView view,
             int playerId,
-            int count,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
             int round,
             Dictionary<string, RegionControlObservation> regionSnapshots)
         {
-            if (count <= 0 || view?.Map == null || mapQuery?.Map == null) return 0.0;
+            var entityBestScores = new List<(string SlotId, double PlacementScore)>();
+            if (view?.Map == null || mapQuery?.Map == null) return entityBestScores;
 
             var occupied = new HashSet<string>(StringComparer.Ordinal);
             if (view.Map.Influences != null)
@@ -1140,7 +1286,6 @@ namespace YC.AI.Tactical
             var roads = new HashSet<string>(view.Map.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
 
             // 按地理实体（单地点/单航道）各自取最佳空槽，避免多子重复累加同一地点最高分
-            var entityBestScores = new List<double>();
             if (mapQuery.Map.Locations != null)
             {
                 foreach (var loc in mapQuery.Map.Locations)
@@ -1154,7 +1299,8 @@ namespace YC.AI.Tactical
                     }
                     if (!string.IsNullOrEmpty(freeSlot))
                     {
-                        entityBestScores.Add(EvaluateSlotPlacementValue(view, playerId, freeSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots));
+                        double raw = EvaluateSlotPlacementValue(view, playerId, freeSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        entityBestScores.Add((freeSlot, raw));
                     }
                 }
             }
@@ -1171,19 +1317,105 @@ namespace YC.AI.Tactical
                     }
                     if (!string.IsNullOrEmpty(freeSlot))
                     {
-                        entityBestScores.Add(EvaluateSlotPlacementValue(view, playerId, freeSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots));
+                        double raw = EvaluateSlotPlacementValue(view, playerId, freeSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        entityBestScores.Add((freeSlot, raw));
                     }
                 }
             }
 
+            entityBestScores.Sort((a, b) => b.PlacementScore.CompareTo(a.PlacementScore));
+            return entityBestScores;
+        }
+
+        private double EvaluateBestUnboundSlotPlacements(
+            GameStateView view,
+            int playerId,
+            int count,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots)
+        {
+            if (count <= 0 || view?.Map == null || mapQuery?.Map == null) return 0.0;
+            var entityBestScores = CollectOpenEntitySlotScores(view, playerId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
             if (entityBestScores.Count == 0) return 0.0;
-            entityBestScores.Sort((a, b) => b.CompareTo(a));
+
+            double placeRef = valueProfile.GetEffectValue("influence.place", round);
             double sum = 0.0;
             int take = Math.Min(count, entityBestScores.Count);
             for (int i = 0; i < take; i++)
             {
                 double discount = i == 0 ? 1.0 : (i == 1 ? 0.90 : 0.80);
-                sum += entityBestScores[i] * discount;
+                double netSlot = Math.Max(0.0, entityBestScores[i].PlacementScore) * discount;
+                sum += Math.Max(-placeRef, netSlot - placeRef);
+            }
+            return sum;
+        }
+
+        private double EvaluateBestUnboundInfluenceMoves(
+            GameStateView view,
+            int playerId,
+            int count,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots)
+        {
+            if (count <= 0 || view?.Map == null || mapQuery?.Map == null) return 0.0;
+
+            double moveRef = valueProfile.GetEffectValue("influence.move", round);
+            var ownInfs = view.Map.Influences?
+                .Where(i => i != null && i.PlayerId == playerId && i.OwnerSubject?.SubjectType != "company")
+                .ToList() ?? new List<InfluencePlacementView>();
+            if (ownInfs.Count == 0)
+            {
+                // 盘面尚无己方影响力时移动能力无法落地，抵消第一层静态底价避免虚高
+                return -count * moveRef;
+            }
+
+            var openSlots = CollectOpenEntitySlotScores(view, playerId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+            int maxDest = Math.Min(openSlots.Count, 24);
+            var usedInf = new HashSet<int>();
+            var usedDest = new HashSet<int>();
+            double sum = 0.0;
+            int matched = 0;
+
+            int steps = Math.Min(count, Math.Min(ownInfs.Count, maxDest));
+            for (int s = 0; s < steps; s++)
+            {
+                int bestInfIdx = -1;
+                int bestDestIdx = -1;
+                double bestVal = 0.0;
+                for (int ii = 0; ii < ownInfs.Count; ii++)
+                {
+                    if (usedInf.Contains(ii)) continue;
+                    string infRef = !string.IsNullOrEmpty(ownInfs[ii].InfluenceId) ? ownInfs[ii].InfluenceId : ownInfs[ii].SlotId;
+                    if (string.IsNullOrEmpty(infRef)) continue;
+                    for (int di = 0; di < maxDest; di++)
+                    {
+                        if (usedDest.Contains(di)) continue;
+                        string destSlot = openSlots[di].SlotId;
+                        if (string.Equals(destSlot, ownInfs[ii].SlotId, StringComparison.Ordinal)) continue;
+                        double mv = EvaluateInfluenceMoveValue(view, playerId, infRef, destSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        if (mv > bestVal)
+                        {
+                            bestVal = mv;
+                            bestInfIdx = ii;
+                            bestDestIdx = di;
+                        }
+                    }
+                }
+                if (bestInfIdx < 0) break;
+                usedInf.Add(bestInfIdx);
+                usedDest.Add(bestDestIdx);
+                double discount = matched == 0 ? 1.0 : 0.85;
+                sum += Math.Max(-moveRef, bestVal * discount - moveRef);
+                matched++;
+            }
+
+            if (matched < count)
+            {
+                sum -= (count - matched) * moveRef;
             }
             return sum;
         }

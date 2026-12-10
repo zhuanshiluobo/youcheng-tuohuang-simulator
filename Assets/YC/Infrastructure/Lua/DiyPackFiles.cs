@@ -266,7 +266,27 @@ namespace YC.Infrastructure.Lua
                 var definition = files.ReadJson(path);
                 DiyPackManifest.Fields(definition, path, "definitionId", "contentType", "version", "displayName", "expansionId", "replaces", "enabled",
                     "applicableModes", "requiredCapabilities", "requiredMechanisms", "artwork", "artworkSpriteId", "tags", "playerMarkerZones", "abilities", "abilitySources",
-                    "abilityHandlers", "usageTracks", "cardZones", "data", "presentation", "itemTypeId", "cubeAppearance", "dataTemplate");
+                    "abilityHandlers", "valuationPreviews", "usageTracks", "cardZones", "data", "presentation", "itemTypeId", "cubeAppearance", "dataTemplate");
+                if (definition["valuationPreviews"] != null)
+                {
+                    if (!(definition["valuationPreviews"] is JArray rawPreviews))
+                        throw DiyPackManifest.Error(path + ":valuationPreviews", "必须是数组");
+                    foreach (var rawPreview in rawPreviews)
+                    {
+                        if (!(rawPreview is JObject previewObj))
+                            throw DiyPackManifest.Error(path + ":valuationPreviews", "元素必须是对象");
+                        if (previewObj["script"] != null)
+                        {
+                            if (previewObj["script"].Type != JTokenType.String)
+                                throw DiyPackManifest.Error(path + ":valuationPreviews.script", "必须是字符串");
+                            string previewScript = (string)previewObj["script"];
+                            if (!string.IsNullOrWhiteSpace(previewScript))
+                            {
+                                EventChoiceContract.ValidateReferencedScript(previewScript, manifest.PackId + "/" + path, "valuationPreviews", files.ReadText);
+                            }
+                        }
+                    }
+                }
                 string id = DiyPackManifest.Text(definition, "definitionId", path), type = DiyPackManifest.Text(definition, "contentType", path);
                 DiyIdentifiers.RequireOwned(id, manifest.PackId, path + ":definitionId");
                 if (!definitions.Add(id)) throw DiyPackManifest.Error(path, "重复定义 ID：" + id);

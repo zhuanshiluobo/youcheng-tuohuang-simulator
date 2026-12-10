@@ -71,6 +71,45 @@ local function choose(ctx, context, stage, ids, labels, prompt, minimum, kind)
         { interaction = { prompt = Text.Ref(prompt), options = options } }), context, stage)
 end
 
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    local trig = payload.triggerEffectTypeId or ''
+    local richOpp = nil
+    for _, player in ipairs(GameData.GetPlayers()) do
+        if player.playerId ~= ctx.playerId and PlayerData.GetResources(player).goldVoucher >= 20 then
+            richOpp = player.playerId
+            break
+        end
+    end
+    if type(saved) == 'table' then
+        if saved.stage == 'marker_returned' or saved.stage == 'target_selected' then
+            if richOpp == nil then return { protocolVersion = 1, summary = { mechanismBonus = 0 } } end
+            return {
+                protocolVersion = 1,
+                summary = {
+                    delta = { goldVoucher = 10 },
+                    opponentImpacts = { { playerId = richOpp, delta = { goldVoucher = -10 } } }
+                }
+            }
+        elseif saved.stage == 'done' then
+            return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+        end
+    end
+    if trig ~= '' then return nil end
+    if richOpp ~= nil then
+        return {
+            protocolVersion = 1,
+            summary = {
+                delta = { goldVoucher = 10 },
+                mechanismBonus = 2.0,
+                opponentImpacts = { { playerId = richOpp, delta = { goldVoucher = -10 } } }
+            }
+        }
+    end
+    return { protocolVersion = 1, summary = { mechanismBonus = 9.0 } }
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' and ctx.eventType ~= 'PlayerCleanupStarted' then

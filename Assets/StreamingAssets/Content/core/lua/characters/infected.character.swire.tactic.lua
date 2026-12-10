@@ -56,6 +56,49 @@ local function return_marker(ctx, c, id)
         operationProfileId = 'core.player_marker_storage', carrierPolicy = 'preserve' }), c, 'marker_returned') }
 end
 
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    local trig = payload.triggerEffectTypeId or ''
+    if type(saved) == 'table' then
+        if saved.stage == 'opponents_selected' or saved.stage == 'stored' then
+            return { protocolVersion = 1, summary = { mechanismBonus = 8.0 } }
+        elseif saved.stage == 'marker_returned' then
+            return {
+                protocolVersion = 1,
+                summary = {
+                    delta = { goldVoucher = 6, enterpriseUpgrade = 1 },
+                    opponentImpacts = { { playerId = 0, delta = { enterpriseUpgrade = 1 } } }
+                }
+            }
+        elseif saved.stage == 'gold_received' then
+            return {
+                protocolVersion = 1,
+                summary = {
+                    delta = { enterpriseUpgrade = 1 },
+                    opponentImpacts = { { playerId = 0, delta = { enterpriseUpgrade = 1 } } }
+                }
+            }
+        elseif saved.stage == 'self_upgraded' then
+            return {
+                protocolVersion = 1,
+                summary = {
+                    opponentImpacts = { { playerId = 0, delta = { enterpriseUpgrade = 1 } } }
+                }
+            }
+        end
+    end
+    if trig ~= '' then return nil end
+    return {
+        protocolVersion = 1,
+        summary = {
+            delta = { goldVoucher = 6, enterpriseUpgrade = 1 },
+            mechanismBonus = 4.0,
+            opponentImpacts = { { playerId = 0, delta = { enterpriseUpgrade = 1 } } }
+        }
+    }
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' and ctx.eventType ~= 'PlayerCleanupStarted' then

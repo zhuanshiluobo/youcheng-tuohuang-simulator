@@ -140,8 +140,11 @@ namespace YC.AI.Adapters
             if (clamped == 2 && !double.IsNaN(cachedUpgradeProgDelta2)) return cachedUpgradeProgDelta2;
 
             var states = GetPlayerEnterpriseStates();
+            double overflowVal = StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+            bool hasOfficeSynergy = (StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
             double val = EntFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                PreviewStateOrNull, View, PlayerId, states, ValueProfile, clamped);
+                PreviewStateOrNull, View, PlayerId, states, ValueProfile, clamped,
+                overflowVal, hasOfficeSynergy);
             if (clamped == 1) cachedUpgradeProgDelta1 = val;
             else cachedUpgradeProgDelta2 = val;
             return val;

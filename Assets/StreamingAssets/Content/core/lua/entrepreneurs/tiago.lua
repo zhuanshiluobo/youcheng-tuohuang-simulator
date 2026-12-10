@@ -312,6 +312,152 @@ function TiagoInvestmentAvailability(ctx)
     return { enabled = enabled, disabledReasonKey = enabled and '' or 'core:presentation.unavailable' }
 end
 
+local function preview_point_effects(ctx, n)
+    local p = numeric_player(ctx)
+    if n == 0 then return { Effect.ActivateEnterpriseSpecial({ apiVersion = 1, player = p, unlockedByPlayer = p }) }
+    elseif n == 1 then return { Effect.ReplaceInfluence({ apiVersion = 3, targetMode = 'select', executingPlayer = ctx.playerId, subjectFilter = 'any', count = 1, requiredCount = 0 }) }
+    elseif n == 2 then return { Effect.GainResource({ player = ctx.playerId, resourceType = 'gold_voucher', amount = 15 }) }
+    elseif n == 3 or n == 7 then
+        local ents = enterprises(ctx)
+        if #ents == 0 then ents = { 'preview_enterprise' } end
+        return { Effect.UpgradeEnterprise({ apiVersion = 1, player = p, enterpriseItemIds = ents, levels = n == 3 and 1 or 2 }) }
+    elseif n == 4 then
+        return { Effect.SellResource({ apiVersion = 2, player = ctx.playerId, saleMode = 'batch',
+            pricePolicy = 'core.resource_sale', interactionType = 'lua.choice', promptKey = 'effect.resource.sell' }) }
+    elseif n == 5 then return {
+        Effect.GainResource({ player = ctx.playerId, resourceType = 'originium', amount = 2 }),
+        Effect.GainResource({ player = ctx.playerId, resourceType = 'originium_shard', amount = 2 }),
+        Effect.GainResource({ player = ctx.playerId, resourceType = 'iron', amount = 1 }) }
+    elseif n == 6 then return {
+        Effect.PlaceInfluence({ executingPlayer = ctx.playerId, ownerSubject = ctx.playerId, influenceSource = 'player_supply' }),
+        Effect.MoveInfluence({ apiVersion = 3, targetMode = 'select', executingPlayer = ctx.playerId, subjectFilter = 'self', count = 1, requiredCount = 0 }) }
+    end
+    return {}
+end
+
+local function preview_investment_outcome(ctx, mode, p)
+    local diceNode
+    if mode == 'direct' then
+        local opts = {}
+        for n = 0, 7 do opts[#opts + 1] = { id = 'p_' .. n, effects = preview_point_effects(ctx, n) } end
+        diceNode = { id = 'direct_points', mode = 'best_of', branches = opts }
+    elseif p.adjacent then
+        local faces = {}
+        for d = 1, 6 do
+            faces[#faces + 1] = {
+                id = 'die_' .. d,
+                weight = 1,
+                mode = 'best_of',
+                branches = {
+                    { id = 'p_' .. (d - 1), effects = preview_point_effects(ctx, d - 1) },
+                    { id = 'p_' .. d, effects = preview_point_effects(ctx, d) },
+                    { id = 'p_' .. (d + 1), effects = preview_point_effects(ctx, d + 1) }
+                }
+            }
+        end
+        diceNode = { id = 'adjacent_rolls', mode = 'best_of_rolls', rolls = p.dice or 2, branches = faces }
+    else
+        local faces = {}
+        for d = 1, 6 do
+            faces[#faces + 1] = { id = 'die_' .. d, weight = 1, effects = preview_point_effects(ctx, d) }
+        end
+        diceNode = { id = 'normal_rolls', mode = 'best_of_rolls', rolls = p.dice or 2, branches = faces }
+    end
+    local seq = { diceNode }
+    local rep = p.reputation or 1
+    if rep > 0 then
+        seq[#seq + 1] = { id = 'reputation_gain', optional = true, summary = { mechanismBonus = 4.0 * rep } }
+    end
+    if p.extra then
+        local extraFaces = {}
+        for d = 1, 6 do extraFaces[#extraFaces + 1] = { id = 'extra_' .. d, weight = 1, effects = preview_point_effects(ctx, d) } end
+        seq[#seq + 1] = {
+            id = 'extra_point',
+            optional = true,
+            mode = 'sequence',
+            branches = {
+                { id = 'extra_cost', summary = { isExchange = true, mechanismBonus = -8.0 } },
+                { id = 'extra_reward', mode = 'weighted_average', branches = extraFaces }
+            }
+        }
+    end
+    return { protocolVersion = 1, mode = 'sequence', branches = seq }
+end
+
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    local trig = payload.triggerEffectTypeId or ''
+    if trig == 'effect.random.roll_dice' and type(saved) == 'table' and saved.stage == 'rolled' then
+        local p = type(saved.parameters) == 'table' and saved.parameters
+            or { gold = 4, total = 0, dice = 2, reputation = 1, exchange = 3, adjacent = false, extra = false }
+        return preview_investment_outcome(ctx, saved.mode or 'normal', p)
+    end
+    if trig == 'effect.flow.condition' and type(saved) == 'table' and saved.stage == 'extra_paid' and type(saved.extraPoints) == 'table' then
+        local opts = {}
+        for _, n in ipairs(saved.extraPoints) do opts[#opts + 1] = { id = 'p_' .. n, effects = preview_point_effects(ctx, n) } end
+        if #opts > 0 then return { protocolVersion = 1, mode = 'best_of', branches = opts } end
+        return nil
+    end
+    if trig ~= '' then return nil end
+
+    local target = payload.targetId or payload.abilityId or ''
+    if string.match(target, '^entrepreneur%.face%.D0[1-8]$') then return nil end
+    local p = { gold = 4, total = 0, dice = 2, reputation = 1, exchange = 3, adjacent = false, extra = false }
+    local srcId = payload.sourceItemId or ''
+    if srcId ~= '' then
+        local ok, liveP = pcall(function()
+            local inst = Global.Content.GetInstance(srcId)
+            if inst == nil then return nil end
+            local carrierId = inst.entrepreneurAbilityItemId or srcId
+            local carrierInst = Global.Content.GetInstance(carrierId)
+            if carrierInst == nil or carrierInst.definitionId ~= 'entrepreneur.ability.D09' then return nil end
+            return parameters(ctx, carrierInst)
+        end)
+        if ok and type(liveP) == 'table' then p = liveP end
+    end
+    local function invest_pay_args()
+        local payArgs = { player = ctx.playerId, cost = { GoldVoucher = p.gold } }
+        if (p.total or 0) > 0 then
+            payArgs.apiVersion = 2
+            payArgs.resourceType = 'total'
+            payArgs.allowedResourceTypes = { 'Originium', 'OriginiumShard', 'Iron' }
+            payArgs.amount = p.total
+        end
+        return payArgs
+    end
+    if target == 'entrepreneur.D09.investment' or target == 'entrepreneur.D09.investment.completed' then
+        return {
+            protocolVersion = 1,
+            mode = 'sequence',
+            optional = true,
+            branches = {
+                { id = 'invest_cost', effects = { Effect.PayResource(invest_pay_args()) } },
+                preview_investment_outcome(ctx, 'normal', p)
+            }
+        }
+    elseif target == 'entrepreneur.D07.quick' or target == 'entrepreneur.D08.quick' then
+        local direct = target == 'entrepreneur.D07.quick'
+        return {
+            protocolVersion = 1,
+            mode = 'sequence',
+            optional = true,
+            branches = {
+                { id = 'rep_cost', summary = { isExchange = true, mechanismBonus = direct and -12.0 or -8.0 } },
+                { id = 'gold_cost', effects = { Effect.PayResource(invest_pay_args()) } },
+                preview_investment_outcome(ctx, direct and 'direct' or 'normal', p)
+            }
+        }
+    elseif target == 'entrepreneur.D01.exchange' or target == 'entrepreneur.D02.exchange' then
+        return {
+            protocolVersion = 1,
+            optional = true,
+            summary = { isExchange = true, delta = { score = 1 }, mechanismBonus = -4.0 * p.exchange }
+        }
+    end
+    return nil
+end
+
 return function(ctx)
     if ctx.eventType == 'EffectCompleted' then
         local saved = ctx.payload.continuationContext
