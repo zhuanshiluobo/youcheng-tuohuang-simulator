@@ -693,14 +693,17 @@ namespace YC.AI.Strategic
                     hasMaterialStyle = true;
             }
 
+            bool entStrongTempo = ctx.EntrepreneurPlan != null &&
+                (ctx.EntrepreneurPlan.HasTacticalCommandEngine || ctx.EntrepreneurPlan.ActiveEntrepreneurActionCount >= 2);
             bool compActive = compStyle != null && round <= 3 && unrevealedRed >= 2 && cityDistToRed >= 2 &&
                               (declaredIds.Contains(compStyle.StyleId) || compMissing <= 2);
             int milDeclaredCount = (milStyle != null && self.DeclaredCityStyles != null)
                 ? self.DeclaredCityStyles.Count(d => d != null && string.Equals(d.CityStyleId, milStyle.StyleId, StringComparison.Ordinal))
                 : 0;
             bool milActive = milStyle != null && round <= 6 && self.InfluenceSupply >= 9 &&
+                             (!entStrongTempo || milDeclaredCount >= 1) &&
                              (milDeclaredCount >= 1 || (milMissing <= 1 && round <= 4 && self.InfluenceSupply >= 11));
-            bool outpostActive = !compActive && outpostStyle != null && round <= 3 && shards <= 2 && cityDistToRed >= 2 &&
+            bool outpostActive = !compActive && !entStrongTempo && outpostStyle != null && round <= 3 && shards <= 2 && cityDistToRed >= 2 &&
                                  (declaredIds.Contains(outpostStyle.StyleId) || outpostMissing <= 2);
             var boardPlan = ctx.StyleBoardPlan;
             bool level2Active = boardPlan != null && !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed && round >= 3 && round <= 5;
@@ -1233,6 +1236,12 @@ namespace YC.AI.Strategic
                 exp.ReservedShard = Math.Max(exp.ReservedShard, ctx.TempoVariation.ReservedShard);
                 exp.ReservedIron = Math.Max(exp.ReservedIron, ctx.TempoVariation.ReservedIron);
             }
+            if (ctx.EntrepreneurPlan?.HasPrestigeEngine == true)
+            {
+                exp.ReservedGold = Math.Max(exp.ReservedGold, ctx.EntrepreneurPlan.CleanupInvestmentGoldReserve);
+                if (ctx.EntrepreneurPlan.CleanupInvestmentBasicReserve > 0)
+                    exp.ReservedOriginium = Math.Max(exp.ReservedOriginium, 1);
+            }
 
             int ori = self.Resources?.Originium ?? 0;
             int shard = self.Resources?.OriginiumShard ?? 0;
@@ -1241,6 +1250,11 @@ namespace YC.AI.Strategic
             int basicBook = ori * 3 + shard * 3 + iron * 4;
 
             bool hasImprovedEndgameRatio = capabilityInspector.HasActiveEndgameScoringModifier(view, self.PlayerId);
+            if (ctx.EntrepreneurPlan?.HasGangResourceEndgameOverride == true && round >= 6)
+            {
+                hasImprovedEndgameRatio = true;
+                exp.GoldReserveTarget = Math.Max(exp.GoldReserveTarget, 25);
+            }
 
             double pressure = 0.0;
             if (round >= 5)
@@ -1285,13 +1299,68 @@ namespace YC.AI.Strategic
             int round = Math.Max(1, obs.Round);
             var plan = new EntrepreneurStrategicPlan { EntrepreneurDefId = entDefId };
             var feat = capabilityInspector.InspectEntrepreneur(previewState, view, self.PlayerId, entDefId, ActiveProfile);
+            plan.ActiveEntrepreneurActionCount = feat.ActiveEntrepreneurActionCount;
 
-            if (feat.HasCarrierTokenEngine)
+            if (feat.HasTacticalCommandEngine)
+            {
+                plan.HasTacticalCommandEngine = true;
+                plan.CurrentCommandCount = feat.CurrentCarrierTokenCount;
+                plan.HasCleanupTacticReplay = feat.HasCleanupTacticReplay;
+                plan.HasInfluenceMajorityFinalCheck = feat.HasInfluenceMajorityFinalCheck;
+                if (feat.HasInfluenceMajorityFinalCheck && view.Map?.Influences != null)
+                {
+                    var byPlayer = new Dictionary<int, int>();
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf == null || inf.PlayerId <= 0) continue;
+                        byPlayer.TryGetValue(inf.PlayerId, out int cnt);
+                        byPlayer[inf.PlayerId] = cnt + 1;
+                    }
+                    int ownInf = byPlayer.TryGetValue(self.PlayerId, out int oc) ? oc : 0;
+                    int maxOppInf = 0;
+                    foreach (var kv in byPlayer)
+                    {
+                        if (kv.Key != self.PlayerId && kv.Value > maxOppInf) maxOppInf = kv.Value;
+                    }
+                    plan.OwnBoardInfluenceCount = ownInf;
+                    plan.MaxOpponentBoardInfluenceCount = maxOppInf;
+                    int gap = ownInf - maxOppInf;
+                    plan.NeedInfluenceMajoritySprint = round >= 6 && gap >= -3 && gap <= 2;
+                }
+            }
+
+            if (feat.HasPrestigeInvestmentEngine)
             {
                 plan.HasPrestigeEngine = true;
                 plan.HasPrestigeDiscount = feat.HasActiveTokenDiscount;
                 plan.CurrentPrestigeCount = feat.CurrentCarrierTokenCount;
+                plan.CleanupInvestmentGoldReserve = feat.CleanupInvestmentGoldReserve > 0 ? feat.CleanupInvestmentGoldReserve : 4;
+                plan.CleanupInvestmentBasicReserve = feat.CleanupInvestmentBasicReserve;
+                plan.PrestigeGainPerInvestment = Math.Max(1, feat.PrestigeGainPerInvestment);
+                plan.HasQuickInvestmentAction = feat.HasQuickInvestmentAction;
                 plan.HoldPrestigeForDiscount = round <= 4 && !feat.HasActiveTokenDiscount && feat.CurrentCarrierTokenCount < 6;
+            }
+
+            if (feat.HasRemovalStorageEngine)
+            {
+                plan.HasRemovalStorageEngine = true;
+                plan.StoredRemovalTokenCount = feat.CurrentCarrierTokenCount;
+                int pureCount = self.Resources?.PureOriginium ?? 0;
+                if (feat.HasPureOriginiumFinalBonus)
+                {
+                    plan.PreferPureOriginiumFromStorage = true;
+                    plan.PreferDeployFromStorage = self.InfluenceSupply <= 3;
+                }
+                else if (feat.HasRegionControlFinalBonus)
+                {
+                    plan.PreferDeployFromStorage = true;
+                    plan.PreferPureOriginiumFromStorage = false;
+                }
+                else
+                {
+                    plan.PreferPureOriginiumFromStorage = pureCount % 4 >= 2 || self.InfluenceSupply >= 6;
+                    plan.PreferDeployFromStorage = !plan.PreferPureOriginiumFromStorage;
+                }
             }
 
             if (feat.HasCustomInfluenceRecycleLoop && !string.IsNullOrEmpty(feat.CustomInfluenceTokenTypeId))
@@ -1311,19 +1380,33 @@ namespace YC.AI.Strategic
                 }
                 int deployedCustom = 0;
                 int standardAtCity = 0;
+                var gangRegions = new HashSet<string>(StringComparer.Ordinal);
                 if (view.Map?.Influences != null)
                 {
                     foreach (var inf in view.Map.Influences)
                     {
                         if (inf == null || inf.PlayerId != self.PlayerId) continue;
-                        if (customItemIds.Contains(inf.InfluenceId)) deployedCustom++;
+                        if (customItemIds.Contains(inf.InfluenceId))
+                        {
+                            deployedCustom++;
+                            string regId = !string.IsNullOrEmpty(inf.LocationId)
+                                ? (mapQuery?.GetLocation(inf.LocationId)?.RegionId ?? string.Empty)
+                                : string.Empty;
+                            if (!string.IsNullOrEmpty(regId)) gangRegions.Add(regId);
+                        }
                         else if (!string.IsNullOrEmpty(self.CityLocationId) && string.Equals(inf.LocationId, self.CityLocationId, StringComparison.Ordinal))
+                        {
                             standardAtCity++;
+                        }
                     }
                 }
                 plan.HasGangRecycleLoop = customItemIds.Count > 0;
                 plan.DeployedGangCount = deployedCustom;
                 plan.NonGangAtCityCount = standardAtCity;
+                plan.GangDistinctRegionCount = gangRegions.Count;
+                plan.HasGangHarvestAction = feat.HasGangHarvestAction;
+                plan.HasGangResourceEndgameOverride = feat.HasGangResourceEndgameOverride;
+                plan.HasGangRegionScoringBonus = feat.HasGangRegionScoringBonus;
             }
 
             if (feat.HasFacilityStackCarrier)
@@ -1343,6 +1426,8 @@ namespace YC.AI.Strategic
                 plan.WaitForCoreTowersBeforeBlueprintBuild = round <= 2 && freeMoveBuilt < 2;
                 plan.PreferUrbanizationRedBlueInBlueprint = true;
                 plan.PreferResourceFacilitiesForStackBase = true;
+                plan.PreferTallSingleStack = feat.PreferTallSingleStack;
+                plan.PreferWideMultipleStacks = feat.PreferWideMultipleStacks;
             }
 
             ctx.EntrepreneurPlan = plan;
@@ -1510,6 +1595,11 @@ namespace YC.AI.Strategic
             {
                 plan.HasActiveRemoveOwnEngine = true;
                 plan.RemoveOwnTriggerBonusPerUse = Math.Max(plan.RemoveOwnTriggerBonusPerUse, placeRef);
+            }
+            if (ctx.EntrepreneurPlan != null && ctx.EntrepreneurPlan.HasRemovalStorageEngine)
+            {
+                plan.HasActiveRemoveOwnEngine = true;
+                plan.RemoveOwnTriggerBonusPerUse = Math.Max(plan.RemoveOwnTriggerBonusPerUse, 4.5);
             }
 
             if (plan.HasInactiveRemoveOwnEngineInDeck && plan.SelfRemoveSourceCount >= 1 && round <= 6)

@@ -790,6 +790,15 @@ namespace YC.AI.Adapters
                                     if (isDeclarableSlot || isPrimaryReserved)
                                         buildStratBonus -= 12.0;
                                 }
+                                if (isOverlayBuild && ctx.StrategicContext?.EntrepreneurPlan != null)
+                                {
+                                    var epM = ctx.StrategicContext.EntrepreneurPlan;
+                                    int slotStackDepth = ctx.View?.Map?.Facilities?.Count(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex == slot) ?? 0;
+                                    if (epM.PreferTallSingleStack && slotStackDepth > 0)
+                                        buildStratBonus += 4.5 * slotStackDepth;
+                                    else if (epM.PreferWideMultipleStacks && slotStackDepth > 0)
+                                        buildStratBonus += slotStackDepth == 1 ? 4.5 : -1.5;
+                                }
                                 if (boardPlanBuild?.HoldLowScoreUrbanizationForDualTowers == true &&
                                     facilityDef != null &&
                                     facilityDef.Score <= 1 &&
@@ -1148,7 +1157,7 @@ namespace YC.AI.Adapters
                                 }
                             }
                         }
-                        ApplyEntrepreneurAbilitySynergy(ctx, defId, abilityId, combinedSpecs, summary);
+                        ApplyEntrepreneurAbilitySynergy(ctx, defId, abilityId, actionId, isQuick, combinedSpecs, summary);
                         if (isSpecial && isCityStyleSource)
                         {
                             var variation = ctx.StrategicContext?.TempoVariation;
@@ -1209,18 +1218,49 @@ namespace YC.AI.Adapters
             CandidateEvaluationContext ctx,
             string defId,
             string abilityId,
+            string actionId,
+            bool isQuick,
             IList<EffectSpec> specs,
             CandidateEffectSummary summary)
         {
             var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
             if (entPlan == null) return;
 
+            bool isEntSource = ((abilityId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
+                                (defId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase));
             var entL3 = ctx.ValueProfile.Profile?.ActiveEntrepreneurTuning;
-            if (entL3 != null && Math.Abs(entL3.AbilityActionFocusBonus) > 1e-6 &&
-                ((abilityId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
-                 (defId ?? string.Empty).StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase)))
+            if (entL3 != null && Math.Abs(entL3.AbilityActionFocusBonus) > 1e-6 && isEntSource)
             {
                 summary.MechanismScoreBonus += entL3.AbilityActionFocusBonus;
+            }
+
+            if (entPlan.HasTacticalCommandEngine)
+            {
+                bool isQuickTactic = isQuick || (actionId ?? string.Empty).EndsWith(".quick", StringComparison.OrdinalIgnoreCase);
+                if (entPlan.HasCleanupTacticReplay && isQuickTactic && isEntSource)
+                {
+                    if (entPlan.CurrentCommandCount <= 2 && ctx.View?.Phase != GamePhase.Cleanup)
+                        summary.MechanismScoreBonus -= 3.5;
+                    else if (entPlan.CurrentCommandCount >= 4)
+                        summary.MechanismScoreBonus += 3.5;
+                }
+                if (entPlan.NeedInfluenceMajoritySprint &&
+                    (summary.SelfDelta.PlaceInfluenceCount > 0 || summary.SelfDelta.RemoveInfluenceCount > 0 ||
+                     HasSpecType(specs, InfluenceEffectTypeIds.PlaceInfluence) || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)))
+                {
+                    summary.MechanismScoreBonus += 5.5;
+                }
+            }
+
+            if (entPlan.HasPrestigeEngine &&
+                entPlan.HasQuickInvestmentAction &&
+                isQuick &&
+                ctx.Round >= 7 &&
+                entPlan.CurrentPrestigeCount >= 3 &&
+                (ctx.Self?.Resources?.GoldVoucher ?? 0) >= Math.Max(2, entPlan.CleanupInvestmentGoldReserve) &&
+                isEntSource)
+            {
+                summary.MechanismScoreBonus += 6.5;
             }
 
             if (specs == null || specs.Count == 0) return;
@@ -1239,6 +1279,14 @@ namespace YC.AI.Adapters
             {
                 if (entPlan.DeployedGangCount > 0) summary.MechanismScoreBonus += 8.0;
                 else if (entPlan.NonGangAtCityCount >= 2) summary.MechanismScoreBonus += 5.5;
+
+                if (entPlan.HasGangHarvestAction &&
+                    entPlan.DeployedGangCount >= 2 &&
+                    entPlan.NonGangAtCityCount >= 2 &&
+                    (summary.SelfDelta.RemoveOwnInfluenceCount > 0 || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)))
+                {
+                    summary.MechanismScoreBonus += 3.5 * Math.Min(4, entPlan.DeployedGangCount);
+                }
             }
         }
 

@@ -78,6 +78,7 @@ namespace NoMadCity.AiSim
             RunCase("layer2_unified_core_and_spatial_invariants", TestLayer2UnifiedCoreAndSpatialInvariants);
             RunCase("layer2_city_style_and_enterprise_overflow_invariants", TestLayer2CityStyleAndEnterpriseOverflowInvariants);
             RunCase("layer3_tempo_variations_and_city_style_board_plan", TestLayer3TempoVariationsAndCityStyleBoardPlan);
+            RunCase("layer3_all_entrepreneurs_independent_rhythm_plans", TestLayer3AllEntrepreneursIndependentRhythmPlans);
 
             var payload = new
             {
@@ -4129,6 +4130,204 @@ return function(ctx) return {} end");
                        martinCtx.StyleBoardPlan.PreferDeclareBeforeOverlay &&
                        martinCtx.StyleBoardPlan.HoldLowScoreUrbanizationForDualTowers,
                 $"Expected Martin R2 board plan PreferDeclareBeforeOverlay=true & HoldLowScoreUrbanizationForDualTowers=true, got bp={martinCtx.EntrepreneurPlan?.HasBlueprintStackPlan}, overlayDecl={martinCtx.StyleBoardPlan?.PreferDeclareBeforeOverlay}, holdYellow={martinCtx.StyleBoardPlan?.HoldLowScoreUrbanizationForDualTowers}");
+        }
+
+        private static void TestLayer3AllEntrepreneursIndependentRhythmPlans()
+        {
+            string contentRoot = Path.GetFullPath("Assets/StreamingAssets/Content/core");
+            var pack = ExternalContentPack.Load(contentRoot);
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "entrepreneur",
+                EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" },
+                ExplicitSeed = 20261214,
+                GameId = "self-test-l3-entrepreneurs",
+                FastMode = true,
+                FullValidationMode = false
+            });
+
+            var vp = new ValueProfileService();
+            var strategicSvc = new StrategicContextService(
+                headless.MapQuery,
+                vp,
+                headless.ActiveCatalog.TextCatalog,
+                headless.EffectRegistry,
+                headless.ActiveCatalog.ContentDefinitions);
+            var state = headless.Session.State;
+            var distinctRegionLocs = headless.MapQuery.Map.Locations
+                .Where(l => l != null && !string.IsNullOrEmpty(l.RegionId))
+                .GroupBy(l => l.RegionId)
+                .Select(g => g.First())
+                .Take(2)
+                .ToList();
+            AssertTrue(distinctRegionLocs.Count >= 2, "Expected at least 2 distinct regions on map");
+            string locA = distinctRegionLocs[0].LocationId;
+            string locB = distinctRegionLocs[1].LocationId;
+
+            GameStateView MakeEntView(string gameId, int round, int rev, string entDefId,
+                List<EntrepreneurRoundSlotView> slots = null,
+                List<InfluencePlacementView> infs = null,
+                ItemZoneStateView itemZones = null)
+            {
+                return new GameStateView
+                {
+                    GameId = gameId,
+                    ViewerRole = GameStateViewerRole.Player,
+                    ViewerPlayerId = 1,
+                    MapId = state.MapId,
+                    ContentPackHash = state.ContentPackHash,
+                    RuleConfiguration = new GameRuleConfiguration
+                    {
+                        RuleModeId = "entrepreneur",
+                        EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" }
+                    },
+                    Round = round,
+                    Phase = GamePhase.ActionRound1,
+                    CurrentPlayerId = 1,
+                    StateRevision = rev,
+                    Entrepreneurs = new EntrepreneurStateView
+                    {
+                        Enabled = true,
+                        Players = new List<EntrepreneurPlayerView>
+                        {
+                            new EntrepreneurPlayerView
+                            {
+                                PlayerId = 1,
+                                DefinitionId = entDefId,
+                                AbilityItemId = "ent_ability_p1",
+                                RoundSlots = slots ?? new List<EntrepreneurRoundSlotView>()
+                            }
+                        }
+                    },
+                    Players = new List<PlayerStateView>
+                    {
+                        new PlayerStateView { PlayerId = 1, CityLocationId = locA, InfluenceSupply = 12, Resources = new ResourceSet { GoldVoucher = 20, PureOriginium = 2 } },
+                        new PlayerStateView { PlayerId = 2, CityLocationId = locB, InfluenceSupply = 12, Resources = new ResourceSet() }
+                    },
+                    Map = new PublicMapStateView
+                    {
+                        Influences = infs ?? new List<InfluencePlacementView>()
+                    },
+                    ItemZones = itemZones ?? new ItemZoneStateView()
+                };
+            }
+
+            // 1. T09（第五号企业家）：移除回收保管载体，彻底与 D09 声望引擎拆分
+            var t09Ctx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-t09", 3, 101, "entrepreneur.ability.T09"), 1));
+            AssertTrue(t09Ctx.EntrepreneurPlan != null &&
+                       t09Ctx.EntrepreneurPlan.HasRemovalStorageEngine &&
+                       !t09Ctx.EntrepreneurPlan.HasPrestigeEngine &&
+                       !t09Ctx.EntrepreneurPlan.HoldPrestigeForDiscount &&
+                       t09Ctx.ComboSynergy != null &&
+                       t09Ctx.ComboSynergy.HasActiveRemoveOwnEngine &&
+                       t09Ctx.ComboSynergy.RemoveOwnTriggerBonusPerUse >= 4.0,
+                $"Expected T09 RemovalStorageEngine isolated from D09 with active remove-own bonus >=4.0, got remStore={t09Ctx.EntrepreneurPlan?.HasRemovalStorageEngine}, prestige={t09Ctx.EntrepreneurPlan?.HasPrestigeEngine}, bonus={t09Ctx.ComboSynergy?.RemoveOwnTriggerBonusPerUse:F2}");
+
+            // 2. A01（艾格尼丝）：指令/双模式战术引擎与 R7 场上影响力多数冲刺
+            var a01Ctx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-a01", 7, 102, "entrepreneur.ability.A01",
+                    infs: new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "a_own_1", PlayerId = 1, LocationId = locA, SlotId = InfluenceService.GetLocationSlotId(locA, 0) },
+                        new InfluencePlacementView { InfluenceId = "a_own_2", PlayerId = 1, LocationId = locB, SlotId = InfluenceService.GetLocationSlotId(locB, 0) },
+                        new InfluencePlacementView { InfluenceId = "a_opp_1", PlayerId = 2, LocationId = locA, SlotId = InfluenceService.GetLocationSlotId(locA, 1) },
+                        new InfluencePlacementView { InfluenceId = "a_opp_2", PlayerId = 2, LocationId = locB, SlotId = InfluenceService.GetLocationSlotId(locB, 1) }
+                    }), 1));
+            AssertTrue(a01Ctx.EntrepreneurPlan != null &&
+                       a01Ctx.EntrepreneurPlan.HasTacticalCommandEngine &&
+                       !a01Ctx.EntrepreneurPlan.HasPrestigeEngine &&
+                       a01Ctx.EntrepreneurPlan.HasInfluenceMajorityFinalCheck &&
+                       a01Ctx.EntrepreneurPlan.OwnBoardInfluenceCount == 2 &&
+                       a01Ctx.EntrepreneurPlan.MaxOpponentBoardInfluenceCount == 2 &&
+                       a01Ctx.EntrepreneurPlan.NeedInfluenceMajoritySprint,
+                $"Expected A01 TacticalCommandEngine & R7 sprint when tied 2v2, got cmd={a01Ctx.EntrepreneurPlan?.HasTacticalCommandEngine}, sprint={a01Ctx.EntrepreneurPlan?.NeedInfluenceMajoritySprint}, own={a01Ctx.EntrepreneurPlan?.OwnBoardInfluenceCount}, opp={a01Ctx.EntrepreneurPlan?.MaxOpponentBoardInfluenceCount}");
+
+            // 3. D09（蒂亚戈）：声望投资引擎动态计算金券预留（基础 4，激活 D03/D06 升至 >= 8）
+            var d09BaseCtx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-d09-base", 4, 103, "entrepreneur.ability.D09"), 1));
+            AssertTrue(d09BaseCtx.EntrepreneurPlan != null &&
+                       d09BaseCtx.EntrepreneurPlan.HasPrestigeEngine &&
+                       d09BaseCtx.EntrepreneurPlan.CleanupInvestmentGoldReserve >= 4 &&
+                       d09BaseCtx.Consumption != null &&
+                       d09BaseCtx.Consumption.ReservedGold >= d09BaseCtx.EntrepreneurPlan.CleanupInvestmentGoldReserve,
+                $"Expected D09 base investment gold reserve >= 4, got {d09BaseCtx.EntrepreneurPlan?.CleanupInvestmentGoldReserve}");
+            var d09RichCtx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-d09-rich", 4, 104, "entrepreneur.ability.D09",
+                    slots: new List<EntrepreneurRoundSlotView>
+                    {
+                        new EntrepreneurRoundSlotView { RoundNumber = 3, ActiveFaceId = "D03" },
+                        new EntrepreneurRoundSlotView { RoundNumber = 5, ActiveFaceId = "D06" }
+                    }), 1));
+            AssertTrue(d09RichCtx.EntrepreneurPlan != null &&
+                       d09RichCtx.EntrepreneurPlan.CleanupInvestmentGoldReserve >= 8 &&
+                       d09RichCtx.Consumption != null &&
+                       d09RichCtx.Consumption.ReservedGold >= d09RichCtx.EntrepreneurPlan.CleanupInvestmentGoldReserve,
+                $"Expected D09 with D03+D06 to reserve >= 8 gold, got reserve={d09RichCtx.EntrepreneurPlan?.CleanupInvestmentGoldReserve}, consGold={d09RichCtx.Consumption?.ReservedGold}");
+
+            // 4. P09（保罗）：帮派循环、跨区块数统计、R5 收割与 P07 终局规则改写
+            var gangItemZones = new ItemZoneStateView
+            {
+                Items = new List<ItemInstanceState>
+                {
+                    new ItemInstanceState { ItemId = "gang_1", TypeId = "entrepreneur.gang_marker", DefinitionId = "entrepreneur.gang_marker", OwnerSubject = ItemSubjectRef.Player(1) },
+                    new ItemInstanceState { ItemId = "gang_2", TypeId = "entrepreneur.gang_marker", DefinitionId = "entrepreneur.gang_marker", OwnerSubject = ItemSubjectRef.Player(1) }
+                }
+            };
+            var p09Infs = new List<InfluencePlacementView>
+            {
+                new InfluencePlacementView { InfluenceId = "gang_1", PlayerId = 1, LocationId = locA, SlotId = InfluenceService.GetLocationSlotId(locA, 0) },
+                new InfluencePlacementView { InfluenceId = "gang_2", PlayerId = 1, LocationId = locB, SlotId = InfluenceService.GetLocationSlotId(locB, 0) }
+            };
+            var p09HarvestCtx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-p09-harv", 5, 105, "entrepreneur.ability.P09",
+                    slots: new List<EntrepreneurRoundSlotView>
+                    {
+                        new EntrepreneurRoundSlotView { RoundNumber = 5, ActiveFaceId = "P05" }
+                    },
+                    infs: p09Infs,
+                    itemZones: gangItemZones), 1));
+            AssertTrue(p09HarvestCtx.EntrepreneurPlan != null &&
+                       p09HarvestCtx.EntrepreneurPlan.HasGangRecycleLoop &&
+                       p09HarvestCtx.EntrepreneurPlan.GangDistinctRegionCount == 2 &&
+                       p09HarvestCtx.EntrepreneurPlan.HasGangHarvestAction,
+                $"Expected P09 GangRecycleLoop, 2 distinct gang regions & P05 harvest, got loop={p09HarvestCtx.EntrepreneurPlan?.HasGangRecycleLoop}, regs={p09HarvestCtx.EntrepreneurPlan?.GangDistinctRegionCount}, harv={p09HarvestCtx.EntrepreneurPlan?.HasGangHarvestAction}");
+
+            var p09EndgameCtx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-p09-end", 7, 106, "entrepreneur.ability.P09",
+                    slots: new List<EntrepreneurRoundSlotView>
+                    {
+                        new EntrepreneurRoundSlotView { RoundNumber = 7, ActiveFaceId = "P07" }
+                    },
+                    infs: p09Infs,
+                    itemZones: gangItemZones), 1));
+            AssertTrue(p09EndgameCtx.EntrepreneurPlan != null &&
+                       p09EndgameCtx.EntrepreneurPlan.HasGangResourceEndgameOverride,
+                $"Expected P09 P07 endgame resource override active, got {p09EndgameCtx.EntrepreneurPlan?.HasGangResourceEndgameOverride}");
+
+            // 5. M13（马丁）：R3 抉择 M08（单格叠高塔）vs M07（多格宽铺）分化
+            var m13TallCtx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-m13-tall", 3, 107, "entrepreneur.ability.M13",
+                    slots: new List<EntrepreneurRoundSlotView>
+                    {
+                        new EntrepreneurRoundSlotView { RoundNumber = 3, ActiveFaceId = "M08" }
+                    }), 1));
+            var m13WideCtx = strategicSvc.UpdateIfNeeded(null, BotObservationBuilder.Build(
+                MakeEntView("st-ent-m13-wide", 3, 108, "entrepreneur.ability.M13",
+                    slots: new List<EntrepreneurRoundSlotView>
+                    {
+                        new EntrepreneurRoundSlotView { RoundNumber = 3, ActiveFaceId = "M07" }
+                    }), 1));
+            AssertTrue(m13TallCtx.EntrepreneurPlan != null &&
+                       m13TallCtx.EntrepreneurPlan.PreferTallSingleStack &&
+                       !m13TallCtx.EntrepreneurPlan.PreferWideMultipleStacks &&
+                       m13WideCtx.EntrepreneurPlan != null &&
+                       m13WideCtx.EntrepreneurPlan.PreferWideMultipleStacks &&
+                       !m13WideCtx.EntrepreneurPlan.PreferTallSingleStack,
+                $"Expected M13 M08->Tall and M07->Wide, got M08=(tall={m13TallCtx.EntrepreneurPlan?.PreferTallSingleStack}, wide={m13TallCtx.EntrepreneurPlan?.PreferWideMultipleStacks}), M07=(tall={m13WideCtx.EntrepreneurPlan?.PreferTallSingleStack}, wide={m13WideCtx.EntrepreneurPlan?.PreferWideMultipleStacks})");
         }
     }
 }

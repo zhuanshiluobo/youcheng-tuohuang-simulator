@@ -351,12 +351,19 @@ namespace YC.AI.Adapters
                         summary.MechanismScoreBonus -= 30.0;
                     }
 
-                    // 第三层载体蓄能兑换节奏协同（R1-R4 等待未来折扣抉择面；拿到折扣或终局兑现）
+                    // 第三层载体蓄能兑换节奏协同（D09 声望等减费/终局兑现；T09 收尾 3 标按终局目标兑纯源石或部署）
                     var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
                     if (entPlan != null && entPlan.HasPrestigeEngine && summary.SelfDelta.Score > 0)
                     {
                         if (entPlan.HoldPrestigeForDiscount) summary.MechanismScoreBonus -= 22.0;
                         else if (entPlan.HasPrestigeDiscount || ctx.Round >= 7) summary.MechanismScoreBonus += entPlan.HasPrestigeDiscount ? 8.0 : 4.0;
+                    }
+                    if (entPlan != null && entPlan.HasRemovalStorageEngine && entPlan.StoredRemovalTokenCount >= 3)
+                    {
+                        if (summary.SelfDelta.PureOriginium > 0 && entPlan.PreferPureOriginiumFromStorage)
+                            summary.MechanismScoreBonus += 5.5;
+                        if (summary.SelfDelta.PlaceInfluenceCount > 0 && entPlan.PreferDeployFromStorage)
+                            summary.MechanismScoreBonus += 5.5;
                     }
 
                     if (specSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
@@ -540,6 +547,23 @@ namespace YC.AI.Adapters
 
                 if (request.AllowDecline)
                     CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+
+                var entPlanBool = ctx.StrategicContext?.EntrepreneurPlan;
+                if (entPlanBool != null && entPlanBool.HasRemovalStorageEngine &&
+                    !string.IsNullOrEmpty(request.PromptKey) &&
+                    request.PromptKey.IndexOf("store", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var acceptCand = output.FirstOrDefault(c => c?.EffectSummary != null && !c.EffectSummary.IsDeclineOrEnd);
+                    var declineCand = output.FirstOrDefault(c => c?.EffectSummary != null && c.EffectSummary.IsDeclineOrEnd);
+                    if ((ctx.Self?.InfluenceSupply ?? 0) >= 2)
+                    {
+                        if (acceptCand != null) acceptCand.EffectSummary.MechanismScoreBonus += 6.0;
+                    }
+                    else
+                    {
+                        if (declineCand != null) declineCand.EffectSummary.MechanismScoreBonus += 4.0;
+                    }
+                }
                 return;
             }
 
@@ -702,6 +726,38 @@ namespace YC.AI.Adapters
                     if (!isSkip)
                     {
                         EnrichSingleChoiceSummary(ctx, request, cid, defId, summary);
+                        var epP = ctx.StrategicContext?.EntrepreneurPlan;
+                        if (epP != null && epP.HasGangRecycleLoop &&
+                            (epP.HasGangHarvestAction || epP.HasGangRegionScoringBonus) &&
+                            !string.IsNullOrEmpty(summary.TargetSlotId) &&
+                            view?.ItemZones?.Items != null && view?.Map?.Influences != null && ctx.MapQuery != null)
+                        {
+                            string locId = YC.AI.Tactical.SpatialValuationService.ExtractLocationIdFromSlotId(summary.TargetSlotId);
+                            string regId = !string.IsNullOrEmpty(locId) ? (ctx.MapQuery.GetLocation(locId)?.RegionId ?? string.Empty) : string.Empty;
+                            if (!string.IsNullOrEmpty(regId))
+                            {
+                                bool regionHasGang = false;
+                                var customIds = new HashSet<string>(
+                                    view.ItemZones.Items
+                                        .Where(it => it != null &&
+                                                     it.OwnerSubject?.PlayerId == playerId &&
+                                                     !string.Equals(it.TypeId, "core.player_marker", StringComparison.Ordinal) &&
+                                                     CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(it.TypeId, "core.influence_cube"))
+                                        .Select(it => it.ItemId),
+                                    StringComparer.Ordinal);
+                                foreach (var inf in view.Map.Influences)
+                                {
+                                    if (inf != null && inf.PlayerId == playerId && customIds.Contains(inf.InfluenceId) &&
+                                        string.Equals(ctx.MapQuery.GetLocation(inf.LocationId)?.RegionId, regId, StringComparison.Ordinal))
+                                    {
+                                        regionHasGang = true;
+                                        break;
+                                    }
+                                }
+                                if (!regionHasGang)
+                                    summary.MechanismScoreBonus += 3.5;
+                            }
+                        }
                     }
 
                     output.Add(new BotCandidate
@@ -1008,7 +1064,7 @@ namespace YC.AI.Adapters
                 if (targetItem != null &&
                     targetItem.OwnerSubject?.PlayerId == playerId &&
                     !string.Equals(targetItem.TypeId, "core.player_marker", StringComparison.Ordinal) &&
-                    CandidateEvaluationContext.BuiltInItemTypes.IsAssignableTo(targetItem.TypeId, "core.influence_marker"))
+                    CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(targetItem.TypeId, "core.influence_cube"))
                 {
                     summary.MechanismScoreBonus += 14.0;
                     summary.CoverageLevel = ValuationCoverageLevel.Full;

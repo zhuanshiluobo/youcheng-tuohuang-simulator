@@ -36,11 +36,28 @@ namespace YC.AI.Valuation
     {
         public string DefinitionId = string.Empty;
         public bool HasCarrierTokenEngine;
+        public bool HasPrestigeInvestmentEngine;
+        public bool HasTacticalCommandEngine;
+        public bool HasCleanupTacticReplay;
+        public bool HasInfluenceMajorityFinalCheck;
+        public int CleanupInvestmentGoldReserve;
+        public int CleanupInvestmentBasicReserve;
+        public int PrestigeGainPerInvestment = 1;
+        public bool HasQuickInvestmentAction;
+        public bool HasRemovalStorageEngine;
+        public bool HasPureOriginiumFinalBonus;
+        public bool HasRegionControlFinalBonus;
         public bool HasActiveTokenDiscount;
         public int CurrentCarrierTokenCount;
         public bool HasCustomInfluenceRecycleLoop;
         public string CustomInfluenceTokenTypeId = string.Empty;
+        public bool HasGangHarvestAction;
+        public bool HasGangResourceEndgameOverride;
+        public bool HasGangRegionScoringBonus;
         public bool HasFacilityStackCarrier;
+        public bool PreferTallSingleStack;
+        public bool PreferWideMultipleStacks;
+        public int ActiveEntrepreneurActionCount;
         public int BaseScore;
     }
 
@@ -814,7 +831,7 @@ namespace YC.AI.Valuation
             int round = Math.Max(1, view?.Round ?? 1);
 
             var entPlayer = view?.Entrepreneurs?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
-            var activeFaceIds = new List<string>();
+            var activeFaceIds = new HashSet<string>(StringComparer.Ordinal);
             if (entPlayer?.RoundSlots != null)
             {
                 foreach (var sl in entPlayer.RoundSlots)
@@ -824,10 +841,44 @@ namespace YC.AI.Valuation
                     if (!string.IsNullOrEmpty(sl.SelectedCandidateId)) activeFaceIds.Add(sl.SelectedCandidateId);
                 }
             }
+            if (view?.ItemZones?.Zones != null && view.ItemZones.Items != null)
+            {
+                var entCardZones = new HashSet<string>(
+                    view.ItemZones.Zones
+                        .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == playerId &&
+                                    (z.Zone.TemplateId == "core.zone.entrepreneur_cards" ||
+                                     z.Zone.TemplateId == "core.zone.entrepreneur_active"))
+                        .Select(z => z.Zone.ZoneId),
+                    StringComparer.Ordinal);
+                if (entCardZones.Count > 0)
+                {
+                    foreach (var it in view.ItemZones.Items)
+                    {
+                        if (it == null || !entCardZones.Contains(it.ZoneId)) continue;
+                        string af = it.LocalState?.Properties?.FirstOrDefault(p => p.Name == "activeFaceId")?.Value?.StringValue ?? string.Empty;
+                        if (!string.IsNullOrEmpty(af)) activeFaceIds.Add(af);
+                        if (!string.IsNullOrEmpty(it.DefinitionId)) activeFaceIds.Add(it.DefinitionId);
+                    }
+                }
+            }
+
+            bool IsFaceActive(string faceId, string defId)
+            {
+                if (!string.IsNullOrEmpty(faceId) &&
+                    (activeFaceIds.Contains(faceId) ||
+                     activeFaceIds.Any(a => a.EndsWith(":" + faceId, StringComparison.Ordinal))))
+                {
+                    return true;
+                }
+                if (string.IsNullOrEmpty(faceId) && !string.IsNullOrEmpty(defId) && activeFaceIds.Contains(defId))
+                    return true;
+                return false;
+            }
 
             if (entDef != null)
             {
-                // 1. 组件识别：载体蓄能指示物 / 自定义非标准影响力指示物 / 设施载体
+                // 1. 组件识别：载体蓄能指示物 / 自定义非标准影响力指示物
+                bool componentHasCarrier = false;
                 if (entDef.Components != null)
                 {
                     foreach (var comp in entDef.Components)
@@ -836,10 +887,11 @@ namespace YC.AI.Valuation
                         if (string.Equals(comp.DestinationRole, "ability_card", StringComparison.Ordinal) ||
                             !string.IsNullOrEmpty(comp.CarrierLocalZoneId))
                         {
-                            feat.HasCarrierTokenEngine = true;
+                            componentHasCarrier = true;
                         }
                         if (!string.Equals(comp.TypeId, "core.player_marker", StringComparison.Ordinal) &&
-                            BuiltInItemTypes.IsAssignableTo(comp.TypeId, "core.influence_marker"))
+                            (BuiltInItemTypes.HasOperationProfile(comp.TypeId, "core.influence_cube") ||
+                             string.Equals(comp.DestinationRole, "supply", StringComparison.Ordinal)))
                         {
                             feat.CustomInfluenceTokenTypeId = comp.TypeId;
                         }
@@ -855,7 +907,7 @@ namespace YC.AI.Valuation
                             it.OwnerSubject?.PlayerId == playerId &&
                             !string.IsNullOrEmpty(it.TypeId) &&
                             !string.Equals(it.TypeId, "core.player_marker", StringComparison.Ordinal) &&
-                            BuiltInItemTypes.IsAssignableTo(it.TypeId, "core.influence_marker"))
+                            BuiltInItemTypes.HasOperationProfile(it.TypeId, "core.influence_cube"))
                         {
                             feat.CustomInfluenceTokenTypeId = it.TypeId;
                             break;
@@ -863,8 +915,8 @@ namespace YC.AI.Valuation
                     }
                 }
 
-                // 统计企业家主体卡载体上的当前蓄能指示物数量
-                if (feat.HasCarrierTokenEngine && !string.IsNullOrEmpty(entPlayer?.AbilityItemId) &&
+                // 统计企业家主体卡载体上的当前指示物数量（分别供给 A01 指令 / D09 声望 / T09 保管标记）
+                if (!string.IsNullOrEmpty(entPlayer?.AbilityItemId) &&
                     view?.ItemZones?.Zones != null && view.ItemZones.Items != null)
                 {
                     var carrierZoneIds = new HashSet<string>(
@@ -878,62 +930,55 @@ namespace YC.AI.Valuation
                     }
                 }
 
-                // 2. 扫描主体与回合抉择面的结构声明
+                // 2. 扫描主体与回合抉择面的结构声明，彻底拆分 A01 / D09 / T09 / P09 / M13 五类引擎
                 bool listensInfluenceRemoval = false;
                 bool usesFacilityTransfer = false;
+                bool baseHasCharCoverLoad = false;
+                bool baseHasCleanupLoad = false;
+                bool baseHasRemovalStore = false;
+                bool baseHasCleanupTransfer = false;
+                bool baseHasFinalCheck = false;
+                int countedQuickSpecialActions = 0;
 
                 if (effectRegistry != null)
                 {
-                    void CheckDeclarationsForDef(string defId)
+                    foreach (var d in effectRegistry.GetAbilityDeclarationsForDefinition(entrepreneurDefId))
                     {
-                        if (string.IsNullOrEmpty(defId)) return;
-                        foreach (var d in effectRegistry.GetAbilityDeclarationsForDefinition(defId))
+                        if (d == null) continue;
+                        if (d.ObservedEvents != null &&
+                            d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved))
                         {
-                            if (d == null) continue;
-                            if (d.QueryKinds != null &&
-                                (d.QueryKinds.Contains("facility.build.slot.v1") ||
-                                 d.QueryKinds.Contains("facility.build.sources.v1")))
-                            {
-                                usesFacilityTransfer = true;
-                            }
-                            if (d.ObservedEvents != null &&
-                                (d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved) ||
-                                 d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceReplaced)))
-                            {
-                                listensInfluenceRemoval = true;
-                            }
-                            if (d.AllowedOperations != null &&
-                                d.AllowedOperations.Any(op => !string.IsNullOrEmpty(op) &&
-                                    (op.StartsWith("carrier.load:", StringComparison.Ordinal) ||
-                                     op.StartsWith("carrier.store:", StringComparison.Ordinal))))
-                            {
-                                feat.HasCarrierTokenEngine = true;
-                            }
-                            if (d.Actions != null && previewState != null)
-                            {
-                                foreach (var act in d.Actions)
-                                {
-                                    var sref = new AbilitySourceRef { AbilityId = d.AbilityId, DefinitionId = d.DefinitionId, AuthorizedPlayerId = playerId };
-                                    if (effectRegistry.TryPreviewAbilityActionSpecs(previewState, sref, act.ActionId, null, out var c, out var b, out var a))
-                                    {
-                                        var merged = new List<EffectSpec>();
-                                        if (c != null) merged.AddRange(c);
-                                        if (b != null) merged.AddRange(b);
-                                        if (a != null) merged.AddRange(a);
-                                        if (ContainsFacilityBlueprintSpec(merged)) usesFacilityTransfer = true;
-                                        if (d.Kind == "cleanup" && c != null && b != null && ContainsCarrierSpendDiscount(c, b))
-                                        {
-                                            // 如果当前玩家已经持有该回合面则视为折扣生效
-                                            if (activeFaceIds.Contains(d.DefinitionId) || activeFaceIds.Contains(d.ActiveFaceId))
-                                                feat.HasActiveTokenDiscount = true;
-                                        }
-                                    }
-                                }
-                            }
+                            listensInfluenceRemoval = true;
+                        }
+                        if (d.QueryKinds != null &&
+                            (d.QueryKinds.Contains("facility.build.slot.v1") ||
+                             d.QueryKinds.Contains("facility.build.sources.v1")))
+                        {
+                            usesFacilityTransfer = true;
+                        }
+                        bool hasLoad = d.AllowedOperations != null && d.AllowedOperations.Any(op => !string.IsNullOrEmpty(op) && op.StartsWith("carrier.load:", StringComparison.Ordinal));
+                        bool hasStore = d.AllowedOperations != null && d.AllowedOperations.Any(op => !string.IsNullOrEmpty(op) && op.StartsWith("carrier.store:", StringComparison.Ordinal));
+                        bool hasTransfer = d.AllowedOperations != null && d.AllowedOperations.Any(op => !string.IsNullOrEmpty(op) && op.StartsWith("carrier.transfer.original_supply:", StringComparison.Ordinal));
+                        if (hasLoad && d.ObservedEvents != null && d.ObservedEvents.Contains("CharacterCoverCompleted"))
+                            baseHasCharCoverLoad = true;
+                        if (hasLoad && string.Equals(d.Kind, "cleanup", StringComparison.OrdinalIgnoreCase))
+                            baseHasCleanupLoad = true;
+                        if (hasStore && d.ObservedEvents != null && d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved))
+                            baseHasRemovalStore = true;
+                        if (hasTransfer && string.Equals(d.Kind, "cleanup", StringComparison.OrdinalIgnoreCase))
+                            baseHasCleanupTransfer = true;
+                        if (d.ObservedEvents != null && d.ObservedEvents.Contains("FinalScoringStarted"))
+                            baseHasFinalCheck = true;
+                        if ((string.Equals(d.Kind, "quick", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(d.Kind, "special", StringComparison.OrdinalIgnoreCase)) &&
+                            d.Actions != null)
+                        {
+                            countedQuickSpecialActions += d.Actions.Count;
                         }
                     }
 
-                    CheckDeclarationsForDef(entrepreneurDefId);
+                    bool anyDualModeTactic = false;
+                    var seenActiveDeclIds = new HashSet<string>(StringComparer.Ordinal);
                     if (entDef.RoundGroups != null)
                     {
                         foreach (var grp in entDef.RoundGroups)
@@ -941,15 +986,186 @@ namespace YC.AI.Valuation
                             if (grp?.Candidates == null) continue;
                             foreach (var cand in grp.Candidates)
                             {
-                                if (cand == null) continue;
-                                CheckDeclarationsForDef(cand.EntityDefinitionId);
+                                if (cand == null || string.IsNullOrEmpty(cand.EntityDefinitionId)) continue;
+                                foreach (var d in effectRegistry.GetAbilityDeclarationsForDefinition(cand.EntityDefinitionId))
+                                {
+                                    if (d == null) continue;
+                                    if (d.QueryKinds != null &&
+                                        (d.QueryKinds.Contains("facility.build.slot.v1") ||
+                                         d.QueryKinds.Contains("facility.build.sources.v1")))
+                                    {
+                                        usesFacilityTransfer = true;
+                                    }
+                                    if (d.ObservedEvents != null &&
+                                        (d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved) ||
+                                         d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceReplaced)))
+                                    {
+                                        listensInfluenceRemoval = true;
+                                    }
+                                    if (d.Actions != null && d.Actions.Count >= 2 &&
+                                        d.Actions.Any(a => a != null && !string.IsNullOrEmpty(a.ActionId) && a.ActionId.EndsWith(".quick", StringComparison.OrdinalIgnoreCase)) &&
+                                        d.Actions.Any(a => a != null && !string.IsNullOrEmpty(a.ActionId) && a.ActionId.EndsWith(".special", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        anyDualModeTactic = true;
+                                    }
+                                    if (!string.IsNullOrEmpty(d.ActiveFaceId) && !string.IsNullOrEmpty(cand.FaceId) &&
+                                        !string.Equals(d.ActiveFaceId, cand.FaceId, StringComparison.Ordinal))
+                                    {
+                                        continue;
+                                    }
+
+                                    bool faceActive = IsFaceActive(cand.FaceId, cand.EntityDefinitionId);
+                                    if (!faceActive) continue;
+
+                                    string declKey = (d.AbilityId ?? string.Empty) + "|" + (d.ActiveFaceId ?? cand.FaceId ?? string.Empty);
+                                    if (!seenActiveDeclIds.Add(declKey)) continue;
+
+                                    if ((string.Equals(d.Kind, "quick", StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals(d.Kind, "special", StringComparison.OrdinalIgnoreCase)) &&
+                                        d.Actions != null)
+                                    {
+                                        countedQuickSpecialActions += d.Actions.Count;
+                                    }
+
+                                    if (d.Actions != null && previewState != null)
+                                    {
+                                        foreach (var act in d.Actions)
+                                        {
+                                            var sref = new AbilitySourceRef
+                                            {
+                                                AbilityId = d.AbilityId,
+                                                DefinitionId = d.DefinitionId,
+                                                ActiveFaceId = d.ActiveFaceId,
+                                                AuthorizedPlayerId = playerId
+                                            };
+                                            if (effectRegistry.TryPreviewAbilityActionSpecs(previewState, sref, act.ActionId, null, out var c, out var b, out var a))
+                                            {
+                                                var merged = new List<EffectSpec>();
+                                                if (c != null) merged.AddRange(c);
+                                                if (b != null) merged.AddRange(b);
+                                                if (a != null) merged.AddRange(a);
+                                                if (ContainsFacilityBlueprintSpec(merged)) usesFacilityTransfer = true;
+                                                if (d.Kind == "cleanup" && c != null && b != null && ContainsCarrierSpendDiscount(c, b))
+                                                {
+                                                    feat.HasActiveTokenDiscount = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                feat.HasCustomInfluenceRecycleLoop = !string.IsNullOrEmpty(feat.CustomInfluenceTokenTypeId) && listensInfluenceRemoval;
-                feat.HasFacilityStackCarrier = usesFacilityTransfer;
+                    feat.HasTacticalCommandEngine = baseHasCharCoverLoad || anyDualModeTactic;
+                    feat.HasInfluenceMajorityFinalCheck = baseHasFinalCheck && feat.HasTacticalCommandEngine;
+                    feat.HasPrestigeInvestmentEngine = baseHasCleanupLoad && !feat.HasTacticalCommandEngine;
+                    feat.HasRemovalStorageEngine = baseHasRemovalStore && baseHasCleanupTransfer &&
+                                                   !feat.HasPrestigeInvestmentEngine && !feat.HasTacticalCommandEngine;
+                    if (!feat.HasPrestigeInvestmentEngine && !feat.HasTacticalCommandEngine && !feat.HasRemovalStorageEngine && componentHasCarrier)
+                    {
+                        feat.HasPrestigeInvestmentEngine = true;
+                    }
+                    feat.HasCarrierTokenEngine = feat.HasPrestigeInvestmentEngine;
+                    feat.HasCustomInfluenceRecycleLoop = !string.IsNullOrEmpty(feat.CustomInfluenceTokenTypeId) && listensInfluenceRemoval;
+                    feat.HasFacilityStackCarrier = usesFacilityTransfer;
+                    feat.ActiveEntrepreneurActionCount = countedQuickSpecialActions;
+
+                    // 3. 扫描已激活回合面，提取五位企业家各自的阶段细化状态（兼容 DIY 结构化声明）
+                    if (entDef.RoundGroups != null)
+                    {
+                        int goldReserve = 4;
+                        int basicReserve = 0;
+                        int prestigeGain = 1;
+
+                        foreach (var grp in entDef.RoundGroups)
+                        {
+                            if (grp?.Candidates == null) continue;
+                            foreach (var cand in grp.Candidates)
+                            {
+                                if (cand == null) continue;
+                                if (!IsFaceActive(cand.FaceId, cand.EntityDefinitionId)) continue;
+                                string faceId = cand.FaceId ?? string.Empty;
+                                var decls = !string.IsNullOrEmpty(cand.EntityDefinitionId)
+                                    ? effectRegistry.GetAbilityDeclarationsForDefinition(cand.EntityDefinitionId)
+                                        .Where(d => d != null && (string.IsNullOrEmpty(faceId) || string.IsNullOrEmpty(d.ActiveFaceId) || string.Equals(d.ActiveFaceId, faceId, StringComparison.Ordinal)))
+                                        .ToList()
+                                    : new List<AbilitySourceDeclaration>();
+
+                                if (feat.HasTacticalCommandEngine)
+                                {
+                                    if (decls.Any(d => string.Equals(d.Kind, "cleanup", StringComparison.OrdinalIgnoreCase)))
+                                        feat.HasCleanupTacticReplay = true;
+                                }
+                                if (feat.HasPrestigeInvestmentEngine)
+                                {
+                                    if (decls.Any(d => string.Equals(d.Kind, "quick", StringComparison.OrdinalIgnoreCase) && d.Actions != null && d.Actions.Count > 0))
+                                        feat.HasQuickInvestmentAction = true;
+                                    if (string.Equals(faceId, "D01", StringComparison.Ordinal)) goldReserve -= 2;
+                                    else if (string.Equals(faceId, "D03", StringComparison.Ordinal)) { goldReserve += 4; prestigeGain += 2; }
+                                    else if (string.Equals(faceId, "D04", StringComparison.Ordinal)) { basicReserve += 1; prestigeGain += 1; }
+                                    else if (string.Equals(faceId, "D05", StringComparison.Ordinal)) { basicReserve += 1; feat.HasActiveTokenDiscount = true; }
+                                    else if (string.Equals(faceId, "D06", StringComparison.Ordinal)) { goldReserve += 4; prestigeGain += 1; }
+                                }
+                                if (feat.HasRemovalStorageEngine)
+                                {
+                                    if (string.Equals(faceId, "T01", StringComparison.Ordinal))
+                                        feat.HasPureOriginiumFinalBonus = true;
+                                    else if (string.Equals(faceId, "T02", StringComparison.Ordinal))
+                                        feat.HasRegionControlFinalBonus = true;
+                                    else if (previewState != null)
+                                    {
+                                        foreach (var d in decls.Where(d => d.ObservedEvents != null && d.ObservedEvents.Contains("FinalScoringStarted")))
+                                        {
+                                            if (effectRegistry.TryPreviewStructuredValuation(previewState, playerId, d.AbilityId, out var pv, activeFaceId: d.ActiveFaceId))
+                                            {
+                                                var pvSum = specAnalyzer.AnalyzePreviewNode(pv, view, playerId, round, effVp, ignoreCurrentAffordability: true);
+                                                if (pvSum.SelfDelta.PureOriginium > 0) feat.HasPureOriginiumFinalBonus = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (feat.HasCustomInfluenceRecycleLoop)
+                                {
+                                    if (decls.Any(d => string.Equals(d.Kind, "quick", StringComparison.OrdinalIgnoreCase) && grp.RoundNumber >= 5 && d.Actions != null && d.Actions.Count > 0))
+                                        feat.HasGangHarvestAction = true;
+                                    if (string.Equals(faceId, "P07", StringComparison.Ordinal) ||
+                                        (grp.RoundNumber >= 7 && decls.Any(d => d.QueryKinds != null && d.QueryKinds.Contains("scoringModifiers.v1") &&
+                                            (d.ObservedEvents == null || !d.ObservedEvents.Contains("FinalScoringStarted")))))
+                                    {
+                                        feat.HasGangResourceEndgameOverride = true;
+                                    }
+                                    if (string.Equals(faceId, "P05", StringComparison.Ordinal) ||
+                                        string.Equals(faceId, "P08", StringComparison.Ordinal) ||
+                                        decls.Any(d => d.ObservedEvents != null && d.ObservedEvents.Contains("FinalScoringStarted")))
+                                    {
+                                        feat.HasGangRegionScoringBonus = true;
+                                    }
+                                }
+                                if (feat.HasFacilityStackCarrier)
+                                {
+                                    if (string.Equals(faceId, "M08", StringComparison.Ordinal))
+                                        feat.PreferTallSingleStack = true;
+                                    else if (string.Equals(faceId, "M07", StringComparison.Ordinal))
+                                        feat.PreferWideMultipleStacks = true;
+                                }
+                            }
+                        }
+
+                        if (feat.HasPrestigeInvestmentEngine)
+                        {
+                            feat.CleanupInvestmentGoldReserve = Math.Max(2, Math.Min(12, goldReserve));
+                            feat.CleanupInvestmentBasicReserve = Math.Max(0, basicReserve);
+                            feat.PrestigeGainPerInvestment = Math.Max(1, prestigeGain);
+                        }
+                    }
+                }
+                else
+                {
+                    feat.HasPrestigeInvestmentEngine = componentHasCarrier;
+                    feat.HasCarrierTokenEngine = componentHasCarrier;
+                    feat.HasCustomInfluenceRecycleLoop = !string.IsNullOrEmpty(feat.CustomInfluenceTokenTypeId);
+                }
             }
 
             return feat;

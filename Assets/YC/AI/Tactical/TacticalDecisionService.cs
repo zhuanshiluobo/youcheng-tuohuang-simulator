@@ -452,6 +452,35 @@ namespace YC.AI.Tactical
                         }
                     }
                 }
+                var entPlan = strategicContext.EntrepreneurPlan;
+                if (entPlan != null)
+                {
+                    if (entPlan.NeedInfluenceMajoritySprint)
+                    {
+                        if (candidate.CommandKind == YC.Domain.Rules.GameCommandKind.DeployInfluence ||
+                            summary.SelfDelta.PlaceInfluenceCount > 0 ||
+                            summary.SelfDelta.RemoveInfluenceCount > 0)
+                        {
+                            breakdown.StrategicBonus += 4.5;
+                            breakdown.Sources.Add("strategic:ent_influence_majority_sprint");
+                        }
+                        int remOwn = Math.Max(0, summary.SelfDelta.RemoveOwnInfluenceCount) +
+                                     Math.Max(0, summary.SelfDelta.DelayedRemoveOwnInfluenceCount);
+                        if (round >= 8 && remOwn > 0)
+                        {
+                            breakdown.StrategicBonus -= 5.0;
+                            breakdown.Sources.Add("strategic:ent_r8_protect_influence");
+                        }
+                    }
+                    if (entPlan.HasPrestigeEngine &&
+                        round <= 6 &&
+                        candidate.CommandKind == YC.Domain.Rules.GameCommandKind.DeployInfluence &&
+                        (observation.Self?.InfluenceSupply ?? 20) <= entPlan.PrestigeGainPerInvestment + 1)
+                    {
+                        breakdown.StrategicBonus -= 4.5;
+                        breakdown.Sources.Add("strategic:ent_preserve_prestige_token");
+                    }
+                }
             }
 
             // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]，统一复用 InteractionLedgerService.ComputeRelationBonus）
