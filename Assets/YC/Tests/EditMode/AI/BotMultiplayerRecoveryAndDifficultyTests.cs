@@ -1143,8 +1143,9 @@ namespace YC.Tests.EditMode.AI
             Assert.That(hardRedZone.Options.FixedRouteStance, Is.EqualTo(StrategicRouteStance.RedZone));
             var infObs = BotObservationBuilder.Build(MakeModeView("standard", "core", "enterprise", "infected"), 1);
             var infRedProfile = hardRedZone.ResolveProfileForObservation(infObs, new StrategicContext { SeatPlayerId = 1 }).Profile;
-            Assert.That(infRedProfile.BuildFacilityBoardProgressBonus, Is.EqualTo(14.5882).Within(1e-4));
-            Assert.That(infRedProfile.StrategicTuning.WildcardBuildBonusEarly, Is.EqualTo(7.3553).Within(1e-4));
+            Assert.That(infRedProfile.CityMoveBaseBonus, Is.EqualTo(2.0000).Within(1e-4));
+            Assert.That(infRedProfile.CityStyleGapScale, Is.EqualTo(0.9700).Within(1e-4));
+            Assert.That(infRedProfile.StrategicTuning.EnterpriseCoopBonusScale, Is.EqualTo(1.4500).Within(1e-4));
 
             // 3. 简单难度保留玩家自定义 EffectValueOverrides，同时不泄露第三层回合转化曲线
             var easyCustom = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
