@@ -48,6 +48,26 @@ local function removal(ctx, card)
         { protocol = 3, stage = 'cleanup_pair_return_completed' })
 end
 
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' and saved.stage == 'cleanup_pair_return_completed' then
+        return {
+            protocolVersion = 1,
+            effects = {
+                Effect.PlaceInfluence({ executingPlayer = ctx.playerId, influenceSource = 'player_supply',
+                    ownerSubject = ctx.playerId, causeKind = 'other_intrinsic_flow' })
+            },
+            summary = { isExchange = true, mechanismBonus = -4.0 }
+        }
+    end
+    if payload.triggerEffectTypeId ~= nil and payload.triggerEffectTypeId ~= '' then return nil end
+    return {
+        protocolVersion = 1,
+        summary = { delta = { placeInfluence = 1 }, mechanismBonus = 4.0 }
+    }
+end
+
 return function(ctx)
     if ctx.eventType == 'EffectCompleted' then
         local c = ctx.payload.continuationContext

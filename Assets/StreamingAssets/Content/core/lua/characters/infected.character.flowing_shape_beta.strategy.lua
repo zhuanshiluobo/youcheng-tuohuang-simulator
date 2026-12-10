@@ -49,6 +49,10 @@ local function next_card(ctx,c)
     end
     return {choose(ctx,c,'selected',ids,labels,'core:interaction.facility.take.choose',0,'lua.choice')}
 end
+function PreviewValuation(ctx)
+    return { protocolVersion = 1, summary = { mechanismBonus = 6.0 } }
+end
+
 return function(ctx)
     
     local c=state(ctx);if c==nil then return {} end

@@ -31,6 +31,47 @@ local function choose(ctx, context, stage, ids, labels, prompt, minimum, kind)
         { interaction = { prompt = Text.Ref(prompt), options = options } }), context, stage)
 end
 
+function PreviewValuation(ctx)
+    local saved = ctx.payload and ctx.payload.continuationContext or nil
+    if ctx.payload and ctx.payload.triggerEffectTypeId == 'effect.random.roll_dice' or saved == nil or saved.stage == 'start' or saved.stage == 'rolled' then
+        return {
+            protocolVersion = 1,
+            mode = 'weighted_average',
+            branches = {
+                {
+                    id = 'dice_1_2',
+                    weight = 2,
+                    effects = {
+                        Effect.RemoveInfluence({ apiVersion = 3, targetMode = 'select', executingPlayer = ctx.playerId, subjectFilter = 'any', count = 1 }),
+                        Effect.PlaceInfluence({ executingPlayer = ctx.playerId, ownerSubject = ctx.playerId, influenceSource = 'player_supply' }),
+                        Effect.PlaceInfluence({ executingPlayer = ctx.playerId, ownerSubject = ctx.playerId, influenceSource = 'player_supply' })
+                    }
+                },
+                {
+                    id = 'dice_3_4',
+                    weight = 2,
+                    effects = {
+                        Effect.GainResource({ player = ctx.playerId, resourceType = 'pure_originium', amount = 2 })
+                    }
+                },
+                {
+                    id = 'dice_5_6',
+                    weight = 2,
+                    effects = {
+                        Effect.ExecuteMainAction({ player = ctx.playerId, executionMode = 'immediate',
+                            allowedActionTypes = { 'deploy', 'dispatch', 'explore', 'move_city', 'build', 'special' } })
+                    },
+                    summary = { mechanismBonus = -6 }
+                }
+            }
+        }
+    end
+    if saved.stage == 'action_granted' or saved.stage == 'recipient_selected' then
+        return { protocolVersion = 1, summary = { mechanismBonus = -6 } }
+    end
+    return nil
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' then return { tag(Effect.RollDice({ apiVersion = 1, player = ctx.playerId, count = 1, sides = 6 }), c, 'rolled') }

@@ -157,5 +157,21 @@
       "version": "1.8.0",
       "completionHandlerId": ""
     }
+  ],
+  "valuationPreviews": [
+    {
+      "protocolVersion": 1,
+      "targetId": "entrepreneur.face.D03",
+      "summary": {
+        "mechanismBonus": 11.0
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "targetId": "entrepreneur.face.D04",
+      "summary": {
+        "mechanismBonus": 12.0
+      }
+    }
   ]
 }

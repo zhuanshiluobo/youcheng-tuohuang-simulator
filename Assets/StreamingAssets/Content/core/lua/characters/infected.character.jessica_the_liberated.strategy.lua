@@ -35,6 +35,20 @@ local function specials(ctx,c)
     -- 卡面明确“其已解锁”；默认原生范围以所选对手资格生成，由本人执行。
     return {tag(Effect.ActivateEnterpriseSpecial({apiVersion=1,player=ctx.playerId,unlockedByPlayer=c.target}),c,'done')}
 end
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' and saved.stage == 'done' then
+        return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+    end
+    for _, player in ipairs(GameData.GetPlayers()) do
+        if player.playerId ~= ctx.playerId and #(PlayerData.Get(player).enterpriseSpecials or {}) > 0 then
+            return { protocolVersion = 1, summary = { delta = { enterpriseSpecial = 1 } } }
+        end
+    end
+    return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+end
+
 return function(ctx)
     local c=state(ctx);if c==nil then return {} end
     if c.stage=='start' then

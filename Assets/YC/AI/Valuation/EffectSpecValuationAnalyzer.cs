@@ -67,6 +67,94 @@ namespace YC.AI.Valuation
             return BuiltinLuaBindings.TryGetValue(contentId, out summary);
         }
 
+        public CandidateEffectSummary AnalyzePreviewNode(
+            ValuationPreviewNode previewNode,
+            GameStateView view,
+            int selfPlayerId,
+            int round,
+            ValueProfileService valueProfile,
+            bool isCleanupContext = false,
+            string cacheKey = "",
+            string sourceCategory = "",
+            string sourceDefinitionId = "",
+            EffectRegistry effectRegistry = null,
+            GameState previewState = null,
+            bool ignoreCurrentAffordability = false,
+            bool preserveDirectConditionNetValue = false,
+            IMapQueryService mapQuery = null,
+            double overflowActionValue = 10.0)
+        {
+            var vp = valueProfile ?? new ValueProfileService();
+            int effRound = Math.Max(1, round);
+            double effOverflow = Math.Max(5.0, overflowActionValue);
+            var effMap = mapQuery ?? defaultMapQuery;
+            string effCacheKey = string.IsNullOrEmpty(cacheKey)
+                ? string.Empty
+                : "vp|" + cacheKey + (ignoreCurrentAffordability ? "|ignAff" : "|liveAff") +
+                  (preserveDirectConditionNetValue ? "|rawCond" : "|optCond") +
+                  "|ov" + ((int)Math.Round(effOverflow * 10.0)).ToString(CultureInfo.InvariantCulture) +
+                  (effMap?.Map != null && !string.IsNullOrEmpty(effMap.Map.MapId) ? "|" + effMap.Map.MapId : string.Empty);
+
+            if (!string.IsNullOrEmpty(effCacheKey))
+            {
+                string fullKey = BuildFullCacheKey(view, selfPlayerId, effCacheKey);
+                lock (cacheLock)
+                {
+                    if (cache.TryGetValue(fullKey, out var cached))
+                        return CloneSummary(cached);
+                }
+            }
+
+            var result = new CandidateEffectSummary
+            {
+                SourceCategory = sourceCategory ?? string.Empty,
+                SourceDefinitionId = sourceDefinitionId ?? string.Empty,
+                CoverageLevel = ValuationCoverageLevel.Full
+            };
+
+            if (previewNode == null)
+            {
+                result.CoverageLevel = ValuationCoverageLevel.Uncovered;
+                return result;
+            }
+
+            var ctx = new AnalysisContext
+            {
+                View = view,
+                SelfPlayerId = selfPlayerId,
+                SelfPlayer = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == selfPlayerId),
+                Round = effRound,
+                ValueProfile = vp,
+                IsCleanupContext = isCleanupContext,
+                DefaultAsCost = false,
+                EffectRegistry = effectRegistry,
+                PreviewState = previewState,
+                IgnoreCurrentAffordability = ignoreCurrentAffordability,
+                PreserveDirectConditionNetValue = preserveDirectConditionNetValue,
+                PendingCostDelta = new AssetDelta(),
+                MapQuery = effMap,
+                OverflowActionValue = effOverflow
+            };
+            ctx.VirtualSupplyRemaining = ignoreCurrentAffordability ? 20 : (ctx.SelfPlayer?.InfluenceSupply ?? 20);
+            var piece = EvaluateValuationPreviewNode(previewNode, ctx, depth: 0, out bool q, out bool unc);
+            MergeSummary(result, piece);
+            result.CoverageLevel = !q && unc
+                ? ValuationCoverageLevel.Uncovered
+                : unc ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full;
+
+            if (!string.IsNullOrEmpty(effCacheKey))
+            {
+                string fullKey = BuildFullCacheKey(view, selfPlayerId, effCacheKey);
+                lock (cacheLock)
+                {
+                    if (cache.Count >= MaxCacheEntries) cache.Clear();
+                    cache[fullKey] = CloneSummary(result);
+                }
+            }
+
+            return result;
+        }
+
         public CandidateEffectSummary AnalyzeSpecs(
             IList<EffectSpec> specs,
             GameStateView view,
@@ -82,15 +170,20 @@ namespace YC.AI.Valuation
             GameState previewState = null,
             bool ignoreCurrentAffordability = false,
             bool preserveDirectConditionNetValue = false,
-            IMapQueryService mapQuery = null)
+            IMapQueryService mapQuery = null,
+            double overflowActionValue = 10.0,
+            bool outerConsumesMainAction = false)
         {
             var vp = valueProfile ?? new ValueProfileService();
             int effRound = Math.Max(1, round);
+            double effOverflow = Math.Max(5.0, overflowActionValue);
             var effMap = mapQuery ?? defaultMapQuery;
             string effCacheKey = string.IsNullOrEmpty(cacheKey)
                 ? string.Empty
                 : cacheKey + (ignoreCurrentAffordability ? "|ignAff" : "|liveAff") +
                   (preserveDirectConditionNetValue ? "|rawCond" : "|optCond") +
+                  (outerConsumesMainAction ? "|om" : "|fm") +
+                  "|ov" + ((int)Math.Round(effOverflow * 10.0)).ToString(CultureInfo.InvariantCulture) +
                   (effMap?.Map != null && !string.IsNullOrEmpty(effMap.Map.MapId) ? "|" + effMap.Map.MapId : string.Empty);
 
             if (!string.IsNullOrEmpty(effCacheKey))
@@ -135,10 +228,11 @@ namespace YC.AI.Valuation
                 IgnoreCurrentAffordability = ignoreCurrentAffordability,
                 PreserveDirectConditionNetValue = preserveDirectConditionNetValue,
                 PendingCostDelta = new AssetDelta(),
-                MapQuery = effMap
+                MapQuery = effMap,
+                OverflowActionValue = effOverflow,
+                OuterConsumesMainAction = outerConsumesMainAction
             };
             ctx.VirtualSupplyRemaining = ignoreCurrentAffordability ? 20 : (ctx.SelfPlayer?.InfluenceSupply ?? 20);
-
             bool anyQuantified = false;
             bool anyUncovered = false;
             for (int i = 0; i < specs.Count; i++)
@@ -236,24 +330,70 @@ namespace YC.AI.Valuation
             return result;
         }
 
-        public static double EvaluateSummaryNetValue(
+        public struct SummaryCoreValuation
+        {
+            public double BaseNetValue;
+            public double ConversionDelta;
+            public double ExtraBudgetValue;
+            public double MechanismScoreBonus;
+            public double OpponentImpactValue;
+            public bool UsedEndgameRounding;
+            public string ExtraBudgetSourceTag;
+
+            public double TotalValue =>
+                BaseNetValue + ConversionDelta + ExtraBudgetValue + MechanismScoreBonus + OpponentImpactValue;
+        }
+
+        public static SummaryCoreValuation EvaluateSummaryCore(
             CandidateEffectSummary summary,
             ValueProfileService valueProfile,
             GameStateView view,
             int selfPlayerId,
             int round,
-            double overflowActionValue = 10.0)
+            double overflowActionValue = 10.0,
+            bool useEndgameRounding = true,
+            bool useConversionCurve = true,
+            List<string> opponentImpactTags = null)
         {
-            if (summary == null || valueProfile == null) return 0.0;
+            var result = new SummaryCoreValuation();
+            if (summary == null || valueProfile == null) return result;
+
             int r = Math.Max(1, round);
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == selfPlayerId);
-            double assetVal = r >= 7
-                ? valueProfile.EvaluateEndgameRoundingDelta(self?.Resources, summary.SelfDelta).TotalValue
-                : valueProfile.EvaluateDelta(summary.SelfDelta, r, summary.IsExchange, summary.IncludesWholeActionBudget).TotalValue;
+            if (summary.SelfDelta != null && !summary.SelfDelta.IsZero())
+            {
+                if (useEndgameRounding && r >= 7)
+                {
+                    var endVal = valueProfile.EvaluateDeltaWithEndgame(
+                        self?.Resources,
+                        summary.SelfDelta,
+                        r,
+                        summary.IsExchange,
+                        summary.IncludesWholeActionBudget,
+                        useEndgameRounding: true);
+                    result.BaseNetValue = endVal.BaseNetValue;
+                    result.ConversionDelta = endVal.ConversionDelta;
+                    result.UsedEndgameRounding = true;
+                }
+                else
+                {
+                    var effectiveProfile = useConversionCurve
+                        ? valueProfile
+                        : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
+                    var assetVal = effectiveProfile.EvaluateDelta(
+                        summary.SelfDelta,
+                        r,
+                        summary.IsExchange,
+                        includeActionBudget: summary.IncludesWholeActionBudget);
+                    result.BaseNetValue = assetVal.BaseNetValue;
+                    result.ConversionDelta = assetVal.ConversionDelta;
+                }
+            }
 
             // EvaluateDelta 默认不计行动预算；统一将效果内净补出来的动数按长期规划溢出动数用途的实际价值估算。
             double effOverflow = Math.Max(5.0, overflowActionValue);
             double extraBudgetVal = 0.0;
+            string extraTag = string.Empty;
             if (summary.SelfDelta != null)
             {
                 if (!summary.IncludesWholeActionBudget)
@@ -263,6 +403,7 @@ namespace YC.AI.Valuation
                         extraBudgetVal += summary.ExtraActionCount * effOverflow;
                         if (summary.SelfDelta.MainActionCount > summary.ExtraActionCount)
                             extraBudgetVal += (summary.SelfDelta.MainActionCount - summary.ExtraActionCount) * valueProfile.GetEffectValue("action.main", r);
+                        extraTag = "extra_action:overflow_plan";
                     }
                     else
                     {
@@ -277,8 +418,12 @@ namespace YC.AI.Valuation
                     // 1 换 >=2 主行动（如 1 特换 2 动）：第 1 动覆盖 action.main，多出部分按溢出动数折算差值
                     double mainRef = valueProfile.GetEffectValue("action.main", r);
                     extraBudgetVal += (summary.SelfDelta.MainActionCount - 1) * (effOverflow - mainRef);
+                    extraTag = "extra_action:multi_main_overflow";
                 }
             }
+            result.ExtraBudgetValue = extraBudgetVal;
+            result.ExtraBudgetSourceTag = extraTag;
+            result.MechanismScoreBonus = summary.MechanismScoreBonus;
 
             double oppHarmBonus = 0.0;
             if (summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
@@ -288,12 +433,31 @@ namespace YC.AI.Valuation
                     if (imp == null || imp.TargetPlayerId <= 0 || imp.TargetPlayerId == selfPlayerId || imp.IsUnknownAmount)
                         continue;
                     double oppV = valueProfile.EvaluateDelta(imp.TargetDelta, r, isExchange: false).TotalValue;
-                    if (oppV < 0) oppHarmBonus += (-oppV) * valueProfile.Profile.OpponentHarmWeight;
-                    else if (oppV > 0) oppHarmBonus -= oppV * valueProfile.Profile.OpponentHarmWeight * 0.6;
+                    if (oppV < 0)
+                    {
+                        oppHarmBonus += (-oppV) * valueProfile.Profile.OpponentHarmWeight;
+                        opponentImpactTags?.Add($"opponent_harm:p{imp.TargetPlayerId}");
+                    }
+                    else if (oppV > 0)
+                    {
+                        oppHarmBonus -= oppV * valueProfile.Profile.OpponentHarmWeight * 0.6;
+                        opponentImpactTags?.Add($"opponent_benefit_penalty:p{imp.TargetPlayerId}");
+                    }
                 }
             }
+            result.OpponentImpactValue = oppHarmBonus;
+            return result;
+        }
 
-            return assetVal + extraBudgetVal + summary.MechanismScoreBonus + oppHarmBonus;
+        public static double EvaluateSummaryNetValue(
+            CandidateEffectSummary summary,
+            ValueProfileService valueProfile,
+            GameStateView view,
+            int selfPlayerId,
+            int round,
+            double overflowActionValue = 10.0)
+        {
+            return EvaluateSummaryCore(summary, valueProfile, view, selfPlayerId, round, overflowActionValue).TotalValue;
         }
 
         public static bool CanAffordDelta(ResourceSet resources, AssetDelta delta)
@@ -416,7 +580,23 @@ namespace YC.AI.Valuation
             public bool PreserveDirectConditionNetValue;
             public AssetDelta PendingCostDelta;
             public IMapQueryService MapQuery;
+            public double OverflowActionValue = 10.0;
+            public bool OuterConsumesMainAction;
+            public int ConsumedOuterMainActionSlots;
             public Dictionary<string, int> PinnedLocationPlacements = new Dictionary<string, int>(StringComparer.Ordinal);
+            public HashSet<string> ActiveContinuationKeys = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        private static bool TryConsumeAsBonusAction(bool innerConsumeMain, AnalysisContext ctx)
+        {
+            if (innerConsumeMain) return false;
+            if (ctx.OuterConsumesMainAction && ctx.ConsumedOuterMainActionSlots == 0)
+            {
+                // 外层特殊行动本身已经支付过 1 次主要行动额度，其体内第一条主行动属于 1 换 1 本体，不重复记作额外补动
+                ctx.ConsumedOuterMainActionSlots = 1;
+                return false;
+            }
+            return true;
         }
 
         private CandidateEffectSummary EvaluateSingleSpec(
@@ -442,6 +622,7 @@ namespace YC.AI.Valuation
             string typeId = spec.EffectTypeId ?? string.Empty;
             var args = spec.NormalizedArguments;
             bool hasContinuation = !string.IsNullOrEmpty(spec.CompletionHandlerId);
+            bool continuationHandledByPreview = false;
 
             // 1. 条件式（effect.flow.condition）
             if (typeId == EffectTypeIds.Condition)
@@ -755,12 +936,20 @@ namespace YC.AI.Valuation
                 }
                 else
                 {
-                    int usable = Math.Min(count, Math.Max(0, ctx.VirtualSupplyRemaining));
+                    int effectiveCount = count;
+                    if (!ctx.IgnoreCurrentAffordability &&
+                        string.Equals(filter, "opponent", StringComparison.OrdinalIgnoreCase) &&
+                        ctx.View?.Map?.Influences != null)
+                    {
+                        int oppCount = ctx.View.Map.Influences.Count(i => i != null && i.PlayerId > 0 && i.PlayerId != ctx.SelfPlayerId);
+                        effectiveCount = Math.Min(count, oppCount);
+                    }
+                    int usable = Math.Min(effectiveCount, Math.Max(0, ctx.VirtualSupplyRemaining));
                     ctx.VirtualSupplyRemaining = Math.Max(0, ctx.VirtualSupplyRemaining - usable);
                     s.SelfDelta.ReplaceInfluenceCount += usable;
-                    if (count > usable)
+                    if (effectiveCount > usable)
                     {
-                        s.SelfDelta.RemoveInfluenceCount += (count - usable);
+                        s.SelfDelta.RemoveInfluenceCount += (effectiveCount - usable);
                     }
                 }
                 quantified = true;
@@ -793,7 +982,7 @@ namespace YC.AI.Valuation
                     {
                         s.SelfDelta.BuildFacilityCount += 1;
                         s.MechanismScoreBonus += 15.0;
-                        if (!consumeMain) s.ExtraActionCount += 1;
+                        if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
                     }
                 }
                 else
@@ -805,16 +994,22 @@ namespace YC.AI.Valuation
             }
             else if (typeId == CityMoveEffectTypeIds.Move)
             {
-                bool waive = ReadBool(args, "waiveBaseCost", false);
+                bool waive = ReadBool(args, "waiveBaseCost", false) ||
+                             string.Equals(ReadString(args, "costPolicy"), "waived", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(ReadString(args, "movementMode"), "free", StringComparison.OrdinalIgnoreCase);
                 bool consumeMain = ReadBool(args, "consumeMainAction", false);
                 s.UnboundCityMoveCount += 1;
+                if (string.Equals(spec.CompletionHandlerId, "city-styles.composite.after_move", StringComparison.Ordinal))
+                {
+                    s.HasTraversedRoutePlacement = true;
+                }
                 if (ctx.VirtualSupplyRemaining > 0)
                 {
                     ctx.VirtualSupplyRemaining--;
                     s.SelfDelta.PlaceInfluenceCount += 1;
                 }
                 if (!waive) s.SelfDelta.OriginiumShard -= 2;
-                if (!consumeMain && ctx.Round <= 5)
+                if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5)
                 {
                     // 前期不占主行动的移动：由长期规划溢出动数用途估算补动价值，仅额外计入免路费差值
                     s.ExtraActionCount += 1;
@@ -835,7 +1030,7 @@ namespace YC.AI.Valuation
                     ctx.VirtualSupplyRemaining--;
                     s.SelfDelta.PlaceInfluenceCount += 1;
                 }
-                if (!consumeMain && ctx.Round <= 5)
+                if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5)
                 {
                     s.ExtraActionCount += 1;
                     s.MechanismScoreBonus += 2.0;
@@ -947,7 +1142,38 @@ namespace YC.AI.Valuation
             }
             else if (typeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule)
             {
-                s.MechanismScoreBonus += 16.0;
+                int targetPid = ReadPlayerArg(args, "player", ctx.SelfPlayerId);
+                bool grantEffective = true;
+                if (!ctx.IgnoreCurrentAffordability && ctx.View != null)
+                {
+                    bool isStartPlayer = ctx.View.StartPlayerId == targetPid;
+                    var targetPlayer = ctx.View.Players?.FirstOrDefault(p => p != null && p.PlayerId == targetPid);
+                    bool noUsableCard = targetPlayer != null &&
+                                        (targetPlayer.UsedCharacterThisRound ||
+                                         !targetPlayer.HasCoveredCharacterCard ||
+                                         targetPlayer.CharacterCardLockedThisTurn);
+                    int curSeq = ctx.View.Round >= 1 && (ctx.View.Phase == GamePhase.ActionRound1 || ctx.View.Phase == GamePhase.ActionRound2)
+                        ? (ctx.View.Round - 1) * 2 + (ctx.View.Phase == GamePhase.ActionRound2 ? 2 : 1)
+                        : -1;
+                    bool alreadyGranted = (curSeq > 0 && ctx.View.Effects != null && ctx.View.Effects.Any(e =>
+                                               e != null &&
+                                               e.PlayerId == targetPid &&
+                                               e.EffectTypeId == LuaDomainEffectTypeIds.SetCharacterDoubleUseRule &&
+                                               e.Status == EffectNodeStatus.Completed &&
+                                               ReadInt(e.NormalizedArguments, "expiresActionRoundSequence", -1) == curSeq)) ||
+                                          (ctx.View.CharacterUses != null && ctx.View.CharacterUses.Any(u =>
+                                               u != null && u.ExecutingPlayerId == targetPid && u.DoubleUseGranted && !u.Finished));
+                    if (isStartPlayer || noUsableCard || alreadyGranted)
+                    {
+                        grantEffective = false;
+                    }
+                }
+                if (grantEffective)
+                {
+                    s.GrantsActionRoundCharacterDoubleUse = true;
+                    s.ActionRoundDoubleUseFallbackAdded = true;
+                    s.MechanismScoreBonus += 10.0;
+                }
                 quantified = true;
             }
             else if (typeId == LuaDomainEffectTypeIds.OpenPlayerTaskGroup)
@@ -958,6 +1184,54 @@ namespace YC.AI.Valuation
             else if (typeId == LuaDomainEffectTypeIds.DeclareCityStyle || typeId == ContentLifecycleEffectExecutor.ReturnMarkerTypeId)
             {
                 s.MechanismScoreBonus += 6.0;
+                quantified = true;
+            }
+            else if (typeId == CityStyleMarkerReturnChoice.TypeId)
+            {
+                int targetPid = ReadPlayerArg(args, "player", ctx.SelfPlayerId);
+                if (ctx.IgnoreCurrentAffordability)
+                {
+                    s.MechanismScoreBonus += ctx.DefaultAsCost ? -6.0 : 6.0;
+                }
+                else
+                {
+                    var targetPl = ctx.View?.Players?.FirstOrDefault(p => p != null && p.PlayerId == targetPid) ?? ctx.SelfPlayer;
+                    var lv2WithMarkerUses = new List<int>();
+                    if (targetPl?.DeclaredCityStyles != null)
+                    {
+                        foreach (var decl in targetPl.DeclaredCityStyles)
+                        {
+                            if (decl == null || string.IsNullOrEmpty(decl.MarkerArea) || string.IsNullOrEmpty(decl.CityStyleId))
+                                continue;
+                            int styleLv = ctx.PreviewState?.ContentDefinitions?.CityStyles?
+                                .FirstOrDefault(cs => cs != null && string.Equals(cs.CityStyleId, decl.CityStyleId, StringComparison.Ordinal))?.Level ?? 0;
+                            if (styleLv == 0 && YC.Domain.CityStyles.CityStyleDatabase.IsInitialized &&
+                                YC.Domain.CityStyles.CityStyleDatabase.TryGet(decl.CityStyleId, out var csDef) && csDef != null)
+                            {
+                                styleLv = csDef.Level;
+                            }
+                            if (styleLv == 2)
+                            {
+                                lv2WithMarkerUses.Add(Math.Max(0, decl.RemainingSpecialActionUses));
+                            }
+                        }
+                    }
+
+                    bool hasAnyReturnable = lv2WithMarkerUses.Count > 0 ||
+                                            (ctx.PreviewState != null && CityStyleMarkerReturn.Candidates(ctx.PreviewState, targetPid).Count > 0);
+                    if (!hasAnyReturnable)
+                    {
+                        s.MechanismScoreBonus -= 35.0;
+                    }
+                    else
+                    {
+                        int minRemUses = lv2WithMarkerUses.Count > 0 ? lv2WithMarkerUses.Min() : 1;
+                        if (minRemUses > 0)
+                        {
+                            s.MechanismScoreBonus -= minRemUses * 6.0;
+                        }
+                    }
+                }
                 quantified = true;
             }
             else if (typeId == ContentLifecycleEffectExecutor.RetireFacilityTypeId)
@@ -1071,13 +1345,40 @@ namespace YC.AI.Valuation
                 EvaluateItemTransferSpec(spec, ctx, s, ref quantified, ref hasUncovered);
             }
 
-            // 10. 骰子与动态完成回调（先标定量化部分，保留覆盖度提示）
+            // 10. 骰子、纯选单壳与动态完成回调（优先消费 Lua/配置侧结构化估值预览协议）
             else if (typeId == LuaDomainEffectTypeIds.RollDice)
             {
-                s.MechanismScoreBonus += 5.0;
-                quantified = true;
-                hasUncovered = true;
-                s.CoverageGaps.Add("dice_roll");
+                if (depth < MaxRecursionDepth && TryResolveStructuredPreviewForSpec(spec, ctx, out var dicePreview))
+                {
+                    var prevDefaultCost = ctx.DefaultAsCost;
+                    ctx.DefaultAsCost = false;
+                    try
+                    {
+                        var diceSum = EvaluateValuationPreviewNode(dicePreview, ctx, depth + 1, out bool dq, out bool dunc);
+                        MergeSummary(s, diceSum);
+                        quantified |= dq;
+                        hasUncovered |= dunc;
+                    }
+                    finally
+                    {
+                        ctx.DefaultAsCost = prevDefaultCost;
+                    }
+                    continuationHandledByPreview = true;
+                }
+                else
+                {
+                    s.MechanismScoreBonus += 5.0;
+                    quantified = true;
+                    hasUncovered = true;
+                    s.CoverageGaps.Add("dice_roll");
+                }
+            }
+            else if (hasContinuation &&
+                     (typeId == FacilitySelectionEffectExecutor.PanelTypeId ||
+                      typeId == CarrierTokenPairReturnChoice.TypeId ||
+                      typeId == CarrierTokenPairReturnChoice.SecondTypeId))
+            {
+                // 纯目标/载体面板选择壳：真实收益与代价由其 WithContext 续体或结构化预览展开
             }
             else
             {
@@ -1085,34 +1386,10 @@ namespace YC.AI.Valuation
                 s.CoverageGaps.Add("effect_spec:" + typeId);
             }
 
-            // 若 Spec 挂有动态 CompletionHandlerId（说明后续收益要在运行后二次展开），优先通过 EffectRegistry 实时预览续接效果
-            if (hasContinuation)
+            // 若 Spec 挂有动态 CompletionHandlerId（说明后续收益要在运行后二次展开），优先消费结构化预览协议，其次实时预览续接效果
+            if (hasContinuation && !continuationHandledByPreview)
             {
-                bool contResolved = false;
-                if (depth < MaxRecursionDepth &&
-                    ctx.EffectRegistry != null &&
-                    ctx.PreviewState != null &&
-                    ctx.EffectRegistry.TryPreviewContinuationSpecs(ctx.PreviewState, ctx.SelfPlayerId, spec, out var contSpecs) &&
-                    contSpecs != null && contSpecs.Count > 0)
-                {
-                    var contSum = EvaluateSpecList(contSpecs, ctx, depth + 1, out bool contQ, out bool contUnc);
-                    MergeSummary(s, contSum);
-                    quantified |= contQ;
-                    hasUncovered |= contUnc;
-                    contResolved = true;
-                }
-                else if (TryGetBuiltinLuaSummary(spec.CompletionHandlerId, out var handlerLua))
-                {
-                    MergeSummary(s, handlerLua);
-                    quantified = true;
-                    contResolved = true;
-                }
-
-                if (!contResolved)
-                {
-                    hasUncovered = true;
-                    s.CoverageGaps.Add("completion_handler:" + spec.CompletionHandlerId);
-                }
+                EvaluateSpecContinuation(spec, ctx, depth, s, ref quantified, ref hasUncovered);
             }
 
             // 递归合并 Children（若存在静态子规格）
@@ -1149,6 +1426,7 @@ namespace YC.AI.Valuation
             bool isOptional = spec.AllowDecline || ReadBool(spec.NormalizedArguments, "optional", true);
 
             int savedSupply = ctx.VirtualSupplyRemaining;
+            int savedOuterSlots = ctx.ConsumedOuterMainActionSlots;
 
             // 左式（成本）
             bool prevCost = ctx.DefaultAsCost;
@@ -1168,6 +1446,10 @@ namespace YC.AI.Valuation
             bool leftPayable = ctx.IgnoreCurrentAffordability ||
                                (CanAffordDeltaWithPending(ctx.SelfPlayer?.Resources, leftSum.SelfDelta, ctx.PendingCostDelta) &&
                                 (leftSum.SelfDelta.Score >= 0 || (ctx.SelfPlayer?.Score ?? 0) + Math.Min(0, ctx.PendingCostDelta?.Score ?? 0) >= -leftSum.SelfDelta.Score));
+            if (leftPayable && leftSum.MechanismScoreBonus <= -30.0)
+            {
+                leftPayable = false;
+            }
             if (leftPayable && !ctx.IgnoreCurrentAffordability && leftSum.SelfDelta.RemoveOwnInfluenceCount > 0)
             {
                 int ownOnBoard = ctx.View?.Map?.Influences?.Count(i => i != null && i.PlayerId == ctx.SelfPlayerId) ?? 0;
@@ -1186,6 +1468,10 @@ namespace YC.AI.Valuation
             try
             {
                 rightSum = EvaluateSpecList(groups[1], ctx, depth + 1, out rightQ, out rightUnc);
+                if (!string.IsNullOrEmpty(spec.CompletionHandlerId))
+                {
+                    EvaluateSpecContinuation(spec, ctx, depth, rightSum, ref rightQ, ref rightUnc);
+                }
             }
             finally
             {
@@ -1197,6 +1483,7 @@ namespace YC.AI.Valuation
             if (!leftPayable)
             {
                 ctx.VirtualSupplyRemaining = savedSupply;
+                ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                 if (isOptional && !keepDirectOutcome)
                 {
                     // 可选条件无法支付：放弃代价为 0，净收益 0
@@ -1219,13 +1506,14 @@ namespace YC.AI.Valuation
             MergeSummary(combined, leftSum);
             MergeSummary(combined, rightSum);
 
-            double netVal = EvaluateSummaryNetValue(combined, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round);
+            double netVal = EvaluateSummaryNetValue(combined, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
             if (isOptional && netVal < 0.0 && !rightUnc)
             {
                 if (!keepDirectOutcome)
                 {
                     // 整卡/前瞻模式下可选且净负期望：理性对局可跳过不亏
                     ctx.VirtualSupplyRemaining = savedSupply;
+                    ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                     quantified = true;
                     return new CandidateEffectSummary
                     {
@@ -1273,33 +1561,10 @@ namespace YC.AI.Valuation
             var groups = spec.NestedEffectGroups;
             if (groups == null || groups.Count == 0)
             {
-                string promptKey = ReadString(args, "promptKey");
-                if (string.Equals(promptKey, "effect.influence.replace.target", StringComparison.Ordinal))
-                {
-                    int oppCount = ctx.IgnoreCurrentAffordability
-                        ? 1
-                        : (ctx.View?.Map?.Influences != null
-                            ? ctx.View.Map.Influences.Count(i => i != null && i.PlayerId > 0 && i.PlayerId != ctx.SelfPlayerId)
-                            : 0);
-                    if (oppCount > 0)
-                    {
-                        if (ctx.VirtualSupplyRemaining > 0)
-                        {
-                            ctx.VirtualSupplyRemaining--;
-                            s.SelfDelta.ReplaceInfluenceCount += 1;
-                        }
-                        else
-                        {
-                            s.SelfDelta.RemoveInfluenceCount += 1;
-                        }
-                    }
-                    quantified = true;
-                    return s;
-                }
                 var options = GetProp(args, "options");
                 if (hasCont)
                 {
-                    // 选项本身只做点选（如选目标玩家/地图槽位），真实收益全在 CompletionHandlerId 续接脚本中展开
+                    // 选项本身只做点选（如选目标玩家/地图槽位），真实收益全在结构化预览协议或 CompletionHandlerId 续接脚本中展开
                     return s;
                 }
                 if (options?.Kind == NormalizedValueKind.Array && options.Items != null &&
@@ -1318,15 +1583,17 @@ namespace YC.AI.Valuation
             int minSel = ReadInt(args, "minSelections", 1);
             int maxSel = Math.Max(minSel, ReadInt(args, "maxSelections", minSel));
             int savedSupply = ctx.VirtualSupplyRemaining;
-            var evaluatedBranches = new List<(CandidateEffectSummary Summary, double NetValue, bool Affordable, bool Q, bool Unc, int ConsumedSupply)>();
+            int savedOuterSlots = ctx.ConsumedOuterMainActionSlots;
+            var evaluatedBranches = new List<(CandidateEffectSummary Summary, double NetValue, bool Affordable, bool Q, bool Unc, int ConsumedSupply, int OuterAfter)>();
             for (int i = 0; i < groups.Count; i++)
             {
                 ctx.VirtualSupplyRemaining = savedSupply;
+                ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                 var br = EvaluateSpecList(groups[i], ctx, depth + 1, out bool bq, out bool bunc);
                 int consumed = Math.Max(0, savedSupply - ctx.VirtualSupplyRemaining);
                 bool afford = ctx.IgnoreCurrentAffordability || CanAffordDelta(ctx.SelfPlayer?.Resources, br.SelfDelta);
-                double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round);
-                evaluatedBranches.Add((br, val, afford, bq, bunc, consumed));
+                double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+                evaluatedBranches.Add((br, val, afford, bq, bunc, consumed, ctx.ConsumedOuterMainActionSlots));
             }
 
             var ranked = evaluatedBranches
@@ -1336,6 +1603,7 @@ namespace YC.AI.Valuation
 
             int takeCount = Math.Min(ranked.Count, Math.Max(1, maxSel));
             int totalConsumed = 0;
+            int maxOuterAfter = savedOuterSlots;
             for (int i = 0; i < takeCount; i++)
             {
                 var br = ranked[i];
@@ -1344,8 +1612,10 @@ namespace YC.AI.Valuation
                 quantified |= br.Q;
                 hasUncovered |= br.Unc;
                 totalConsumed += br.ConsumedSupply;
+                if (br.OuterAfter > maxOuterAfter) maxOuterAfter = br.OuterAfter;
             }
             ctx.VirtualSupplyRemaining = Math.Max(0, savedSupply - totalConsumed);
+            ctx.ConsumedOuterMainActionSlots = maxOuterAfter;
 
             return s;
         }
@@ -1373,7 +1643,8 @@ namespace YC.AI.Valuation
             bool allowEnd = ReadBool(spec.NormalizedArguments, "allowEndAction", false);
 
             int savedSupply = ctx.VirtualSupplyRemaining;
-            var rows = new List<(int Index, int MaxExec, CandidateEffectSummary Sum, double StepVal, bool Q, bool Unc, int StepConsumedSupply)>();
+            int savedOuterSlots = ctx.ConsumedOuterMainActionSlots;
+            var rows = new List<(int Index, int MaxExec, CandidateEffectSummary Sum, double StepVal, bool Q, bool Unc, int StepConsumedSupply, int OuterAfter)>();
             for (int i = 0; i < groups.Count; i++)
             {
                 int rowMax = spec.AllocationOptions != null && i < spec.AllocationOptions.Count && spec.AllocationOptions[i] != null
@@ -1382,15 +1653,17 @@ namespace YC.AI.Valuation
                 if (rowMax <= 0) continue;
 
                 ctx.VirtualSupplyRemaining = savedSupply;
+                ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                 var stepSum = EvaluateSpecList(groups[i], ctx, depth + 1, out bool rq, out bool runc);
                 int stepConsumed = Math.Max(0, savedSupply - ctx.VirtualSupplyRemaining);
-                double stepVal = EvaluateSummaryNetValue(stepSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round);
-                rows.Add((i, rowMax, stepSum, stepVal, rq, runc, stepConsumed));
+                double stepVal = EvaluateSummaryNetValue(stepSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+                rows.Add((i, rowMax, stepSum, stepVal, rq, runc, stepConsumed, ctx.ConsumedOuterMainActionSlots));
             }
 
             var ordered = rows.OrderByDescending(r => r.StepVal).ToList();
             int remaining = total;
             int remSupply = savedSupply;
+            int finalOuterSlots = savedOuterSlots;
             var runningDelta = new AssetDelta();
 
             foreach (var row in ordered)
@@ -1413,6 +1686,7 @@ namespace YC.AI.Valuation
                     int beforePlace = s.SelfDelta.PlaceInfluenceCount;
                     runningDelta = trial;
                     MergeSummary(s, row.Sum);
+                    if (row.OuterAfter > finalOuterSlots) finalOuterSlots = row.OuterAfter;
                     if (row.Sum.SelfDelta.PlaceInfluenceCount > 0)
                     {
                         int allowedPlace = Math.Min(row.Sum.SelfDelta.PlaceInfluenceCount, Math.Max(0, remSupply));
@@ -1426,8 +1700,512 @@ namespace YC.AI.Valuation
                 }
             }
             ctx.VirtualSupplyRemaining = remSupply;
+            ctx.ConsumedOuterMainActionSlots = finalOuterSlots;
 
             return s;
+        }
+
+        private bool TryResolveStructuredPreviewForSpec(
+            EffectSpec spec,
+            AnalysisContext ctx,
+            out ValuationPreviewNode preview)
+        {
+            preview = null;
+            if (spec == null || ctx?.EffectRegistry == null || ctx.PreviewState == null)
+                return false;
+
+            string[] keys =
+            {
+                spec.CompletionHandlerId,
+                spec.ContinuationAbilityId,
+                spec.SourceId
+            };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                string key = keys[i];
+                if (string.IsNullOrEmpty(key)) continue;
+                if (ctx.EffectRegistry.TryPreviewStructuredValuation(
+                    ctx.PreviewState,
+                    ctx.SelfPlayerId,
+                    key,
+                    out preview,
+                    sourceItemId: spec.ContinuationContentInstanceId ?? string.Empty,
+                    activeFaceId: string.Empty,
+                    triggerSpec: spec) &&
+                    preview != null)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void EvaluateSpecContinuation(
+            EffectSpec spec,
+            AnalysisContext ctx,
+            int depth,
+            CandidateEffectSummary target,
+            ref bool quantified,
+            ref bool hasUncovered)
+        {
+            if (spec == null || string.IsNullOrEmpty(spec.CompletionHandlerId)) return;
+
+            string cycleKey = (spec.CompletionHandlerId ?? string.Empty) + "|" +
+                              (spec.EffectTypeId ?? string.Empty) + "|" +
+                              (spec.ContinuationContext != null ? spec.ContinuationContext.ToDeterministicString() : string.Empty);
+            if (!ctx.ActiveContinuationKeys.Add(cycleKey))
+            {
+                // 同阶段续体自循环：终止展开，不重复叠加，也不误标缺口
+                return;
+            }
+
+            bool prevDefaultCost = ctx.DefaultAsCost;
+            ctx.DefaultAsCost = false;
+            try
+            {
+                bool contResolved = false;
+                if (depth < MaxRecursionDepth && TryResolveStructuredPreviewForSpec(spec, ctx, out var previewNode))
+                {
+                    var previewSum = EvaluateValuationPreviewNode(previewNode, ctx, depth + 1, out bool pq, out bool punc);
+                    MergeSummary(target, previewSum);
+                    quantified |= pq;
+                    hasUncovered |= punc;
+                    contResolved = true;
+                }
+                else if (depth < MaxRecursionDepth &&
+                         ctx.EffectRegistry != null &&
+                         ctx.PreviewState != null &&
+                         ctx.EffectRegistry.TryPreviewContinuationSpecs(ctx.PreviewState, ctx.SelfPlayerId, spec, out var contSpecs))
+                {
+                    if (contSpecs != null && contSpecs.Count > 0)
+                    {
+                        var contSum = EvaluateSpecList(contSpecs, ctx, depth + 1, out bool contQ, out bool contUnc);
+                        MergeSummary(target, contSum);
+                        quantified |= contQ;
+                        hasUncovered |= contUnc;
+                    }
+                    contResolved = true;
+                }
+                else if (TryGetBuiltinLuaSummary(spec.CompletionHandlerId, out var handlerLua))
+                {
+                    MergeSummary(target, handlerLua);
+                    quantified = true;
+                    contResolved = true;
+                }
+
+                if (!contResolved)
+                {
+                    hasUncovered = true;
+                    target.CoverageGaps.Add("completion_handler:" + spec.CompletionHandlerId);
+                }
+            }
+            finally
+            {
+                ctx.DefaultAsCost = prevDefaultCost;
+                ctx.ActiveContinuationKeys.Remove(cycleKey);
+            }
+        }
+
+        private CandidateEffectSummary EvaluateValuationPreviewNode(
+            ValuationPreviewNode node,
+            AnalysisContext ctx,
+            int depth,
+            out bool quantified,
+            out bool hasUncovered)
+        {
+            quantified = false;
+            hasUncovered = false;
+            var result = new CandidateEffectSummary { CoverageLevel = ValuationCoverageLevel.Full };
+            if (node == null) return result;
+
+            if (depth > MaxRecursionDepth)
+            {
+                hasUncovered = true;
+                result.CoverageLevel = ValuationCoverageLevel.Partial;
+                result.CoverageGaps.Add("valuation_preview_depth_limit");
+                return result;
+            }
+
+            int savedSupply = ctx.VirtualSupplyRemaining;
+
+            // 1. 节点自身附带的声明式纯查询摘要
+            if (node.Summary != null)
+            {
+                MergePreviewSummaryInto(result, node.Summary, ctx);
+                quantified = true;
+            }
+
+            // 2. 节点自身附带的真实 EffectSpec 列表
+            if (node.Effects != null && node.Effects.Count > 0)
+            {
+                var effSum = EvaluateSpecList(node.Effects, ctx, depth + 1, out bool eq, out bool eunc);
+                MergeSummary(result, effSum);
+                quantified |= eq;
+                hasUncovered |= eunc;
+            }
+
+            // 3. 子分支按协议模式合并（sequence / best_of / weighted_average / best_of_rolls）
+            if (node.Branches != null && node.Branches.Count > 0)
+            {
+                string mode = ValuationPreviewModes.Normalize(node.Mode);
+                if (mode == ValuationPreviewModes.Sequence)
+                {
+                    for (int i = 0; i < node.Branches.Count; i++)
+                    {
+                        var br = EvaluateValuationPreviewNode(node.Branches[i], ctx, depth + 1, out bool bq, out bool bunc);
+                        MergeSummary(result, br);
+                        quantified |= bq;
+                        hasUncovered |= bunc;
+                    }
+                }
+                else if (mode == ValuationPreviewModes.BestOf)
+                {
+                    int preBranchSupply = ctx.VirtualSupplyRemaining;
+                    CandidateEffectSummary bestSum = null;
+                    double bestVal = double.NegativeInfinity;
+                    bool bestAfford = false;
+                    bool bestQ = false;
+                    bool bestUnc = false;
+                    int bestRemSupply = preBranchSupply;
+
+                    for (int i = 0; i < node.Branches.Count; i++)
+                    {
+                        ctx.VirtualSupplyRemaining = preBranchSupply;
+                        var br = EvaluateValuationPreviewNode(node.Branches[i], ctx, depth + 1, out bool bq, out bool bunc);
+                        bool afford = CanAffordPreviewSummary(ctx, br);
+                        double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+                        if (bestSum == null ||
+                            (afford && !bestAfford) ||
+                            (afford == bestAfford && val > bestVal))
+                        {
+                            bestSum = br;
+                            bestVal = val;
+                            bestAfford = afford;
+                            bestQ = bq;
+                            bestUnc = bunc;
+                            bestRemSupply = ctx.VirtualSupplyRemaining;
+                        }
+                    }
+
+                    bool keepDirect = ctx.PreserveDirectConditionNetValue && depth == 0;
+                    if (bestSum != null && !bestAfford && !ctx.IgnoreCurrentAffordability)
+                    {
+                        ctx.VirtualSupplyRemaining = preBranchSupply;
+                        quantified = true;
+                        if (!node.Optional || keepDirect)
+                        {
+                            result.MechanismScoreBonus -= 35.0;
+                        }
+                    }
+                    else if (bestSum != null && (!node.Optional || bestVal > 0.0 || bestUnc || keepDirect))
+                    {
+                        MergeSummary(result, bestSum);
+                        quantified |= bestQ;
+                        hasUncovered |= bestUnc;
+                        ctx.VirtualSupplyRemaining = bestRemSupply;
+                    }
+                    else
+                    {
+                        ctx.VirtualSupplyRemaining = preBranchSupply;
+                        quantified = true;
+                    }
+                }
+                else if (mode == ValuationPreviewModes.WeightedAverage || mode == ValuationPreviewModes.BestOfRolls)
+                {
+                    int preBranchSupply = ctx.VirtualSupplyRemaining;
+                    int rolls = mode == ValuationPreviewModes.BestOfRolls ? Math.Max(1, Math.Min(ValuationPreviewNode.MaxRolls, node.Rolls)) : 1;
+                    var evaluated = new List<(CandidateEffectSummary Sum, double NetVal, double Weight, int ConsumedSupply, bool Q, bool Unc)>(node.Branches.Count);
+                    double totalWeight = 0.0;
+
+                    for (int i = 0; i < node.Branches.Count; i++)
+                    {
+                        var branchNode = node.Branches[i];
+                        double w = branchNode != null && branchNode.Weight > 0.0 && !double.IsNaN(branchNode.Weight) && !double.IsInfinity(branchNode.Weight)
+                            ? branchNode.Weight
+                            : 1.0;
+                        ctx.VirtualSupplyRemaining = preBranchSupply;
+                        var br = EvaluateValuationPreviewNode(branchNode, ctx, depth + 1, out bool bq, out bool bunc);
+                        int consumed = Math.Max(0, preBranchSupply - ctx.VirtualSupplyRemaining);
+                        double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+                        evaluated.Add((br, val, w, consumed, bq, bunc));
+                        totalWeight += w;
+                    }
+
+                    if (evaluated.Count > 0 && totalWeight > 0.0)
+                    {
+                        var probs = new double[evaluated.Count];
+                        if (rolls <= 1)
+                        {
+                            for (int i = 0; i < evaluated.Count; i++)
+                                probs[i] = evaluated[i].Weight / totalWeight;
+                        }
+                        else
+                        {
+                            // k 次独立抽样取最优：按估值升序分组，同估值分支按权重对称分摊 F_high^k - F_low^k（精确封闭解）
+                            var order = Enumerable.Range(0, evaluated.Count)
+                                .OrderBy(idx => evaluated[idx].NetVal)
+                                .ToList();
+                            double cdfPrev = 0.0;
+                            double powPrev = 0.0;
+                            int rank = 0;
+                            while (rank < order.Count)
+                            {
+                                double baseVal = evaluated[order[rank]].NetVal;
+                                int end = rank + 1;
+                                double tieWeight = evaluated[order[rank]].Weight;
+                                while (end < order.Count && Math.Abs(evaluated[order[end]].NetVal - baseVal) <= 1e-9)
+                                {
+                                    tieWeight += evaluated[order[end]].Weight;
+                                    end++;
+                                }
+                                double cdfCur = end == order.Count ? 1.0 : Math.Min(1.0, cdfPrev + tieWeight / totalWeight);
+                                double powCur = Math.Pow(cdfCur, rolls);
+                                double groupProb = Math.Max(0.0, powCur - powPrev);
+                                for (int t = rank; t < end; t++)
+                                {
+                                    int idx = order[t];
+                                    probs[idx] = tieWeight > 0.0 ? groupProb * (evaluated[idx].Weight / tieWeight) : 0.0;
+                                }
+                                cdfPrev = cdfCur;
+                                powPrev = powCur;
+                                rank = end;
+                            }
+                        }
+
+                        var weightedSummary = BuildExactWeightedExpectedSummary(evaluated, probs, ctx, out double avgConsumed, out bool wq, out bool wunc);
+                        MergeSummary(result, weightedSummary);
+                        quantified |= wq;
+                        hasUncovered |= wunc;
+                        ctx.VirtualSupplyRemaining = Math.Max(0, preBranchSupply - (int)Math.Round(avgConsumed));
+                    }
+                    else
+                    {
+                        ctx.VirtualSupplyRemaining = preBranchSupply;
+                    }
+                }
+            }
+
+            if (node.Optional)
+            {
+                result.IsOptional = true;
+                bool keepDirectOutcome = ctx.PreserveDirectConditionNetValue && depth == 0;
+                bool affordable = CanAffordPreviewSummary(ctx, result);
+                if (!affordable && !ctx.IgnoreCurrentAffordability)
+                {
+                    ctx.VirtualSupplyRemaining = savedSupply;
+                    quantified = true;
+                    if (!keepDirectOutcome)
+                    {
+                        return new CandidateEffectSummary
+                        {
+                            IsOptional = true,
+                            IsExchange = result.IsExchange,
+                            CoverageLevel = ValuationCoverageLevel.Full
+                        };
+                    }
+                    return new CandidateEffectSummary
+                    {
+                        IsOptional = true,
+                        IsExchange = result.IsExchange,
+                        MechanismScoreBonus = -35.0,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    };
+                }
+
+                double net = EvaluateSummaryNetValue(result, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+                if (net < 0.0 && !hasUncovered && !keepDirectOutcome)
+                {
+                    ctx.VirtualSupplyRemaining = savedSupply;
+                    quantified = true;
+                    return new CandidateEffectSummary
+                    {
+                        IsOptional = true,
+                        IsExchange = result.IsExchange,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    };
+                }
+            }
+
+            return result;
+        }
+
+        private static bool CanAffordPreviewSummary(AnalysisContext ctx, CandidateEffectSummary summary)
+        {
+            if (ctx == null || ctx.IgnoreCurrentAffordability || summary?.SelfDelta == null)
+                return true;
+            var d = summary.SelfDelta;
+            if (!CanAffordDeltaWithPending(ctx.SelfPlayer?.Resources, d, ctx.PendingCostDelta))
+                return false;
+            if (d.Score < 0 && (ctx.SelfPlayer?.Score ?? 0) + Math.Min(0, ctx.PendingCostDelta?.Score ?? 0) < -d.Score)
+                return false;
+            if (d.RemoveOwnInfluenceCount > 0 && ctx.View?.Map?.Influences != null)
+            {
+                int ownOnBoard = ctx.View.Map.Influences.Count(i => i != null && i.PlayerId == ctx.SelfPlayerId);
+                if (ownOnBoard < d.RemoveOwnInfluenceCount)
+                    return false;
+            }
+            return true;
+        }
+
+        private static CandidateEffectSummary BuildExactWeightedExpectedSummary(
+            List<(CandidateEffectSummary Sum, double NetVal, double Weight, int ConsumedSupply, bool Q, bool Unc)> evaluated,
+            double[] probs,
+            AnalysisContext ctx,
+            out double avgConsumedSupply,
+            out bool quantified,
+            out bool hasUncovered)
+        {
+            avgConsumedSupply = 0.0;
+            quantified = false;
+            hasUncovered = false;
+
+            double expectedNetValue = 0.0;
+            double dOri = 0, dSh = 0, dIr = 0, dPure = 0, dGold = 0, dScore = 0;
+            double dPlace = 0, dRem = 0, dRemOwn = 0, dDelRemOwn = 0, dRep = 0, dMove = 0;
+            double dMain = 0, dEntUp = 0, dEntSpec = 0, dCov = 0, dBuild = 0, dExtra = 0;
+            bool anyExchange = false;
+
+            var collectedGaps = new List<string>();
+            for (int i = 0; i < evaluated.Count; i++)
+            {
+                double p = probs[i];
+                if (p <= 0.0) continue;
+                var e = evaluated[i];
+                var d = e.Sum.SelfDelta;
+                expectedNetValue += p * e.NetVal;
+                avgConsumedSupply += p * e.ConsumedSupply;
+                quantified |= e.Q;
+                hasUncovered |= e.Unc;
+                if (e.Sum.IsExchange) anyExchange = true;
+                if (e.Sum.CoverageGaps != null && e.Sum.CoverageGaps.Count > 0)
+                {
+                    for (int g = 0; g < e.Sum.CoverageGaps.Count; g++)
+                    {
+                        string gap = e.Sum.CoverageGaps[g];
+                        if (!string.IsNullOrEmpty(gap) && !collectedGaps.Contains(gap))
+                            collectedGaps.Add(gap);
+                    }
+                }
+
+                if (d != null)
+                {
+                    dOri += p * d.Originium;
+                    dSh += p * d.OriginiumShard;
+                    dIr += p * d.Iron;
+                    dPure += p * d.PureOriginium;
+                    dGold += p * d.GoldVoucher;
+                    dScore += p * d.Score;
+                    dPlace += p * d.PlaceInfluenceCount;
+                    dRem += p * d.RemoveInfluenceCount;
+                    dRemOwn += p * d.RemoveOwnInfluenceCount;
+                    dDelRemOwn += p * d.DelayedRemoveOwnInfluenceCount;
+                    dRep += p * d.ReplaceInfluenceCount;
+                    dMove += p * d.MoveInfluenceCount;
+                    dMain += p * d.MainActionCount;
+                    dEntUp += p * d.EnterpriseUpgradeCount;
+                    dEntSpec += p * d.EnterpriseSpecialCount;
+                    dCov += p * d.CoverCharacterCount;
+                    dBuild += p * d.BuildFacilityCount;
+                }
+                dExtra += p * e.Sum.ExtraActionCount;
+            }
+
+            var outSum = new CandidateEffectSummary
+            {
+                IsExchange = anyExchange,
+                ExtraActionCount = (int)Math.Round(dExtra),
+                CoverageLevel = hasUncovered ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full,
+                CoverageGaps = collectedGaps,
+                SelfDelta = new AssetDelta
+                {
+                    Originium = (int)Math.Round(dOri),
+                    OriginiumShard = (int)Math.Round(dSh),
+                    Iron = (int)Math.Round(dIr),
+                    PureOriginium = (int)Math.Round(dPure),
+                    GoldVoucher = (int)Math.Round(dGold),
+                    Score = (int)Math.Round(dScore),
+                    PlaceInfluenceCount = (int)Math.Round(dPlace),
+                    RemoveInfluenceCount = (int)Math.Round(dRem),
+                    RemoveOwnInfluenceCount = (int)Math.Round(dRemOwn),
+                    DelayedRemoveOwnInfluenceCount = (int)Math.Round(dDelRemOwn),
+                    ReplaceInfluenceCount = (int)Math.Round(dRep),
+                    MoveInfluenceCount = (int)Math.Round(dMove),
+                    MainActionCount = (int)Math.Round(dMain),
+                    EnterpriseUpgradeCount = (int)Math.Round(dEntUp),
+                    EnterpriseSpecialCount = (int)Math.Round(dEntSpec),
+                    CoverCharacterCount = (int)Math.Round(dCov),
+                    BuildFacilityCount = (int)Math.Round(dBuild)
+                }
+            };
+
+            // 整数取整残差精确吸收到 MechanismScoreBonus，保证 EvaluateSummaryNetValue 严格等于精确期望 E[V]
+            double roundedVal = EvaluateSummaryNetValue(outSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+            outSum.MechanismScoreBonus += (expectedNetValue - roundedVal);
+            return outSum;
+        }
+
+        private static void MergePreviewSummaryInto(CandidateEffectSummary target, ValuationPreviewSummary src, AnalysisContext ctx)
+        {
+            if (target == null || src == null) return;
+            if (src.Delta != null)
+            {
+                target.SelfDelta.Originium += src.Delta.Originium;
+                target.SelfDelta.OriginiumShard += src.Delta.OriginiumShard;
+                target.SelfDelta.Iron += src.Delta.Iron;
+                target.SelfDelta.PureOriginium += src.Delta.PureOriginium;
+                target.SelfDelta.GoldVoucher += src.Delta.GoldVoucher;
+                target.SelfDelta.Score += src.Delta.Score;
+                target.SelfDelta.PlaceInfluenceCount += src.Delta.PlaceInfluence;
+                target.SelfDelta.RemoveInfluenceCount += src.Delta.RemoveInfluence;
+                target.SelfDelta.RemoveOwnInfluenceCount += src.Delta.RemoveOwnInfluence;
+                target.SelfDelta.DelayedRemoveOwnInfluenceCount += src.Delta.DelayedRemoveOwnInfluence;
+                target.SelfDelta.ReplaceInfluenceCount += src.Delta.ReplaceInfluence;
+                target.SelfDelta.MoveInfluenceCount += src.Delta.MoveInfluence;
+                target.SelfDelta.MainActionCount += src.Delta.MainAction;
+                target.SelfDelta.EnterpriseUpgradeCount += src.Delta.EnterpriseUpgrade;
+                target.SelfDelta.EnterpriseSpecialCount += src.Delta.EnterpriseSpecial;
+                target.SelfDelta.CoverCharacterCount += src.Delta.CoverCharacter;
+                target.SelfDelta.BuildFacilityCount += src.Delta.BuildFacility;
+            }
+            target.MechanismScoreBonus += src.MechanismBonus;
+            if (src.IsExchange) target.IsExchange = true;
+            if (src.IsOptional) target.IsOptional = true;
+            if (src.IncludesWholeActionBudget) target.IncludesWholeActionBudget = true;
+            if (src.ConsumesMainAction) target.ConsumesMainAction = true;
+            target.ExtraActionCount += src.ExtraActionCount;
+
+            if (src.OpponentImpacts != null && src.OpponentImpacts.Count > 0)
+            {
+                int fallbackOppId = ctx?.View?.Players?.FirstOrDefault(p => p != null && p.PlayerId > 0 && p.PlayerId != ctx.SelfPlayerId)?.PlayerId ?? -1;
+                for (int i = 0; i < src.OpponentImpacts.Count; i++)
+                {
+                    var imp = src.OpponentImpacts[i];
+                    if (imp == null) continue;
+                    int pid = imp.PlayerId > 0 ? imp.PlayerId : fallbackOppId;
+                    if (pid <= 0 || pid == ctx.SelfPlayerId) continue;
+                    AddOpponentDelta(target, pid, d =>
+                    {
+                        if (imp.Delta == null) return;
+                        d.Originium += imp.Delta.Originium;
+                        d.OriginiumShard += imp.Delta.OriginiumShard;
+                        d.Iron += imp.Delta.Iron;
+                        d.PureOriginium += imp.Delta.PureOriginium;
+                        d.GoldVoucher += imp.Delta.GoldVoucher;
+                        d.Score += imp.Delta.Score;
+                        d.PlaceInfluenceCount += imp.Delta.PlaceInfluence;
+                        d.RemoveInfluenceCount += imp.Delta.RemoveInfluence;
+                        d.RemoveOwnInfluenceCount += imp.Delta.RemoveOwnInfluence;
+                        d.DelayedRemoveOwnInfluenceCount += imp.Delta.DelayedRemoveOwnInfluence;
+                        d.ReplaceInfluenceCount += imp.Delta.ReplaceInfluence;
+                        d.MoveInfluenceCount += imp.Delta.MoveInfluence;
+                        d.MainActionCount += imp.Delta.MainAction;
+                        d.EnterpriseUpgradeCount += imp.Delta.EnterpriseUpgrade;
+                        d.EnterpriseSpecialCount += imp.Delta.EnterpriseSpecial;
+                        d.CoverCharacterCount += imp.Delta.CoverCharacter;
+                        d.BuildFacilityCount += imp.Delta.BuildFacility;
+                    });
+                }
+            }
         }
 
         private CandidateEffectSummary EvaluateSpecList(
@@ -2274,7 +3052,7 @@ namespace YC.AI.Valuation
             {
                 s.SelfDelta.BuildFacilityCount += 1;
                 if (disc > 0) s.MechanismScoreBonus += disc * 2.5;
-                if (!consumeMain) s.ExtraActionCount += 1;
+                if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
                 return;
             }
 
@@ -2294,7 +3072,7 @@ namespace YC.AI.Valuation
                 {
                     s.SelfDelta.BuildFacilityCount += 1;
                     s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.5;
-                    if (!consumeMain) s.ExtraActionCount += 1;
+                    if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
                 }
                 return;
             }
@@ -2314,7 +3092,7 @@ namespace YC.AI.Valuation
                 // 无供应区快照时的安全回退
                 s.SelfDelta.BuildFacilityCount += 1;
                 s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.0;
-                if (!consumeMain) s.ExtraActionCount += 1;
+                if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
                 return;
             }
 
@@ -2368,7 +3146,7 @@ namespace YC.AI.Valuation
 
             s.SelfDelta.BuildFacilityCount += 1;
             s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.5;
-            if (!consumeMain) s.ExtraActionCount += 1;
+            if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
         }
 
         private static void EvaluateImmediateBoardHarvest(AnalysisContext ctx, CandidateEffectSummary s)
@@ -2701,9 +3479,14 @@ namespace YC.AI.Valuation
 
         private static string BuildFullCacheKey(GameStateView view, int playerId, string cacheKey)
         {
+            var pl = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
             return (view?.GameId ?? string.Empty) + "|" +
                    (view?.ContentPackHash ?? string.Empty) + "|" +
                    (view?.StateRevision ?? 0).ToString(CultureInfo.InvariantCulture) + "|" +
+                   (view?.Round ?? 0).ToString(CultureInfo.InvariantCulture) + "|" +
+                   ((int)(view?.Phase ?? GamePhase.Setup)).ToString(CultureInfo.InvariantCulture) + "|" +
+                   (view?.StartPlayerId ?? 0).ToString(CultureInfo.InvariantCulture) + "|" +
+                   (pl != null && pl.UsedCharacterThisRound ? "uc1" : "uc0") + "|" +
                    playerId.ToString(CultureInfo.InvariantCulture) + "|" +
                    cacheKey;
         }
@@ -2728,7 +3511,10 @@ namespace YC.AI.Valuation
             if (add.IncludesWholeActionBudget) target.IncludesWholeActionBudget = true;
             if (add.ConsumesMainAction) target.ConsumesMainAction = true;
             if (add.IsOverlayBuild) target.IsOverlayBuild = true;
-            target.ExtraActionCount += add.ExtraActionCount;
+            if (add.GrantsActionRoundCharacterDoubleUse) target.GrantsActionRoundCharacterDoubleUse = true;
+            if (add.ActionRoundDoubleUseFallbackAdded) target.ActionRoundDoubleUseFallbackAdded = true;
+            if (add.ExtraActionCount > 0 || add.ExtraActionCount < 0) target.ExtraActionCount += add.ExtraActionCount;
+            if (add.HasTraversedRoutePlacement) target.HasTraversedRoutePlacement = true;
             target.UnboundCityMoveCount += add.UnboundCityMoveCount;
             target.UnboundExploreCount += add.UnboundExploreCount;
             if (add.AllowedWrappedMainActions != null && add.AllowedWrappedMainActions.Count > 0)
@@ -2781,7 +3567,10 @@ namespace YC.AI.Valuation
             dest.IncludesWholeActionBudget = source.IncludesWholeActionBudget;
             dest.ConsumesMainAction = source.ConsumesMainAction;
             dest.IsOverlayBuild = source.IsOverlayBuild;
+            dest.GrantsActionRoundCharacterDoubleUse = source.GrantsActionRoundCharacterDoubleUse;
+            dest.ActionRoundDoubleUseFallbackAdded = source.ActionRoundDoubleUseFallbackAdded;
             dest.ExtraActionCount = source.ExtraActionCount;
+            dest.HasTraversedRoutePlacement = source.HasTraversedRoutePlacement;
             dest.UnboundCityMoveCount = source.UnboundCityMoveCount;
             dest.UnboundExploreCount = source.UnboundExploreCount;
             dest.MechanismScoreBonus = source.MechanismScoreBonus;
@@ -2817,6 +3606,8 @@ namespace YC.AI.Valuation
                 ConsumesMainAction = src.ConsumesMainAction,
                 IsDeclineOrEnd = src.IsDeclineOrEnd,
                 IsOptional = src.IsOptional,
+                GrantsActionRoundCharacterDoubleUse = src.GrantsActionRoundCharacterDoubleUse,
+                ActionRoundDoubleUseFallbackAdded = src.ActionRoundDoubleUseFallbackAdded,
                 SourceCategory = src.SourceCategory,
                 SourceDefinitionId = src.SourceDefinitionId,
                 TargetLocationId = src.TargetLocationId,
@@ -2826,6 +3617,7 @@ namespace YC.AI.Valuation
                 CityBoardSlotIndex = src.CityBoardSlotIndex,
                 IsOverlayBuild = src.IsOverlayBuild,
                 ExtraActionCount = src.ExtraActionCount,
+                HasTraversedRoutePlacement = src.HasTraversedRoutePlacement,
                 UnboundCityMoveCount = src.UnboundCityMoveCount,
                 UnboundExploreCount = src.UnboundExploreCount,
                 CityStyleId = src.CityStyleId,
@@ -2915,9 +3707,26 @@ namespace YC.AI.Valuation
 
         private static int ReadPlayerArg(NormalizedValue obj, string name, int fallback)
         {
-            var v = GetProp(obj, name);
-            if (v == null) return fallback;
+            return ExtractPlayerId(GetProp(obj, name), fallback);
+        }
+
+        private static int ExtractPlayerId(NormalizedValue v, int fallback, int depth = 0)
+        {
+            if (v == null || depth > 4) return fallback;
             if (v.Kind == NormalizedValueKind.Integer) return (int)v.IntegerValue;
+            if (v.Kind == NormalizedValueKind.Object && v.Properties != null)
+            {
+                foreach (string key in new[] { "playerId", "id", "referenceId", "value" })
+                {
+                    var nested = GetProp(v, key);
+                    if (nested != null && !ReferenceEquals(nested, v))
+                    {
+                        int parsed = ExtractPlayerId(nested, int.MinValue, depth + 1);
+                        if (parsed != int.MinValue) return parsed;
+                    }
+                }
+                return fallback;
+            }
             string s = v.Kind == NormalizedValueKind.String ? v.StringValue :
                 v.Kind == NormalizedValueKind.StableReference ? v.ReferenceId : string.Empty;
             if (string.IsNullOrEmpty(s)) return fallback;

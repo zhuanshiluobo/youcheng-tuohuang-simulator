@@ -216,6 +216,25 @@ local function tower(ctx,after)
   if after then build=Effect.WithContext(build,{stage=after}) end
   return {build}
 end
+function PreviewValuation(ctx)
+  local payload = ctx.payload or {}
+  local saved = payload.continuationContext
+  if type(saved) == 'table' and type(saved.stage) == 'string' then
+    if saved.stage == 'M11.panel' then
+      return { protocolVersion = 1, summary = { isExchange = true, mechanismBonus = -4.0 } }
+    elseif saved.stage == 'M08.after_tower' then
+      return { protocolVersion = 1, effects = { hub(ctx) } }
+    elseif saved.stage == 'M05.after_intro' or saved.stage == 'M06.after_move'
+        or saved.stage == 'M09.after_over' or saved.stage == 'M.pair.supply' or saved.stage == 'M.pair.blueprint' then
+      return { protocolVersion = 1, summary = { mechanismBonus = 4.0 } }
+    elseif saved.stage == 'M11.retire' or saved.stage == 'M11.condition'
+        or saved.stage == 'M07.final' or saved.stage == 'M08.final' then
+      return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+    end
+  end
+  return nil
+end
+
 return function(ctx)
   local p = ctx.payload or {}
   if ctx.eventType == 'EffectCompleted' and not p.abilityId then

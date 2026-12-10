@@ -4,6 +4,45 @@ function availability(ctx)
     local enabled = ctx.window.kind == 'player_cleanup' and source ~= nil and source.persistentActive == true
     return {enabled=enabled,disabledReasonKey=enabled and '' or 'core:presentation.unavailable'}
 end
+function PreviewValuation(ctx)
+    local byId = {}
+    for _, item in ipairs(Global.Content.FindInstances({ typeId = 'entrepreneur.gang_marker' })) do
+        if item.ownerSubject == ctx.playerId then byId[item.id] = true end
+    end
+    local seen, branches = {}, {}
+    for _, influence in ipairs(Global.Map.FindInfluences()) do
+        if byId[influence.influenceId] and influence.locationId ~= '' and not seen[influence.locationId] then
+            local point = Global.Map.GetResourcePoint(influence.locationId)
+            if point ~= nil then
+                seen[influence.locationId] = true
+                local effects = { Effect.GainResource({ recipient = ctx.playerId, resourceType = point.resourceType, amount = point.amount }) }
+                local seenOpp = {}
+                for _, other in ipairs(Global.Map.FindInfluences({ locationId = influence.locationId })) do
+                    if other.owner ~= ctx.playerId and string.match(other.owner, '^p%d+$') ~= nil and not seenOpp[other.owner] then
+                        seenOpp[other.owner] = true
+                        effects[#effects + 1] = Effect.GainResource({ recipient = other.owner, resourceType = point.resourceType, amount = point.amount })
+                    end
+                end
+                branches[#branches + 1] = { id = influence.locationId, effects = effects }
+            end
+        end
+    end
+    if #branches == 0 then return nil end
+    local trig = ctx.payload and ctx.payload.triggerEffectTypeId or ''
+    if trig == 'effect.influence.remove' then
+        return { protocolVersion = 1, mode = 'best_of', branches = branches }
+    end
+    return {
+        protocolVersion = 1,
+        optional = true,
+        mode = 'sequence',
+        branches = {
+            { id = 'cost', summary = { isExchange = true, delta = { removeOwnInfluence = 1 } } },
+            { id = 'reward', mode = 'best_of', branches = branches }
+        }
+    }
+end
+
 return function(ctx)
     if ctx.eventType == 'EffectCompleted' then
         local saved = ctx.payload.continuationContext

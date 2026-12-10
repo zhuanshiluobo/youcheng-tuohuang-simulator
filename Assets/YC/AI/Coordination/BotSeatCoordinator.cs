@@ -229,13 +229,21 @@ namespace YC.AI.Coordination
             }
             else
             {
+                bool hasUnpayableSubstitutablePayment = observation.OpenRequests.Any(r =>
+                    r != null &&
+                    (r.Kind == "effect.resource.payment_confirmation" ||
+                     r.Kind == "effect.resource.payment_choice" ||
+                     r.Kind == "action.decline_effect") &&
+                    r.PromptParameters?.Properties?.Any(p => p.Name == "canPay" && p.Value?.Kind == NormalizedValueKind.Boolean && !p.Value.BooleanValue) == true &&
+                    r.PromptParameters?.Properties?.Any(p => p.Name == "canSubstitute" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true);
+                int maxInsertionCount = hasUnpayableSubstitutablePayment ? 3 : 1;
                 selectable = candidates.Where(c =>
                     c != null &&
                     (candidateFilter == null || candidateFilter(c)) &&
                     !IsOpenRequestCandidateRejected(runtime, observation, c) &&
                     (c.Category != "settlement.optional_insertion" ||
                      !runtime.InteractionInsertionInvokeCounts.TryGetValue(BuildInsertionKey(c), out int cnt) ||
-                     cnt < 1)).ToList();
+                     cnt < maxInsertionCount)).ToList();
             }
 
             if (selectable.Count == 0)

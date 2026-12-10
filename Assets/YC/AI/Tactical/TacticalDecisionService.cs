@@ -221,43 +221,27 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 1. 基础净值 + 转化修正（T6 终局后优先使用只读取整阶跃）
-            if (options.EnableEndgameRoundingEval && round >= 7 &&
-                (strategicContext?.EndgameModeActive == true || round >= 7) &&
-                !summary.SelfDelta.IsZero())
+            // 1. 统一核心评估：基础资产 + R7–R8 终局取整（含非资源行动项保留） + 补动 + 机制奖励 + 对抗损益
+            bool useEndgameRounding = options.EnableEndgameRoundingEval && round >= 7 &&
+                                      (strategicContext?.EndgameModeActive == true || round >= 7);
+            double overflowActionVal = Math.Max(5.0, strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
+            var oppTags = new List<string>();
+            var core = EffectSpecValuationAnalyzer.EvaluateSummaryCore(
+                summary,
+                routeProfileSvc,
+                observation.View,
+                observation.SeatPlayerId,
+                round,
+                overflowActionValue: overflowActionVal,
+                useEndgameRounding: useEndgameRounding,
+                useConversionCurve: options.EnableConversionCurve,
+                opponentImpactTags: oppTags);
+
+            breakdown.BaseNetValue = core.BaseNetValue + core.ExtraBudgetValue + core.MechanismScoreBonus + core.OpponentImpactValue;
+            breakdown.ConversionDelta = core.ConversionDelta;
+            if (core.UsedEndgameRounding)
             {
-                var rounding = routeProfileSvc.EvaluateEndgameRoundingDelta(observation.Self?.Resources, summary.SelfDelta);
-                var nonResourceDelta = new AssetDelta
-                {
-                    PlaceInfluenceCount = summary.SelfDelta.PlaceInfluenceCount,
-                    RemoveInfluenceCount = summary.SelfDelta.RemoveInfluenceCount,
-                    RemoveOwnInfluenceCount = summary.SelfDelta.RemoveOwnInfluenceCount,
-                    DelayedRemoveOwnInfluenceCount = summary.SelfDelta.DelayedRemoveOwnInfluenceCount,
-                    ReplaceInfluenceCount = summary.SelfDelta.ReplaceInfluenceCount,
-                    MoveInfluenceCount = summary.SelfDelta.MoveInfluenceCount,
-                    MainActionCount = summary.SelfDelta.MainActionCount,
-                    EnterpriseUpgradeCount = summary.SelfDelta.EnterpriseUpgradeCount,
-                    EnterpriseSpecialCount = summary.SelfDelta.EnterpriseSpecialCount,
-                    CoverCharacterCount = summary.SelfDelta.CoverCharacterCount,
-                    BuildFacilityCount = summary.SelfDelta.BuildFacilityCount
-                };
-                var effVal = routeProfileSvc.EvaluateDelta(nonResourceDelta, round, isExchange: false, includeActionBudget: summary.IncludesWholeActionBudget);
-                breakdown.BaseNetValue = rounding.BaseNetValue + effVal.BaseNetValue;
-                breakdown.ConversionDelta = 0.0;
                 breakdown.Sources.Add("valuation:endgame_rounding");
-            }
-            else
-            {
-                var effectiveProfile = options.EnableConversionCurve
-                    ? routeProfileSvc
-                    : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
-                var assetVal = effectiveProfile.EvaluateDelta(
-                    summary.SelfDelta,
-                    round,
-                    summary.IsExchange,
-                    includeActionBudget: summary.IncludesWholeActionBudget);
-                breakdown.BaseNetValue = assetVal.BaseNetValue;
-                breakdown.ConversionDelta = assetVal.ConversionDelta;
             }
 
             if (costAlreadyCommitted && candidate.KnownCost != null && !candidate.KnownCost.IsZero())
@@ -267,19 +251,9 @@ namespace YC.AI.Tactical
                 breakdown.Sources.Add("intent:skip_duplicate_committed_cost");
             }
 
-            // 1b. 补动估值：效果消耗主行动数少于实际执行动数（如免费/额外建房、前期移城/探索、企业办事处触发海德/雷神等），
-            // 净补出的动数按长期规划的溢出动数用途（OverflowActionPlan）实际价值计入
-            double overflowActionVal = Math.Max(5.0, strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
-            if (!summary.IncludesWholeActionBudget && summary.ExtraActionCount > 0)
+            if (!string.IsNullOrEmpty(core.ExtraBudgetSourceTag) && Math.Abs(core.ExtraBudgetValue) > 1e-9)
             {
-                breakdown.BaseNetValue += summary.ExtraActionCount * overflowActionVal;
-                breakdown.Sources.Add("extra_action:overflow_plan");
-            }
-            else if (summary.IncludesWholeActionBudget && summary.SelfDelta != null && summary.SelfDelta.MainActionCount > 1)
-            {
-                double mainRef = routeProfileSvc.GetEffectValue("action.main", round);
-                breakdown.BaseNetValue += (summary.SelfDelta.MainActionCount - 1) * (overflowActionVal - mainRef);
-                breakdown.Sources.Add("extra_action:multi_main_overflow");
+                breakdown.Sources.Add(core.ExtraBudgetSourceTag);
             }
 
             // 2. 未知效果按来源类别施加可调先验兜底值（保留未覆盖标记）
@@ -293,30 +267,14 @@ namespace YC.AI.Tactical
                 }
             }
 
-            if (Math.Abs(summary.MechanismScoreBonus) > 1e-9)
+            if (Math.Abs(core.MechanismScoreBonus) > 1e-9)
             {
-                breakdown.BaseNetValue += summary.MechanismScoreBonus;
                 breakdown.Sources.Add("mechanism_bonus");
             }
 
-            // 3. 对抗净值（对方显式公开损益按统一系数计入，不把对方损失算成本人获得；给对手送资源/过路费则适度扣分）
-            if (summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
+            if (oppTags.Count > 0)
             {
-                foreach (var impact in summary.DirectPlayerImpacts)
-                {
-                    if (impact.TargetPlayerId == observation.SeatPlayerId || impact.IsUnknownAmount) continue;
-                    var oppVal = routeProfileSvc.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
-                    if (oppVal < 0)
-                    {
-                        breakdown.BaseNetValue += (-oppVal) * routeProfileSvc.Profile.OpponentHarmWeight;
-                        breakdown.Sources.Add($"opponent_harm:p{impact.TargetPlayerId}");
-                    }
-                    else if (oppVal > 0)
-                    {
-                        breakdown.BaseNetValue -= oppVal * routeProfileSvc.Profile.OpponentHarmWeight * 0.6;
-                        breakdown.Sources.Add($"opponent_benefit_penalty:p{impact.TargetPlayerId}");
-                    }
-                }
+                breakdown.Sources.AddRange(oppTags);
             }
 
             // 4. 轻量空间估值（按本局环境/企业家/动态路线姿态生效）
@@ -335,10 +293,11 @@ namespace YC.AI.Tactical
             if (options.EnableOneStepStyleEval && !string.IsNullOrEmpty(summary.FacilityDefinitionId))
             {
                 string preferredStyle = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
+                var boardPlan = strategicContext?.StyleBoardPlan;
                 StyleMatchEvaluationResult styleRes = summary.CityBoardSlotIndex >= 0
-                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle, observation.PublicDefinitions)
+                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle, observation.PublicDefinitions, boardPlan)
                     : summary.CityBoardSlotIndex == -2
-                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle, observation.PublicDefinitions)
+                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle, observation.PublicDefinitions, boardPlan)
                         : null;
                 if (styleRes != null)
                 {
@@ -451,6 +410,47 @@ namespace YC.AI.Tactical
                 {
                     breakdown.StrategicBonus += totalRemOwn * strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse;
                     breakdown.Sources.Add("strategic:remove_own_trigger_synergy");
+                }
+                var variation = strategicContext.TempoVariation;
+                if (variation != null && !variation.StopLossTriggered)
+                {
+                    if (variation.Kind == TempoVariationKind.CompositePowerRush &&
+                        round <= 3 &&
+                        variation.RedZoneApproachBoost > 0.0 &&
+                        candidate.CommandKind == YC.Domain.Rules.GameCommandKind.MoveCity &&
+                        !string.IsNullOrEmpty(candidate.TargetId))
+                    {
+                        string curCity = observation.Self?.CityLocationId ?? string.Empty;
+                        int curDist = ComputeMinDistanceToRedZone(curCity);
+                        int destDist = ComputeMinDistanceToRedZone(candidate.TargetId);
+                        if (destDist < curDist)
+                        {
+                            breakdown.StrategicBonus += variation.RedZoneApproachBoost;
+                            breakdown.Sources.Add("strategic:tempo_composite_red_approach");
+                        }
+                    }
+                    else if (variation.Kind == TempoVariationKind.ShardStarvedOutpost &&
+                             variation.StrandedCityTokenDispatchBonus > 0.0 &&
+                             candidate.CommandKind == YC.Domain.Rules.GameCommandKind.DispatchInfluence &&
+                             !string.IsNullOrEmpty(candidate.SourceId) &&
+                             !string.IsNullOrEmpty(observation.Self?.CityLocationId))
+                    {
+                        var movedInf = observation.View?.Map?.Influences?.FirstOrDefault(i =>
+                            i != null && i.PlayerId == observation.SeatPlayerId &&
+                            (string.Equals(i.InfluenceId, candidate.SourceId, StringComparison.Ordinal) ||
+                             string.Equals(i.SlotId, candidate.SourceId, StringComparison.Ordinal)));
+                        if (movedInf != null &&
+                            string.Equals(movedInf.LocationId, observation.Self.CityLocationId, StringComparison.Ordinal) &&
+                            !string.IsNullOrEmpty(candidate.TargetId))
+                        {
+                            string destLoc = SpatialValuationService.ExtractLocationIdFromSlotId(candidate.TargetId);
+                            if (!string.Equals(destLoc, observation.Self.CityLocationId, StringComparison.Ordinal))
+                            {
+                                breakdown.StrategicBonus += variation.StrandedCityTokenDispatchBonus;
+                                breakdown.Sources.Add("strategic:tempo_outpost_clear_city_token");
+                            }
+                        }
+                    }
                 }
             }
 
@@ -787,6 +787,12 @@ namespace YC.AI.Tactical
                 SelectionProbability = prob,
                 ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
             };
+        }
+
+        private int ComputeMinDistanceToRedZone(string startLocId)
+        {
+            if (string.IsNullOrEmpty(startLocId) || spatialService == null) return 99;
+            return spatialService.GetDistanceToRedZone(startLocId);
         }
 
         private static bool ShouldKeepPaymentDeclineCandidate(BotObservation observation, BotCandidate declineCandidate)

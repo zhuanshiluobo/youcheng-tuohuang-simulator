@@ -264,6 +264,49 @@ namespace YC.AI.Valuation
         }
 
         /// <summary>
+        /// 统一资产与行为净值评估（含 R7–R8 终局资源阶跃取整与非资源行动项保留）。
+        /// </summary>
+        public AssetValuationBreakdown EvaluateDeltaWithEndgame(
+            ResourceSet currentInventory,
+            AssetDelta delta,
+            int round,
+            bool isExchange = false,
+            bool includeActionBudget = false,
+            bool useEndgameRounding = true)
+        {
+            if (delta == null || delta.IsZero()) return new AssetValuationBreakdown();
+            int r = Math.Max(1, round);
+            if (useEndgameRounding && r >= 7)
+            {
+                var rounding = EvaluateEndgameRoundingDelta(currentInventory, delta);
+                var nonResourceDelta = new AssetDelta
+                {
+                    PlaceInfluenceCount = delta.PlaceInfluenceCount,
+                    RemoveInfluenceCount = delta.RemoveInfluenceCount,
+                    RemoveOwnInfluenceCount = delta.RemoveOwnInfluenceCount,
+                    DelayedRemoveOwnInfluenceCount = delta.DelayedRemoveOwnInfluenceCount,
+                    ReplaceInfluenceCount = delta.ReplaceInfluenceCount,
+                    MoveInfluenceCount = delta.MoveInfluenceCount,
+                    MainActionCount = delta.MainActionCount,
+                    EnterpriseUpgradeCount = delta.EnterpriseUpgradeCount,
+                    EnterpriseSpecialCount = delta.EnterpriseSpecialCount,
+                    CoverCharacterCount = delta.CoverCharacterCount,
+                    BuildFacilityCount = delta.BuildFacilityCount
+                };
+                var effVal = nonResourceDelta.IsZero()
+                    ? new AssetValuationBreakdown()
+                    : EvaluateDelta(nonResourceDelta, r, isExchange: false, includeActionBudget: includeActionBudget);
+                return new AssetValuationBreakdown
+                {
+                    BaseNetValue = rounding.BaseNetValue + effVal.BaseNetValue,
+                    ConversionDelta = effVal.ConversionDelta
+                };
+            }
+
+            return EvaluateDelta(delta, r, isExchange, includeActionBudget);
+        }
+
+        /// <summary>
         /// 难估效果离线倒推：特殊效果暂定价值 ≈ 整体参考预算 - 已知效果的净价值（未含转化修正口径）。
         /// </summary>
         public TentativeValueEstimate DeriveTentativeEffectValue(string overallBudgetKey, AssetDelta knownEffectsDelta)

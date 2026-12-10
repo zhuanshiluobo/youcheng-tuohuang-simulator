@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using YC.AI.Contracts;
 using YC.Domain.Cards;
+using YC.Domain.CityStyles;
 using YC.Domain.Effects;
 using YC.Domain.Enterprises;
 using YC.Domain.Facilities;
@@ -19,6 +20,7 @@ namespace YC.AI.Valuation
         public bool IsEarlyUpgradeAccelerator;
         public int AcceleratorLevel;
         public bool HasBuildSpecial;
+        public bool HasExtraActionSpecial;
         public bool IsSharedMarkerPool;
         public bool HasGoldToScoreOutlet;
         public bool HasBasicToScoreOutlet;
@@ -49,6 +51,37 @@ namespace YC.AI.Valuation
         public bool HasExtraBuild;
         public bool IsWildcardRetirable;
         public bool IsBlueprintPreferredColor;
+        public bool HasAdjacencySynergy;
+        public bool IsResourceProducer;
+    }
+
+    public sealed class CityStyleStructuralFeatures
+    {
+        public string StyleId = string.Empty;
+        public int Level = 1;
+        public int Score;
+        public int RequiredCellCount = 3;
+        public int MaxDeclarationsPerPlayer = 1;
+        public bool ProvidesMaterialReward;
+        public double DeclarationRewardValue;
+        public bool HasSpecialAction;
+        public bool HasDeclaredTrigger;
+        public bool HasFiniteUsageTrack;
+        public int InitialUsageCharges;
+        public bool LocksCharacterCard;
+        public bool IsRepeatableMarkerScalingStyle;
+        public bool IsMobilityWithRoutePlacementStyle;
+        public bool IsMultiMoveStyle;
+        public bool IsCitySelfOutpostStyle;
+        public bool IsDeclareOnlyStyle;
+        public bool IsEngineStyle;
+        public bool GrantsActionRoundCharacterDoubleUse;
+        public int SpecialOriginiumCost;
+        public int SpecialShardCost;
+        public int SpecialIronCost;
+        public int SpecialFlexibleBasicCost;
+        public double EstimatedSpecialNetValue;
+        public CandidateEffectSummary SpecialActionSummary;
     }
 
     /// <summary>
@@ -93,7 +126,8 @@ namespace YC.AI.Valuation
             string entDefId,
             int currentLevel,
             ValueProfileService vp,
-            double dispatchUnitValue)
+            double dispatchUnitValue,
+            double overflowActionValue = 10.0)
         {
             var feat = new EnterpriseCapabilityFeatures();
             if (string.IsNullOrEmpty(entDefId)) return feat;
@@ -132,7 +166,8 @@ namespace YC.AI.Valuation
                         sourceDefinitionId: abId,
                         effectRegistry: effectRegistry,
                         previewState: previewState,
-                        ignoreCurrentAffordability: true);
+                        ignoreCurrentAffordability: true,
+                        overflowActionValue: overflowActionValue);
 
                     InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
                 }
@@ -142,7 +177,7 @@ namespace YC.AI.Valuation
                 {
                     int dist = lv - currentLevel;
                     double rawVal = sum != null && sum.CoverageLevel != ValuationCoverageLevel.Uncovered
-                        ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, effVp, view, playerId, round)
+                        ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, effVp, view, playerId, round, overflowActionValue)
                         : 0.0;
                     if (isDeptReward && lv >= 3)
                     {
@@ -174,6 +209,10 @@ namespace YC.AI.Valuation
 
             bool hasUpgrade = sum != null && sum.SelfDelta.EnterpriseUpgradeCount > 0;
             bool hasBuild = sum != null && sum.SelfDelta.BuildFacilityCount > 0;
+            bool hasExtraAction = sum != null && (sum.ExtraActionCount > 0 ||
+                                                  hasBuild ||
+                                                  sum.UnboundCityMoveCount > 0 ||
+                                                  sum.UnboundExploreCount > 0);
             bool hasScoreGain = sum != null && (sum.SelfDelta.Score > 0 || sum.SelfDelta.PureOriginium > 0 || hasBuild);
 
             if (isSpecial && level <= 2 && hasUpgrade && !feat.IsEarlyUpgradeAccelerator)
@@ -184,6 +223,10 @@ namespace YC.AI.Valuation
             if (hasBuild)
             {
                 feat.HasBuildSpecial = true;
+            }
+            if (hasExtraAction)
+            {
+                feat.HasExtraActionSpecial = true;
             }
             if (sum != null && (sum.SelfDelta.PlaceInfluenceCount > 0 || sum.SelfDelta.ReplaceInfluenceCount > 0 || sum.SelfDelta.RemoveInfluenceCount > 0))
             {
@@ -274,6 +317,7 @@ namespace YC.AI.Valuation
                 ? (def?.StrategyAbilityId ?? ("character." + cardDefId + ".strategy"))
                 : (def?.TacticAbilityId ?? ("character." + cardDefId + ".tactic"));
 
+            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
             CandidateEffectSummary resolvedSum = null;
 
             // 1. 优先从冻结 EffectRegistry 实时预览该角色面编排的 EffectSpec（immediate + cleanup），官方与 DIY 通用
@@ -298,7 +342,8 @@ namespace YC.AI.Valuation
                         sourceDefinitionId: abilityId,
                         effectRegistry: effectRegistry,
                         previewState: previewState,
-                        ignoreCurrentAffordability: !checkCurrentAffordability);
+                        ignoreCurrentAffordability: !checkCurrentAffordability,
+                        overflowActionValue: overflowVal);
                     EffectSpecValuationAnalyzer.MergeSummary(combined, immSum);
                     if (immSum.CoverageLevel != ValuationCoverageLevel.Uncovered) anyFull = true;
                 }
@@ -317,7 +362,8 @@ namespace YC.AI.Valuation
                         sourceDefinitionId: abilityId,
                         effectRegistry: effectRegistry,
                         previewState: previewState,
-                        ignoreCurrentAffordability: !checkCurrentAffordability);
+                        ignoreCurrentAffordability: !checkCurrentAffordability,
+                        overflowActionValue: overflowVal);
                     EffectSpecValuationAnalyzer.MergeSummary(combined, clnSum);
                     if (clnSum.CoverageLevel != ValuationCoverageLevel.Uncovered) anyFull = true;
                 }
@@ -325,6 +371,30 @@ namespace YC.AI.Valuation
                 if (anyFull)
                 {
                     resolvedSum = combined;
+                }
+            }
+
+            // 1.5 若实时预览失败/为空（如草拟阶段无实例 ID 的多段续体/载体牌），查询 Lua/配置侧结构化估值预览协议
+            if (resolvedSum == null && effectRegistry != null && previewState != null && !string.IsNullOrEmpty(abilityId) &&
+                effectRegistry.TryPreviewStructuredValuation(previewState, playerId, abilityId, out var modePreview, sourceItemId: cardInstanceId ?? string.Empty))
+            {
+                var pvSum = specAnalyzer.AnalyzePreviewNode(
+                    modePreview,
+                    view,
+                    playerId,
+                    round,
+                    effVp,
+                    isCleanupContext: false,
+                    cacheKey: "char_vp:" + abilityId + ":" + (cardInstanceId ?? string.Empty) + (checkCurrentAffordability ? ":live" : ":intr"),
+                    sourceCategory: "character." + mode,
+                    sourceDefinitionId: abilityId,
+                    effectRegistry: effectRegistry,
+                    previewState: previewState,
+                    ignoreCurrentAffordability: !checkCurrentAffordability,
+                    overflowActionValue: overflowVal);
+                if (pvSum != null && pvSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                {
+                    resolvedSum = pvSum;
                 }
             }
 
@@ -352,7 +422,6 @@ namespace YC.AI.Valuation
                 if (checkCurrentAffordability && !EffectSpecValuationAnalyzer.CanAffordDelta(self?.Resources, resolvedSum.SelfDelta))
                     return 2.0;
 
-                double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
                 double val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(resolvedSum, effVp, view, playerId, round, overflowVal);
 
                 int remOwn = Math.Max(0, resolvedSum.SelfDelta.RemoveOwnInfluenceCount) +
@@ -366,7 +435,7 @@ namespace YC.AI.Valuation
 
                 if (checkCurrentAffordability && resolvedSum.SelfDelta.EnterpriseSpecialCount > 0)
                 {
-                    double staticSpec = resolvedSum.SelfDelta.EnterpriseSpecialCount * effVp.GetEffectReferenceValue("enterprise.special");
+                    double staticSpec = resolvedSum.SelfDelta.EnterpriseSpecialCount * effVp.GetEffectValue("enterprise.special", round);
                     var allEntStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, playerId);
                     double realSpec = entFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
                         previewState, view, playerId, allEntStates, effVp, strategicContext, out bool hasSpec,
@@ -382,8 +451,10 @@ namespace YC.AI.Valuation
                 if (checkCurrentAffordability && resolvedSum.SelfDelta.EnterpriseUpgradeCount > 0)
                 {
                     var allEntStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, playerId);
+                    bool hasOfficeSynergy = (strategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
                     val += entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                        previewState, view, playerId, allEntStates, effVp, resolvedSum.SelfDelta.EnterpriseUpgradeCount);
+                        previewState, view, playerId, allEntStates, effVp, resolvedSum.SelfDelta.EnterpriseUpgradeCount,
+                        overflowVal, hasOfficeSynergy);
                 }
 
                 var consChar = strategicContext?.Consumption;
@@ -819,11 +890,24 @@ namespace YC.AI.Valuation
                         foreach (var d in effectRegistry.GetAbilityDeclarationsForDefinition(defId))
                         {
                             if (d == null) continue;
+                            if (d.QueryKinds != null &&
+                                (d.QueryKinds.Contains("facility.build.slot.v1") ||
+                                 d.QueryKinds.Contains("facility.build.sources.v1")))
+                            {
+                                usesFacilityTransfer = true;
+                            }
                             if (d.ObservedEvents != null &&
                                 (d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved) ||
                                  d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceReplaced)))
                             {
                                 listensInfluenceRemoval = true;
+                            }
+                            if (d.AllowedOperations != null &&
+                                d.AllowedOperations.Any(op => !string.IsNullOrEmpty(op) &&
+                                    (op.StartsWith("carrier.load:", StringComparison.Ordinal) ||
+                                     op.StartsWith("carrier.store:", StringComparison.Ordinal))))
+                            {
+                                feat.HasCarrierTokenEngine = true;
                             }
                             if (d.Actions != null && previewState != null)
                             {
@@ -901,10 +985,33 @@ namespace YC.AI.Valuation
             }
 
             bool anyQuantified = false;
+            var previewedKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var d in decls)
             {
                 if (d == null) continue;
-                if (effectRegistry.TryPreviewAbilitySourceHandlerSpecs(previewState, d.AbilityId, playerId, string.Empty, d.ActiveFaceId, out var hSpecs) &&
+                if (!string.IsNullOrEmpty(faceId) && !string.IsNullOrEmpty(d.ActiveFaceId) &&
+                    !string.Equals(d.ActiveFaceId, faceId, StringComparison.Ordinal))
+                    continue;
+                if (!string.IsNullOrEmpty(d.AbilityId) && previewedKeys.Add(d.AbilityId) &&
+                    effectRegistry.TryPreviewStructuredValuation(previewState, playerId, d.AbilityId, out var declPreview, activeFaceId: d.ActiveFaceId))
+                {
+                    var ps = specAnalyzer.AnalyzePreviewNode(
+                        declPreview,
+                        view,
+                        playerId,
+                        round,
+                        effVp,
+                        isCleanupContext: string.Equals(d.Kind, "cleanup", StringComparison.OrdinalIgnoreCase),
+                        cacheKey: "ent_face_vp:" + d.AbilityId + ":" + (d.ActiveFaceId ?? string.Empty),
+                        sourceCategory: EntrepreneurFlow.FaceInteraction,
+                        sourceDefinitionId: d.AbilityId,
+                        effectRegistry: effectRegistry,
+                        previewState: previewState,
+                        ignoreCurrentAffordability: true);
+                    EffectSpecValuationAnalyzer.MergeSummary(analyzedSummary, ps);
+                    if (ps.CoverageLevel != ValuationCoverageLevel.Uncovered) anyQuantified = true;
+                }
+                else if (effectRegistry.TryPreviewAbilitySourceHandlerSpecs(previewState, d.AbilityId, playerId, string.Empty, d.ActiveFaceId, out var hSpecs) &&
                     hSpecs != null && hSpecs.Count > 0)
                 {
                     var hs = specAnalyzer.AnalyzeSpecs(hSpecs, view, playerId, round, effVp, cacheKey: "ent_face_h:" + d.AbilityId,
@@ -916,6 +1023,25 @@ namespace YC.AI.Valuation
                 {
                     foreach (var act in d.Actions)
                     {
+                        if (!string.IsNullOrEmpty(act.ActionId) && previewedKeys.Add(act.ActionId) &&
+                            effectRegistry.TryPreviewStructuredValuation(previewState, playerId, act.ActionId, out var actPreview, activeFaceId: d.ActiveFaceId))
+                        {
+                            var aps = specAnalyzer.AnalyzePreviewNode(
+                                actPreview,
+                                view,
+                                playerId,
+                                round,
+                                effVp,
+                                cacheKey: "ent_face_avp:" + act.ActionId,
+                                sourceCategory: EntrepreneurFlow.FaceInteraction,
+                                sourceDefinitionId: act.ActionId,
+                                effectRegistry: effectRegistry,
+                                previewState: previewState,
+                                ignoreCurrentAffordability: true);
+                            EffectSpecValuationAnalyzer.MergeSummary(analyzedSummary, aps);
+                            if (aps.CoverageLevel != ValuationCoverageLevel.Uncovered) anyQuantified = true;
+                            continue;
+                        }
                         var sref = new AbilitySourceRef { AbilityId = d.AbilityId, DefinitionId = d.DefinitionId, ActiveFaceId = d.ActiveFaceId, AuthorizedPlayerId = playerId };
                         if (effectRegistry.TryPreviewAbilityActionSpecs(previewState, sref, act.ActionId, null, out var c, out var b, out var a))
                         {
@@ -946,6 +1072,24 @@ namespace YC.AI.Valuation
                     analyzedSummary.MechanismScoreBonus += 10.0;
                     anyQuantified = true;
                 }
+            }
+            if (!anyQuantified && !string.IsNullOrEmpty(faceId) &&
+                effectRegistry.TryPreviewStructuredValuation(previewState, playerId, faceId, out var directFacePreview, activeFaceId: faceId))
+            {
+                var dps = specAnalyzer.AnalyzePreviewNode(
+                    directFacePreview,
+                    view,
+                    playerId,
+                    round,
+                    effVp,
+                    cacheKey: "ent_face_direct_vp:" + faceId,
+                    sourceCategory: EntrepreneurFlow.FaceInteraction,
+                    sourceDefinitionId: faceId,
+                    effectRegistry: effectRegistry,
+                    previewState: previewState,
+                    ignoreCurrentAffordability: true);
+                EffectSpecValuationAnalyzer.MergeSummary(analyzedSummary, dps);
+                if (dps.CoverageLevel != ValuationCoverageLevel.Uncovered) anyQuantified = true;
             }
 
             if (anyQuantified)
@@ -1012,7 +1156,7 @@ namespace YC.AI.Valuation
             }
 
             double total = 18.0;
-            // 1. 评估初始技能（AbilityCard 声明）
+            // 1. 评估初始技能（AbilityCard 声明；优先消费 Lua/配置侧结构化估值预览，不按组件/特征词打补丁）
             if (effectRegistry != null)
             {
                 var baseDecls = effectRegistry.GetAbilityDeclarationsForDefinition(entrepreneurDefId);
@@ -1020,7 +1164,32 @@ namespace YC.AI.Valuation
                 {
                     if (d == null) continue;
                     if (d.ObservedEvents != null && d.ObservedEvents.Count > 0) total += 4.0;
-                    if (d.Actions != null) total += d.Actions.Count * 4.5;
+                    if (d.Actions != null && d.Actions.Count > 0)
+                    {
+                        total += d.Actions.Count * 4.5;
+                    }
+                    if (previewState != null && !string.IsNullOrEmpty(d.AbilityId) &&
+                        effectRegistry.TryPreviewStructuredValuation(previewState, playerId, d.AbilityId, out var basePreview, activeFaceId: d.ActiveFaceId))
+                    {
+                        var baseSum = specAnalyzer.AnalyzePreviewNode(
+                            basePreview,
+                            view,
+                            playerId,
+                            round: 2,
+                            effVp,
+                            isCleanupContext: string.Equals(d.Kind, "cleanup", StringComparison.OrdinalIgnoreCase),
+                            cacheKey: "ent_base_vp:" + d.AbilityId,
+                            sourceCategory: "entrepreneur.base",
+                            sourceDefinitionId: d.AbilityId,
+                            effectRegistry: effectRegistry,
+                            previewState: previewState,
+                            ignoreCurrentAffordability: true);
+                        double baseNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(baseSum, effVp, view, playerId, round: 2);
+                        if (baseNet > 0.0)
+                        {
+                            total += Math.Min(12.0, baseNet * 0.45);
+                        }
+                    }
                 }
             }
 
@@ -1036,7 +1205,40 @@ namespace YC.AI.Valuation
                         if (cand == null) continue;
                         double v = EvaluateEntrepreneurFaceSynergyScore(
                             previewState, view, playerId, Math.Max(1, grp.RoundNumber),
-                            cand.EntityDefinitionId, cand.FaceId, effVp, out _);
+                            cand.EntityDefinitionId, cand.FaceId, effVp, out var faceSummary);
+                        if (effectRegistry != null && previewState != null && cand.ImmediateHandlerRefs != null && cand.ImmediateHandlerRefs.Count > 0)
+                        {
+                            // 避免对已在 EvaluateEntrepreneurFaceSynergyScore 中通过 abilitySources 评估过的 handlerRef 重复叠加
+                            var alreadyEvaluatedHandlerRefs = new HashSet<string>(StringComparer.Ordinal);
+                            if (!string.IsNullOrEmpty(cand.EntityDefinitionId))
+                            {
+                                foreach (var d in effectRegistry.GetAbilityDeclarationsForDefinition(cand.EntityDefinitionId))
+                                {
+                                    if (d == null || string.IsNullOrEmpty(d.HandlerRef)) continue;
+                                    if (!string.IsNullOrEmpty(cand.FaceId) && !string.IsNullOrEmpty(d.ActiveFaceId) &&
+                                        !string.Equals(d.ActiveFaceId, cand.FaceId, StringComparison.Ordinal))
+                                        continue;
+                                    alreadyEvaluatedHandlerRefs.Add(d.HandlerRef);
+                                }
+                            }
+                            bool addedAnyImm = false;
+                            foreach (string href in cand.ImmediateHandlerRefs)
+                            {
+                                if (string.IsNullOrEmpty(href) || alreadyEvaluatedHandlerRefs.Contains(href)) continue;
+                                if (effectRegistry.TryPreviewAbilityBodyByHandlerRef(previewState, href, playerId, string.Empty, NormalizedValue.CreateObject(new List<NormalizedValueEntry>()), out var immSpecs) &&
+                                    immSpecs != null && immSpecs.Count > 0)
+                                {
+                                    var immSum = specAnalyzer.AnalyzeSpecs(immSpecs, view, playerId, Math.Max(1, grp.RoundNumber), effVp,
+                                        cacheKey: "ent_imm:" + href, effectRegistry: effectRegistry, previewState: previewState);
+                                    if (faceSummary == null) faceSummary = new CandidateEffectSummary();
+                                    EffectSpecValuationAnalyzer.MergeSummary(faceSummary, immSum);
+                                    faceSummary.CoverageLevel = ValuationCoverageLevel.Full;
+                                    addedAnyImm = true;
+                                }
+                            }
+                            if (addedAnyImm)
+                                v = Math.Max(v, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(faceSummary, effVp, view, playerId, Math.Max(1, grp.RoundNumber)));
+                        }
                         if (v > bestFace) bestFace = v;
                     }
                     double roundWeight = grp.RoundNumber <= 1 ? 0.45 : grp.RoundNumber <= 3 ? 0.35 : grp.RoundNumber <= 5 ? 0.25 : 0.18;
@@ -1106,6 +1308,19 @@ namespace YC.AI.Valuation
                 {
                     feat.IsWildcardRetirable = true;
                 }
+                if (string.Equals(facDef.EffectId, FacilityCardEffectIds.CopyAdjacentEntryEffect, StringComparison.Ordinal) ||
+                    string.Equals(facDef.EffectId, FacilityCardEffectIds.GainGoldPerCoreAdjacentFacility, StringComparison.Ordinal) ||
+                    string.Equals(facDef.EffectId, FacilityCardEffectIds.SetupCoreCommandTower, StringComparison.Ordinal) ||
+                    string.Equals(facDef.EffectId, FacilityCardEffectIds.BuildExtensionHub, StringComparison.Ordinal))
+                {
+                    feat.HasAdjacencySynergy = true;
+                }
+                if (facDef.OnBuiltReward != null)
+                {
+                    int basicBuilt = facDef.OnBuiltReward.Originium + facDef.OnBuiltReward.OriginiumShard + facDef.OnBuiltReward.Iron + facDef.OnBuiltReward.PureOriginium;
+                    if (basicBuilt > 0 || facDef.OnBuiltReward.GoldVoucher > 0)
+                        feat.IsResourceProducer = true;
+                }
             }
 
             // 1. 预览入场 EffectSpec
@@ -1114,6 +1329,14 @@ namespace YC.AI.Valuation
                 entrySpecs != null && entrySpecs.Count > 0)
             {
                 InspectFacilitySpecs(entrySpecs, feat);
+                var entrySum = specAnalyzer.AnalyzeSpecs(entrySpecs, view, playerId, Math.Max(1, round), vp ?? new ValueProfileService(),
+                    cacheKey: "fac_cap:" + facilityDefId, effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
+                if (entrySum != null &&
+                    (entrySum.SelfDelta.Originium + entrySum.SelfDelta.OriginiumShard + entrySum.SelfDelta.Iron >= 3 ||
+                     entrySum.SelfDelta.GoldVoucher >= 8))
+                {
+                    feat.IsResourceProducer = true;
+                }
             }
 
             // 2. 查该设施绑定持续声明（如宣告退环境）
@@ -1153,6 +1376,214 @@ namespace YC.AI.Valuation
                     facilityFeatureCache[facilityDefId] = (feat, facDef);
                 }
             }
+
+            return feat;
+        }
+
+        public CityStyleStructuralFeatures InspectCityStyle(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            int round,
+            string styleId,
+            ValueProfileService vp,
+            double overflowActionValue = 10.0)
+        {
+            var feat = new CityStyleStructuralFeatures { StyleId = styleId ?? string.Empty };
+            if (string.IsNullOrEmpty(styleId)) return feat;
+
+            var effVp = vp ?? new ValueProfileService();
+            int effRound = Math.Max(1, round);
+            var effectiveDefs = previewState?.ContentDefinitions ?? definitions;
+
+            CityStyleDefinition styleDef = null;
+            if (effectiveDefs?.CityStyles != null)
+                styleDef = effectiveDefs.CityStyles.FirstOrDefault(s => s != null && string.Equals(s.CityStyleId, styleId, StringComparison.Ordinal));
+            if (styleDef == null && CityStyleDatabase.IsInitialized)
+                CityStyleDatabase.TryGet(styleId, out styleDef);
+            if (styleDef == null) return feat;
+
+            feat.Level = Math.Max(1, styleDef.Level);
+            feat.Score = styleDef.Score;
+            int reqCells = styleDef.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
+            feat.RequiredCellCount = reqCells > 0 ? reqCells : Math.Max(1, styleDef.DeclarationRequirement?.RequiredFacilityCount ?? 3);
+            feat.MaxDeclarationsPerPlayer = Math.Max(1, styleDef.MaxDeclarationsPerPlayer);
+
+            if (styleDef.DeclarationReward != null)
+            {
+                var rewDelta = new AssetDelta();
+                int matSum = 0;
+                foreach (var kv in styleDef.DeclarationReward.Enumerate())
+                {
+                    if (kv.Value <= 0) continue;
+                    rewDelta.AddResource(kv.Key, kv.Value);
+                    if (kv.Key != ResourceType.GoldVoucher && kv.Key != ResourceType.PureOriginium)
+                        matSum += kv.Value;
+                }
+                feat.ProvidesMaterialReward = matSum >= 2;
+                feat.DeclarationRewardValue = effVp.EvaluateDelta(rewDelta, effRound, false).TotalValue;
+            }
+
+            // 检查有限次 UsageTrack（如 II 级城市样式 initialSlotId = "2" -> 2 次）
+            var usageTracks = effectiveDefs?.UsageTracks ?? effectRegistry?.ContentDefinitions?.UsageTracks;
+            if (usageTracks != null)
+            {
+                foreach (var tr in usageTracks)
+                {
+                    if (tr == null) continue;
+                    bool matchesStyle = string.Equals(tr.DefinitionId, styleId, StringComparison.Ordinal) ||
+                                        string.Equals(tr.TrackId, "usage." + styleId, StringComparison.Ordinal);
+                    if (!matchesStyle) continue;
+                    if (int.TryParse(tr.InitialSlotId, NumberStyles.None, CultureInfo.InvariantCulture, out int initUses) && initUses > 0)
+                    {
+                        feat.HasFiniteUsageTrack = true;
+                        feat.InitialUsageCharges = initUses;
+                        break;
+                    }
+                }
+            }
+            if (!feat.HasFiniteUsageTrack && feat.Level >= 2)
+            {
+                feat.HasFiniteUsageTrack = true;
+                feat.InitialUsageCharges = 2;
+            }
+
+            var spDef = effectiveDefs?.SpecialActions?.FirstOrDefault(sa =>
+                sa != null && (string.Equals(sa.CityStyleId, styleId, StringComparison.Ordinal) ||
+                               (!string.IsNullOrEmpty(styleDef.SpecialActionId) && string.Equals(sa.SpecialActionId, styleDef.SpecialActionId, StringComparison.Ordinal))));
+            if (spDef != null)
+            {
+                feat.LocksCharacterCard = spDef.LocksCharacterCard;
+                if (spDef.FixedCost != null)
+                {
+                    feat.SpecialOriginiumCost = Math.Max(feat.SpecialOriginiumCost, spDef.FixedCost.Originium);
+                    feat.SpecialShardCost = Math.Max(feat.SpecialShardCost, spDef.FixedCost.OriginiumShard);
+                    feat.SpecialIronCost = Math.Max(feat.SpecialIronCost, spDef.FixedCost.Iron);
+                }
+                feat.SpecialFlexibleBasicCost = Math.Max(0, spDef.FlexibleOriginiumAndIronCost);
+            }
+
+            var decls = effectRegistry != null
+                ? effectRegistry.GetAbilityDeclarationsForDefinition(styleId)
+                : (effectiveDefs?.AbilitySources?.Where(d => d != null && string.Equals(d.DefinitionId, styleId, StringComparison.Ordinal)).ToList()
+                   ?? (IReadOnlyList<AbilitySourceDeclaration>)Array.Empty<AbilitySourceDeclaration>());
+
+            foreach (var d in decls)
+            {
+                if (d == null) continue;
+                if (string.Equals(d.Kind, "declared", StringComparison.OrdinalIgnoreCase))
+                    feat.HasDeclaredTrigger = true;
+                if (d.Actions == null) continue;
+                foreach (var act in d.Actions)
+                {
+                    if (act == null || !string.Equals(act.EntryKind, "special", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    feat.HasSpecialAction = true;
+                    if (string.Equals(act.LockPolicy, "character_action_round", StringComparison.OrdinalIgnoreCase))
+                        feat.LocksCharacterCard = true;
+
+                    if (effectRegistry != null && previewState != null && !string.IsNullOrEmpty(act.ActionId))
+                    {
+                        var sref = new AbilitySourceRef
+                        {
+                            AbilityId = d.AbilityId,
+                            DefinitionId = styleId,
+                            AuthorizedPlayerId = playerId
+                        };
+                        if (effectRegistry.TryPreviewAbilityActionSpecs(previewState, sref, act.ActionId, null, out var c, out var b, out var a))
+                        {
+                            var mergedSum = new CandidateEffectSummary { ConsumesMainAction = true };
+                            if (c != null && c.Count > 0)
+                            {
+                                EffectSpecValuationAnalyzer.MergeSummary(mergedSum, specAnalyzer.AnalyzeSpecs(
+                                    c, view, playerId, effRound, effVp, defaultAsCost: true,
+                                    cacheKey: "style_c:" + styleId, effectRegistry: effectRegistry, previewState: previewState,
+                                    ignoreCurrentAffordability: true, overflowActionValue: overflowActionValue));
+                            }
+                            if (b != null && b.Count > 0)
+                            {
+                                EffectSpecValuationAnalyzer.MergeSummary(mergedSum, specAnalyzer.AnalyzeSpecs(
+                                    b, view, playerId, effRound, effVp,
+                                    cacheKey: "style_b:" + styleId, effectRegistry: effectRegistry, previewState: previewState,
+                                    ignoreCurrentAffordability: true, overflowActionValue: overflowActionValue, outerConsumesMainAction: true));
+                            }
+                            if (a != null && a.Count > 0)
+                            {
+                                EffectSpecValuationAnalyzer.MergeSummary(mergedSum, specAnalyzer.AnalyzeSpecs(
+                                    a, view, playerId, effRound, effVp,
+                                    cacheKey: "style_a:" + styleId, effectRegistry: effectRegistry, previewState: previewState,
+                                    ignoreCurrentAffordability: true, overflowActionValue: overflowActionValue));
+                            }
+                            feat.SpecialActionSummary = mergedSum;
+                            feat.EstimatedSpecialNetValue = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                                mergedSum, effVp, view, playerId, effRound, overflowActionValue);
+                            if (mergedSum.SelfDelta.Originium < 0)
+                                feat.SpecialOriginiumCost = Math.Max(feat.SpecialOriginiumCost, -mergedSum.SelfDelta.Originium);
+                            if (mergedSum.SelfDelta.OriginiumShard < 0)
+                                feat.SpecialShardCost = Math.Max(feat.SpecialShardCost, -mergedSum.SelfDelta.OriginiumShard);
+                            if (mergedSum.SelfDelta.Iron < 0)
+                                feat.SpecialIronCost = Math.Max(feat.SpecialIronCost, -mergedSum.SelfDelta.Iron);
+                            if (mergedSum.GrantsActionRoundCharacterDoubleUse)
+                                feat.GrantsActionRoundCharacterDoubleUse = true;
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if (!feat.HasSpecialAction && !string.IsNullOrEmpty(styleDef.SpecialActionId))
+                feat.HasSpecialAction = true;
+
+            var sum = feat.SpecialActionSummary;
+            int placeCnt = sum?.SelfDelta?.PlaceInfluenceCount ?? 0;
+            int moveCnt = sum?.SelfDelta?.MoveInfluenceCount ?? 0;
+            int unboundMoves = sum?.UnboundCityMoveCount ?? 0;
+            bool hasRoutePlace = sum?.HasTraversedRoutePlacement == true;
+            bool wholeBudget = sum?.IncludesWholeActionBudget == true;
+            int scoreCost = sum?.SelfDelta?.Score ?? 0;
+
+            if (sum == null && spDef != null)
+            {
+                if (spDef.FreeMoveCount >= 2) unboundMoves = spDef.FreeMoveCount;
+                if (spDef.ExtraMainActionCount >= 1) wholeBudget = true;
+                if (spDef.MaximumTargetCount >= 3) placeCnt = Math.Max(placeCnt, 1);
+                if (feat.EstimatedSpecialNetValue <= 0.0 && feat.HasSpecialAction)
+                {
+                    feat.EstimatedSpecialNetValue = spDef.FreeMoveCount > 0 ? 14.0
+                        : spDef.ExtraMainActionCount > 0 ? 20.0
+                        : spDef.MaximumTargetCount >= 3 ? 16.0
+                        : 12.0;
+                }
+            }
+
+            feat.IsMobilityWithRoutePlacementStyle = unboundMoves >= 1 && hasRoutePlace;
+            feat.IsMultiMoveStyle = unboundMoves >= 2 || (spDef != null && spDef.FreeMoveCount >= 2);
+            feat.IsRepeatableMarkerScalingStyle =
+                feat.HasSpecialAction &&
+                feat.MaxDeclarationsPerPlayer > 1 &&
+                ((spDef != null && spDef.MaximumTargetCount >= 3) || (placeCnt >= 1 && moveCnt == 0 && feat.MaxDeclarationsPerPlayer > 10));
+            feat.IsCitySelfOutpostStyle =
+                feat.HasSpecialAction &&
+                !feat.IsRepeatableMarkerScalingStyle &&
+                feat.RequiredCellCount <= 3 &&
+                placeCnt >= 2 &&
+                !feat.IsMobilityWithRoutePlacementStyle;
+
+            // 如城建开拓区（5 分 L1、特动 -1 分洗牌重建）：高分纯/半纯宣告样式，宣了不用是合理收益
+            feat.IsDeclareOnlyStyle =
+                !feat.HasSpecialAction ||
+                (feat.Score >= 5 && feat.Level == 1 && (scoreCost < 0 || feat.EstimatedSpecialNetValue < 4.0));
+
+            feat.IsEngineStyle =
+                feat.HasSpecialAction &&
+                !feat.IsDeclareOnlyStyle &&
+                (feat.IsRepeatableMarkerScalingStyle ||
+                 feat.IsMobilityWithRoutePlacementStyle ||
+                 feat.IsMultiMoveStyle ||
+                 feat.GrantsActionRoundCharacterDoubleUse ||
+                 wholeBudget ||
+                 feat.EstimatedSpecialNetValue >= 12.0 ||
+                 (sum != null && (sum.SelfDelta.EnterpriseUpgradeCount >= 2 || sum.SelfDelta.ReplaceInfluenceCount >= 1)));
 
             return feat;
         }

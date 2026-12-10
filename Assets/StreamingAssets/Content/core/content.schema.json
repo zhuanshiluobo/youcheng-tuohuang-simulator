@@ -230,6 +230,12 @@
         "$ref": "#/$defs/abilityHandler"
       }
     },
+    "valuationPreviews": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/valuationPreview"
+      }
+    },
     "cubeAppearance": {
       "type": "object",
       "required": [
@@ -672,6 +678,57 @@
         },
         "usageGroupScope": {
           "const": "source_player_round"
+        }
+      }
+    },
+    "valuationPreview": {
+      "type": "object",
+      "required": [
+        "protocolVersion",
+        "targetId"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": 1
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "script": {
+          "type": "string"
+        },
+        "entryPoint": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "sequence",
+            "best_of",
+            "weighted_average",
+            "best_of_rolls"
+          ]
+        },
+        "weight": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "rolls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "object"
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       }
     }

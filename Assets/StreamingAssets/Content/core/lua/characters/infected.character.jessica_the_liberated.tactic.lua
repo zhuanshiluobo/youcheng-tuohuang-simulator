@@ -32,6 +32,17 @@ local function move(ctx, id, destination, reveal)
         expectedSource = { zoneId = item.zoneId, slotId = item.slotId }, destination = { zoneId = destination },
         insertion = { kind = 'unordered' }, operationProfileId = 'core.character_card_transfer', requiredCount = 1, reveal = reveal == true })
 end
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' then
+        if saved.stage == 'built' or saved.stage == 'settlement_paid' or saved.stage == 'done' then
+            return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+        end
+    end
+    return nil
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' and ctx.eventType == 'PlayerCleanupStarted' then

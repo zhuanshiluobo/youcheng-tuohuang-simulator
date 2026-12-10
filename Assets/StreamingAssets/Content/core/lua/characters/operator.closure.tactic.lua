@@ -49,6 +49,10 @@ local function next_card(ctx,c)
     end
     return {choose(ctx,c,'selected',ids,labels,'core:interaction.facility.take.choose',0,'lua.choice')}
 end
+function PreviewValuation(ctx)
+    return { protocolVersion = 1, summary = { mechanismBonus = 10.0 } }
+end
+
 return function(ctx)
         if ctx.eventType == 'CandidateSetBuilding' then
         if ctx.payload.candidateKind ~= 'facility.build.card' then return {} end

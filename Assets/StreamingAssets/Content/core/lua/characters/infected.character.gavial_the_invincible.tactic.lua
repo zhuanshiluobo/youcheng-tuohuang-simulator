@@ -37,6 +37,21 @@ local function locations(ctx, c, values, stage, prompt)
     if #ids == 0 then return {} end
     return { tag(Effect.WithPresentation(Effect.Choice({ player = ctx.playerId, options = ids, minSelections = 1, maxSelections = 1, interactionType = 'effect.map.location.target', promptKey = prompt }), { interaction = { prompt = Text.Ref(prompt) } }), c, stage) }
 end
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' then
+        if saved.stage == 'done' then
+            return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+        elseif saved.stage == 'initial_selected' then
+            return { protocolVersion = 1, summary = { delta = { moveInfluence = 1 }, mechanismBonus = 4.0 } }
+        elseif saved.stage == 'adjacent_selected' or saved.stage == 'token_moved' or saved.stage == 'influence_selected' then
+            return { protocolVersion = 1, summary = { delta = { moveInfluence = 1 } } }
+        end
+    end
+    return { protocolVersion = 1, summary = { delta = { moveInfluence = 1 }, mechanismBonus = 4.0 } }
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' then

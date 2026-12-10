@@ -181,10 +181,57 @@ namespace YC.AI.Contracts
         public string BestOverflowPurpose = string.Empty;
     }
 
+    public enum TempoVariationKind
+    {
+        Standard,
+        CompositePowerRush,
+        ShardStarvedOutpost,
+        TripleMilitaryEngine,
+        ResourceSmoothCamp,
+        Level2TimedEngine
+    }
+
+    [Serializable]
+    public sealed class TempoVariationPlan
+    {
+        public TempoVariationKind Kind = TempoVariationKind.Standard;
+        public string TargetStyleId = string.Empty;
+        public int TargetDeclareRound;
+        public int TargetDeclareActionRound;
+        public int PlannedUsesRemaining;
+        public int ReservedOriginium;
+        public int ReservedShard;
+        public int ReservedIron;
+        public double RedZoneApproachBoost;
+        public double StrandedCityTokenDispatchBonus;
+        public bool StopLossTriggered;
+        public string Reason = string.Empty;
+    }
+
+    [Serializable]
+    public sealed class CityStyleBoardPlan
+    {
+        public int ExpectedWildcardCount;
+        public List<string> PriorityEngineStyleIds = new List<string>();
+        public List<string> DeclareOnlyStyleIds = new List<string>();
+        public Dictionary<string, int> TargetDeclareCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        public string PrimaryPlannedStyleId = string.Empty;
+        public List<int> ReservedPrimarySlots = new List<int>();
+        public bool ProtectBoardFromSmallConsume;
+        public List<int> AdjacencyReserveSlots = new List<int>();
+        public string TargetLevel2StyleId = string.Empty;
+        public int TargetLevel2LatestRound = 5;
+        public bool Level2WindowMissed;
+        public bool PreferDeclareBeforeOverlay;
+        public int BlueprintRemainingCount;
+        public bool HoldLowScoreUrbanizationForDualTowers;
+        public string Summary = string.Empty;
+    }
+
     [Serializable]
     public sealed class StrategicContext
     {
-        public string StrategyVersion = "yc.strategy.v5";
+        public string StrategyVersion = "yc.strategy.v6";
         public int SeatPlayerId = -1;
         public StrategicTriggerNode LastTriggerNode = StrategicTriggerNode.None;
         public int LastUpdatedRound;
@@ -202,6 +249,8 @@ namespace YC.AI.Contracts
         public CharacterTimingPlan CharacterTiming;
         public ComboSynergyPlan ComboSynergy;
         public OverflowActionPlan OverflowAction;
+        public TempoVariationPlan TempoVariation;
+        public CityStyleBoardPlan StyleBoardPlan;
         public PublicCardTracker CardTracker;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;

@@ -19,6 +19,77 @@ namespace YC.Infrastructure.Lua
     {
         public string HandlerId = "", Script = "", Version = "", CompletionHandlerId = "";
     }
+    [Serializable] public sealed class ExternalValuationPreviewBranchDefinition
+    {
+        public string Id = "";
+        public string Mode = ValuationPreviewModes.Sequence;
+        public double Weight = 1.0;
+        public int Rolls = 1;
+        public bool Optional;
+        public ValuationPreviewSummary Summary;
+        public List<ExternalValuationPreviewBranchDefinition> Branches = new List<ExternalValuationPreviewBranchDefinition>();
+
+        public ValuationPreviewNode ToNode(int protocolVersion = ValuationPreviewNode.CurrentProtocolVersion)
+        {
+            var node = new ValuationPreviewNode
+            {
+                ProtocolVersion = protocolVersion,
+                Id = Id ?? string.Empty,
+                Mode = string.IsNullOrWhiteSpace(Mode) ? ValuationPreviewModes.Sequence : Mode.Trim().ToLowerInvariant(),
+                Weight = Weight,
+                Rolls = Rolls,
+                Optional = Optional,
+                Summary = Summary?.Clone(),
+                Branches = new List<ValuationPreviewNode>()
+            };
+            if (Branches != null)
+            {
+                for (int i = 0; i < Branches.Count; i++)
+                {
+                    node.Branches.Add(Branches[i]?.ToNode(protocolVersion));
+                }
+            }
+            return node;
+        }
+    }
+    [Serializable] public sealed class ExternalValuationPreviewDefinition
+    {
+        public int ProtocolVersion = ValuationPreviewNode.CurrentProtocolVersion;
+        public string TargetId = "";
+        public string Script = "";
+        public string EntryPoint = "PreviewValuation";
+        public string Mode = ValuationPreviewModes.Sequence;
+        public double Weight = 1.0;
+        public int Rolls = 1;
+        public bool Optional;
+        public ValuationPreviewSummary Summary;
+        public List<ExternalValuationPreviewBranchDefinition> Branches = new List<ExternalValuationPreviewBranchDefinition>();
+
+        public bool HasLuaBinding => !string.IsNullOrWhiteSpace(Script);
+
+        public ValuationPreviewNode ToStaticNode()
+        {
+            var node = new ValuationPreviewNode
+            {
+                ProtocolVersion = ProtocolVersion,
+                Id = TargetId ?? string.Empty,
+                Mode = string.IsNullOrWhiteSpace(Mode) ? ValuationPreviewModes.Sequence : Mode.Trim().ToLowerInvariant(),
+                Weight = Weight,
+                Rolls = Rolls,
+                Optional = Optional,
+                Summary = Summary?.Clone(),
+                Branches = new List<ValuationPreviewNode>()
+            };
+            if (Branches != null)
+            {
+                for (int i = 0; i < Branches.Count; i++)
+                {
+                    node.Branches.Add(Branches[i]?.ToNode(ProtocolVersion));
+                }
+            }
+            return node;
+        }
+    }
     [Serializable] public sealed class ExternalSettlementHandlerDefinition
     {
         public string HandlerId = string.Empty, Script = string.Empty, EntryPoint = string.Empty, Version = string.Empty;
@@ -95,6 +166,7 @@ namespace YC.Infrastructure.Lua
         public List<ExternalAbilityDefinition> Abilities = new List<ExternalAbilityDefinition>();
         public List<AbilitySourceDeclaration> AbilitySources = new List<AbilitySourceDeclaration>();
         public List<ExternalAbilityHandler> AbilityHandlers = new List<ExternalAbilityHandler>();
+        public List<ExternalValuationPreviewDefinition> ValuationPreviews = new List<ExternalValuationPreviewDefinition>();
         public string DataTemplate = "";
         [JsonIgnore] public string RuntimeId = "";
         public JObject Data = new JObject();
@@ -360,6 +432,7 @@ namespace YC.Infrastructure.Lua
                     }
                 }
                 if (definition.Data["effectScript"] != null) pack.LoadScript((string)definition.Data["effectScript"]);
+                pack.ValidateValuationPreviews(definition);
                 var zones = new HashSet<string>(StringComparer.Ordinal);
                 if (definition.PlayerMarkerZones == null) throw new InvalidDataException("playerMarkerZones 不能为空。");
                 foreach (var zone in definition.PlayerMarkerZones)
@@ -851,6 +924,36 @@ namespace YC.Infrastructure.Lua
                 artworkSlices.Add(id, slice);
             }
         }
+        private void ValidateValuationPreviews(ExternalContentDefinition definition)
+        {
+            if (definition == null || definition.ValuationPreviews == null || definition.ValuationPreviews.Count == 0)
+                return;
+            var targets = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var vp in definition.ValuationPreviews)
+            {
+                if (vp == null || string.IsNullOrWhiteSpace(vp.TargetId))
+                    throw new InvalidDataException("valuation_preview_target_missing:" + definition.DefinitionId);
+                if (!targets.Add(vp.TargetId))
+                    throw new InvalidDataException("valuation_preview_target_duplicate:" + vp.TargetId);
+                if (vp.ProtocolVersion != ValuationPreviewNode.CurrentProtocolVersion)
+                    throw new InvalidDataException("valuation_preview_protocol_invalid:" + vp.TargetId);
+                if (vp.HasLuaBinding)
+                {
+                    LoadScript(vp.Script);
+                    if (string.IsNullOrWhiteSpace(vp.EntryPoint))
+                        throw new InvalidDataException("valuation_preview_entrypoint_missing:" + vp.TargetId);
+                }
+                else
+                {
+                    var node = vp.ToStaticNode();
+                    if (!node.TryValidate(out string reason))
+                        throw new InvalidDataException("valuation_preview_invalid:" + vp.TargetId + ":" + reason);
+                    if (node.Summary == null && (node.Branches == null || node.Branches.Count == 0))
+                        throw new InvalidDataException("valuation_preview_empty:" + vp.TargetId);
+                }
+            }
+        }
+
         internal void LoadScript(string relative)
         {
             if (scripts.ContainsKey(relative)) return;

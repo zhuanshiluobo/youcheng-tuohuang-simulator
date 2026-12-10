@@ -717,6 +717,19 @@ namespace YC.Infrastructure.Lua
         public string ReasonCode { get; }
     }
 
+    public sealed class LuaValuationPreviewNode
+    {
+        public int ProtocolVersion = YC.Domain.Effects.ValuationPreviewNode.CurrentProtocolVersion;
+        public string Id = string.Empty;
+        public string Mode = YC.Domain.Effects.ValuationPreviewModes.Sequence;
+        public double Weight = 1.0;
+        public int Rolls = 1;
+        public bool Optional;
+        public List<LuaEffectSpec> Effects = new List<LuaEffectSpec>();
+        public YC.Domain.Effects.ValuationPreviewSummary Summary;
+        public List<LuaValuationPreviewNode> Branches = new List<LuaValuationPreviewNode>();
+    }
+
     public sealed class LuaInvocationResult
     {
         private LuaInvocationResult(
@@ -758,7 +771,10 @@ namespace YC.Infrastructure.Lua
         public IReadOnlyList<YC.Domain.Effects.SettlementOfferDefinition> SettlementOffers { get; private set; } = Array.Empty<YC.Domain.Effects.SettlementOfferDefinition>();
         public YC.Domain.Effects.SettlementAvailabilityResult SettlementAvailability { get; private set; }
         public NormalizedValue AbilityQueryResult { get; private set; }
+        public LuaValuationPreviewNode ValuationPreview { get; private set; }
         public int OperatorDispatchCountDelta { get; private set; }
+        internal static LuaInvocationResult ValuationPreviewSuccess(LuaScriptDefinition definition, LuaValuationPreviewNode preview)
+        { var result = Success(definition, Array.Empty<LuaEffectSpec>()); result.ValuationPreview = preview; return result; }
         internal static LuaInvocationResult DispatchPatchSuccess(LuaScriptDefinition definition, int delta)
         { var result = Success(definition, Array.Empty<LuaEffectSpec>()); result.OperatorDispatchCountDelta = delta; return result; }
         public string RewriteOperation { get; private set; } = "";

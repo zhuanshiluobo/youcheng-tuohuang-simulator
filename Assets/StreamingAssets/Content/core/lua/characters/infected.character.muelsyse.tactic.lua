@@ -68,6 +68,22 @@ local function moved(ctx, id)
     return ctx.payload.outcome == 'completed' and type(result) == 'table' and result.changed == true and result.movedCount == 1
         and type(result.movedItemIds) == 'table' and #result.movedItemIds == 1 and result.movedItemIds[1] == id
 end
+function PreviewValuation(ctx)
+    local payload = ctx.payload or {}
+    local saved = payload.continuationContext
+    if type(saved) == 'table' then
+        if saved.stage == 'done' then
+            return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+        elseif saved.stage == 'acquired' then
+            local rem = type(saved.items) == 'table' and (#saved.items - (saved.index or 1)) or 0
+            return { protocolVersion = 1, summary = { mechanismBonus = rem > 0 and (6.0 * rem) or 4.0 } }
+        elseif saved.stage == 'cover_selected' or saved.stage == 'recycle_selected' then
+            return { protocolVersion = 1, summary = { delta = { coverCharacter = 1 }, mechanismBonus = 6.0 } }
+        end
+    end
+    return { protocolVersion = 1, summary = { mechanismBonus = 12.0 } }
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     if c.stage == 'start' then

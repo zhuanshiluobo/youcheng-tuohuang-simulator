@@ -18,6 +18,31 @@ end
 local function has(values, id)
     for _, value in ipairs(values or {}) do if value == id then return true end end; return false
 end
+function PreviewValuation(ctx)
+    local saved = ctx.payload and ctx.payload.continuationContext or nil
+    local used = type(saved) == 'table' and type(saved.selected) == 'table' and #saved.selected or 0
+    local distinct, seen = 0, {}
+    for _, item in ipairs(PlayerData.Get(ctx.playerId).enterpriseSpecialCandidates or {}) do
+        if item.level >= 1 and item.level <= 2 and not seen[item.specialId] then
+            seen[item.specialId] = true
+            distinct = distinct + 1
+        end
+    end
+    local remaining = 2 - used
+    if ctx.payload and ctx.payload.triggerEffectTypeId == 'effect.enterprise.activate_special' then
+        remaining = remaining - 1
+    end
+    local available = distinct - used
+    if ctx.payload and ctx.payload.triggerEffectTypeId == 'effect.enterprise.activate_special' then
+        available = available - 1
+    end
+    if available < remaining then remaining = available end
+    if remaining <= 0 then
+        return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+    end
+    return { protocolVersion = 1, summary = { delta = { enterpriseSpecial = remaining } } }
+end
+
 return function(ctx)
     local c = state(ctx); if c == nil then return {} end
     c.selected = c.selected or {}

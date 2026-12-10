@@ -109,6 +109,7 @@ namespace YC.Infrastructure.Lua
             CityDestinationLuaCatalog.Register(registry, Pack);
             FacilityLayerLuaCatalog.Register(registry);
             YC.Domain.Scoring.ScoringModifierQueryService.Register(registry);
+            ValuationPreviewLuaCatalog.Register(registry, Pack);
         }
         public bool TryValidateConfiguration(GameRuleConfiguration configuration, out string reasonCode)
         {

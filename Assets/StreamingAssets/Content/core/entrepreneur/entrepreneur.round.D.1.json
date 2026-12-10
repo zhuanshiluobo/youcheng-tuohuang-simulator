@@ -406,5 +406,22 @@
       "version": "1.8.0",
       "completionHandlerId": "entrepreneur.D02.exchange.completed"
     }
+  ],
+  "valuationPreviews": [
+    {
+      "protocolVersion": 1,
+      "targetId": "entrepreneur.face.D01",
+      "summary": {
+        "delta": { "goldVoucher": 6 },
+        "mechanismBonus": 2.0
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "targetId": "entrepreneur.face.D02",
+      "summary": {
+        "mechanismBonus": 2.0
+      }
+    }
   ]
 }

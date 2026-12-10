@@ -6,6 +6,7 @@ using YC.AI.Contracts;
 using YC.AI.Valuation;
 using YC.Domain.CityStyles;
 using YC.Domain.Effects;
+using YC.Domain.Facilities;
 using YC.Domain.Items;
 using YC.Domain.Maps;
 using YC.Domain.Presentation;
@@ -66,7 +67,33 @@ namespace YC.AI.Strategic
             }
             catch
             {
-                return null;
+                var fallback = new GameState
+                {
+                    GameId = view.GameId ?? string.Empty,
+                    MapId = view.MapId ?? string.Empty,
+                    Round = Math.Max(1, view.Round),
+                    ActionRound = view.Phase == GamePhase.ActionRound2 ? 2 : Math.Max(1, view.ActionRound),
+                    Phase = view.Phase,
+                    CurrentPlayerId = view.CurrentPlayerId > 0 ? view.CurrentPlayerId : (view.ViewerPlayerId > 0 ? view.ViewerPlayerId : 1),
+                    StartPlayerId = view.StartPlayerId,
+                    ContentDefinitions = publicDefinitions,
+                    EffectRuntime = new EffectRuntimeState()
+                };
+                if (view.Players != null)
+                {
+                    foreach (var pv in view.Players)
+                    {
+                        if (pv == null) continue;
+                        fallback.Players.Add(new PlayerState
+                        {
+                            PlayerId = pv.PlayerId,
+                            CityLocationId = pv.CityLocationId ?? string.Empty,
+                            InfluenceSupply = pv.InfluenceSupply,
+                            Resources = pv.Resources != null ? pv.Resources.Clone() : new ResourceSet()
+                        });
+                    }
+                }
+                return fallback;
             }
         }
 
@@ -139,6 +166,16 @@ namespace YC.AI.Strategic
                 if (!IsStyleInPublicSupply(view, ctx.PrimaryStyleDirection.CityStyleId))
                     return StrategicTriggerNode.T5_ConditionInvalidated;
             }
+            if (ctx.TempoVariation != null && !ctx.TempoVariation.StopLossTriggered && !string.IsNullOrEmpty(ctx.TempoVariation.TargetStyleId))
+            {
+                bool alreadyDecl = obs.Self?.DeclaredCityStyles?.Any(d =>
+                    d != null && string.Equals(d.CityStyleId, ctx.TempoVariation.TargetStyleId, StringComparison.Ordinal)) == true;
+                if ((ctx.TempoVariation.Kind == TempoVariationKind.CompositePowerRush && round >= 4 && !alreadyDecl) ||
+                    (ctx.TempoVariation.Kind == TempoVariationKind.Level2TimedEngine && round >= 6 && !alreadyDecl))
+                {
+                    return StrategicTriggerNode.T5_ConditionInvalidated;
+                }
+            }
             if (ctx.EnterpriseFocus != null && !string.IsNullOrEmpty(ctx.EnterpriseFocus.PrimaryEnterpriseDefId))
             {
                 var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, obs.SeatPlayerId);
@@ -181,22 +218,23 @@ namespace YC.AI.Strategic
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateT1EnterpriseSelection(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
-                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T2_BeforeEntrance:
                     case StrategicTriggerNode.T2b_AfterEntrance:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
-                        EvaluateStyleDirections(ctx, obs);
-                        EvaluateRouteStance(ctx, obs);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
+                        EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+                        EvaluateTempoVariationPlan(ctx, obs, previewState);
+                        EvaluateRouteStance(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
-                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T3_RoundPrepare:
@@ -204,34 +242,39 @@ namespace YC.AI.Strategic
                     case StrategicTriggerNode.T4_OperatorDispatchReveal:
                     case StrategicTriggerNode.T4b_CharacterSetChanged:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
-                        EvaluateRoundAndRolePreferences(ctx, obs, previewState);
-                        EvaluateRouteStance(ctx, obs);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
+                        EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+                        EvaluateTempoVariationPlan(ctx, obs, previewState);
+                        EvaluateRoundAndRolePreferences(ctx, obs, previewState);
+                        EvaluateRouteStance(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
-                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T5_ConditionInvalidated:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
-                        HandleT5StyleInvalidation(ctx, obs);
-                        EvaluateRouteStance(ctx, obs);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
+                        HandleT5StyleInvalidation(ctx, obs, previewState);
+                        EvaluateTempoVariationPlan(ctx, obs, previewState);
+                        EvaluateRouteStance(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
-                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T6_EndgameTransition:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
-                        ActivateT6EndgameTransition(ctx, obs);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
+                        ActivateT6EndgameTransition(ctx, obs);
+                        EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+                        EvaluateTempoVariationPlan(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
-                        EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                 }
@@ -374,57 +417,362 @@ namespace YC.AI.Strategic
                 .ToList();
         }
 
-        private void EvaluateStyleDirections(StrategicContext ctx, BotObservation obs)
+        private void EvaluateCityStyleBoardPlan(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
-            var view = obs.View;
+            var view = obs?.View;
+            var self = obs?.Self;
+            var effectiveDefs = obs?.PublicDefinitions ?? publicDefinitions;
+            int round = Math.Max(1, obs?.Round ?? 1);
             var styles = CollectPublicStyleIds(view);
-            if (styles.Count == 0)
+
+            var boardPlan = new CityStyleBoardPlan { TargetLevel2LatestRound = 5 };
+            if (styles.Count == 0 || view == null || self == null)
             {
                 ctx.PrimaryStyleDirection = null;
                 ctx.BackupStyleDirection = null;
+                ctx.StyleBoardPlan = boardPlan;
                 return;
             }
 
-            bool wildcardReshape = ctx.CardTracker?.HasWildcardRetirableFacilityInGame == true;
-            var ranked = new List<(string Id, double Score, int Missing)>();
-            var effectiveDefs = obs.PublicDefinitions ?? publicDefinitions;
+            // 1. 临时聚集点（万能可回盒过渡设施）数量预估：0 / 1 / >=2
+            int wildcardExpected = 0;
+            if (ctx.CardTracker != null && ctx.CardTracker.HasWildcardRetirableFacilityInGame)
+            {
+                int builtW = ctx.CardTracker.OwnBuiltWildcardRetirableCount;
+                int supplyW = ctx.CardTracker.SupplyWildcardRetirableCount;
+                int futureW = round <= 5 ? Math.Min(2, (supplyW + 1) / 2) : Math.Min(1, supplyW);
+                wildcardExpected = Math.Min(3, builtW + futureW);
+            }
+            boardPlan.ExpectedWildcardCount = wildcardExpected;
+            bool wildcardReshape = wildcardExpected > 0;
+
+            double overflowVal = ctx.OverflowAction?.MarginalActionValue ?? 10.0;
+            double scoreUnit = ActiveProfile.GetBaseUnitPrice(AssetValueKind.Score);
+            var tuning = ActiveTuning;
+            double cellPenalty = wildcardReshape ? tuning.WildcardStyleCellPenalty : tuning.StyleCellPenalty;
+
+            var ranked = new List<(string Id, double Score, YC.AI.Tactical.PatternPlacementMatch Match, CityStyleStructuralFeatures Feat)>();
+
             foreach (string id in styles)
             {
-                if (!YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(view, id, out var def, effectiveDefs) || def == null) continue;
-                int reqCount = def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
-                if (reqCount <= 0) reqCount = Math.Max(1, def.DeclarationRequirement?.RequiredFacilityCount ?? 3);
+                if (!YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(view, id, out var def, effectiveDefs) || def == null)
+                    continue;
 
-                var tuning = ActiveTuning;
-                double cellPenalty = wildcardReshape ? tuning.WildcardStyleCellPenalty : tuning.StyleCellPenalty;
+                var feat = capabilityInspector.InspectCityStyle(previewState, view, self.PlayerId, round, id, ActiveProfile, overflowVal);
+                var match = YC.AI.Tactical.OneStepCityStyleEvaluator.FindBestPatternPlacement(view, self.PlayerId, def, effectiveDefs);
+
+                if (feat.IsDeclareOnlyStyle)
+                    boardPlan.DeclareOnlyStyleIds.Add(id);
+                else if (feat.IsEngineStyle)
+                    boardPlan.PriorityEngineStyleIds.Add(id);
+
+                if (feat.IsRepeatableMarkerScalingStyle && round <= 6 && self.InfluenceSupply >= 9)
+                {
+                    int alreadyDecl = self.DeclaredCityStyles?.Count(d =>
+                        d != null && string.Equals(d.CityStyleId, id, StringComparison.Ordinal)) ?? 0;
+                    if (alreadyDecl >= 1 || (match.Missing <= 1 && round <= 4 && self.InfluenceSupply >= 11))
+                        boardPlan.TargetDeclareCounts[id] = 3;
+                }
+
+                // 估算样式生命周期收益（发动机多次折现 + II 级 2 次有限次数折现；纯宣告高分样如城建开拓区不因特动扣分而被误杀）
+                int estFinishRound = Math.Min(8, round + Math.Max(0, match.Missing / 2));
+                double engineLifetimeVal = 0.0;
+                if (feat.IsEngineStyle)
+                {
+                    int availRounds = feat.HasFiniteUsageTrack
+                        ? Math.Min(Math.Max(1, feat.InitialUsageCharges), Math.Max(0, 9 - estFinishRound))
+                        : Math.Max(0, 9 - estFinishRound);
+                    double perUse = Math.Max(6.0, feat.EstimatedSpecialNetValue);
+                    engineLifetimeVal = perUse * Math.Min(3.5, 0.70 * availRounds);
+                }
+
+                bool missLevel2Window = feat.Level >= 2 && round >= 6 && match.Missing >= 2 && wildcardExpected == 0;
+                if (missLevel2Window)
+                    engineLifetimeVal *= 0.25;
+
+                double effectiveMissing = Math.Max(0.0, match.Missing - Math.Min(match.Missing, wildcardExpected) * 0.45);
                 double highStyleBonus = (wildcardReshape && def.Score >= 4) ? tuning.WildcardHighStyleBonus : 0.0;
-                double score = def.Score * ActiveProfile.GetBaseUnitPrice(AssetValueKind.Score) - reqCount * cellPenalty + highStyleBonus;
-                ranked.Add((id, score, reqCount));
+                double styleScore = def.Score * scoreUnit + feat.DeclarationRewardValue + engineLifetimeVal - effectiveMissing * cellPenalty + highStyleBonus;
+
+                ranked.Add((id, styleScore, match, feat));
             }
 
             ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
             if (ranked.Count > 0)
             {
+                var top = ranked[0];
+                boardPlan.PrimaryPlannedStyleId = top.Id;
+                boardPlan.ReservedPrimarySlots = new List<int>(top.Match.TargetSlots);
+                boardPlan.ProtectBoardFromSmallConsume = wildcardExpected == 0 && (top.Feat.Level >= 2 || top.Feat.IsEngineStyle) && top.Match.TargetSlots.Count >= 3 && top.Match.Missing == 1 && round <= 6;
+
                 ctx.PrimaryStyleDirection = new StyleDirectionPlan
                 {
-                    CityStyleId = ranked[0].Id,
-                    MissingFacilityCount = ranked[0].Missing,
+                    CityStyleId = top.Id,
+                    RotationDegrees = top.Match.RotationDegrees,
+                    TargetSlots = new List<int>(top.Match.TargetSlots),
+                    MissingFacilityCount = top.Match.Missing,
                     EnableWildcardPanelReshaping = wildcardReshape,
                     SwitchCondition = "target_style_unavailable"
                 };
             }
             if (ranked.Count > 1)
             {
+                var bak = ranked[1];
                 ctx.BackupStyleDirection = new StyleDirectionPlan
                 {
-                    CityStyleId = ranked[1].Id,
-                    MissingFacilityCount = ranked[1].Missing,
+                    CityStyleId = bak.Id,
+                    RotationDegrees = bak.Match.RotationDegrees,
+                    TargetSlots = new List<int>(bak.Match.TargetSlots),
+                    MissingFacilityCount = bak.Match.Missing,
                     EnableWildcardPanelReshaping = wildcardReshape,
                     SwitchCondition = "primary_style_invalidated"
                 };
             }
+
+            // 选定最优 II 级样式与最晚 R5 宣告窗口止损判定
+            var bestL2 = ranked.FirstOrDefault(x => x.Feat.Level >= 2);
+            if (!string.IsNullOrEmpty(bestL2.Id))
+            {
+                boardPlan.TargetLevel2StyleId = bestL2.Id;
+                boardPlan.Level2WindowMissed = round >= 6 && bestL2.Match.Missing >= 2 && wildcardExpected == 0;
+            }
+
+            // 2. 给核塔/附属协同设施保留 4x3 面板正交邻接位
+            bool shouldReserveAdjacency = round <= 5 &&
+                ((ctx.CardTracker?.BuiltFreeMoveFacilityCount ?? 0) > 0 || (ctx.CardTracker?.SupplyFreeMoveFacilityCount ?? 0) > 0);
+            if (!shouldReserveAdjacency && view.Map?.Facilities != null)
+            {
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f == null || f.PlayerId != self.PlayerId || string.IsNullOrEmpty(f.FacilityCardId)) continue;
+                    var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    if (fFeat.HasAdjacencySynergy) { shouldReserveAdjacency = true; break; }
+                }
+            }
+            if (shouldReserveAdjacency && view.Map?.Facilities != null)
+            {
+                var occupiedBySelf = new HashSet<int>();
+                var anchors = new List<int>();
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f == null || f.PlayerId != self.PlayerId || f.CityBoardSlotIndex < 0) continue;
+                    occupiedBySelf.Add(f.CityBoardSlotIndex);
+                    var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    if (fFeat.HasAdjacencySynergy || fFeat.HasFreeCityMove)
+                        anchors.Add(f.CityBoardSlotIndex);
+                }
+                int cols = BuildFacilityService.CityBoardSlotCountPerRow;
+                int rows = BuildFacilityService.CityBoardSlotCount / cols;
+                var adjReserve = new HashSet<int>();
+                foreach (int slot in anchors)
+                {
+                    int r = slot / cols;
+                    int c = slot % cols;
+                    int[] dr = { -1, 1, 0, 0 };
+                    int[] dc = { 0, 0, -1, 1 };
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int nr = r + dr[k];
+                        int nc = c + dc[k];
+                        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+                        int nSlot = nr * cols + nc;
+                        if (!occupiedBySelf.Contains(nSlot))
+                            adjReserve.Add(nSlot);
+                    }
+                }
+                boardPlan.AdjacencyReserveSlots.AddRange(adjReserve.OrderBy(s => s));
+            }
+
+            // 3. 马丁（图纸叠放载体）面板叠放前先宣告规划
+            if (ctx.EntrepreneurPlan?.HasBlueprintStackPlan == true)
+            {
+                boardPlan.PreferDeclareBeforeOverlay = true;
+                int bpRemain = 0;
+                if (view.ItemZones?.Zones != null && view.ItemZones.Items != null)
+                {
+                    var bpZones = new HashSet<string>(
+                        view.ItemZones.Zones
+                            .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == self.PlayerId &&
+                                        (string.Equals(z.Zone.LocalZoneId, "blueprints", StringComparison.Ordinal) ||
+                                         string.Equals(z.Zone.TemplateId, "core.zone.card_facility_storage", StringComparison.Ordinal)))
+                            .Select(z => z.Zone.ZoneId),
+                        StringComparer.Ordinal);
+                    if (bpZones.Count > 0)
+                        bpRemain = view.ItemZones.Items.Count(it => it != null && bpZones.Contains(it.ZoneId));
+                }
+                boardPlan.BlueprintRemainingCount = bpRemain;
+                boardPlan.HoldLowScoreUrbanizationForDualTowers = ctx.EntrepreneurPlan.WaitForCoreTowersBeforeBlueprintBuild;
+            }
+
+            boardPlan.Summary = $"w={wildcardExpected},pri={boardPlan.PrimaryPlannedStyleId},prot={boardPlan.ProtectBoardFromSmallConsume},l2={boardPlan.TargetLevel2StyleId}(miss={boardPlan.Level2WindowMissed})";
+            ctx.StyleBoardPlan = boardPlan;
         }
 
-        private void HandleT5StyleInvalidation(StrategicContext ctx, BotObservation obs)
+        private void EvaluateTempoVariationPlan(StrategicContext ctx, BotObservation obs, GameState previewState)
+        {
+            var view = obs?.View;
+            var self = obs?.Self;
+            var plan = new TempoVariationPlan();
+            if (view == null || self == null)
+            {
+                ctx.TempoVariation = plan;
+                return;
+            }
+
+            int round = Math.Max(1, obs.Round);
+            var effectiveDefs = obs.PublicDefinitions ?? publicDefinitions;
+            double overflowVal = ctx.OverflowAction?.MarginalActionValue ?? 10.0;
+            var supplyStyles = CollectPublicStyleIds(view);
+            var declaredIds = new HashSet<string>(self.DeclaredCityStyleIds ?? new List<string>(), StringComparer.Ordinal);
+
+            int cityDistToRed = 99;
+            if (!string.IsNullOrEmpty(self.CityLocationId) && redZoneDistances.TryGetValue(self.CityLocationId, out int d))
+                cityDistToRed = d;
+
+            int unrevealedRed = ctx.CardTracker?.UnrevealedRedLocations ?? 0;
+            int shards = self.Resources?.OriginiumShard ?? 0;
+            int basicRes = (self.Resources?.Originium ?? 0) + shards + (self.Resources?.Iron ?? 0);
+
+            int builtResourceProducers = 0;
+            if (view.Map?.Facilities != null)
+            {
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f == null || f.PlayerId != self.PlayerId || string.IsNullOrEmpty(f.FacilityCardId)) continue;
+                    var ff = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    if (ff.IsResourceProducer) builtResourceProducers++;
+                }
+            }
+
+            var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, self.PlayerId);
+            bool hasExtraActionEnterprise = false;
+            bool hasResourceEnterprise = false;
+            foreach (var st in entStates)
+            {
+                var ef = capabilityInspector.InspectEnterprise(previewState, view, self.PlayerId, round, st.ItemId, st.DefId, st.Level, ActiveProfile, EstimateOperatorDispatchForRound(round), overflowVal);
+                if (ef.HasBuildSpecial || ef.HasExtraActionSpecial) hasExtraActionEnterprise = true;
+                if (ef.HasResourceEconomySynergy) hasResourceEnterprise = true;
+            }
+
+            CityStyleStructuralFeatures compStyle = null;
+            int compMissing = 99;
+            CityStyleStructuralFeatures milStyle = null;
+            int milMissing = 99;
+            CityStyleStructuralFeatures outpostStyle = null;
+            int outpostMissing = 99;
+            bool hasMaterialStyle = false;
+
+            var candidateStyles = new HashSet<string>(supplyStyles, StringComparer.Ordinal);
+            foreach (string decId in declaredIds) candidateStyles.Add(decId);
+
+            foreach (string sId in candidateStyles)
+            {
+                if (!YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(view, sId, out var sDef, effectiveDefs) || sDef == null)
+                    continue;
+                var feat = capabilityInspector.InspectCityStyle(previewState, view, self.PlayerId, round, sId, ActiveProfile, overflowVal);
+                var match = declaredIds.Contains(sId)
+                    ? new YC.AI.Tactical.PatternPlacementMatch { Missing = 0 }
+                    : YC.AI.Tactical.OneStepCityStyleEvaluator.FindBestPatternPlacement(view, self.PlayerId, sDef, effectiveDefs);
+
+                if (feat.IsMobilityWithRoutePlacementStyle && (compStyle == null || match.Missing < compMissing))
+                {
+                    compStyle = feat;
+                    compMissing = match.Missing;
+                }
+                if (feat.IsRepeatableMarkerScalingStyle && supplyStyles.Contains(sId) && (milStyle == null || match.Missing < milMissing))
+                {
+                    milStyle = feat;
+                    milMissing = match.Missing;
+                }
+                if (feat.IsCitySelfOutpostStyle && (outpostStyle == null || match.Missing < outpostMissing))
+                {
+                    outpostStyle = feat;
+                    outpostMissing = match.Missing;
+                }
+                if (feat.ProvidesMaterialReward)
+                    hasMaterialStyle = true;
+            }
+
+            bool compActive = compStyle != null && round <= 3 && unrevealedRed >= 2 && cityDistToRed >= 2 &&
+                              (declaredIds.Contains(compStyle.StyleId) || compMissing <= 2);
+            int milDeclaredCount = (milStyle != null && self.DeclaredCityStyles != null)
+                ? self.DeclaredCityStyles.Count(d => d != null && string.Equals(d.CityStyleId, milStyle.StyleId, StringComparison.Ordinal))
+                : 0;
+            bool milActive = milStyle != null && round <= 6 && self.InfluenceSupply >= 9 &&
+                             (milDeclaredCount >= 1 || (milMissing <= 1 && round <= 4 && self.InfluenceSupply >= 11));
+            bool outpostActive = !compActive && outpostStyle != null && round <= 3 && shards <= 2 && cityDistToRed >= 2 &&
+                                 (declaredIds.Contains(outpostStyle.StyleId) || outpostMissing <= 2);
+            var boardPlan = ctx.StyleBoardPlan;
+            bool level2Active = boardPlan != null && !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed && round >= 3 && round <= 5;
+
+            int rivalCitiesInRed = 0;
+            if (view.Players != null && mapQuery?.Map?.Locations != null)
+            {
+                var redLocs = new HashSet<string>(mapQuery.Map.Locations.Where(l => l != null && l.IsRedZone).Select(l => l.LocationId), StringComparer.Ordinal);
+                rivalCitiesInRed = view.Players.Count(p => p != null && p.PlayerId != self.PlayerId && !string.IsNullOrEmpty(p.CityLocationId) && redLocs.Contains(p.CityLocationId));
+            }
+            bool campSmooth = (cityDistToRed >= 2 || rivalCitiesInRed >= 2) &&
+                              (builtResourceProducers >= 1 || (round <= 2 && basicRes >= 6)) &&
+                              (overflowVal >= 12.5 || hasExtraActionEnterprise) &&
+                              (hasMaterialStyle || hasResourceEnterprise);
+
+            if (compActive)
+            {
+                int uses = round <= 2 ? 2 : 1;
+                plan.Kind = TempoVariationKind.CompositePowerRush;
+                plan.TargetStyleId = compStyle.StyleId;
+                plan.TargetDeclareRound = 2;
+                plan.TargetDeclareActionRound = 1;
+                plan.PlannedUsesRemaining = uses;
+                plan.ReservedOriginium = Math.Max(compStyle.SpecialOriginiumCost, 2) * uses;
+                plan.ReservedShard = Math.Max(compStyle.SpecialShardCost, 1) * uses;
+                plan.ReservedIron = Math.Max(compStyle.SpecialIronCost, 1) * uses;
+                plan.RedZoneApproachBoost = 5.0;
+                plan.Reason = $"R{round}:composite_rush(dist={cityDistToRed},miss={compMissing},uses={uses})";
+            }
+            else if (milActive)
+            {
+                plan.Kind = TempoVariationKind.TripleMilitaryEngine;
+                plan.TargetStyleId = milStyle.StyleId;
+                plan.TargetDeclareRound = Math.Min(6, Math.Max(round, 4));
+                plan.TargetDeclareActionRound = 0;
+                plan.PlannedUsesRemaining = Math.Max(1, 9 - Math.Max(round, 6));
+                plan.Reason = $"R{round}:triple_military(sup={self.InfluenceSupply},miss={milMissing})";
+            }
+            else if (outpostActive)
+            {
+                plan.Kind = TempoVariationKind.ShardStarvedOutpost;
+                plan.TargetStyleId = outpostStyle.StyleId;
+                plan.TargetDeclareRound = 2;
+                plan.TargetDeclareActionRound = 0;
+                plan.PlannedUsesRemaining = 2;
+                plan.StrandedCityTokenDispatchBonus = 4.5;
+                plan.Reason = $"R{round}:shard_starved_outpost(shards={shards},miss={outpostMissing})";
+            }
+            else if (level2Active)
+            {
+                plan.Kind = TempoVariationKind.Level2TimedEngine;
+                plan.TargetStyleId = boardPlan.TargetLevel2StyleId;
+                plan.TargetDeclareRound = 5;
+                plan.PlannedUsesRemaining = 2;
+                plan.Reason = $"R{round}:level2_timed({boardPlan.TargetLevel2StyleId})";
+            }
+            else if (campSmooth && !compActive)
+            {
+                plan.Kind = TempoVariationKind.ResourceSmoothCamp;
+                plan.Reason = $"R{round}:resource_smooth_camp(prod={builtResourceProducers},ov={overflowVal:F1})";
+            }
+            else
+            {
+                plan.Kind = TempoVariationKind.Standard;
+                plan.StopLossTriggered = boardPlan?.Level2WindowMissed == true;
+                plan.Reason = $"R{round}:standard";
+            }
+
+            ctx.TempoVariation = plan;
+        }
+
+        private void HandleT5StyleInvalidation(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
             ctx.InvalidationConditions.Add($"R{obs.Round}:primary_style_invalidated:{ctx.PrimaryStyleDirection?.CityStyleId}");
             if (ctx.BackupStyleDirection != null && IsStyleInPublicSupply(obs.View, ctx.BackupStyleDirection.CityStyleId))
@@ -432,7 +780,7 @@ namespace YC.AI.Strategic
                 ctx.PrimaryStyleDirection = ctx.BackupStyleDirection;
                 ctx.BackupStyleDirection = null;
             }
-            EvaluateStyleDirections(ctx, obs);
+            EvaluateCityStyleBoardPlan(ctx, obs, previewState);
         }
 
         private void EvaluateRoundAndRolePreferences(StrategicContext ctx, BotObservation obs, GameState previewState)
@@ -481,7 +829,7 @@ namespace YC.AI.Strategic
 
             if (ctx.PrimaryStyleDirection == null || !IsStyleInPublicSupply(obs.View, ctx.PrimaryStyleDirection.CityStyleId))
             {
-                EvaluateStyleDirections(ctx, obs);
+                EvaluateCityStyleBoardPlan(ctx, obs, previewState);
             }
         }
 
@@ -524,7 +872,7 @@ namespace YC.AI.Strategic
             return ids.ToList();
         }
 
-        private void EvaluateRouteStance(StrategicContext ctx, BotObservation obs)
+        private void EvaluateRouteStance(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
             var view = obs?.View;
             var self = obs?.Self;
@@ -594,13 +942,32 @@ namespace YC.AI.Strategic
             else if (round <= 2) campScore += 2.5;
 
             int builtCount = view.Map?.Facilities?.Count(f => f != null && f.PlayerId == self.PlayerId) ?? 0;
-            int emptySlots = Math.Max(0, 9 - builtCount);
+            int builtResourceProducers = 0;
+            if (view.Map?.Facilities != null)
+            {
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f == null || f.PlayerId != self.PlayerId || string.IsNullOrEmpty(f.FacilityCardId)) continue;
+                    var ff = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    if (ff.IsResourceProducer) builtResourceProducers++;
+                }
+            }
+            int emptySlots = Math.Max(0, BuildFacilityService.CityBoardSlotCount - builtCount);
             if (emptySlots >= 4 && (gold >= 10 || basicRes >= 4)) campScore += 4.0;
             if (builtCount >= 6) redScore += 3.0;
 
-            int styleMissing = EstimateStyleMissingCount(view, self, ctx.PrimaryStyleDirection?.CityStyleId, obs.PublicDefinitions ?? publicDefinitions);
+            int styleMissing = ctx.PrimaryStyleDirection != null && ctx.PrimaryStyleDirection.MissingFacilityCount > 0
+                ? ctx.PrimaryStyleDirection.MissingFacilityCount
+                : EstimateStyleMissingCount(view, self, ctx.PrimaryStyleDirection?.CityStyleId, obs.PublicDefinitions ?? publicDefinitions);
             if (styleMissing > 0 && styleMissing <= 2) campScore += 6.5;
             else if (styleMissing == 3) campScore += 3.0;
+
+            if (ctx.TempoVariation?.Kind == TempoVariationKind.CompositePowerRush)
+                redScore += 5.5;
+            else if (ctx.TempoVariation?.Kind == TempoVariationKind.ResourceSmoothCamp)
+                campScore += 3.5;
+            else if (basicRes < 4 && gold < 10 && builtResourceProducers == 0)
+                campScore -= 3.5;
 
             if (round >= 3 && round <= 5 && unrevealedRedCount > 0) redScore += 2.2;
             if (round <= 2) campScore += 1.5;
@@ -660,12 +1027,13 @@ namespace YC.AI.Strategic
 
             bool hasOtherNonFull = states.Count(s => s.Level < 5) >= 2;
             double dispatchUnit = EstimateOperatorDispatchForRound(round);
+            double overflowVal = ctx.OverflowAction?.MarginalActionValue ?? 10.0;
 
             foreach (var st in states)
             {
                 if (string.IsNullOrEmpty(st.DefId)) continue;
                 var feat = capabilityInspector.InspectEnterprise(
-                    previewState, view, obs.SeatPlayerId, round, st.ItemId, st.DefId, st.Level, ActiveProfile, dispatchUnit);
+                    previewState, view, obs.SeatPlayerId, round, st.ItemId, st.DefId, st.Level, ActiveProfile, dispatchUnit, overflowVal);
 
                 double trackScore = feat.RemainingTrackScore;
                 double coopScale = ActiveTuning.EnterpriseCoopBonusScale;
@@ -678,9 +1046,10 @@ namespace YC.AI.Strategic
                     else if (round >= 2)
                         trackScore -= 4.0 * coopScale;
                 }
-                if (ctx.CardTracker != null && ctx.CardTracker.SupplyEnterpriseSpecialFacilityCount > 0 && feat.HasBuildSpecial)
+                if (ctx.CardTracker != null && ctx.CardTracker.SupplyEnterpriseSpecialFacilityCount > 0 &&
+                    (feat.HasBuildSpecial || feat.HasExtraActionSpecial))
                 {
-                    trackScore += 5.0 * coopScale;
+                    trackScore += Math.Max(5.0, overflowVal * 0.55) * coopScale;
                 }
                 if (ctx.EntrepreneurPlan != null &&
                     ctx.EntrepreneurPlan.HasBlueprintStackPlan &&
@@ -812,12 +1181,13 @@ namespace YC.AI.Strategic
             bool hasBasicToScoreEnt = false;
             bool hasPendingBuildMilestone = false;
             double dispatchUnit = EstimateOperatorDispatchForRound(round);
+            double overflowVal = ctx.OverflowAction?.MarginalActionValue ?? 10.0;
 
             foreach (var st in entStates)
             {
                 if (string.IsNullOrEmpty(st.DefId)) continue;
                 var feat = capabilityInspector.InspectEnterprise(
-                    previewState, view, self.PlayerId, round, st.ItemId, st.DefId, st.Level, ActiveProfile, dispatchUnit);
+                    previewState, view, self.PlayerId, round, st.ItemId, st.DefId, st.Level, ActiveProfile, dispatchUnit, overflowVal);
                 if (feat.HasGoldToScoreOutlet) hasGoldToScoreEnt = true;
                 if (feat.HasBasicToScoreOutlet) hasBasicToScoreEnt = true;
                 if (feat.HasBuildSpecial)
@@ -855,6 +1225,13 @@ namespace YC.AI.Strategic
                 {
                     exp.ReservedOriginium = Math.Max(exp.ReservedOriginium, 3);
                 }
+            }
+
+            if (ctx.TempoVariation != null)
+            {
+                exp.ReservedOriginium = Math.Max(exp.ReservedOriginium, ctx.TempoVariation.ReservedOriginium);
+                exp.ReservedShard = Math.Max(exp.ReservedShard, ctx.TempoVariation.ReservedShard);
+                exp.ReservedIron = Math.Max(exp.ReservedIron, ctx.TempoVariation.ReservedIron);
             }
 
             int ori = self.Resources?.Originium ?? 0;
@@ -1417,11 +1794,13 @@ namespace YC.AI.Strategic
                                         defId.IndexOf("enterprise", StringComparison.OrdinalIgnoreCase) >= 0;
 
                     double spVal = 0.0;
+                    bool hasOfficeSynergy = (ctx.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
+                    double curOverflow = Math.Max(10.0, bestVal);
                     if (isUpgrade)
                     {
                         double baseUpg = ActiveProfile.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, false).TotalValue;
                         double prog = entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                            previewState, view, self.PlayerId, entStates, ActiveProfile, 1);
+                            previewState, view, self.PlayerId, entStates, ActiveProfile, 1, curOverflow, hasOfficeSynergy);
                         spVal = (baseUpg + prog) * 0.85;
                     }
                     else if (isEntSpecial)
@@ -1435,11 +1814,11 @@ namespace YC.AI.Strategic
                     {
                         var combined = new CandidateEffectSummary();
                         if (costSpecs != null && costSpecs.Count > 0)
-                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(costSpecs, view, self.PlayerId, round, ActiveProfile, defaultAsCost: true, effectRegistry: effectRegistry, previewState: previewState));
+                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(costSpecs, view, self.PlayerId, round, ActiveProfile, defaultAsCost: true, effectRegistry: effectRegistry, previewState: previewState, overflowActionValue: curOverflow));
                         if (bodySpecs != null && bodySpecs.Count > 0)
-                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(bodySpecs, view, self.PlayerId, round, ActiveProfile, effectRegistry: effectRegistry, previewState: previewState));
+                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(bodySpecs, view, self.PlayerId, round, ActiveProfile, effectRegistry: effectRegistry, previewState: previewState, overflowActionValue: curOverflow, outerConsumesMainAction: true));
                         if (afterSpecs != null && afterSpecs.Count > 0)
-                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(afterSpecs, view, self.PlayerId, round, ActiveProfile, effectRegistry: effectRegistry, previewState: previewState));
+                            EffectSpecValuationAnalyzer.MergeSummary(combined, specAnalyzer.AnalyzeSpecs(afterSpecs, view, self.PlayerId, round, ActiveProfile, effectRegistry: effectRegistry, previewState: previewState, overflowActionValue: curOverflow));
 
                         // 跳过“1 换 1 包装主行动”（自身并没有补出额外溢出行动）
                         if (combined.IncludesWholeActionBudget && combined.SelfDelta.MainActionCount <= 1 && combined.ExtraActionCount == 0)
@@ -1452,7 +1831,8 @@ namespace YC.AI.Strategic
                         if (combined.SelfDelta.EnterpriseUpgradeCount > 0)
                         {
                             net += entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                                previewState, view, self.PlayerId, entStates, ActiveProfile, combined.SelfDelta.EnterpriseUpgradeCount);
+                                previewState, view, self.PlayerId, entStates, ActiveProfile, combined.SelfDelta.EnterpriseUpgradeCount,
+                                curOverflow, hasOfficeSynergy);
                         }
                         if (combined.SelfDelta.EnterpriseSpecialCount > 0)
                         {

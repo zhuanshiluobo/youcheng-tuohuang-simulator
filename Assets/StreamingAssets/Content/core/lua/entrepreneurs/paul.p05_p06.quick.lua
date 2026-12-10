@@ -12,6 +12,33 @@ local function gang_points(player)
     end
     return points
 end
+function PreviewValuation(ctx)
+    local points = gang_points(ctx.playerId)
+    local rewards = {}
+    for _, point in ipairs(Global.Map.GetMap().resourcePoints) do
+        if points[point.locationId] then
+            rewards[#rewards + 1] = Effect.GainResource({ player = ctx.playerId, resourceType = point.resourceType, amount = point.amount })
+        end
+    end
+    local trig = ctx.payload and ctx.payload.triggerEffectTypeId or ''
+    if trig == 'effect.flow.condition' then
+        if #rewards == 0 then
+            return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
+        end
+        return { protocolVersion = 1, effects = rewards }
+    end
+    if #rewards == 0 then return nil end
+    return {
+        protocolVersion = 1,
+        optional = true,
+        mode = 'sequence',
+        branches = {
+            { id = 'cost', summary = { isExchange = true, delta = { removeOwnInfluence = 2 } } },
+            { id = 'rewards', effects = rewards }
+        }
+    }
+end
+
 return function(ctx)
     if ctx.eventType == 'EffectCompleted' then
         local saved = ctx.payload.continuationContext
