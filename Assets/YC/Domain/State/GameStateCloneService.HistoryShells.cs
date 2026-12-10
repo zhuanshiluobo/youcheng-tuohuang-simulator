@@ -40,8 +40,8 @@ namespace YC.Domain.State
         {
             var entry = (RuleJournalEntry)source;
             if (entry.Payload != null)
-                ((RuleJournalEntry)target).Payload = (NormalizedValue)CloneValue(
-                    entry.Payload, typeof(NormalizedValue), path.AtField(nameof(entry.Payload)), active);
+                ((RuleJournalEntry)target).Payload = CloneNormalizedField(
+                    entry.Payload, path.AtField(nameof(entry.Payload)), active);
         }
 
         private static void CloneContextReferences(object target, object source, DiagnosticPath path, HashSet<object> active)
@@ -73,12 +73,12 @@ namespace YC.Domain.State
             var entry = (RuleEvent)source;
             var copy = (RuleEvent)target;
             if (entry.HostOnlyPayload != null)
-                copy.HostOnlyPayload = (NormalizedValue)CloneValue(entry.HostOnlyPayload, typeof(NormalizedValue),
+                copy.HostOnlyPayload = CloneNormalizedField(entry.HostOnlyPayload,
                     path.AtField(nameof(entry.HostOnlyPayload)), active);
             if (entry.OperationContext != null)
                 copy.OperationContext = CloneKnownDto(entry.OperationContext, path.AtField(nameof(entry.OperationContext)), active);
             if (entry.Payload != null)
-                copy.Payload = (NormalizedValue)CloneValue(entry.Payload, typeof(NormalizedValue), path.AtField(nameof(entry.Payload)), active);
+                copy.Payload = CloneNormalizedField(entry.Payload, path.AtField(nameof(entry.Payload)), active);
         }
     }
 }

@@ -362,7 +362,7 @@ namespace YC.Tests.EditMode.AI
             Assert.That(BotRequestRegistry.TryGet("operator.replace.choose", out _), Is.True);
             Assert.That(BotRequestRegistry.TryGet("effect.map.location.target", out _), Is.True);
             Assert.That(BotRequestRegistry.TryGet("enterprise.special.order", out _), Is.True);
-            Assert.That(hardNeutral.ScoringOptions.EnableDynamicRouteStance, Is.True);
+            Assert.That(BotDifficultyCatalog.CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Neutral).ScoringOptions.EnableDynamicRouteStance, Is.True);
 
             var analyzer = new EffectSpecValuationAnalyzer();
             var vpZero = new ValueProfileService(ValueProfileFactory.CreateDefault());
@@ -387,12 +387,12 @@ namespace YC.Tests.EditMode.AI
                     }
                 }
             };
-            var remAnySpec = EffectSpec.Create(YC.Domain.Influence.InfluenceEffectTypeIds.RemoveInfluence, ItemTransferEffectExecutor.Object(
+            var remAnySpec = EffectSpec.Create(InfluenceEffectTypeIds.RemoveInfluence, ItemTransferEffectExecutor.Object(
                 "executingPlayer", NormalizedValue.CreateStableReference("player", "1"),
                 "subjectFilter", NormalizedValue.CreateString("any"),
                 "count", NormalizedValue.CreateInteger(1)), 1);
             remAnySpec.AllowDecline = false;
-            var replaceAnySpec = EffectSpec.Create(YC.Domain.Influence.InfluenceEffectTypeIds.ReplaceInfluence, ItemTransferEffectExecutor.Object(
+            var replaceAnySpec = EffectSpec.Create(InfluenceEffectTypeIds.ReplaceInfluence, ItemTransferEffectExecutor.Object(
                 "executingPlayer", NormalizedValue.CreateStableReference("player", "1"),
                 "subjectFilter", NormalizedValue.CreateString("any"),
                 "count", NormalizedValue.CreateInteger(1)), 1);
@@ -499,7 +499,7 @@ namespace YC.Tests.EditMode.AI
             }, EffectExecutorKind.IntrinsicFlow);
 
             registry.RegisterEventHandler(new EffectEventHandlerRegistration(
-                subId, YC.Domain.Influence.InfluenceEventTypeIds.InfluenceRemoved, "*", "handler.test.cleanup_dep",
+                subId, InfluenceEventTypeIds.InfluenceRemoved, "*", "handler.test.cleanup_dep",
                 _ => Array.Empty<EffectSpec>(),
                 abilityId: "test.ability.dep",
                 definitionVersion: "v1",
@@ -605,7 +605,7 @@ namespace YC.Tests.EditMode.AI
             var opNode = new EffectNodeRuntimeState
             {
                 EffectId = opId,
-                EffectTypeId = YC.Domain.Influence.InfluenceEffectTypeIds.RemoveInfluence,
+                EffectTypeId = InfluenceEffectTypeIds.RemoveInfluence,
                 ParentEffectId = childId,
                 PlayerId = 1,
                 RoundId = "round_4",
@@ -744,7 +744,7 @@ namespace YC.Tests.EditMode.AI
             rt.RuleEvents.Add(new RuleEvent
             {
                 EventId = depEventId,
-                EventType = YC.Domain.Influence.InfluenceEventTypeIds.InfluenceRemoved,
+                EventType = InfluenceEventTypeIds.InfluenceRemoved,
                 SourceEffectId = opId,
                 OwnerNodeId = opId,
                 PlayerId = 1,
@@ -783,7 +783,7 @@ namespace YC.Tests.EditMode.AI
                 DefinitionVersion = "v1",
                 HandlerHash = "h1",
                 Status = DeferredResponseStatus.Pending,
-                PendingBody = new List<EffectSpecRuntimeState> { EffectSpec.Create(waitBodyType, playerId: 2).ToRuntimeState() },
+                PendingBody = new List<EffectSpecRuntimeState> { EffectSpec.Create(waitBodyType, playerId: 2).ToPersistentDefinition() },
                 VersionRef = new AbilityVersionRef { ContentPackHash = registry.ContentPackHash, ExecutorVersion = InfluenceDepartureProtocol.Version }
             });
 
@@ -829,7 +829,7 @@ namespace YC.Tests.EditMode.AI
                     new PlayerStateView { PlayerId = 1, InfluenceSupply = 1, Resources = new ResourceSet() }
                 }
             };
-            var placeSpec = EffectSpec.Create(YC.Domain.Influence.InfluenceEffectTypeIds.PlaceInfluence, ItemTransferEffectExecutor.Object(
+            var placeSpec = EffectSpec.Create(InfluenceEffectTypeIds.PlaceInfluence, ItemTransferEffectExecutor.Object(
                 "executingPlayer", NormalizedValue.CreateStableReference("player", "1"),
                 "count", NormalizedValue.CreateInteger(1)), 1);
             var unpayableLeft = EffectSpec.Create(ResourceEffectTypeIds.Pay, ItemTransferEffectExecutor.Object(
@@ -1090,6 +1090,109 @@ namespace YC.Tests.EditMode.AI
                 }
             };
             Assert.That(spatial.EvaluateCandidateSpatialDelta(BotObservationBuilder.Build(richView, 1), unboundMil, vp), Is.GreaterThan(1.0));
+        }
+
+        [Test]
+        public void RoomBotPolicies_ResolveLatestTrainedL3ModeAndRouteOverlays_PreserveEasyOverrides_AndRefreshStaleSaves()
+        {
+            var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var mapQuery = new MapQueryService(map);
+
+            GameStateView MakeModeView(string ruleModeId, params string[] expansions) => new GameStateView
+            {
+                GameId = "l3-room-check-" + ruleModeId,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 8,
+                Phase = GamePhase.ActionRound1,
+                RuleConfiguration = new GameRuleConfiguration
+                {
+                    MapId = StaticMapDefinitions.FourPlayerMapId,
+                    RuleModeId = ruleModeId,
+                    EnabledExpansionIds = new List<string>(expansions),
+                    PlayerCount = 4
+                },
+                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1, Resources = new ResourceSet() } }
+            };
+
+            // 1. 困难 + 自动搭配：在企业家模式下命中 2026-12-09 盲测优胜包 proto_liquid_endgame
+            var hardAuto = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
+                BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery);
+            Assert.That(hardAuto.Options.EnableDynamicRouteStance, Is.True);
+            var entObs = BotObservationBuilder.Build(MakeModeView("entrepreneur", "core", "enterprise", "infected"), 1);
+            var entProfile = hardAuto.ResolveProfileForObservation(entObs, new StrategicContext { SeatPlayerId = 1, RouteStance = StrategicRouteStance.RedZone }).Profile;
+            Assert.That(entProfile.StrategicTuning.LiquidationPressureScale, Is.EqualTo(1.65).Within(1e-6));
+            Assert.That(entProfile.StrategicTuning.ScoreConversionScale, Is.EqualTo(1.55).Within(1e-6));
+            Assert.That(entProfile.StrategicTuning.ReservationWeightScale, Is.EqualTo(1.25).Within(1e-6));
+            Assert.That(entProfile.RoundConversionCurves[AssetValueKind.GoldVoucher][7], Is.EqualTo(-0.60).Within(1e-6));
+
+            // 2. 显式指定稳健基建(camp) / 积极拓荒(redzone) 时，仍复用当前规则环境训练出的第三层路线方向盘
+            var hardCamp = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
+                BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Camp, mapQuery);
+            Assert.That(hardCamp.Options.EnableDynamicRouteStance, Is.False);
+            Assert.That(hardCamp.Options.FixedRouteStance, Is.EqualTo(StrategicRouteStance.Camp));
+            var coreObs = BotObservationBuilder.Build(MakeModeView("standard", "core"), 1);
+            var coreCampProfile = hardCamp.ResolveProfileForObservation(coreObs, new StrategicContext { SeatPlayerId = 1 }).Profile;
+            Assert.That(coreCampProfile.BuildFacilityBoardProgressBonus, Is.EqualTo(3.0526).Within(1e-4));
+            Assert.That(coreCampProfile.CityStyleGapScale, Is.EqualTo(1.7370).Within(1e-4));
+            Assert.That(coreCampProfile.StrategicTuning.StyleCellPenalty, Is.EqualTo(4.8).Within(1e-4));
+
+            var hardRedZone = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
+                BotDifficultyId.Hard, BotRelationStyleId.Vindictive, BotRouteStrategyId.RedZone, mapQuery);
+            Assert.That(hardRedZone.Options.FixedRouteStance, Is.EqualTo(StrategicRouteStance.RedZone));
+            var infObs = BotObservationBuilder.Build(MakeModeView("standard", "core", "enterprise", "infected"), 1);
+            var infRedProfile = hardRedZone.ResolveProfileForObservation(infObs, new StrategicContext { SeatPlayerId = 1 }).Profile;
+            Assert.That(infRedProfile.BuildFacilityBoardProgressBonus, Is.EqualTo(14.5882).Within(1e-4));
+            Assert.That(infRedProfile.StrategicTuning.WildcardBuildBonusEarly, Is.EqualTo(7.3553).Within(1e-4));
+
+            // 3. 简单难度保留玩家自定义 EffectValueOverrides，同时不泄露第三层回合转化曲线
+            var easyCustom = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
+                BotDifficultyId.Easy, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery,
+                new Dictionary<string, double>(StringComparer.Ordinal) { ["influence.place"] = 18.5 });
+            var easyResolved = easyCustom.ResolveProfileForObservation(entObs, new StrategicContext { SeatPlayerId = 1 });
+            Assert.That(easyResolved.GetEffectReferenceValue("influence.place"), Is.EqualTo(18.5).Within(1e-6));
+            Assert.That(easyResolved.GetConversionRatio(AssetValueKind.GoldVoucher, 8), Is.EqualTo(0.0).Within(1e-9));
+            var easyCand = new BotCandidate
+            {
+                CandidateId = "easy_place",
+                Category = "deploy_influence",
+                EffectSummary = new CandidateEffectSummary { SelfDelta = new AssetDelta { PlaceInfluenceCount = 1 } }
+            };
+            var easyBreakdown = easyCustom.ScoreCandidate(entObs, easyCand, null, null, null);
+            Assert.That(easyBreakdown.BaseNetValue, Is.EqualTo(18.5).Within(1e-6));
+
+            // 4. 自动搭配(Auto) 存读档保持动态路线姿态，且加载旧版参数快照时自动置 Dirty 重建战略上下文
+            var host = new BotMatchController(LaunchMode.Host, mapQuery);
+            host.ConfigureBotSeat(new BotSeatConfiguration
+            {
+                PlayerId = 2,
+                Difficulty = BotDifficultyId.Normal,
+                Style = BotRelationStyleId.Balanced,
+                RouteStrategy = BotRouteStrategyId.Auto,
+                BotRngSeed = 404
+            }, mapQuery, "auto-persist-test");
+            host.Coordinator.Seats[2].StrategicContext = new StrategicContext
+            {
+                SeatPlayerId = 2,
+                LastUpdatedRevision = 10,
+                Dirty = false
+            };
+
+            string savedJson = host.ExportBotStateJson("auto-persist-test");
+            var recovered = new BotMatchController(LaunchMode.Host, mapQuery);
+            Assert.That(recovered.RestoreFromBotStateJson(savedJson, mapQuery, restoredStateRevision: 10), Is.True);
+            Assert.That(recovered.TryGetSeatConfiguration(2, out var recCfg), Is.True);
+            Assert.That(recCfg.RouteStrategy, Is.EqualTo(BotRouteStrategyId.Auto));
+            Assert.That(((TacticalDecisionService)recovered.Coordinator.Seats[2].Policy).Options.EnableDynamicRouteStance, Is.True);
+            Assert.That(recovered.Coordinator.Seats[2].StrategicContext.Dirty, Is.False);
+
+            // 模拟旧版本存档（ValueProfileVersion 变化）：恢复后自动触发战略上下文刷新
+            var staleDto = BotPersistenceState.Deserialize(savedJson);
+            staleDto.Seats[0].ValueProfileVersion = "yc.value_profile.v1";
+            var upgraded = new BotMatchController(LaunchMode.Host, mapQuery);
+            Assert.That(upgraded.RestoreFromBotStateJson(Newtonsoft.Json.JsonConvert.SerializeObject(staleDto), mapQuery, restoredStateRevision: 10), Is.True);
+            Assert.That(upgraded.Coordinator.Seats[2].StrategicContext.Dirty, Is.True);
         }
     }
 }

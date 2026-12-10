@@ -125,6 +125,7 @@ namespace YC.Application.Sessions
         private long backgroundGeneration, backgroundCommitVersion, backgroundPublishedCommitVersion = -1;
         private GameState backgroundReadState;
         private bool useOwnedBackgroundCommits;
+        private GameState recycledSubmitWorkState;
         private bool IsBackgroundReader => Volatile.Read(ref backgroundBound) != 0 && Thread.CurrentThread.ManagedThreadId != Volatile.Read(ref backgroundOwnerThread);
         internal bool HasBackgroundExecutionOwner => Volatile.Read(ref backgroundOwnerThread) != 0;
         internal bool IsBackgroundExecutionQuiescent => Volatile.Read(ref backgroundBound) == 0 || Volatile.Read(ref backgroundOwnerExited) != 0;
@@ -138,6 +139,7 @@ namespace YC.Application.Sessions
             backgroundGeneration = generation; backgroundPlayerId = playerId;
             // 预先启用的公开恢复点可能来自仍被调用者持有的可写状态。
             useOwnedBackgroundCommits = ownedCommits && !confirmedRecoveryCaptureEnabled;
+            recycledSubmitWorkState = null;
             Volatile.Write(ref backgroundOwnerExited, 0);
             backgroundReadState = null; backgroundPublishedCommitVersion = -1; backgroundCommitVersion = 0;
         }
@@ -148,7 +150,7 @@ namespace YC.Application.Sessions
                 throw new InvalidOperationException("session_execution_owner_conflict");
         }
         internal void ReleaseBackgroundOwner(long generation)
-        { if (backgroundGeneration == generation) { Volatile.Write(ref backgroundOwnerThread, 0); Volatile.Write(ref backgroundOwnerExited, 1); } }
+        { if (backgroundGeneration == generation) { recycledSubmitWorkState = null; Volatile.Write(ref backgroundOwnerThread, 0); Volatile.Write(ref backgroundOwnerExited, 1); } }
         internal void CancelBackgroundBinding(long generation)
         {
             if (backgroundGeneration != generation || HasBackgroundExecutionOwner) return;
@@ -186,6 +188,9 @@ namespace YC.Application.Sessions
                 ReferenceEquals(pinnedRecoveryCapture?.Point, point) ? pinnedRecoveryCapture : null;
             if (capture == null) throw new InvalidOperationException("checkpoint_not_retained");
             // 仅网络私有发布句柄持有强捕获；Local旧公开句柄继续只标识保留窗口。
+            capture.ExportedExternally = true;
+            if (ReferenceEquals(recycledSubmitWorkState, capture.State))
+                recycledSubmitWorkState = null;
             return new GameSessionRecoveryPoint(this, point.CommandId, capture.State, capture.Continuation);
         }
         internal static CommandResult CopyCommandResult(CommandResult result)
@@ -206,6 +211,7 @@ namespace YC.Application.Sessions
             internal GameState State;
             internal GameSessionLogContinuationDto Continuation;
             internal string RuleDigest;
+            internal bool ExportedExternally;
         }
 
         private bool OwnsCurrentBackgroundCommit => useOwnedBackgroundCommits &&
@@ -220,6 +226,7 @@ namespace YC.Application.Sessions
         private void UseMutableBackgroundState()
         {
             if (!useOwnedBackgroundCommits) return;
+            recycledSubmitWorkState = null;
             // 显式替换、恢复入口保持原有可写根语义。既有恢复点仍保持隔离。
             if (OwnsCurrentBackgroundCommit)
                 activeState = GameStateCloneService.DeepClone(activeState);
@@ -337,6 +344,7 @@ namespace YC.Application.Sessions
             // 所有可能失败的复制、校验和投影都在发布前完成。暂停区内只替换根引用，不调用消费者。
             Volatile.Write(ref backgroundBound, 0); backgroundReadState = null;
             useOwnedBackgroundCommits = false;
+            recycledSubmitWorkState = null;
             State = prepared.State;
             View = prepared.View;
             pendingActionLog = nextLog;
@@ -359,13 +367,29 @@ namespace YC.Application.Sessions
         }
 
         private void RetainRecoveryCapture(RecoveryCapture capture)
-        { previousRecoveryCapture = latestRecoveryCapture; latestRecoveryCapture = capture; }
+        {
+            var evicted = previousRecoveryCapture;
+            previousRecoveryCapture = latestRecoveryCapture;
+            latestRecoveryCapture = capture;
+            if (useOwnedBackgroundCommits && !YC.Domain.Effects.ExecutionWorkRetentionScope.RecyclingDisabled &&
+                evicted != null && !evicted.ExportedExternally && evicted.State != null &&
+                !ReferenceEquals(evicted, pinnedRecoveryCapture) &&
+                !ReferenceEquals(evicted.State, activeState) &&
+                !ReferenceEquals(evicted.State, latestRecoveryCapture?.State) &&
+                !ReferenceEquals(evicted.State, previousRecoveryCapture?.State) &&
+                !ReferenceEquals(evicted.State, Volatile.Read(ref backgroundReadState)))
+            {
+                recycledSubmitWorkState = evicted.State;
+                evicted.State = null;
+            }
+        }
 
         private void InvalidateConfirmedRecovery()
         {
             mutationGeneration++;
             confirmedRecoveryCaptureEnabled = false;
             latestRecoveryCapture = previousRecoveryCapture = pinnedRecoveryCapture = null;
+            recycledSubmitWorkState = null;
         }
 
         private static GameSessionLogContinuationDto CaptureContinuation(PendingActionLog log)

@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -261,7 +261,7 @@ namespace YC.Presentation.Validation
             Require(localResumeChosenSlot != null, "原列表指定同局档的身份、人数、模式或活动内容不匹配，不选其它局");
             Write("同局恢复原列表选择身份.json", new { localResumeChosenSlot.Index, localResumeChosenSlot.Data.GameId,
                 localResumeChosenSlot.Data.ContentHash, localResumeChosenSlot.Data.Mode, Players = players, RuleMode = mode,
-                localResumeChosenSlot.Data.SavedUtcTicks, CurrentAssembly = typeof(HotseatUiValidationDriver).Assembly.ManifestModule.ModuleVersionId,
+                localResumeChosenSlot.Data.SavedUtcTicks, CurrentAssembly = SafeAssemblyMvid(typeof(HotseatUiValidationDriver).Assembly),
                 PreviousAssembly = Argument("--yc-local-resume-source-mvid="), HiddenCardsReadForStrategy = false });
             yield return Press(((Button[])Read(SaveResumeWindow, "rows"))[localResumeChosenSlot.Index], "原列表指定同局正常档");
             yield return Press(((GenericWindowView)Read(SaveResumeWindow, "window")).ConfirmButton, "原确认正式读取同一对局");
@@ -280,7 +280,7 @@ namespace YC.Presentation.Validation
             Write("本地同局正式恢复初始边界.json", new { State.GameId, State.ContentPackHash, State.Round, State.Phase,
                 Revision = State.EffectRuntime.StateRevision, Players = State.Players.Count, Request, PriorCommandsReplayed = false,
                 ExistingCompletedEffectIds = resumedCompletedEffectIds, CommandsSinceOriginalLoad = commands.Count,
-                CurrentAssembly = typeof(HotseatUiValidationDriver).Assembly.ManifestModule.ModuleVersionId,
+                CurrentAssembly = SafeAssemblyMvid(typeof(HotseatUiValidationDriver).Assembly),
                 PreviousAssembly = Argument("--yc-local-resume-source-mvid="), OriginalSlot = localResumeChosenSlot.Index,
                 SameContentHash = true, RestoredThroughOriginalUi = true, ExistingCompletionIsNotNewCoverage = true });
         }

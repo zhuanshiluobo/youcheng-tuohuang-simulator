@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -53,7 +53,7 @@ namespace YC.Presentation.Validation
             if (!actionCoverage.TryGetValue(id, out var row))
             {
                 row = new ActionCoverageRow { Id = id, GameId = view.GameId, ContentHash = view.ContentPackHash,
-                    ProgramVersion = UnityEngine.Application.version, AssemblyMvid = GetType().Assembly.ManifestModule.ModuleVersionId.ToString(),
+                    ProgramVersion = UnityEngine.Application.version, AssemblyMvid = SafeAssemblyMvid(GetType().Assembly),
                     Round = view.Round, ActionRound = view.ActionRound, Player = view.ViewerPlayerId, Kind = kind,
                     SourceItem = source, Definition = definition, Face = face, Entry = entry, Name = name, RecoveryVerified = false, InventoryOnly = true };
                 actionCoverage.Add(id, row);

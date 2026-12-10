@@ -141,6 +141,7 @@ namespace YC.Application.Sessions
         private readonly SortedDictionary<long, WindowExecutionRecord> pending = new SortedDictionary<long, WindowExecutionRecord>();
         private readonly Dictionary<string, long> windowCounts = new Dictionary<string, long>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> windowPrefixes = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, OperationWindowState> seenWindows = new Dictionary<string, OperationWindowState>(StringComparer.Ordinal);
         private readonly HashSet<string> confirmedIds;
         private readonly Dictionary<string, string> ready = new Dictionary<string, string>(StringComparer.Ordinal);
         private WindowExecutionSeal seal;
@@ -225,6 +226,9 @@ namespace YC.Application.Sessions
             try
             {
                 if (!TryContext(command, out var context, out string why)) return Result("rejected", why);
+                var preSubmitWindow = OperationWindowService.ReadOpenWindows(session.RuleState)
+                    .SingleOrDefault(w => w.OperationWindowId == context.OperationWindowId);
+                var preSubmitCopy = preSubmitWindow == null ? null : WindowExecutionCodec.Copy(preSubmitWindow);
                 var ordered = MakeOrdered(command, context);
                 attemptedCommand = WindowExecutionCodec.Copy(ordered);
                 // 唯一业务规则入口：这里没有网络批准、全状态预执行或第二套effect校验。
@@ -240,7 +244,9 @@ namespace YC.Application.Sessions
                 var record = new WindowExecutionRecord { GrantId = grant.GrantId, OperationSequence = Tail + 1, Ordered = ordered,
                     PreviousRecordDigest = previousRecord, ResultRevision = session.RuleState.EffectRuntime.StateRevision, BoundaryReason = DetectBoundary() };
                 record.RecordDigest = WindowExecutionCodec.RecordDigest(record);
-                if (isHost && !AdmitAtHost(record)) return Stop("local_host_ledger_conflict_after_rule_execution");
+                if (isHost && !AdmitAtHost(record, preSubmitCopy)) return Stop("local_host_ledger_conflict_after_rule_execution");
+                if (preSubmitCopy != null && !seenWindows.ContainsKey(preSubmitCopy.OperationWindowId))
+                    seenWindows[preSubmitCopy.OperationWindowId] = preSubmitCopy;
                 CommitRecord(record, rule);
                 return new WindowExecutionResult { Status = "applied_locally", RuleResult = rule, Record = WindowExecutionCodec.Copy(record) };
             }
@@ -284,16 +290,22 @@ namespace YC.Application.Sessions
                     var command = next.Ordered.Command.ToCommand();
                     attemptedCommand = WindowExecutionCodec.Copy(next.Ordered);
                     if (!TryContext(command, out var context, out string reason)) return Stop("replay_context:" + reason);
+                    var preSubmitWindow = OperationWindowService.ReadOpenWindows(session.RuleState)
+                        .SingleOrDefault(w => w.OperationWindowId == context.OperationWindowId);
+                    var preSubmitCopy = preSubmitWindow == null ? null : WindowExecutionCodec.Copy(preSubmitWindow);
                     var expected = MakeOrdered(command, context);
                     if (expected.OrderedCommandDigest != next.Ordered.OrderedCommandDigest) return Stop("replay_sequence_context_or_revision_conflict");
                     replayStarted = true;
-                    if (isHost && !AdmitAtHost(next)) { FirstFaultOperation = WindowExecutionCodec.Copy(next); return Stop("host_admission_conflict"); }
+                    if (isHost && !AdmitAtHost(next, preSubmitCopy)) { FirstFaultOperation = WindowExecutionCodec.Copy(next); return Stop("host_admission_conflict"); }
                     ActualRuleExecutions++;
                     var rule = SubmitRule(next.Ordered, command);
                     if (!rule.Succeeded || session.RuleState.EffectRuntime.Status == EffectRuntimeStatus.PausedFault)
                     { FirstFaultOperation = WindowExecutionCodec.Copy(next); return Stop("replay_rule_rejected_or_faulted:" + rule.Validation.Reason); }
                     if (session.RuleState.EffectRuntime.StateRevision != next.ResultRevision || DetectBoundary() != next.BoundaryReason) return Stop("replay_result_or_boundary_conflict");
-                    pending.Remove(next.OperationSequence); CommitRecord(next, rule);
+                    pending.Remove(next.OperationSequence);
+                    if (preSubmitCopy != null && !seenWindows.ContainsKey(preSubmitCopy.OperationWindowId))
+                        seenWindows[preSubmitCopy.OperationWindowId] = preSubmitCopy;
+                    CommitRecord(next, rule);
                 }
                 return Result(r.OperationSequence > Tail ? "buffered" : "replayed");
             }
@@ -329,11 +341,12 @@ namespace YC.Application.Sessions
             o.ProposalDigest = OperationCommandCanonicalizer.CanonicalProposalDigest(o);
             o.OrderedCommandDigest = OperationCommandCanonicalizer.CanonicalOrderedCommandDigest(o); return o;
         }
-        private bool AdmitAtHost(WindowExecutionRecord r)
+        private bool AdmitAtHost(WindowExecutionRecord r, OperationWindowState preSubmitWindow = null)
         {
             var actual = OperationWindowService.ReadOpenWindows(session.RuleState).SingleOrDefault(w => w.OperationWindowId == r.Ordered.OperationWindowId);
             // Host本地先执行时源窗可能刚关闭，使用规则持久化的原窗合同，不重建场景或业务状态。
             if (actual == null) actual = session.RuleState.EffectRuntime.OperationWindows.SingleOrDefault(w => w.OperationWindowId == r.Ordered.OperationWindowId);
+            if (actual == null) actual = preSubmitWindow ?? (seenWindows.TryGetValue(r.Ordered.OperationWindowId, out var seen) ? seen : null);
             if (actual == null) return false;
             if (!windowCounts.ContainsKey(actual.OperationWindowId))
             {
@@ -505,19 +518,21 @@ namespace YC.Application.Sessions
                     OperationWindowId = r.Ordered.OperationWindowId, WindowCommandSequence = r.Ordered.WindowCommandSequence,
                     Succeeded = true, ErrorCode = CommandErrorCode.None, Reason = "", StateRevision = r.ResultRevision } });
             var actual = session.RuleState.EffectRuntime.OperationWindows.ToDictionary(w => w.OperationWindowId, StringComparer.Ordinal);
-            var ids = grant.BaseWindows.Select(w => w.Window.OperationWindowId).Union(actual.Keys).OrderBy(id => id, StringComparer.Ordinal);
+            var ids = grant.BaseWindows.Select(w => w.Window.OperationWindowId).Union(actual.Keys).Union(windowCounts.Keys).OrderBy(id => id, StringComparer.Ordinal);
             foreach (string id in ids)
             {
                 var old = grant.BaseWindows.SingleOrDefault(w => w.Window.OperationWindowId == id);
                 actual.TryGetValue(id, out var w);
+                seenWindows.TryGetValue(id, out var seen);
+                var sourceWindow = w ?? seen;
                 bool closed = w == null || w.Lifecycle == OperationWindowLifecycle.Closed;
                 long count = windowCounts.TryGetValue(id, out var n) ? n : 0;
                 string wp = windowPrefixes.TryGetValue(id, out var p) ? p : OperationCommandCanonicalizer.EmptyPrefixDigest;
                 var descriptor = old == null ? new OperationWindowDescriptorDto {
-                    GameId = grant.GameId, MembershipVersion = grant.MembershipVersion, OperationWindowId = id, WindowGeneration = w.WindowGeneration,
+                    GameId = grant.GameId, MembershipVersion = grant.MembershipVersion, OperationWindowId = id, WindowGeneration = sourceWindow.WindowGeneration,
                     OpenedAtGlobalSequence = records.Values.Where(r => r.Ordered.OperationWindowId == id).Select(r => r.Ordered.ObservedGlobalSequence).DefaultIfEmpty(GlobalSequence).Min(),
-                    AuthorizedPlayerIds = new List<int>(w.AuthorizedPlayerIds), RequiredReplicaIds = new List<string>(grant.RequiredReplicaIds),
-                    WindowContractDigest = OperationCommandCanonicalizer.CanonicalWindowContractDigest(w) } : WindowExecutionCodec.Copy(old.Window);
+                    AuthorizedPlayerIds = new List<int>(sourceWindow.AuthorizedPlayerIds), RequiredReplicaIds = new List<string>(grant.RequiredReplicaIds),
+                    WindowContractDigest = OperationCommandCanonicalizer.CanonicalWindowContractDigest(sourceWindow) } : WindowExecutionCodec.Copy(old.Window);
                 descriptor.SimulationEpoch = targetEpoch; descriptor.BaseWindowSequence = count; descriptor.PrefixDigest = wp;
                 baseline.Windows.Add(new SimulationWindowFactDto { Window = descriptor, AvailablePlayerIds = closed ? new List<int>() : new List<int>(w.AvailablePlayerIds),
                     IsClosed = closed, IsNewWindow = false, RequiresPermit = !closed, FinalCommandSequence = count, CommandCount = count, WindowPrefixDigest = wp });

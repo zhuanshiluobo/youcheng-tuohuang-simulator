@@ -459,5 +459,59 @@ namespace YC.Tests.EditMode
             Assert.That(profile.EffectReferenceValues["influence.place"].DefaultValue, Is.EqualTo(18.5).Within(0.01));
             Assert.That(profile.EffectReferenceValues["facility.build"].DefaultValue, Is.EqualTo(42.0).Within(0.01));
         }
+
+        [Test]
+        public void GameplayBotDriver_PreservesAutoDynamicRouteStanceForMultipleRoomBots()
+        {
+            var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var mapQuery = new MapQueryService(map);
+            var launchType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp");
+            var driverType = Type.GetType("YC.Presentation.GameplayBotDriver, Assembly-CSharp");
+            Assert.That(launchType, Is.Not.Null);
+            Assert.That(driverType, Is.Not.Null);
+
+            var go = new UnityEngine.GameObject("RoomBotAutoRouteTestContext");
+            try
+            {
+                var launch = go.AddComponent(launchType);
+                launchType.GetField("Mode").SetValue(launch, LaunchMode.Local);
+                launchType.GetField("GameId").SetValue(launch, "room-bot-auto-multi-test");
+                var seats = new List<PlayerSeat>
+                {
+                    new PlayerSeat { PlayerId = 1, PlayerName = "房主", IsBot = false },
+                    new PlayerSeat { PlayerId = 2, PlayerName = "人机2", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "hard", RouteStyleId = "auto", RelationStyleId = "balanced" } },
+                    new PlayerSeat { PlayerId = 3, PlayerName = "人机3", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "normal", RouteStyleId = "auto", RelationStyleId = "vindictive" } },
+                    new PlayerSeat { PlayerId = 4, PlayerName = "人机4", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "hard", RouteStyleId = "camp", RelationStyleId = "neutral" } }
+                };
+                launchType.GetField("Players").SetValue(launch, seats);
+
+                var ctor = driverType.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)[0];
+                using var driver = (IDisposable)ctor.Invoke(new object[] { null, launch, mapQuery, null, null, null, null, 0.25f, null });
+                var controller = (YC.AI.Coordination.BotMatchController)driverType.GetProperty("BotController").GetValue(driver);
+                Assert.That(controller, Is.Not.Null);
+
+                // 两位“自动搭配”人机均保留 Auto 与第三层动态路线姿态（不再被旧 3:1 静态拆分覆盖）
+                foreach (var pid in new[] { 2, 3 })
+                {
+                    Assert.That(controller.TryGetSeatConfiguration(pid, out var cfg), Is.True);
+                    Assert.That(cfg.RouteStrategy, Is.EqualTo(YC.AI.Config.BotRouteStrategyId.Auto));
+                    var policy = controller.Coordinator.Seats[pid].Policy as YC.AI.Tactical.TacticalDecisionService;
+                    Assert.That(policy, Is.Not.Null);
+                    Assert.That(policy.Options.EnableDynamicRouteStance, Is.True);
+                }
+
+                // 显式选择“稳健基建”的 4 号人机保留 Camp 与对应第三层 FixedRouteStance
+                Assert.That(controller.TryGetSeatConfiguration(4, out var campCfg), Is.True);
+                Assert.That(campCfg.RouteStrategy, Is.EqualTo(YC.AI.Config.BotRouteStrategyId.Camp));
+                var campPolicy = controller.Coordinator.Seats[4].Policy as YC.AI.Tactical.TacticalDecisionService;
+                Assert.That(campPolicy, Is.Not.Null);
+                Assert.That(campPolicy.Options.EnableDynamicRouteStance, Is.False);
+                Assert.That(campPolicy.Options.FixedRouteStance, Is.EqualTo(YC.AI.Contracts.StrategicRouteStance.Camp));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
     }
 }

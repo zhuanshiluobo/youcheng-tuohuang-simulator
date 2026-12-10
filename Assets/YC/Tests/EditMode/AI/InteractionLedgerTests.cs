@@ -85,16 +85,16 @@ namespace YC.Tests.EditMode.AI
             var tactical = CreateTactical();
             var obs = CreateDummyObservation(seatId: 1, round: 4);
 
-            // 基础均 10（无额外对抗权重对比时只看基础10 + 关系项）
+            // 基础均 9.0（当前标定 influence.remove=9.0，无额外对抗权重对比时只看基础 9.0 + 关系项）
             tactical.ValueProfile.Profile.OpponentHarmWeight = 0.0;
             double s2 = tactical.ScoreCandidate(obs, RemoveCandidate(2), null, ledger, null).FinalScore;
             double s3 = tactical.ScoreCandidate(obs, RemoveCandidate(3), null, ledger, null).FinalScore;
             double s4 = tactical.ScoreCandidate(obs, RemoveCandidate(4), null, ledger, null).FinalScore;
 
-            // f(30)=0.5 => -5*0.5=-2.5 => 7.5; f(-20)=-0.4 => +2.0 => 12.0; f(0)=0 => 10.0
-            Assert.That(s2, Is.EqualTo(7.5).Within(1e-6));
-            Assert.That(s3, Is.EqualTo(12.0).Within(1e-6));
-            Assert.That(s4, Is.EqualTo(10.0).Within(1e-6));
+            // w = min(1, 9/10) = 0.9; f(30)=0.5 => -5*0.5*0.9=-2.25 => 6.75; f(-20)=-0.4 => +5*0.4*0.9=+1.8 => 10.8; f(0)=0 => 9.0
+            Assert.That(s2, Is.EqualTo(6.75).Within(1e-6));
+            Assert.That(s3, Is.EqualTo(10.8).Within(1e-6));
+            Assert.That(s4, Is.EqualTo(9.0).Within(1e-6));
 
             // 关系不是免伤协议：高收益（+1分=15）打 P2 仍高于低收益打 P4
             double highS2 = tactical.ScoreCandidate(obs, RemoveCandidate(2, extraScore: 1), null, ledger, null).FinalScore;
@@ -130,7 +130,7 @@ namespace YC.Tests.EditMode.AI
             var obsRenamed = CreateDummyObservation(seatId: 1, round: 7, otherName: "RenamedMartin");
             var tactical = CreateTactical();
             tactical.ValueProfile.Profile.OpponentHarmWeight = 0.0;
-            Assert.That(tactical.ScoreCandidate(obsRenamed, RemoveCandidate(2), null, ledger, null).FinalScore, Is.EqualTo(10.0).Within(1e-6));
+            Assert.That(tactical.ScoreCandidate(obsRenamed, RemoveCandidate(2), null, ledger, null).FinalScore, Is.EqualTo(9.0).Within(1e-6));
 
             // 多人效果关系总加项受 clamp 上限 L=12 约束
             var multiTarget = new BotCandidate

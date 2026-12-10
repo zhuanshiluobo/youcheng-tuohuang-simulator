@@ -85,6 +85,9 @@ namespace YC.Presentation
 
         public bool IsVisible => panelRoot != null && panelRoot.activeSelf;
 
+        internal Button GetDifficultyButton(string id) =>
+            !string.IsNullOrEmpty(id) && difficultyButtons.TryGetValue(id, out var entry) ? entry.button : null;
+
         public static RoomBotSettingsDialog Create(
             GameObject swapPanelTemplate,
             GameObject helpPanelTemplate,

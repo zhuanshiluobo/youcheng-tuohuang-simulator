@@ -25,6 +25,8 @@ namespace YC.Tools
             var listItems = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
             var listDefinition = compilation.GetTypeByMetadataName("System.Collections.Generic.List`1");
             queue.Enqueue(root);
+            var viewRoot = compilation.GetTypeByMetadataName("YC.Domain.State.GameStateView");
+            if (viewRoot != null) queue.Enqueue(viewRoot);
             while (queue.Count > 0)
             {
                 var next = queue.Dequeue();
@@ -130,15 +132,28 @@ namespace YC.Tools
                     string common = isClone ? $"CloneValue({src}, typeof({ft}), {path}, {args})" :
                         $"CopyValueInto({dest}, {src}, typeof({ft}), {path}, {args})";
                     string expr = $"({ft}){common}";
-                    if (f.Type is INamedTypeSymbol dto && plans.ContainsKey(dto))
+                    string typeName = f.Type.ToDisplayString();
+                    if (typeName == "YC.Domain.State.NormalizedValue")
+                        expr = isClone ? $"CloneNormalizedField({src}, {path}, {args})" : $"CopyNormalizedField({dest}, {src}, {path}, {args})";
+                    else if (f.Type is INamedTypeSymbol dto && plans.ContainsKey(dto))
                         expr = isClone ? $"CloneKnownDto({src}, {path}, {args})" : $"CopyKnownDto({dest}, {src}, {path}, {args})";
                     else if (f.Type is INamedTypeSymbol list && list.IsGenericType &&
                         SymbolEqualityComparer.Default.Equals(list.OriginalDefinition,
-                            compilation.GetTypeByMetadataName("System.Collections.Generic.List`1")) &&
-                        list.TypeArguments[0] is INamedTypeSymbol item && plans.ContainsKey(item))
+                            compilation.GetTypeByMetadataName("System.Collections.Generic.List`1")))
                     {
-                        string known = isClone ? $"CloneKnownList({src}, {path}, {args})" : $"CopyKnownList({dest}, {src}, {path}, {args})";
-                        expr = $"{src}.GetType() == typeof({ft}) ? {known} : {expr}";
+                        var arg = list.TypeArguments[0];
+                        string argName = arg.ToDisplayString();
+                        string known = null;
+                        if (arg.SpecialType == SpecialType.System_String)
+                            known = isClone ? $"CloneStringList({src}, {path}, {args})" : $"CopyStringList({dest}, {src}, {path}, {args})";
+                        else if (arg.SpecialType == SpecialType.System_Int32)
+                            known = isClone ? $"CloneIntList({src}, {path}, {args})" : $"CopyIntList({dest}, {src}, {path}, {args})";
+                        else if (argName == "YC.Domain.State.NormalizedValue" || argName == "YC.Domain.State.NormalizedValueEntry")
+                            known = isClone ? $"CloneDtoList({src}, {path}, {args})" : $"CopyDtoList({dest}, {src}, {path}, {args})";
+                        else if (arg is INamedTypeSymbol item && plans.ContainsKey(item))
+                            known = isClone ? $"CloneKnownList({src}, {path}, {args})" : $"CopyKnownList({dest}, {src}, {path}, {args})";
+                        if (known != null)
+                            expr = $"{src}.GetType() == typeof({ft}) ? {known} : {expr}";
                     }
                     code.AppendLine(f.Type.IsReferenceType ? $"{dest} = {src} == null ? null : {expr};" : $"{dest} = {expr};");
                 }
@@ -162,9 +177,20 @@ namespace YC.Tools
                         equal = $"IdenticalKnownDto({left}, {right}, {mode})";
                     else if (f.Type is INamedTypeSymbol list && SymbolEqualityComparer.Default.Equals(
                         list.OriginalDefinition, compilation.GetTypeByMetadataName("System.Collections.Generic.List`1")) &&
-                        list.TypeArguments[0] is INamedTypeSymbol element &&
-                        (element.SpecialType == SpecialType.System_String || plans.ContainsKey(element)))
-                        equal = $"IdenticalNativeList({left}, {right}, {mode})";
+                        list.TypeArguments[0] is INamedTypeSymbol element)
+                    {
+                        string elementName = element.ToDisplayString();
+                        if (element.SpecialType == SpecialType.System_Int32)
+                            equal = $"IdenticalIntList({left}, {right}, {mode})";
+                        else if (elementName == "YC.Domain.State.NormalizedValue")
+                            equal = $"IdenticalNormalizedList({left}, {right}, {mode})";
+                        else if (elementName == "YC.Domain.State.NormalizedValueEntry")
+                            equal = $"IdenticalNormalizedEntryList({left}, {right}, {mode})";
+                        else if (element.SpecialType == SpecialType.System_String || plans.ContainsKey(element))
+                            equal = $"IdenticalNativeList({left}, {right}, {mode})";
+                        else equal = readOnly ? $"HaveIdenticalReadOnlyFields({left}, {right})" :
+                            $"HasIdenticalCopyValue({left}, {right}, typeof({Name(f.Type)}))";
+                    }
                     else equal = readOnly ? $"HaveIdenticalReadOnlyFields({left}, {right})" :
                         $"HasIdenticalCopyValue({left}, {right}, typeof({Name(f.Type)}))";
                     code.AppendLine($"if (!({equal})) return false;");

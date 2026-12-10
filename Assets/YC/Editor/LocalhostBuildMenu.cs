@@ -167,6 +167,12 @@ namespace YC.Editor
                     throw new BuildFailedException("EOS 发行验收需要使用默认 EOS 后端的 Release 构建。");
                 options.extraScriptingDefines = new[] { "YC_EOS_ACCEPTANCE" };
             }
+            else if (Environment.GetCommandLineArgs().Contains("-ycCrossplayFixture"))
+            {
+                if (buildOptions != BuildOptions.None || !Environment.GetCommandLineArgs().Contains("-ycEosDefault"))
+                    throw new BuildFailedException("跨端联机性能夹具需要使用默认 EOS 后端的 Release 构建。");
+                options.extraScriptingDefines = new[] { "YC_CROSSPLAY_FIXTURE" };
+            }
             var report = BuildPipeline.BuildPlayer(options);
             if (report.summary.result != BuildResult.Succeeded)
             {

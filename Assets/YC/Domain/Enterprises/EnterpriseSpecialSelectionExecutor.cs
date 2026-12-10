@@ -15,7 +15,7 @@ namespace YC.Domain.Enterprises
         public static void Register(EffectRegistry registry)
         {
             foreach (string typeId in new[] { LuaDomainEffectTypeIds.ActivateEnterpriseSpecial, UpgradeThenActivateTypeId, ActivateAllTypeId })
-                if (!registry.TryGet(typeId, out _)) registry.Register(new EffectRegistration(typeId, Execute, EffectExecutorKind.IntrinsicFlow));
+                if (!registry.TryGet(typeId, out _)) registry.Register(new EffectRegistration(typeId, Execute, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
         }
         public static EffectSpec ActivateSpec(int playerId, int unlockedByPlayerId, string enterpriseItemId, string specialId) => EffectSpec.Create(LuaDomainEffectTypeIds.ActivateEnterpriseSpecial,
             Object("apiVersion", NormalizedValue.CreateInteger(1), "player", NormalizedValue.CreateString(playerId.ToString(CultureInfo.InvariantCulture)),

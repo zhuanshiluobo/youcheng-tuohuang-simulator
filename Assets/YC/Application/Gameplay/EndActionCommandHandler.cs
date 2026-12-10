@@ -57,13 +57,12 @@ namespace YC.Application.Gameplay
         {
             if (!string.IsNullOrEmpty(state?.EffectRuntime?.ActiveSettlementWindowId) || !string.IsNullOrEmpty(Parameter(command, "windowId")))
             {
-                if (commandOwnsWork) ExecutionWorkRetentionScope.Expose(state);
                 if (registry == null) return Invalid(CommandErrorCode.UnknownCommand, "settlement_registry_missing");
                 if (!int.TryParse(Parameter(command, "expectedRevision"), NumberStyles.None, CultureInfo.InvariantCulture, out int revision))
                     return Invalid(CommandErrorCode.InvalidTarget, "settlement_revision_missing");
                 var executor = roundExecutionService == null ? new EffectTreeExecutor(state, registry) : roundExecutionService.CreateCommandExecutor(state);
                 if (!executor.TryEndSettlementAction(command.PlayerId, Parameter(command, "windowId"), Parameter(command, "currentNodeEffectId"),
-                    Parameter(command, "interactionId"), revision, command.CommandId, out var reason)) return Invalid(SettlementHostProtocol.ErrorCode(reason), reason);
+                    Parameter(command, "interactionId"), revision, command.CommandId, out var reason, commandOwnsWork)) return Invalid(SettlementHostProtocol.ErrorCode(reason), reason);
                 var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
                 if (report.Faulted) return Invalid(CommandErrorCode.UnknownCommand, report.FaultCode);
                 if (roundExecutionService != null)

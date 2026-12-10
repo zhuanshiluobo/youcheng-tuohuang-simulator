@@ -26,7 +26,7 @@ namespace YC.Domain.Rules
                 context => Execute(context, hostNext ?? (max => GameplayRandomRuntime.Next(context.State, GameplayRandomRuntime.EnterprisePreparation, max))),
                 EffectExecutorKind.IntrinsicFlow, Version));
             if (!registry.TryGet(SelectionTypeId, out _)) registry.Register(new EffectRegistration(SelectionTypeId,
-                Select, EffectExecutorKind.IntrinsicFlow, Version));
+                Select, EffectExecutorKind.IntrinsicFlow, Version) { ExecutionDoesNotRetainState = true });
         }
 
         public static EffectSpec Spec(int player) => EffectSpec.Create(TypeId, playerId: player);

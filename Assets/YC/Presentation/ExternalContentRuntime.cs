@@ -159,7 +159,7 @@ namespace YC.Presentation
             get
             {
                 string normal = UnityEngine.Application.persistentDataPath;
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
                 return SelectFixtureDataRoot(normal, Environment.GetCommandLineArgs());
 #else
                 return normal;
@@ -265,7 +265,7 @@ namespace YC.Presentation
             }
         }
 
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
         // 只隔离测试的内容和版本配置目录，不改变正式菜单、玩法选择或对局状态。
         internal static string SelectFixtureDataRoot(string normalRoot, string[] arguments)
         {

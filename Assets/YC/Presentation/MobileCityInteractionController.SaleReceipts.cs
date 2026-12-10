@@ -76,7 +76,8 @@ namespace YC.Presentation
 
         private bool NeedsExistingInteractionPermissionRefresh() =>
             lastActionPanelPermissionModel == null ||
-            interactionRequestRouter?.CurrentRequest != null && !IsCharacterViewerUseRequest(interactionRequestRouter.CurrentRequest) || buildDialogActive ||
+            interactionRequestRouter?.CurrentRequest != null && interactionRequestRouter.CurrentRequest.AnsweringPlayerId == localPlayerId &&
+            !IsCharacterViewerUseRequest(interactionRequestRouter.CurrentRequest) || buildDialogActive ||
             characterCoverChoiceDialog?.IsShowing == true ||
             characterCardEffectChoiceDialog?.IsShowing == true ||
             eventChoiceDialog?.IsShowing == true || (VisibleSaleState()?.CharacterSettlementOptions?.Count ?? 0) > 0;

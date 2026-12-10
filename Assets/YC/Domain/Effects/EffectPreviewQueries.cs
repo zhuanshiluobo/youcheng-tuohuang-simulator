@@ -208,8 +208,19 @@ namespace YC.Domain.Effects
             if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(handlerRef))
                 return false;
 
+            string argKey = arguments == null ? string.Empty : arguments.ToDeterministicString();
+            string cacheKey = $"hnd|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{handlerRef}|{playerId}|{itemId}|{argKey}";
+            if (TryGetCachedPreview(cacheKey, out var cached))
+            {
+                specs = cached.S1;
+                return cached.Ok;
+            }
+
             if (!abilityBodies.TryGetValue(handlerRef, out var body) || body == null)
+            {
+                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
                 return false;
+            }
 
             var decl = abilityDeclarations?.FirstOrDefault(d =>
                 d != null &&
@@ -230,12 +241,14 @@ namespace YC.Domain.Effects
                 EffectiveZoneId = decl?.EffectiveZones?.FirstOrDefault() ?? string.Empty
             };
 
-            return InvokeWithLuaMemoryGuard(previewState, () => body(new AbilityActionCallContext
+            bool ok = InvokeWithLuaMemoryGuard(previewState, () => body(new AbilityActionCallContext
             {
                 State = previewState,
                 SourceRef = sourceRef,
                 Arguments = arguments ?? NormalizedValue.CreateObject(new List<NormalizedValueEntry>())
             }), out specs);
+            StoreCachedPreview(cacheKey, ok, specs);
+            return ok;
         }
 
         public bool TryPreviewAuthorizedActionSpecs(

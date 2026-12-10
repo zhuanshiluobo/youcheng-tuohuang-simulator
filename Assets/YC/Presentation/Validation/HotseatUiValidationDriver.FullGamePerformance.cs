@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -95,6 +95,7 @@ namespace YC.Presentation.Validation
         }
         private void OnDestroy()
         {
+            CrossplayStopCoordinatorWorkers();
             UnbindFullGameTiming();
             UnityEngine.Application.logMessageReceived-=OnLog;
             var log=fullGamePerformanceLog;fullGamePerformanceLog=null;
@@ -108,6 +109,7 @@ namespace YC.Presentation.Validation
             public ArtworkMemorySnapshot Artwork, Icons;
             public Dictionary<string,long> Timings;
         }
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         [StructLayout(LayoutKind.Sequential)]
         private struct ProcessMemoryCounters
         {
@@ -117,6 +119,7 @@ namespace YC.Presentation.Validation
         }
         [DllImport("psapi.dll", SetLastError = true)]
         private static extern bool GetProcessMemoryInfo(IntPtr process, ref ProcessMemoryCounters counters, uint size);
+#endif
         private void InitializeFullGamePerformance()
         {
             if (!FullGamePerformance) return;
@@ -143,17 +146,22 @@ namespace YC.Presentation.Validation
         }
         private FullGameSample CaptureFullGameSample()
         {
+            long workingSet = 0, privateUsage = 0;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             var counters = new ProcessMemoryCounters { Size = (uint)Marshal.SizeOf<ProcessMemoryCounters>() };
             using (var process = Process.GetCurrentProcess())
                 if (!GetProcessMemoryInfo(process.Handle, ref counters, counters.Size))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            workingSet = (long)counters.WorkingSet.ToUInt64();
+            privateUsage = (long)counters.PrivateUsage.ToUInt64();
+#endif
             return new FullGameSample { Utc = DateTime.UtcNow.ToString("o"), Tick = Stopwatch.GetTimestamp(),
                 Frame = Time.frameCount,
                 Round = session?.State.Round ?? 0, Revision = session?.State.EffectRuntime.StateRevision ?? -1,
                 Managed = GC.GetTotalMemory(false), MonoHeap = Profiler.GetMonoHeapSizeLong(),
                 UnityAllocated = Profiler.GetTotalAllocatedMemoryLong(), UnityReserved = Profiler.GetTotalReservedMemoryLong(),
                 Artwork = ExternalContentRuntime.ReadMemoryDiagnostics(), Icons = GameplayIconResourceResolver.ReadMemoryDiagnostics(),
-                WorkingSet = (long)counters.WorkingSet.ToUInt64(), Private = (long)counters.PrivateUsage.ToUInt64(),
+                WorkingSet = workingSet, Private = privateUsage,
                 Timings = session?.ExecutionTimings.Snapshot() };
         }
         private void EndFullGameSample(FullGameSample before, string commandId = null)

@@ -13,7 +13,7 @@ namespace YC.Domain.Enterprises
         public const string TypeId = "effect.enterprise.upgrade_distinct";
         public static void Register(EffectRegistry registry)
         {
-            if (!registry.TryGet(TypeId, out _)) registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.IntrinsicFlow, "v1"));
+            if (!registry.TryGet(TypeId, out _)) registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.IntrinsicFlow, "v1") { ExecutionDoesNotRetainState = true });
         }
 
         private static EffectStepResult Execute(EffectExecutionContext context)

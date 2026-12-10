@@ -18,6 +18,10 @@ namespace YC.Domain.Effects
         private readonly Dictionary<string, Func<AbilityActionCallContext, IList<EffectSpec>>> snapshotDepartureBodies =
             new Dictionary<string, Func<AbilityActionCallContext, IList<EffectSpec>>>(StringComparer.Ordinal);
         private readonly HashSet<string> nonRetainedSourceBodies = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> closedCommandWorkActionHandlers = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> closedCommandWorkActionProtocols = new HashSet<string>(StringComparer.Ordinal);
+        private bool nativeActionCostPreview;
+        private bool allCatalogActionBodiesClosed;
         private readonly Dictionary<string, string> abilityHandlerHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, IAbilityActionUsageProvider> actionUsageProviders = new Dictionary<string, IAbilityActionUsageProvider>(StringComparer.Ordinal);
         private readonly Dictionary<string, AbilityActionArgumentNormalizer> actionArgumentProtocols = new Dictionary<string, AbilityActionArgumentNormalizer>(StringComparer.Ordinal);
@@ -80,6 +84,29 @@ namespace YC.Domain.Effects
             if(!nativeItemTransferEntryCostPreview)ExecutionWorkRetentionScope.Expose(state);
             return itemTransferEntryCostPreview(state, source, cost) ?? throw new InvalidOperationException("item_transfer_cost_preview_invalid");
         }
+        /// <summary>标记在命令原地工作图中运行且不保留 Call.State 引用的行动/来源正文处理器。</summary>
+        public void MarkClosedCommandWorkActionHandler(string id)
+        {
+            if (HasAbilityCatalog || string.IsNullOrWhiteSpace(id)) throw new ArgumentException("closed_action_handler_invalid_or_frozen");
+            closedCommandWorkActionHandlers.Add(id);
+        }
+
+        public void MarkClosedCommandWorkActionProtocol(string handlerRef)
+        {
+            if (HasAbilityCatalog || string.IsNullOrWhiteSpace(handlerRef)) throw new ArgumentException("closed_action_protocol_invalid_or_frozen");
+            closedCommandWorkActionProtocols.Add(handlerRef);
+        }
+
+        public void RegisterNativeActionCostPreview(Func<GameState, AbilitySourceRef, AbilityActionDeclaration, IList<EffectSpec>, string> preview)
+        {
+            RegisterActionCostPreview(preview);
+            nativeActionCostPreview = true;
+        }
+
+        internal bool CanRunActionCatalogInCommandWork =>
+            HasAbilityCatalog && allCatalogActionBodiesClosed && (actionCostPreview == null || nativeActionCostPreview) &&
+            actionUsageProviders.Values.All(p => p is DeclaredUsageProvider);
+
         public void RegisterActionCostPreview(Func<GameState, AbilitySourceRef, AbilityActionDeclaration, IList<EffectSpec>, string> preview)
         { if (preview == null || actionCostPreview != null) throw new ArgumentException("action_cost_preview_duplicate_or_null"); actionCostPreview = preview; }
         public string ValidateActionEntryCost(GameState state, AbilitySourceRef source, AbilityActionDeclaration action, IList<EffectSpec> costs)
@@ -173,6 +200,11 @@ namespace YC.Domain.Effects
                     if (group.Select(a => a.BodyHandlerRef).Distinct().Count() != 1) throw new InvalidOperationException("action_shared_body_conflict:" + group.Key);
             }
             abilityDeclarations = values; HasAbilityCatalog = true;
+            allCatalogActionBodiesClosed = values.All(d => d.Actions.All(a =>
+                (nonRetainedSourceBodies.Contains(a.BodyHandlerRef) || closedCommandWorkActionHandlers.Contains(a.BodyHandlerRef)) &&
+                (string.IsNullOrEmpty(a.EntryCostRef) || nonRetainedSourceBodies.Contains(a.EntryCostRef) || closedCommandWorkActionHandlers.Contains(a.EntryCostRef)) &&
+                (string.IsNullOrEmpty(a.EntryAfterEffectsRef) || nonRetainedSourceBodies.Contains(a.EntryAfterEffectsRef) || closedCommandWorkActionHandlers.Contains(a.EntryAfterEffectsRef)) &&
+                (!actionArgumentProtocols.ContainsKey(a.BodyHandlerRef) || closedCommandWorkActionProtocols.Contains(a.BodyHandlerRef))));
             if (ContentDefinitions != null) ContentDefinitions.AbilitySources = AbilityDeclarations.ToList();
         }
         public IReadOnlyList<AbilitySourceRef> QuerySources(GameState state, int playerId = -1, string kind = "", string eventType = "", string queryKind = "")
@@ -261,7 +293,8 @@ namespace YC.Domain.Effects
         internal IList<EffectSpec> ConstructAbilityBody(string handler, AbilityActionCallContext context)
         {
             if (!abilityBodies.TryGetValue(handler, out var body)) throw new InvalidOperationException("ability_handler_missing:" + handler);
-            bool detached = nonRetainedSourceBodies.Contains(handler) && context?.SourceRef != null && context.Action == null;
+            bool detached = closedCommandWorkActionHandlers.Contains(handler) ||
+                (nonRetainedSourceBodies.Contains(handler) && context?.SourceRef != null && context.Action == null);
             if(detached)ExecutionWorkRetentionScope.NoteExternalStateCallback(context?.State);
             else ExecutionWorkRetentionScope.Expose(context?.State);
             using var sample = detached ? GameStateCloneService.MeasureDiagnostic("ability.body.nonretained_source") : default;

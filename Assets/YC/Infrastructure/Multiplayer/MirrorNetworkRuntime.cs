@@ -950,7 +950,7 @@ namespace YC.Infrastructure.Multiplayer
                 if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
                     throw new ArgumentException("必须提供绝对 JSONL 输出路径。");
                 outputPath = Path.GetFullPath(path);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET || YC_CROSSPLAY_FIXTURE
                 YC.PlayerJourney.NetworkProbeDiagnostics.PublishObservationState(true);
 #endif
             }
@@ -1164,7 +1164,7 @@ namespace YC.Infrastructure.Multiplayer
         {
             Interlocked.CompareExchange(ref failureReason, reason, null);
             Interlocked.Exchange(ref disabled, 1);
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET || YC_CROSSPLAY_FIXTURE
             YC.PlayerJourney.NetworkProbeDiagnostics.PublishObservationState(false, FailureReason);
 #endif
             if (Interlocked.Exchange(ref warningPublished, 1) == 0)

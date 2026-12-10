@@ -187,7 +187,8 @@ namespace YC.Application.Gameplay
                     expectedRevision,
                     NormalizedValue.CreateStableReference("candidate", cardId),
                     out diagnostic,
-                    out var errorCode))
+                    out var errorCode,
+                    commandOwnsWork))
             {
                 result = CommandResult.Invalid(ValidationResult.Failure(
                     errorCode,

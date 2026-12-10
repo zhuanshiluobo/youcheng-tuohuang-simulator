@@ -91,6 +91,238 @@ namespace YC.Domain.Travel
             return result.AsReadOnly();
         }
 
+        public sealed class PreparedQuery
+        {
+            internal GameState State;
+            internal IMapQueryService Map;
+            internal RouteSelectionSession Session;
+            internal IReadOnlyList<string> SelectableLocationIds;
+            internal IReadOnlyList<string> RouteEligible;
+            internal IReadOnlyList<RouteSelectionRouteOption> BaseFacts;
+            internal Dictionary<string, RouteSelectionRouteOption> FactsById;
+            internal string[] MapLocationIds;
+            internal RouteGraphRoute[] GraphRoutes;
+            internal int AvailableGoldVoucher;
+            internal int ObservedStateRevision;
+            internal string FailedReason;
+            internal bool IsCollectionV2;
+            internal HashSet<string> FreeLocationSet;
+            internal bool AllowMissingCity;
+        }
+
+        public PreparedQuery PrepareQuery(GameState state, RouteSelectionSession session, IReadOnlyList<string> selectableLocationIds)
+        {
+            if (state == null) throw new ArgumentNullException(nameof(state));
+            if (session == null) throw new ArgumentNullException(nameof(session));
+            if (selectableLocationIds == null) throw new ArgumentNullException(nameof(selectableLocationIds));
+
+            var prepared = new PreparedQuery
+            {
+                State = state,
+                Session = session,
+                SelectableLocationIds = selectableLocationIds,
+                ObservedStateRevision = state.EffectRuntime?.StateRevision ?? session.OpenedAtStateRevision,
+                IsCollectionV2 = session.SchemaVersion == CollectionPlanService.ProtocolVersion,
+                AllowMissingCity = session.SchemaVersion == CollectionPlanService.ProtocolVersion && session.Purpose != RouteSelectionPurpose.Exploration
+            };
+
+            var player = state.FindPlayer(session.PlayerId);
+            if (player == null || session.Stage != RouteSelectionStage.Selecting || session.MapId != state.MapId || player.CityLocationId != session.StartLocationId)
+            {
+                prepared.FailedReason = "route_selection_session_invalid";
+                return prepared;
+            }
+
+            var upper = new HashSet<string>(session.SelectableLocationUpperBound, StringComparer.Ordinal);
+            var input = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in selectableLocationIds)
+            {
+                if (id == null || !upper.Contains(id) || !input.Add(id))
+                {
+                    prepared.FailedReason = "route_selection_input_outside_upper_bound";
+                    return prepared;
+                }
+            }
+
+            var map = Map(state);
+            prepared.Map = map;
+            var facts = new RouteTollService(map).ReadRouteFacts(state, session.PlayerId);
+            prepared.BaseFacts = facts;
+
+            IReadOnlyList<string> routeEligible = selectableLocationIds;
+            if (prepared.IsCollectionV2)
+            {
+                var valid = CollectionPlanService.ValidateCurrent(state, map, session, selectableLocationIds, session.CollectionFreeLocations);
+                if (!valid.IsValid)
+                {
+                    prepared.FailedReason = valid.Reason;
+                    return prepared;
+                }
+                var freeSet = new HashSet<string>(session.CollectionFreeLocations.FreeLocationIds, StringComparer.Ordinal);
+                prepared.FreeLocationSet = freeSet;
+                routeEligible = Array.AsReadOnly(selectableLocationIds.Where(id => !freeSet.Contains(id)).ToArray());
+            }
+
+            prepared.RouteEligible = routeEligible;
+            prepared.FactsById = facts.ToDictionary(f => f.RouteId, StringComparer.Ordinal);
+            prepared.MapLocationIds = map.Map.Locations.Select(l => l.LocationId).ToArray();
+            prepared.GraphRoutes = facts.Select(f => new RouteGraphRoute(f.RouteId, f.CoveredLocationIds, f.FreeReason != RouteFreeReason.None, f.TollGoldVoucherAmount)).ToArray();
+            prepared.AvailableGoldVoucher = Math.Max(0, Math.Min(session.StartGoldVoucherAmount, player.Resources.GoldVoucher));
+            return prepared;
+        }
+
+        public RouteSelectionProjection QueryPrepared(PreparedQuery prepared, RouteSelectionDraft draft, bool computePlanDigest = true)
+        {
+            if (prepared == null) throw new ArgumentNullException(nameof(prepared));
+            if (draft == null) throw new ArgumentNullException(nameof(draft));
+
+            var session = prepared.Session;
+            var result = new RouteSelectionProjection
+            {
+                SessionId = session.SessionId,
+                LocalDraftVersion = draft.LocalDraftVersion,
+                ObservedStateRevision = prepared.ObservedStateRevision,
+                Validation = ValidationResult.Success
+            };
+            if (!string.IsNullOrEmpty(prepared.FailedReason)) return Failed(result, prepared.FailedReason);
+            if (draft.SessionId != session.SessionId) return Failed(result, "route_selection_session_invalid");
+
+            CollectionPartition partition = null;
+            var routeSelected = draft.SelectedLocationIds;
+            if (prepared.IsCollectionV2)
+            {
+                try { partition = CollectionPlanService.Partition(draft.SelectedLocationIds, session.CollectionFreeLocations); }
+                catch (ArgumentException) { return Failed(result, "collection_plan_selection_invalid"); }
+                routeSelected = partition.RouteRequiredLocationIds;
+                result.CollectionFreeLocations = session.CollectionFreeLocations;
+            }
+
+            RouteGraphResult graph;
+            if (prepared.AllowMissingCity && string.IsNullOrEmpty(session.StartLocationId))
+            {
+                graph = (draft.ConfirmedRouteIds.Count != 0 || routeSelected.Count != 0)
+                    ? new RouteGraphResult { IsValid = false, Diagnostic = "collection_city_not_on_map" }
+                    : new RouteGraphResult { IsValid = true, HasFinalPlan = draft.ConfirmEmptySelection };
+            }
+            else
+            {
+                graph = RouteSelectionGraphQuery.Query(prepared.MapLocationIds, prepared.GraphRoutes, session.StartLocationId,
+                    draft.ConfirmedRouteIds, prepared.RouteEligible, routeSelected, draft.ConfirmEmptySelection);
+            }
+
+            if (partition != null && draft.SelectedLocationIds.Count > 0 && routeSelected.Count == 0 && graph.IsValid)
+            {
+                graph.HasFinalPlan = true;
+                graph.PrunedRouteIds = graph.OriginalConfirmedRouteIds;
+                graph.PrunedFreeRouteIds = graph.AutomaticallySelectedFreeRouteIds;
+                graph.EffectiveRouteIds = Array.Empty<string>(); graph.ChargeRouteIds = Array.Empty<string>();
+                graph.FinalGoldVoucherAmount = 0;
+            }
+
+            result.ReachableLocationIds = graph.ReachableLocationIds;
+            result.AutomaticallySelectedFreeRouteIds = graph.AutomaticallySelectedFreeRouteIds;
+            result.ProvisionalGoldVoucherAmount = graph.ProvisionalGoldVoucherAmount;
+            int available = prepared.AvailableGoldVoucher;
+            result.Budget = new RouteSelectionBudget
+            {
+                BudgetBindingId = session.BudgetBindingId,
+                StartGoldVoucherAmount = session.StartGoldVoucherAmount,
+                AvailableSelectionGoldVoucherAmount = available
+            };
+
+            var confirmed = new HashSet<string>(draft.ConfirmedRouteIds, StringComparer.Ordinal);
+            var frontier = new HashSet<string>(graph.FrontierRouteIds, StringComparer.Ordinal);
+            var free = new HashSet<string>(graph.AutomaticallySelectedFreeRouteIds, StringComparer.Ordinal);
+            var kept = new HashSet<string>(graph.EffectiveRouteIds, StringComparer.Ordinal);
+            var pruned = new HashSet<string>(graph.PrunedRouteIds, StringComparer.Ordinal);
+            var options = new List<RouteSelectionRouteOption>(prepared.BaseFacts.Count);
+            foreach (var baseFact in prepared.BaseFacts)
+            {
+                options.Add(new RouteSelectionRouteOption
+                {
+                    RouteId = baseFact.RouteId,
+                    CoveredLocationIds = baseFact.CoveredLocationIds,
+                    FreeReason = baseFact.FreeReason,
+                    TollGoldVoucherAmount = baseFact.TollGoldVoucherAmount,
+                    EligibleRecipients = baseFact.EligibleRecipients,
+                    IsFrontier = frontier.Contains(baseFact.RouteId),
+                    IsOriginallyConfirmed = confirmed.Contains(baseFact.RouteId),
+                    IsAutomaticallySelectedFreeRoute = free.Contains(baseFact.RouteId),
+                    IsRetainedInPreview = kept.Contains(baseFact.RouteId),
+                    IsPrunedInPreview = pruned.Contains(baseFact.RouteId),
+                    CanAffordIfCharged = baseFact.TollGoldVoucherAmount <= available
+                });
+            }
+            result.RouteOptions = options.AsReadOnly();
+
+            var reachable = new HashSet<string>(graph.ReachableLocationIds, StringComparer.Ordinal);
+            var selected = new HashSet<string>(draft.SelectedLocationIds, StringComparer.Ordinal);
+            var witness = graph.HasFinalPlan ? Witness(prepared.Map, prepared.BaseFacts, graph.EffectiveRouteIds, session.StartLocationId) : Array.AsReadOnly(new RouteConnectivityLink[0]);
+            var previewReachable = new HashSet<string>(witness.Select(link => link.LocationId), StringComparer.Ordinal);
+            if (graph.HasFinalPlan) previewReachable.Add(session.StartLocationId);
+            var locationOptions = new List<RouteSelectionLocationOption>(prepared.SelectableLocationIds.Count);
+            foreach (string id in prepared.SelectableLocationIds)
+            {
+                locationOptions.Add(new RouteSelectionLocationOption
+                {
+                    LocationId = id,
+                    IsSelected = selected.Contains(id),
+                    IsReachableInOriginalDraft = reachable.Contains(id),
+                    IsReachableInPreview = previewReachable.Contains(id),
+                    IsFreeCollection = partition != null && prepared.FreeLocationSet.Contains(id)
+                });
+            }
+            result.LocationOptions = locationOptions.AsReadOnly();
+            if (!graph.IsValid) return Failed(result, graph.Diagnostic);
+            if (!graph.HasFinalPlan) return result;
+
+            ValidationResult validation = draft.SelectedLocationIds.Count < session.MinimumLocations || draft.SelectedLocationIds.Count > session.MaximumLocations
+                ? Invalid("route_selection_target_count") : ValidationResult.Success;
+            var recipientMap = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var choice in draft.RecipientChoices)
+            {
+                if (choice == null || !confirmed.Contains(choice.RouteId) || recipientMap.ContainsKey(choice.RouteId))
+                    return Failed(result, "route_selection_recipient_structure");
+                recipientMap.Add(choice.RouteId, choice.ReceiverSubjectKey);
+            }
+            var factsById = prepared.FactsById;
+            foreach (var choice in draft.RecipientChoices)
+                if (factsById[choice.RouteId].FreeReason != RouteFreeReason.None || !factsById[choice.RouteId].EligibleRecipients.Any(r => r.SubjectKey == choice.ReceiverSubjectKey))
+                    return Failed(result, "route_selection_recipient_invalid");
+            var lines = new List<RouteTollPlanLine>(graph.ChargeRouteIds.Count);
+            foreach (string routeId in graph.ChargeRouteIds)
+            {
+                var fact = factsById[routeId];
+                string subject;
+                if (!recipientMap.TryGetValue(routeId, out subject))
+                {
+                    if (fact.EligibleRecipients.Count == 1) subject = fact.EligibleRecipients[0].SubjectKey;
+                    else { validation = Invalid("route_selection_recipient_required"); continue; }
+                }
+                lines.Add(new RouteTollPlanLine { RouteId = routeId, ReceiverSubjectKey = subject, GoldVoucherAmount = fact.TollGoldVoucherAmount });
+            }
+            if (available < graph.FinalGoldVoucherAmount)
+                validation = ValidationResult.Failure(CommandErrorCode.InsufficientResource, "开始金券或当前可用金券不足。");
+            var preview = new RouteSelectionPreview
+            {
+                ScopeKey = session.ActiveRequestBinding?.ScopeKey ?? "",
+                SelectedLocationIds = Copy(draft.SelectedLocationIds),
+                Collection = partition,
+                OriginalConfirmedRouteIds = graph.OriginalConfirmedRouteIds,
+                PrunedRouteIds = graph.PrunedRouteIds,
+                EffectiveRouteIds = graph.EffectiveRouteIds,
+                ChargeRouteIds = graph.ChargeRouteIds,
+                PrunedFreeRouteIds = graph.PrunedFreeRouteIds,
+                ConnectivityWitness = witness,
+                PaymentPlan = new RouteTollPlan { Lines = lines.AsReadOnly(), TotalGoldVoucherAmount = graph.FinalGoldVoucherAmount },
+                FinalizationValidation = validation,
+                RemainingStartGoldVoucherAmount = Math.Max(0, session.StartGoldVoucherAmount - graph.FinalGoldVoucherAmount)
+            };
+            preview.PlanDigest = computePlanDigest ? PlanDigest(session, preview) : string.Empty;
+            result.Preview = preview;
+            return result;
+        }
+
         public RouteSelectionProjection Query(GameState state, RouteSelectionSession session, RouteSelectionDraft draft, IReadOnlyList<string> selectableLocationIds)
         {
             if (state == null) throw new ArgumentNullException(nameof(state));

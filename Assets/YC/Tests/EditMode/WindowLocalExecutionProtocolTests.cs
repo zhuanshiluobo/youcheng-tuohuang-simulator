@@ -341,6 +341,28 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
             Require(saved.Baseline.ConfirmedGlobalSequence==4&&saved.Archive.Snapshot.State.FindPlayer(1).Resources.PureOriginium==1,"Host保存未对应准确确认尾号");
             group.Write("R15Host本人确认",new{applied=ids,savedPrefix=saved.Baseline.ConfirmedGlobalSequence,resources});group.CheckNoFault();
         }
+#if !YC_WINDOW_EXECUTION_OFFLINE
+        [Test]
+#endif
+        public void HostLocalWindowExecutionSurvivesPostSubmitWindowCompactionPruning()
+        {
+            using var group=new NetworkGroup("r15-host-compaction-admit",Payment,hostOwnsWindow:true,startPlayerId:2);
+            group.EndOtherPlayer(2,"compact.p2.end");
+            group.EndOtherPlayer(3,"compact.p3.end");
+            group.Exchange(()=>group.Actor.TryReadPublishedSnapshot(out var s)&&s.WindowExecution?.IsActive==true&&
+                s.WindowExecution.OwnerPlayerId==1&&!s.WindowExecution.BlocksSubmission&&group.Actor.ReadWindowPermissions().Any(w=>w.CanSubmitForLocalPlayer));
+            group.Invoke("compact.p1.invoke");
+            group.AnswerAll("compact.p1.answer.");
+            group.End("compact.p1.end");
+            long tail=group.Actor.LastAppliedSequence;
+            group.Exchange(()=>group.AllConfirmed(tail));
+            group.CheckNoFault();
+            var saved=group.Host.CreateSaveCheckpointAsync().GetAwaiter().GetResult();
+            Require(saved.Baseline.ConfirmedGlobalSequence==tail,"Host压缩边界后保存尾号不符");
+            Require(saved.Archive.Snapshot.State.Round>=2&&(saved.Archive.Snapshot.State.EffectRuntime.Compaction?.CompactedThroughRound??0)>=1,
+                "Host最后收尾未触发真实第1回合裁剪边界");
+            Require(saved.Archive.Snapshot.State.FindPlayer(1).Resources.PureOriginium==1,"Host压缩边界前收益丢失");
+        }
 
         private sealed class NetworkGroup : IDisposable
         {
@@ -366,7 +388,7 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
             internal DeterministicSimulationCoordinator Peer => nodes[actorIndex==0?1:2];
             internal NetworkGroup(string label, string body = null, bool mainAction = false, bool sameEffect = false, int maximumLogCommands = 4096,bool hostOwnsWindow=false, int windowVersion=WindowExecutionGrant.Version, bool concurrent=false,
                 int maximumWindowBatchCommands=4096,
-                SimulationRecoveryCheckpointDto restore=null, bool finalRound=false)
+                SimulationRecoveryCheckpointDto restore=null, bool finalRound=false, int startPlayerId=1)
             {
                 this.label = label;
                 actorIndex=hostOwnsWindow?0:1;playerIds=hostOwnsWindow?new[]{1,2,3}:new[]{3,1,2};
@@ -377,7 +399,7 @@ Effect.Choice({interactionType='effect.choice.execute',player=ctx.playerId,branc
                     var a = IsolatedTestArtifacts.BeginCase();
                     (currentArtifacts??=new List<IsolatedTestArtifacts>()).Add(a);
 #endif
-                    artifacts.Add(a); var f = new CleanupSourceTestFixture(a, bodyOverride:body, inMemoryInput:true, concurrent:concurrent);
+                    artifacts.Add(a); var f = new CleanupSourceTestFixture(a, bodyOverride:body, inMemoryInput:true, concurrent:concurrent, startPlayerId:startPlayerId);
                     // 隔离输入补全正式存档的席位颜色前置，不改变任何规则/命令结果。
                     foreach(var p in f.State.Players) p.Color=(PlayerColor)(p.PlayerId-1);
                     f.State.RandomRuntime ??= GameplayRandomRuntime.Create(f.State.GameId);

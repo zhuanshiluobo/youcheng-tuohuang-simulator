@@ -65,6 +65,9 @@ namespace YC.Application.Sessions
             {
                 var capture=CaptureStableRecovery();
                 // 独占捕获不再随会话变化；后台只读该捕获，公开旧句柄仍遵守原保留窗口。
+                capture.ExportedExternally = true;
+                if (ReferenceEquals(recycledSubmitWorkState, capture.State))
+                    recycledSubmitWorkState = null;
                 frozen=new GameSessionRecoveryPoint(this,capture.Point.CommandId,capture.State,capture.Continuation);
             }
             var timings=ExecutionTimings;

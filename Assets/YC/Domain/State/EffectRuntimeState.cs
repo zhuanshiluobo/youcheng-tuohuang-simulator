@@ -89,6 +89,11 @@ namespace YC.Domain.State
 
         public NormalizedValueEntry() { Value = NormalizedValue.CreateNull(); }
         private NormalizedValueEntry(bool cloneShell) { }
+        internal NormalizedValueEntry(string name, NormalizedValue value)
+        {
+            Name = name;
+            Value = value;
+        }
         // 仅供完整字段深拷贝；不会向外暴露尚未填完的对象。
         internal static NormalizedValueEntry CreateCloneShell() => new NormalizedValueEntry(true);
         internal NormalizedValueEntry CreateShallowCloneShell() => (NormalizedValueEntry)MemberwiseClone();
@@ -127,6 +132,17 @@ namespace YC.Domain.State
             Properties = new List<NormalizedValueEntry>();
         }
         private NormalizedValue(bool cloneShell) { }
+        internal NormalizedValue(NormalizedValue source, List<NormalizedValue> items, List<NormalizedValueEntry> properties)
+        {
+            Kind = source.Kind;
+            BooleanValue = source.BooleanValue;
+            IntegerValue = source.IntegerValue;
+            StringValue = source.StringValue;
+            ReferenceType = source.ReferenceType;
+            ReferenceId = source.ReferenceId;
+            Items = items;
+            Properties = properties;
+        }
         // 克隆随后按元数据填入全部持久字段；不创建马上被覆盖的默认子树。
         internal static NormalizedValue CreateCloneShell() => new NormalizedValue(true);
         internal NormalizedValue CreateShallowCloneShell() => (NormalizedValue)MemberwiseClone();

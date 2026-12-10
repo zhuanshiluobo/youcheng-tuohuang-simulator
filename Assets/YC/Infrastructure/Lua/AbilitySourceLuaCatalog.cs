@@ -194,7 +194,9 @@ namespace YC.Infrastructure.Lua
                 return new List<EffectSpec> { CharacterLifecycleService.CreateQuickActionSpec(call.SourceRef.AuthorizedPlayerId, call.SourceRef.ItemId,
                     Text(arguments, "mode"), Text(arguments, "order"), Flag(arguments, "offerSecondEffect")) };
             });
+            registry.MarkClosedCommandWorkActionHandler("host.character.use");
             registry.RegisterActionArgumentProtocol("host.character.use", CharacterLifecycleService.NormalizeActionArguments);
+            registry.MarkClosedCommandWorkActionProtocol("host.character.use");
             // C05规定复合动力在007接通total付款后撤下此既有报价适配；不扩展新内容的费用API。
             registry.RegisterAbilityHandler("host.style.compat_cost", "legacy.style.payment_choice/1.0.0", call =>
             {
@@ -205,6 +207,7 @@ namespace YC.Infrastructure.Lua
                 { var cost = definition.FixedCost.Clone(); cost.Originium += rock; cost.Iron += definition.FlexibleOriginiumAndIronCost - rock; options.Add(cost); }
                 return new List<EffectSpec> { ResourcePaymentChoiceEffectExecutor.Create(call.SourceRef.AuthorizedPlayerId, options, "city_style.composite.payment") };
             });
+            registry.MarkClosedCommandWorkActionHandler("host.style.compat_cost");
             var registrations = new HashSet<string>(StringComparer.Ordinal);
             foreach (var content in pack.ActiveDefinitions)
             {
@@ -249,6 +252,7 @@ namespace YC.Infrastructure.Lua
                         return dispatcher.Invoke(bound, Context(call, bound, registry), departurePreview);
                     }
                     registry.RegisterNonRetainedSourceHandler(handler.HandlerId, hash, call => InvokeSource(call, false), handler.Version);
+                    registry.MarkClosedCommandWorkActionHandler(handler.HandlerId);
                     if (content.AbilitySources.Any(s => s.Kind == "event" && s.HandlerRef == handler.HandlerId && s.ResponseKinds.Count > 0 &&
                         s.ObservedEvents.Any(eventId => eventId == InfluenceEventTypeIds.InfluenceRemoved || eventId == InfluenceEventTypeIds.InfluenceReplaced)))
                         registry.RegisterSnapshotDepartureBody(handler.HandlerId, call => InvokeSource(call, true));
@@ -291,7 +295,7 @@ namespace YC.Infrastructure.Lua
             UsageTracks.RegisterResetBinding(registry);
             var declarations = CreateDeclarations(pack);
             registry.FreezeAbilityCatalog(declarations);
-            registry.RegisterActionCostPreview((state, source, action, costs) =>
+            registry.RegisterNativeActionCostPreview((state, source, action, costs) =>
                 ResourcePaymentCostPreview.PreviewActionCosts(state, registry, source, action, costs));
             DepartureSourceLuaCatalog.Register(registry, pack);
             var settlements = SettlementHostCatalog.Register(registry, pack);

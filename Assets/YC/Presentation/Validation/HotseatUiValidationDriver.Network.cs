@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -30,6 +30,7 @@ namespace YC.Presentation.Validation
         private string[] networkRoles = { "host", "client2", "client3", "client4" };
         private int networkBotCount;
         private MirrorCommandTransport networkTransport;
+        private bool networkTransportSubscribed;
         private CommandSubmissionController networkSubmissionObserver;
         private DeterministicSimulationCoordinator networkAdmissionObserver;
         private string networkAdmissionObservationKey;
@@ -536,6 +537,24 @@ namespace YC.Presentation.Validation
         private string NetworkPath(string name) => Path.Combine(networkRoot, name);
         private T NetworkRead<T>(string name) where T : class
         {
+            if (CrossplayEosMode && !string.IsNullOrEmpty(name))
+            {
+                if (typeof(T) == typeof(NetworkPeerStatus) &&
+                    name.StartsWith("状态-", StringComparison.Ordinal) &&
+                    name.EndsWith(".json", StringComparison.Ordinal))
+                {
+                    string role = name.Substring("状态-".Length, name.Length - "状态-".Length - ".json".Length);
+                    return CrossplayTryReadPeerStatus(role, out var peerStatus) ? peerStatus as T : null;
+                }
+                string normalized = name.Replace('\\', '/');
+                if (normalized == "首个实例失败.json" ||
+                    normalized.StartsWith("报告完成-", StringComparison.Ordinal) ||
+                    normalized.EndsWith("/联机终局原回执清单.json", StringComparison.Ordinal))
+                {
+                    var cached = CrossplayReadPeerFile<T>(normalized);
+                    if (cached != null) return cached;
+                }
+            }
             try
             {
                 using var stream = new FileStream(NetworkPath(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -550,7 +569,8 @@ namespace YC.Presentation.Validation
             Require(!networkCommands.Values.Any(value => value.CompetitionResolutionObserved && !value.RejectedByCompetition),
                 "收到版本刷新拒绝但缺少准确的正式并发拒绝载荷；不能按正常竞争继续");
             Require(string.IsNullOrEmpty(networkFault), "联机真实协议故障：" + networkFault);
-            Require(!File.Exists(NetworkPath("首个实例失败.json")), "其他实例已保留首败；停止操作，采集本实例现场");
+            bool peerFailed = CrossplayEosMode ? CrossplayFileExists("首个实例失败.json") : File.Exists(NetworkPath("首个实例失败.json"));
+            Require(!peerFailed, "其他实例已保留首败；停止操作，采集本实例现场");
             Require(string.IsNullOrEmpty(networkTransport?.LocalSimulationConnectionRecoveryFailureCode),
                 "正式恢复失败：" + networkTransport?.LocalSimulationConnectionRecoveryFailureCode);
         }
@@ -827,8 +847,17 @@ namespace YC.Presentation.Validation
             networkRoot = Argument("--yc-network-ui-root=");
             networkRole = Argument("--yc-network-ui-role=");
             Require(Path.IsPathRooted(networkRoot ?? "") && Directory.Exists(networkRoot) && networkRoles.Contains(networkRole), "联机验收输出及角色参数不完整");
-            Require(LocalMirrorTestMode.IsEnabled && !Environment.GetCommandLineArgs().Any(arg => arg.StartsWith("--yc-dev-local-mirror", StringComparison.Ordinal)),
-                "只选本地Mirror后端，不启用绕过菜单的自动建房/加入入口");
+            if (CrossplayEosMode)
+            {
+                Require(!YC.Infrastructure.Multiplayer.LocalMirrorTestMode.IsEnabled &&
+                    YC.Infrastructure.Multiplayer.OnlineRoomServiceProvider.UseEos,
+                    "跨端EOS模式必须关闭LocalMirrorTestMode并启用EOS");
+            }
+            else
+            {
+                Require(LocalMirrorTestMode.IsEnabled && !Environment.GetCommandLineArgs().Any(arg => arg.StartsWith("--yc-dev-local-mirror", StringComparison.Ordinal)),
+                    "只选本地Mirror后端，不启用绕过菜单的自动建房/加入入口");
+            }
             var requestedExpansions = NetworkRequestedExpansionIds();
             if (networkRole == "host")
             {
@@ -863,8 +892,25 @@ namespace YC.Presentation.Validation
                     requestedExpansions.SetEquals(room.DisplayedRoom.Configuration.EnabledExpansionIds), "原菜单房间地图、模式或扩展与请求不符");
                 if (networkBotCount > 0) yield return NetworkAddRoomBots(room, networkBotCount);
                 yield return Capture("联机房主真实房间及玩法配置");
-                File.WriteAllText(NetworkPath("正式房间号.json"), JsonConvert.SerializeObject(new NetworkRoomCode { RoomCode = room.DisplayedRoom.RoomId }));
-                yield return NetworkUntil(() => room.DisplayedRoom.PlayerCount == 4 && room.CanStartCurrentRoom && room.StartButton.IsInteractable(), "四名真实成员连接、身份验证及准备", 180f);
+                if (CrossplayEosMode)
+                {
+                    stage = "联机房主打开跨端EOS联机";
+                    Require(room.NetworkingButton != null && room.NetworkingButton.IsActive() && room.NetworkingButton.IsInteractable(),
+                        "跨端EOS房主缺少可用的打开联机按钮");
+                    yield return Press(room.NetworkingButton, "联机房主原打开联机按钮");
+                    yield return NetworkUntil(() => room.DisplayedRoom != null &&
+                        Read(room, "online") is bool isOnline && isOnline &&
+                        !string.IsNullOrEmpty(room.DisplayedRoom.RoomId) &&
+                        !(Read(room, "requestPending") is bool pending && pending),
+                        "跨端EOS房间联机打开并生成房间号", 120f);
+                    CrossplayPublishRoomCode(room.DisplayedRoom.RoomId);
+                }
+                else
+                {
+                    File.WriteAllText(NetworkPath("正式房间号.json"), JsonConvert.SerializeObject(new NetworkRoomCode { RoomCode = room.DisplayedRoom.RoomId }));
+                }
+                yield return NetworkUntil(() => room.DisplayedRoom.PlayerCount == 4 && room.CanStartCurrentRoom && room.StartButton.IsInteractable(),
+                    "四名真实成员连接、身份验证及准备", CrossplayEosMode ? 240f : 180f);
                 Require(room.DisplayedRoom.PlayerCount == 4 && room.DisplayedRoom.Seats.Count == 4, "房间未到齐四名真实成员");
                 Require(room.DisplayedRoom.Seats.Count(seat => seat.IsBot) == networkBotCount, "房间人机席位数与请求不符");
                 Require(room.DisplayedRoom.Configuration.RuleModeId == RequestedUiRuleMode, "联机房间模式在准备时变化");
@@ -874,27 +920,87 @@ namespace YC.Presentation.Validation
             else
             {
                 stage = "联机成员正常菜单加入";
-                yield return NetworkUntil(() => NetworkRead<NetworkRoomCode>("正式房间号.json") != null, "等待房主页面显示正式房间号");
-                string code = NetworkRead<NetworkRoomCode>("正式房间号.json").RoomCode;
-                int separator = code.LastIndexOf(':');
-                Require(separator > 0, "正式本地房间号没有端口");
-                code = "127.0.0.1" + code.Substring(separator);
+                string code;
+                if (CrossplayEosMode)
+                {
+                    string resolved = null;
+                    yield return NetworkUntil(() => CrossplayTryGetRoomCode(out resolved), "等待房主发布跨端EOS房间号", 180f);
+                    code = resolved;
+                }
+                else
+                {
+                    yield return NetworkUntil(() => NetworkRead<NetworkRoomCode>("正式房间号.json") != null, "等待房主页面显示正式房间号");
+                    code = NetworkRead<NetworkRoomCode>("正式房间号.json").RoomCode;
+                    int separator = code.LastIndexOf(':');
+                    Require(separator > 0, "正式本地房间号没有端口");
+                    code = "127.0.0.1" + code.Substring(separator);
+                }
                 yield return Press(menu.OnlineModeButton, "成员原加入房间按钮");
+                yield return NetworkUntil(() => menu.JoinPanel.gameObject.activeInHierarchy && menu.JoinPanel.RoomCodeInput != null, "加入房间面板出现");
                 var input = menu.JoinPanel.RoomCodeInput;
-                yield return PointerSequence(input.gameObject, "原房间号输入框取得焦点");
-                input.ProcessEvent(Event.KeyboardEvent("^a"));
-                foreach (char value in code) input.ProcessEvent(new Event { type = EventType.KeyDown, character = value, keyCode = KeyCode.None });
+                if (UnityEngine.Application.platform == RuntimePlatform.Android || TouchScreenKeyboard.isSupported)
+                {
+                    Require(IsUiTargetVisible(input.gameObject), "移动端房间号输入框不可见");
+                    input.DeactivateInputField();
+                    input.text = code;
+                    input.ForceLabelUpdate();
+                    Append("控件事件.jsonl", new { Stage = stage, Input = "移动端InputField文本填入", RoomCode = code });
+                }
+                else
+                {
+                    yield return PointerSequence(input.gameObject, "原房间号输入框取得焦点");
+                    input.ProcessEvent(Event.KeyboardEvent("^a"));
+                    foreach (char value in code) input.ProcessEvent(new Event { type = EventType.KeyDown, character = value, keyCode = KeyCode.None });
+                    Append("控件事件.jsonl", new { Stage = stage, Input = "原InputField.ProcessEvent字符输入，非直接改text", RoomCode = code });
+                }
                 Require(input.text == code, "原输入框字符事件未产生完整房间号");
-                Append("控件事件.jsonl", new { Stage = stage, Input = "原InputField.ProcessEvent字符输入，非直接改text", RoomCode = code });
                 yield return Press(menu.JoinPanel.JoinButton, "成员原连接房间按钮");
-                yield return NetworkUntil(() => menu.RoomPanel.gameObject.activeInHierarchy && menu.RoomPanel.DisplayedRoom != null && menu.RoomPanel.StartButton.IsInteractable(), "成员正常进入并通过房间门禁");
+                yield return NetworkUntil(() => menu.RoomPanel.gameObject.activeInHierarchy && menu.RoomPanel.DisplayedRoom != null && menu.RoomPanel.StartButton.IsInteractable(),
+                    "成员正常进入并通过房间门禁", CrossplayEosMode ? 180f : 120f);
                 Require(menu.RoomPanel.DisplayedRoom.Configuration.MapId == "map-four-players" &&
                     menu.RoomPanel.DisplayedRoom.Configuration.RuleModeId == RequestedUiRuleMode &&
                     requestedExpansions.SetEquals(menu.RoomPanel.DisplayedRoom.Configuration.EnabledExpansionIds),
                     "成员只读房间配置未匹配四人地图、请求扩展及请求模式");
+                yield return NetworkUntil(() => menu.RoomPanel.gameObject.activeInHierarchy &&
+                    menu.RoomPanel.DisplayedRoom != null && menu.RoomPanel.DisplayedRoom.PlayerCount == 4 &&
+                    menu.RoomPanel.StartButton.IsInteractable(),
+                    "成员等待四名成员到齐后再准备", CrossplayEosMode ? 180f : 120f);
                 yield return Capture("联机成员原房间准备前");
                 yield return Press(menu.RoomPanel.StartButton, "成员原准备按钮");
-                yield return NetworkUntil(() => FindObjectOfType<MobileCityInteractionController>() != null, "等待房主原按钮开局", 180f);
+                float readyPressedAt = Time.realtimeSinceStartup;
+                float startWaitBegan = NetworkActiveTime;
+                float startTimeout = CrossplayEosMode ? 240f : 180f;
+                while (FindObjectOfType<MobileCityInteractionController>() == null)
+                {
+                    NetworkCheck();
+                    var roomPanel = menu.RoomPanel;
+                    var displayed = roomPanel != null && roomPanel.gameObject.activeInHierarchy ? roomPanel.DisplayedRoom : null;
+                    if (displayed != null && !displayed.HasStarted && displayed.PlayerCount == 4 &&
+                        roomPanel.StartButton != null && roomPanel.StartButton.IsInteractable() &&
+                        Time.realtimeSinceStartup - readyPressedAt >= 2.0f &&
+                        Read(roomPanel, "viewerId") is int viewerId)
+                    {
+                        var localSlot = RoomConfigurationService.FindSlot(displayed, viewerId);
+                        if (localSlot != null && !localSlot.IsUserReady)
+                        {
+                            yield return Press(roomPanel.StartButton, "成员座位变化后重新准备");
+                            readyPressedAt = Time.realtimeSinceStartup;
+                            continue;
+                        }
+                    }
+                    if (NetworkActiveTime - startWaitBegan >= startTimeout)
+                    {
+                        Write("原等待超时实际上下文-" + (++networkWaitObservationNumber) + ".json", new {
+                            AtUtc = DateTime.UtcNow.ToString("o"), Description = "等待房主原按钮开局",
+                            Elapsed = NetworkActiveTime - startWaitBegan,
+                            Current = ObserveSafely(), PeerStates = networkRoles.Select(role => NetworkRead<NetworkPeerStatus>("状态-" + role + ".json")).ToArray(),
+                            PendingOriginalCommands = networkCommands.Values.Where(record => record.Result == null && !record.RetiredByRecovery).Select(record => record.Command).ToArray(),
+                            ProductProtocolFault = networkFault, Classification = "原等待无进展，先核实际后继，不按夹具预期改判成功" });
+                        throw new DriverContinuationPendingException("等待房主原按钮开局持续无正式进展；已保原命令、实际控件和四端上下文，未重发");
+                    }
+                    yield return new WaitForSecondsRealtime(.25f);
+                }
+                yield return Settle();
             }
         }
         private IEnumerator NetworkAddRoomBots(StartMenuRoomPanelView room, int targetBotCount)
@@ -902,6 +1008,7 @@ namespace YC.Presentation.Validation
             stage = "联机房主原按钮添加房间人机";
             var seats = (StartMenuRoomPanelView.SeatBinding[])Read(room, "seats");
             Require(seats != null && seats.Length == 4, "房间席位控件缺失");
+            string desiredDifficulty = Argument("--yc-network-bot-difficulty=");
             for (int expected = 1; expected <= targetBotCount; expected++)
             {
                 int seatIndex = -1;
@@ -930,26 +1037,61 @@ namespace YC.Presentation.Validation
                     return dialog != null && dialog.IsVisible && acceptButton != null &&
                         acceptButton.gameObject.activeInHierarchy && acceptButton.IsInteractable() && IsUiTargetVisible(acceptButton.gameObject);
                 }, "等待人机设置弹窗及确认按钮出现", 30f);
+                if (!string.IsNullOrEmpty(desiredDifficulty))
+                {
+                    var diffButton = dialog.GetDifficultyButton(desiredDifficulty);
+                    Require(diffButton != null && diffButton.gameObject.activeInHierarchy && diffButton.IsInteractable(),
+                        "人机设置弹窗缺少指定难度按钮：" + desiredDifficulty);
+                    yield return Press(diffButton, "人机设置弹窗选择难度-" + desiredDifficulty);
+                }
                 yield return Capture("联机房主添加人机设置弹窗-" + expected);
                 yield return Press(acceptButton, "人机设置弹窗原确认添加按钮-座位" + (seatIndex + 1));
                 yield return NetworkUntil(() => !dialog.IsVisible && room.DisplayedRoom != null &&
                     room.DisplayedRoom.Seats.Count(seat => seat.IsBot) == expected, "等待房间人机席位生效", 30f);
+                if (!string.IsNullOrEmpty(desiredDifficulty))
+                {
+                    Require(room.DisplayedRoom.Seats.Any(seat => seat.IsBot &&
+                        string.Equals(seat.BotProfile?.DifficultyId, desiredDifficulty, StringComparison.OrdinalIgnoreCase)),
+                        "房间人机难度未匹配请求：" + desiredDifficulty);
+                }
                 Append("房间人机添加记录.jsonl", new { AtUtc = DateTime.UtcNow.ToString("o"), SeatIndex = seatIndex,
                     BotCount = room.DisplayedRoom.Seats.Count(seat => seat.IsBot),
                     BotSeats = room.DisplayedRoom.Seats.Where(seat => seat.IsBot).Select(seat => new { seat.PlayerId, seat.PlayerName, seat.BotProfile }).ToArray() });
             }
             Require(room.DisplayedRoom.Seats.Count(seat => seat.IsBot) == targetBotCount, "房间人机添加数量不符");
         }
-        private IEnumerator NetworkBindGameplay()
+        private bool NetworkEnsureTransportSubscribed()
         {
-            networkTransport = FindObjectOfType<MirrorCommandTransport>();
-            Require(networkTransport != null, "正式联网场景没有原Mirror传输组件，不由驱动代建");
+            if (networkTransport == null) networkTransport = FindObjectOfType<MirrorCommandTransport>();
+            if (networkTransport == null) return false;
+            if (networkTransportSubscribed) return true;
+            networkTransportSubscribed = true;
             networkTransport.SimulationCommandApplied += NetworkOnApplied;
             networkTransport.SimulationProposalRejected += NetworkOnRejected;
             networkTransport.SimulationProtocolFaulted += NetworkOnFault;
             networkTransport.CommandValidationPrefixAdvanced += NetworkOnPrefix;
             networkTransport.SimulationRecoveryStarted += NetworkOnRecoveryStarted;
             networkTransport.SimulationRecoveryCompleted += NetworkOnRecoveryCompleted;
+            return true;
+        }
+
+        private static SimulationBoundaryDto NetworkReadLatestConfirmedBoundary(SimulationPublishedSnapshot publication, out long boundarySequence)
+        {
+            boundarySequence = -1;
+            if (publication == null) return null;
+            for (long seq = publication.ValidatedThroughSequence; seq >= 0; seq--)
+            {
+                var boundary = publication.ReadBoundary(seq);
+                if (boundary != null) { boundarySequence = seq; return boundary; }
+            }
+            return null;
+        }
+
+        private IEnumerator NetworkBindGameplay()
+        {
+            if (CrossplayEosMode) CrossplaySubscribeHostBotMetrics();
+            NetworkEnsureTransportSubscribed();
+            Require(networkTransport != null, "正式联网场景没有原Mirror传输组件，不由驱动代建");
             networkSubmissionObserver = Read(mobile, "commandSubmission") as CommandSubmissionController;
             Require(networkSubmissionObserver != null, "缺少正式准确回执观察源");
             networkSubmissionObserver.SubmissionResolutionObserved += NetworkOnResolutionObserved;
@@ -957,7 +1099,7 @@ namespace YC.Presentation.Validation
             yield return NetworkUntil(() => networkSubmissionObserver.IsSimulationReady &&
                 NetworkTryReadPublication(out initialPublication) &&
                 initialPublication.LastAppliedSequence == initialPublication.ValidatedThroughSequence &&
-                initialPublication.ReadBoundary(initialPublication.ValidatedThroughSequence) != null,
+                NetworkReadLatestConfirmedBoundary(initialPublication, out _) != null,
                 "确定性联机初始检查点及本人投影就绪", settleAfter: false);
             Require(initialPublication != null, "正常联机就绪时没有正式发表版本，不能绑定临时局号");
             networkBoundGameId = initialPublication.GameId; networkBoundContentHash = initialPublication.ContentHash;
@@ -966,10 +1108,44 @@ namespace YC.Presentation.Validation
             networkAdmissionObserver.SimulationProposalResultProduced += NetworkObserveFinalAdmission;
             networkBoundPlayerId = initialPublication.LocalPlayerId;
             NetworkRememberConfirmation("本机正式初始检查点就绪", initialPublication);
+            if (networkLastConfirmation == null)
+            {
+                var coordinator = networkTransport?.SimulationCoordinator;
+                var options = coordinator?.SessionOptions;
+                var initialBoundary = NetworkReadLatestConfirmedBoundary(initialPublication, out long initialBoundarySeq);
+                if (coordinator != null && options != null && initialBoundary != null &&
+                    NetworkSameBoundSession(options) &&
+                    initialBoundary.ProtocolVersion == OperationCommandProtocol.Version &&
+                    initialBoundary.GameId == options.GameId &&
+                    initialBoundary.SimulationEpoch == options.SimulationEpoch &&
+                    initialBoundary.MembershipVersion == options.MembershipVersion &&
+                    initialBoundary.GlobalFenceSequence == initialBoundarySeq &&
+                    !string.IsNullOrEmpty(initialBoundary.CommandPrefixDigest) &&
+                    initialBoundary.RuleStateDigestVersion == RuleStateDigestService.DigestVersion &&
+                    !string.IsNullOrEmpty(initialBoundary.RuleStateDigest) &&
+                    !string.IsNullOrEmpty(initialBoundary.FactDigest))
+                {
+                    networkLastConfirmation = new NetworkConfirmedObservation {
+                        AtUtc = DateTime.UtcNow.ToString("o"),
+                        Source = "本机正式初始检查点就绪",
+                        Frame = Time.frameCount,
+                        Revision = initialPublication.StateRevision,
+                        Round = initialPublication.Round,
+                        Phase = initialPublication.Phase,
+                        Applied = initialBoundarySeq,
+                        Validated = initialBoundarySeq,
+                        ResolvedTerminal = false,
+                        Session = options.Snapshot(),
+                        Boundary = initialBoundary
+                    };
+                    Write("本机最后确认事实.json", networkLastConfirmation);
+                }
+            }
             Require(networkLastConfirmation != null, "正式初始检查点缺少本机同局确认边界，不能默认序列或借用其他实例");
             if (networkInitialConfirmation == null) networkInitialConfirmation = networkLastConfirmation;
             NetworkPublish();
-            yield return NetworkUntil(() => networkRoles.All(role => NetworkRead<NetworkPeerStatus>("状态-" + role + ".json")?.GameId == networkBoundGameId), "四个独立实例进入同一正式GameId");
+            yield return NetworkUntil(() => networkRoles.All(role => NetworkRead<NetworkPeerStatus>("状态-" + role + ".json")?.GameId == networkBoundGameId),
+                "四个独立实例进入同一正式GameId", CrossplayEosMode ? 180f : 120f);
             Write("联机运行身份.json", new { Role = networkRole, LocalPlayer, State.GameId, State.ContentPackHash,
                 RuleModeId = State.RuleConfiguration.RuleModeId, RequestedRuleMode = RequestedUiRuleMode,
                 Mode = GameLaunchContext.Instance.Mode.ToString(), ExpectedPlayers = 4, BotSeatCount = networkBotCount,
@@ -979,6 +1155,7 @@ namespace YC.Presentation.Validation
         }
         private void NetworkPublish()
         {
+            if (CrossplayEosMode) CrossplayDrainHostBotMetrics();
             NetworkObserveSaveFailure(networkShortFrozen ? "计划短局取证" : "正常游戏推进");
             if (string.IsNullOrEmpty(networkBoundGameId) || !NetworkTryReadPublication(out var publication)) return;
             var coordinator = networkTransport?.SimulationCoordinator;
@@ -994,7 +1171,7 @@ namespace YC.Presentation.Validation
             bool detachedTerminal = coordinator == null && NetworkHasResolvedTerminal() && confirmation?.ResolvedTerminal == true &&
                 NetworkSameBoundSession(confirmation.Session) && confirmation.Revision == State.EffectRuntime.StateRevision;
             if (coordinator == null && !detachedTerminal) return;
-            File.WriteAllText(NetworkPath("状态-" + networkRole + ".json"), JsonConvert.SerializeObject(new NetworkPeerStatus {
+            string statusJson = JsonConvert.SerializeObject(new NetworkPeerStatus {
                 AtUtcTicks = DateTime.UtcNow.Ticks, HasPendingLocalApplication = coordinator?.HasPendingLocalApplication == true,
                 Role = networkRole, GameId = publication.GameId, ContentHash = publication.ContentHash, PlayerId = publication.LocalPlayerId,
                 Round = publication.Round, Phase = publication.Phase.ToString(), Stage = stage, Revision = publication.StateRevision,
@@ -1005,7 +1182,9 @@ namespace YC.Presentation.Validation
                 InteractiveCards = NetworkInteractiveCardCount(),
                 RecoveryPending = networkAwaitedConnectionFault != null || networkRecoveryNotice != null,
                 ConnectionInterruption = networkAwaitedConnectionFault, RecoveryNotice = networkRecoveryNotice,
-                SimulationEpoch = publication.SimulationEpoch, MembershipVersion = publication.MembershipVersion }));
+                SimulationEpoch = publication.SimulationEpoch, MembershipVersion = publication.MembershipVersion });
+            if (CrossplayEosMode) CrossplayPublishPeerStatus(statusJson);
+            else File.WriteAllText(NetworkPath("状态-" + networkRole + ".json"), statusJson);
             NetworkObservePaymentRegression(publication);
             NetworkObserveDeclineRegression(publication);
         }
@@ -1624,15 +1803,24 @@ namespace YC.Presentation.Validation
             networkTerminalBoundaryExported = true;
             var receiptEvidence = NetworkReadOwnTerminalReceipts(confirmation);
             Write("联机终局原回执清单.json", receiptEvidence);
+            if (CrossplayEosMode)
+            {
+                CrossplayUploadPeerFile(networkRole + "/联机终局原回执清单.json", JsonConvert.SerializeObject(receiptEvidence));
+                foreach (string r in networkRoles.Where(r => r != networkRole))
+                    CrossplayRequestPeerFile(r + "/联机终局原回执清单.json");
+            }
             yield return Capture("本实例八回合联机终局");
             networkExported = true; NetworkPublish();
             yield return NetworkUntil(() => networkRoles.All(role => {
                 var peer = NetworkRead<NetworkPeerStatus>("状态-" + role + ".json");
-                return peer?.GameId == networkBoundGameId && peer.ContentHash == networkBoundContentHash && peer.Terminal && peer.Exported;
-            }), "四个实例同局正式终局证据落盘", 60f);
+                bool ready = peer?.GameId == networkBoundGameId && peer.ContentHash == networkBoundContentHash && peer.Terminal && peer.Exported;
+                return ready && (!CrossplayEosMode || role == networkRole || NetworkRead<JObject>(Path.Combine(role, "联机终局原回执清单.json")) != null);
+            }), "四个实例同局正式终局证据落盘", CrossplayEosMode ? 120f : 60f);
             // 与短局一致，原回执只按JSON比对；CommandResult没有JSON构造器，不还原成运行时领域对象。
             var peers = networkRoles.ToDictionary(role => role,
-                role => NetworkRead<JObject>(Path.Combine(role, "联机终局原回执清单.json")));
+                role => CrossplayEosMode && role == networkRole
+                    ? JObject.FromObject(receiptEvidence)
+                    : NetworkRead<JObject>(Path.Combine(role, "联机终局原回执清单.json")));
             var peerPlayerIds = peers.Values.Where(peer => peer != null && peer["PlayerId"]?.Type == JTokenType.Integer)
                 .Select(peer => (int)peer["PlayerId"]).OrderBy(id => id).ToArray();
             var botPlayerIds = ((IEnumerable<PlayerSeat>)GameLaunchContext.Instance?.Players ?? Array.Empty<PlayerSeat>())
@@ -1731,6 +1919,7 @@ namespace YC.Presentation.Validation
         }
         private void NetworkAfterReport(Exception failure)
         {
+            CrossplayUnsubscribeHostBotMetrics();
             if (string.IsNullOrEmpty(networkRoot)) { UnityEngine.Application.Quit(2); return; }
             NetworkEndStep();
             if (networkSubmissionObserver != null) networkSubmissionObserver.SubmissionResolutionObserved -= NetworkOnResolutionObserved;
@@ -1749,18 +1938,30 @@ namespace YC.Presentation.Validation
                 networkTransport.SimulationRecoveryStarted -= NetworkOnRecoveryStarted;
                 networkTransport.SimulationRecoveryCompleted -= NetworkOnRecoveryCompleted;
             }
-            File.WriteAllText(NetworkPath("报告完成-" + networkRole + ".json"), JsonConvert.SerializeObject(new { Passed = failure == null, Output = output }));
+            string reportDoneJson = JsonConvert.SerializeObject(new { Passed = failure == null, Output = output });
+            if (CrossplayEosMode)
+            {
+                CrossplayUploadPeerFile("报告完成-" + networkRole + ".json", reportDoneJson);
+                foreach (string r in networkRoles) CrossplayRequestPeerFile("报告完成-" + r + ".json");
+                if (networkRole != "host") CrossplayRequestPeerFile("host/正常退出请求.json");
+            }
+            else
+            {
+                File.WriteAllText(NetworkPath("报告完成-" + networkRole + ".json"), reportDoneJson);
+            }
             StartCoroutine(NetworkQuitAfterPeers(failure == null ? 0 : 2));
         }
         private void NetworkPreserveFirstFailure(Exception failure)
         {
+            string payload = JsonConvert.SerializeObject(new { Role = networkRole, Stage = stage, Error = failure.ToString(), Output = output });
+            if (CrossplayEosMode) CrossplayUploadPeerFile("首个实例失败.json", payload);
             if (!string.IsNullOrEmpty(networkRoot))
             {
                 try
                 {
                     using var stream = new FileStream(NetworkPath("首个实例失败.json"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
                     using var writer = new StreamWriter(stream);
-                    writer.Write(JsonConvert.SerializeObject(new { Role = networkRole, Stage = stage, Error = failure.ToString(), Output = output }));
+                    writer.Write(payload);
                 }
                 catch (IOException) { }
             }
@@ -1768,7 +1969,8 @@ namespace YC.Presentation.Validation
         private IEnumerator NetworkQuitAfterPeers(int code)
         {
             float began = Time.realtimeSinceStartup;
-            while (!networkRoles.All(role => File.Exists(NetworkPath("报告完成-" + role + ".json"))) && Time.realtimeSinceStartup - began < 25f)
+            while (!networkRoles.All(role => CrossplayEosMode ? CrossplayFileExists("报告完成-" + role + ".json") : File.Exists(NetworkPath("报告完成-" + role + ".json"))) &&
+                Time.realtimeSinceStartup - began < 25f)
             {
                 NetworkObserveSaveFailure("报告完成等待退出");
                 yield return new WaitForSecondsRealtime(.2f);
@@ -1782,8 +1984,11 @@ namespace YC.Presentation.Validation
                 while (Time.realtimeSinceStartup - began < 120f)
                 {
                     if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "StartScene") break;
+                    bool hostQuitRequested = CrossplayEosMode
+                        ? CrossplayFileExists("host/正常退出请求.json")
+                        : File.Exists(Path.Combine(networkRoot, "host", "正常退出请求.json"));
                     retained = NetworkCanExitRetainedTerminal(
-                        File.Exists(Path.Combine(networkRoot, "host", "正常退出请求.json")),
+                        hostQuitRequested,
                         GameLaunchContext.Instance != null && GameLaunchContext.Instance.IsCompletedSessionDetached,
                         session?.State, networkBoundGameId, networkBoundContentHash);
                     if (retained) break;
@@ -1793,6 +1998,11 @@ namespace YC.Presentation.Validation
                 {
                     Write("正常退出等待失败.json", new { AtUtc = DateTime.UtcNow.ToString("o"),
                         Reason = "等待房主退出及客户端终局保留或返回主页超时", WindowPreserved = true, ForcedQuit = false });
+                    if (CrossplayEosMode)
+                    {
+                        NetworkExecutionObservation.FlushPending();
+                        yield return CrossplayFlushBeforeQuit();
+                    }
                     yield break;
                 }
                 Write(retained ? "终局保留后正常退出.json" : "房主退出后正常返回主页.json", new { AtUtc = DateTime.UtcNow.ToString("o"),
@@ -1800,8 +2010,16 @@ namespace YC.Presentation.Validation
                     ContentHash = networkBoundContentHash, RetainedCompletedSettlement = retained, ForcedQuit = false });
             }
             // 退出受产品保存门禁约束；一次请求被拦截后保留现场，不循环触发保存失败弹窗。
-            Write("正常退出请求.json", new { AtUtc = DateTime.UtcNow.ToString("o"), ExitCode = code, RequestCount = 1,
-                ResolvedTerminalObserved = NetworkHasResolvedTerminal(), AutomaticRetry = false });
+            var quitReq = new { AtUtc = DateTime.UtcNow.ToString("o"), ExitCode = code, RequestCount = 1,
+                ResolvedTerminalObserved = NetworkHasResolvedTerminal(), AutomaticRetry = false };
+            Write("正常退出请求.json", quitReq);
+            if (CrossplayEosMode)
+            {
+                if (networkRole == "host") CrossplayUploadPeerFile("host/正常退出请求.json", JsonConvert.SerializeObject(quitReq));
+                NetworkExecutionObservation.FlushPending();
+                yield return CrossplayFlushBeforeQuit();
+                if (networkRole == "host") yield return new WaitForSecondsRealtime(1.0f);
+            }
             UnityEngine.Application.Quit(code);
             float requested = Time.realtimeSinceStartup;
             while (Time.realtimeSinceStartup - requested < 5f)

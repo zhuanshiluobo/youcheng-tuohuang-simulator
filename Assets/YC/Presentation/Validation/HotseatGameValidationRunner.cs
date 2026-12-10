@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -25,6 +25,12 @@ namespace YC.Presentation.Validation
     // 显式验收入口：正式开局与提交，只从各玩家自己的投影决定命令。
     public static class HotseatGameValidationRunner
     {
+        private static string SafeAssemblyMvid(Assembly assembly)
+        {
+            if (assembly == null) return string.Empty;
+            try { return assembly.ManifestModule.ModuleVersionId.ToString(); }
+            catch (NotSupportedException) { return assembly.GetName().Name + ":" + UnityEngine.Application.buildGUID; }
+        }
         public static string Run(string mode, string outputDirectory, string prioritiesPath, int? explicitSeed = null)
         {
             if (!new[] { "core", "enterprise", "infected" }.Contains(mode))
@@ -73,8 +79,8 @@ namespace YC.Presentation.Validation
                 report.GameId = session.State.GameId;
                 report.Seed = session.State.EventDeckSeed;
                 report.ContentPackHash = session.State.ContentPackHash;
-                report.LaunchAssemblyVersion = typeof(GameLaunchContext).Assembly.ManifestModule.ModuleVersionId.ToString();
-                report.SessionAssemblyVersion = typeof(GameSession).Assembly.ManifestModule.ModuleVersionId.ToString();
+                report.LaunchAssemblyVersion = SafeAssemblyMvid(typeof(GameLaunchContext).Assembly);
+                report.SessionAssemblyVersion = SafeAssemblyMvid(typeof(GameSession).Assembly);
                 report.RandomAlgorithmVersion = JObject.FromObject(session.State)["RandomRuntime"]?["AlgorithmVersion"]?.Value<string>();
                 if (context.Mode != LaunchMode.Local || session.State.Players.Count != report.PlayerCount ||
                     session.State.RuleConfiguration == null ||

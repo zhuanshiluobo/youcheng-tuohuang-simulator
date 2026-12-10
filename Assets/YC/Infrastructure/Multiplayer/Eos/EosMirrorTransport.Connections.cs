@@ -28,7 +28,7 @@ namespace YC.Infrastructure.Multiplayer
             var relay = new SetRelayControlOptions { RelayControl = forceRelay ? RelayControl.ForceRelays : RelayControl.AllowRelays };
 #if UNITY_ANDROID && YC_CROSSPLAY_TABLET
             if (YC.PlayerJourney.TabletProbeLink.DirectOnlyForNextRoom) relay.RelayControl = RelayControl.NoRelays;
-#elif DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE
+#elif DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_FIXTURE
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-test-eos-direct") >= 0) relay.RelayControl = RelayControl.NoRelays;
 #endif
             EosGuestSession.Require(p2p.SetRelayControl(ref relay), "设置 P2P 中继策略");

@@ -1,7 +1,8 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using UnityEngine;
@@ -137,7 +138,10 @@ namespace YC.Presentation.Validation
             selected = null;
             breakdown = null;
             if (!UseTrainedAiPolicy) return false;
+            double toMs = 1000.0 / Stopwatch.Frequency;
+            long tDecide0 = Stopwatch.GetTimestamp();
             var visible = CurrentPaymentView();
+            long tView1 = Stopwatch.GetTimestamp();
             if (visible == null || visible.ViewerRole != GameStateViewerRole.Player || visible.ViewerPlayerId != LocalPlayer)
                 return false;
 
@@ -175,12 +179,14 @@ namespace YC.Presentation.Validation
                 });
                 return false;
             }
+            long tDecide1 = Stopwatch.GetTimestamp();
 
             seat.LastPreparedDecision = prepared;
             seat.LastPreparedMarkedFailed = false;
             selected = prepared.SelectedCandidate;
             breakdown = prepared.Decision?.Breakdown;
             seat.Coordinator.Seats.TryGetValue(LocalPlayer, out var runtime);
+            var timing = prepared.Timing;
 
             Append("训练人机决策.jsonl", new
             {
@@ -194,13 +200,18 @@ namespace YC.Presentation.Validation
                 PolicyId = seat.Policy.PolicyId,
                 RouteStance = runtime?.StrategicContext?.RouteStance.ToString(),
                 CandidateCount = prepared.SelectableCandidates?.Count ?? 0,
+                AllCandidateCount = timing?.AllCandidateCount ?? (prepared.AllCandidates?.Count ?? 0),
+                SelectableCandidateCount = timing?.SelectableCandidateCount ?? (prepared.SelectableCandidates?.Count ?? 0),
                 SelectedCandidateId = selected.CandidateId,
                 selected.Category,
                 CommandKind = selected.CommandKind.ToString(),
                 selected.SourceId,
                 selected.TargetId,
                 OptionIds = selected.Command?.OptionIds ?? selected.OptionIds,
-                FinalScore = breakdown?.FinalScore
+                FinalScore = breakdown?.FinalScore,
+                ViewMs = (tView1 - tDecide0) * toMs,
+                DecideTotalMs = (tDecide1 - tDecide0) * toMs,
+                Timing = timing
             });
             return true;
         }

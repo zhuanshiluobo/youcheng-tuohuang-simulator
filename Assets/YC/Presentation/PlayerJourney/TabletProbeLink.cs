@@ -23,6 +23,14 @@ namespace YC.PlayerJourney
         public static bool UseReliableRetryForNextRoom { get; internal set; }
         public static bool MeasureOwnerForNextGame { get; internal set; }
         public static bool MeasureMemoryForNextGame { get; internal set; }
+
+        public static void ConfigureNextRoom(bool forceRelay, bool directOnly, bool measureOwner, bool measureMemory)
+        {
+            ForceRelayForNextRoom = forceRelay;
+            DirectOnlyForNextRoom = directOnly;
+            MeasureOwnerForNextGame = measureOwner;
+            MeasureMemoryForNextGame = measureMemory;
+        }
         private readonly CancellationTokenSource stopping = new CancellationTokenSource();
         private string directory;
 

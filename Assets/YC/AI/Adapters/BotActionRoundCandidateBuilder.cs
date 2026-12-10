@@ -516,7 +516,7 @@ namespace YC.AI.Adapters
         {
             var buildService = new BuildFacilityService();
             if (ctx.EffectRegistry != null)
-                buildService.UseQueries(new FacilityBuildQueryService(ctx.EffectRegistry));
+                buildService.UseQueries(ctx.EffectRegistry.FacilityBuildQueries ?? new FacilityBuildQueryService(ctx.EffectRegistry));
 
             var supplyIds = ItemZoneLegacyProjection.IsActive(clientState)
                 ? FacilityLayerQuery.Supply(clientState).Select(s => s.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
@@ -579,37 +579,43 @@ namespace YC.AI.Adapters
                         var facFeat = ctx.CapabilityInspector.ClassifyFacility(previewState, ctx.View, ctx.PlayerId, ctx.Round, defId, ctx.ValueProfile, out var facilityDef);
                         if (facilityDef == null) FacilityCardDatabase.TryGet(clientState, facilityItemId, out facilityDef);
 
-                        Dictionary<int, FacilityBuildSlotCandidate> observedSlots = null;
-                        if (useFormalBuildQueries && ctx.EffectRegistry.FacilityBuildQueries != null)
-                        {
-                            try
-                            {
-                                observedSlots = ctx.EffectRegistry.FacilityBuildQueries
-                                    .ResolveSlots(clientState, ctx.PlayerId, facilityItemId, string.Empty)
-                                    .ToDictionary(s => s.SlotIndex, s => s);
-                            }
-                            catch
-                            {
-                                observedSlots = null;
-                            }
-                        }
+                        var validPayModes = new List<string>(2);
+                        if (q.ValidatePaymentMode(facilityItemId, BuildFacilityService.PaymentModeResources).IsValid)
+                            validPayModes.Add(BuildFacilityService.PaymentModeResources);
+                        if (q.ValidatePaymentMode(facilityItemId, BuildFacilityService.PaymentModeGold).IsValid)
+                            validPayModes.Add(BuildFacilityService.PaymentModeGold);
 
-                        bool hasEntry = facilityDef != null && facilityDef.HasEntryEffect;
+                        bool anyPayValid = validPayModes.Count > 0;
+                        Dictionary<int, FacilityBuildSlotCandidate> observedSlots = null;
                         CandidateEffectSummary parsedEntryBonus = null;
                         bool entryFullyQuantified = false;
-                        if (hasEntry && ctx.EntFacValuation.TryEvaluateFacilityEntry(
-                                previewState, ctx.View, ctx.PlayerId, ctx.Round, facilityDef.FacilityId, ctx.ValueProfile,
-                                out var entrySum, out double entryVal) && entryVal >= 8.0)
+                        bool hasEntry = facilityDef != null && facilityDef.HasEntryEffect;
+                        if (anyPayValid)
                         {
-                            parsedEntryBonus = entrySum;
-                            entryFullyQuantified = true;
+                            if (useFormalBuildQueries && ctx.EffectRegistry.FacilityBuildQueries != null)
+                            {
+                                try
+                                {
+                                    observedSlots = q.GetLegalCityBoardSlots(facilityItemId)
+                                        .ToDictionary(s => s.SlotIndex, s => s);
+                                }
+                                catch
+                                {
+                                    observedSlots = null;
+                                }
+                            }
+
+                            if (hasEntry && ctx.EntFacValuation.TryEvaluateFacilityEntry(
+                                    previewState, ctx.View, ctx.PlayerId, ctx.Round, facilityDef.FacilityId, ctx.ValueProfile,
+                                    out var entrySum, out double entryVal) && entryVal >= 8.0)
+                            {
+                                parsedEntryBonus = entrySum;
+                                entryFullyQuantified = true;
+                            }
                         }
 
-                        bool anyPayValid = false;
-                        foreach (string payMode in new[] { BuildFacilityService.PaymentModeResources, BuildFacilityService.PaymentModeGold })
+                        foreach (string payMode in validPayModes)
                         {
-                            if (!q.ValidatePaymentMode(facilityItemId, payMode).IsValid) continue;
-                            anyPayValid = true;
                             var costDelta = new AssetDelta();
                             if (facilityDef != null)
                             {
@@ -627,9 +633,15 @@ namespace YC.AI.Adapters
 
                             for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
                             {
-                                if (!q.ValidateCityBoardSlot(facilityItemId, slot).IsValid) continue;
                                 FacilityBuildSlotCandidate slotObs = null;
-                                if (observedSlots != null && !observedSlots.TryGetValue(slot, out slotObs)) continue;
+                                if (observedSlots != null)
+                                {
+                                    if (!observedSlots.TryGetValue(slot, out slotObs)) continue;
+                                }
+                                else if (!q.ValidateCityBoardSlot(facilityItemId, slot).IsValid)
+                                {
+                                    continue;
+                                }
 
                                 var cmd = new GameCommand
                                 {

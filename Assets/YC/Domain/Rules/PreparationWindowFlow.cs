@@ -61,7 +61,7 @@ namespace YC.Domain.Rules
         {
             if (registry == null) throw new ArgumentNullException(nameof(registry));
             if (!registry.TryGet(WindowTypeId, out _))
-                registry.Register(new EffectRegistration(WindowTypeId, ExecuteWindow, EffectExecutorKind.IntrinsicFlow, Version));
+                registry.Register(new EffectRegistration(WindowTypeId, ExecuteWindow, EffectExecutorKind.IntrinsicFlow, Version) { ExecutionDoesNotRetainState = true });
             if (!registry.TryGet(StepTypeId, out _))
                 registry.Register(new EffectRegistration(StepTypeId, ExecuteStep, EffectExecutorKind.IntrinsicFlow, Version));
         }

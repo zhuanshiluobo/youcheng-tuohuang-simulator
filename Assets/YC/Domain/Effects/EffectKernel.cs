@@ -1609,10 +1609,14 @@ namespace YC.Domain.Effects
         /// <summary>局部插入只替换同一使用的模式请求；失效、去重和条件子树同次RuleCommit。</summary>
         public bool TryInvokeCharacterSettlementOption(int playerId, string optionId, string useId, int expectedRevision,
             out bool alreadyInvoked, out string diagnostic)
+            => TryInvokeCharacterSettlementOption(playerId, optionId, useId, expectedRevision, out alreadyInvoked, out diagnostic, commandOwnsWork: false);
+
+        internal bool TryInvokeCharacterSettlementOption(int playerId, string optionId, string useId, int expectedRevision,
+            out bool alreadyInvoked, out string diagnostic, bool commandOwnsWork)
         {
             alreadyInvoked = false; diagnostic = string.Empty;
             if (Runtime.EffectNodes.Any(n => n.SettlementWindow?.Entries?.Any(e => e.OptionId == optionId) == true))
-                return TryInvokeSettlementEntry(playerId, optionId, useId, expectedRevision, out alreadyInvoked, out diagnostic);
+                return TryInvokeSettlementEntry(playerId, optionId, useId, expectedRevision, out alreadyInvoked, out diagnostic, commandOwnsWork);
             var option = YC.Domain.Cards.CharacterSettlementOptionQuery.GetOptions(state, playerId, useId).FirstOrDefault(value => value.OptionId == optionId);
             if (option == null) { diagnostic = "settlement_option_missing"; return false; }
             var originalOwner = Runtime.EffectNodes.Find(value => value.EffectId == option.OwnerEffectId);
@@ -1626,14 +1630,16 @@ namespace YC.Domain.Effects
                 if (registry.HasAbilityCatalog && registry.ContainsAbilityDeclaration(d => d.Actions.Count > 0 &&
                     state.ItemZones.Items.Any(item => item.ItemId == option.SourceItemId && item.DefinitionId == d.DefinitionId)))
                 { diagnostic = "旧快速入口已迁移，请使用最新宿主候选。"; return false; }
-                bool created = TryCreatePlayerActionEffect(playerId, ContentLifecycleEffectExecutor.AwardSpec(playerId, option.SourceItemId, false), "", option.SourceItemId, out _);
+                bool created = TryCreatePlayerActionEffect(playerId, ContentLifecycleEffectExecutor.AwardSpec(playerId, option.SourceItemId, false), "", option.SourceItemId, out _, commandOwnsWork);
                 if (!created) diagnostic = LastDiagnostic;
                 return created;
             }
             IList<EffectSpec> specs = cleanupOption ? YC.Domain.Cards.CharacterContentEffectExecutor.GetCleanupBody(state, option) : new[] {
                 YC.Domain.Cards.CharacterLifecycleService.CreateDoubleUseInsertion(playerId, useId, option.SourceItemId) };
             foreach (var spec in specs) ValidateSpec(spec, 0, 0);
-            var work = GameStateCloneService.DeepClone(state);
+            bool inPlace = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && !GameStateCloneService.IsSchedulingCopyVerificationEnabled;
+            var work = inPlace ? state : GameStateCloneService.DeepClone(state);
+            if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
             var owner = work.EffectRuntime.EffectNodes.Single(value => value.EffectId == option.OwnerEffectId);
             var request = work.EffectRuntime.InteractionRequests.Single(value => value.GetStableInteractionId() == option.InteractionId && value.Status == "open");
             request.Status = "invalidated";
@@ -1649,7 +1655,8 @@ namespace YC.Domain.Effects
             }
             var entries = new List<RuleJournalEntry>();
             var attached = AppendChildEffects(work, owner, specs, "settlement", optionId, entries);
-            CommitPreparedWork(work, "settlement.invoke:" + optionId, entries, -1, -1, new[] { owner.EffectId, attached[0] });
+            CommitPreparedWork(work, "settlement.invoke:" + optionId, entries, -1, -1, new[] { owner.EffectId, attached[0] }, alreadyInCommandWork: inPlace);
+            if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
             return true;
         }
 
@@ -2098,6 +2105,17 @@ namespace YC.Domain.Effects
             => TrySubmitInteractionCore(requestId, answeringPlayerId, expectedRevision, answer, null,
                 out diagnostic, out errorCode, false, out _);
 
+        internal bool TrySubmitInteraction(
+            string requestId,
+            int answeringPlayerId,
+            int expectedRevision,
+            NormalizedValue answer,
+            out string diagnostic,
+            out CommandErrorCode errorCode,
+            bool commandOwnsWork)
+            => TrySubmitInteractionCore(requestId, answeringPlayerId, expectedRevision, answer, null,
+                out diagnostic, out errorCode, false, out _, commandOwnsWork);
+
         internal bool TrySubmitInteractionInCommandWork(string requestId, int answeringPlayerId,
             NormalizedValue answer, out string diagnostic)
         {
@@ -2338,7 +2356,14 @@ namespace YC.Domain.Effects
         // 仅共用添加普通行动节点的事务，效果本身仍在各自的工作图推进。
         private bool CanAttachActionInCommandWork(EffectNodeRuntimeState parent, EffectSpec spec)
             => !ExecutionWorkRetentionScope.RecyclingDisabled && parent != null && parent.ExecutionBinding == null &&
-               (spec.EffectTypeId == CityMoveEffectTypeIds.Move || spec.EffectTypeId == FacilityEntryEffectTypeIds.Build) &&
+               (spec.EffectTypeId == CityMoveEffectTypeIds.Move ||
+                spec.EffectTypeId == FacilityEntryEffectTypeIds.Build ||
+                spec.EffectTypeId == ExplorationEffectTypeIds.Explore ||
+                spec.EffectTypeId == MainActionEffectExecutor.TypeId ||
+                spec.EffectTypeId == InfluenceDispatchActionEffectExecutor.TypeId ||
+                spec.EffectTypeId == CityStyleDeclarationEffectExecutor.TypeId ||
+                spec.EffectTypeId == AbilityActionExecutor.TypeId ||
+                spec.EffectTypeId == OrdinarySpecialActionChoice.TypeId) &&
                string.IsNullOrEmpty(spec.CompletionHandlerId) && spec.ExecutionBinding == null &&
                spec.PersistentSourceFacts == null && spec.Settlement == null && CanKeepPreparedWorkPrivate();
 
@@ -2456,6 +2481,9 @@ namespace YC.Domain.Effects
         }
 
         public bool TryDeclineEffect(int playerId, string effectId, out string diagnostic)
+            => TryDeclineEffect(playerId, effectId, out diagnostic, commandOwnsWork: false);
+
+        internal bool TryDeclineEffect(int playerId, string effectId, out string diagnostic, bool commandOwnsWork)
         {
             diagnostic = string.Empty;
             if (Runtime.Status != EffectRuntimeStatus.Active)
@@ -2473,10 +2501,12 @@ namespace YC.Domain.Effects
                     return false;
                 }
 
+                bool inPlace = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && !GameStateCloneService.IsSchedulingCopyVerificationEnabled;
                 var preparedRulePayment = ResourcePaymentPreparationService.FindDeclinableRulePayment(state, source, playerId);
                 if (preparedRulePayment != null)
                 {
-                    var preparedWork = GameStateCloneService.DeepClone(state);
+                    var preparedWork = inPlace ? state : GameStateCloneService.DeepClone(state);
+                    if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(preparedWork);
                     var paymentOwner = preparedWork.EffectRuntime.EffectNodes.Find(candidate => candidate.EffectId == preparedRulePayment.EffectId);
                     ResourcePaymentSubstitutionEffectExecutor.CancelDraft(paymentOwner);
                     ClosePreparedPaymentInput(preparedWork, paymentOwner);
@@ -2485,7 +2515,8 @@ namespace YC.Domain.Effects
                     int preparedEventStart = preparedWork.EffectRuntime.RuleEvents.Count;
                     int preparedReceiptStart = preparedWork.EffectRuntime.DispatchReceipts.Count;
                     TryCompleteNodeOnWorking(preparedWork, paymentOwner, preparedEntries);
-                    CommitPreparedWork(preparedWork, "effect.decline:" + effectId, preparedEntries, preparedEventStart, preparedReceiptStart, new[] { paymentOwner.EffectId });
+                    CommitPreparedWork(preparedWork, "effect.decline:" + effectId, preparedEntries, preparedEventStart, preparedReceiptStart, new[] { paymentOwner.EffectId }, alreadyInCommandWork: inPlace);
+                    if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(preparedWork);
                     return true;
                 }
 
@@ -2498,7 +2529,8 @@ namespace YC.Domain.Effects
                     return false;
                 }
 
-                GameState work = GameStateCloneService.DeepClone(state);
+                GameState work = inPlace ? state : GameStateCloneService.DeepClone(state);
+                if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 EffectNodeRuntimeState node = work.EffectRuntime.EffectNodes.Find(candidate => candidate.EffectId == effectId);
                 node.PendingOutcome = EffectPendingOutcome.Failed;
                 node.FailureReason = "player_declined";
@@ -2517,7 +2549,8 @@ namespace YC.Domain.Effects
                 int receiptStart = work.EffectRuntime.DispatchReceipts.Count;
                 var entries = new List<RuleJournalEntry>();
                 TryCompleteNodeOnWorking(work, node, entries);
-                CommitPreparedWork(work, "effect.decline:" + effectId, entries, eventStart, receiptStart, new[] { effectId });
+                CommitPreparedWork(work, "effect.decline:" + effectId, entries, eventStart, receiptStart, new[] { effectId }, alreadyInCommandWork: inPlace);
+                if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 return true;
             }
             catch (KernelException exception)
@@ -2663,7 +2696,9 @@ namespace YC.Domain.Effects
                 !ResourceEffectExecutor.CanRestoreLegacyGain(source.EffectTypeId, source.DefinitionVersion, source.NormalizedArguments))
                 throw new KernelException(EffectFaultCodes.DefinitionVersionMismatch, "Effect 定义版本与存档不匹配：" + source.EffectTypeId + "。请使用原定义恢复；不支持重新解释旧节点。");
             bool closedExecutor = registration.ExecutionDoesNotRetainState ||
-                AbilityActionExecutor.CanRecycleClosedContinuation(state, source, registry, registration);
+                (schedulingWork?.InPlaceCommandWork == true
+                    ? AbilityActionExecutor.CanRunInCommandWork(state, source, registry, registration)
+                    : AbilityActionExecutor.CanRecycleClosedContinuation(state, source, registry, registration));
             bool eligibleForOwnership = closedExecutor &&
                 source.ExecutionBinding == null && source.PersistentSourceFacts == null && source.Settlement == null;
             bool inPlaceWork = schedulingWork?.InPlaceCommandWork == true && closedExecutor;

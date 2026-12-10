@@ -405,13 +405,24 @@ namespace YC.Presentation
                     permission.Window.SimulationEpoch + "|" + permission.Window.MembershipVersion);
             }
             if (!SimulationBindingIsCurrent) return;
+            bool wasAnyPermitted = simulationPermissions.Values.Any(value => value);
+            var previousState = simulationProjectionState;
+            var previousView = simulationProjectionView;
             if (!StoreSimulationPermission(permission)) return;
+            bool nowAnyPermitted = simulationPermissions.Values.Any(value => value);
+            EnsureSimulationLocalProjection();
+            // 非本地操作窗口且当前本地许可始终为假、投影未推进时，跳过无效的全量 UI 刷新。
+            if (!wasAnyPermitted && !nowAnyPermitted &&
+                ReferenceEquals(previousState, simulationProjectionState) &&
+                ReferenceEquals(previousView, simulationProjectionView))
+            {
+                return;
+            }
             using var latency = InteractionLatencyTrace.Begin("consumer.permission");
             InteractionLatencyTrace.Point("permission.window", detail: permission.Window.OperationWindowId,
                 value: simulationPermissions[permission.Window.OperationWindowId] ? 1 : 0);
             InteractionLatencyTrace.Point("permission.generation", value: permission.Window.WindowGeneration);
             using var permissionSample = new ExecutionSample(session.ExecutionTimings, "consumer.permission");
-            EnsureSimulationLocalProjection();
             refreshFromState();
         }
 

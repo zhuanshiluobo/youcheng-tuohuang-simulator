@@ -52,6 +52,8 @@ namespace YC.AI.Tactical
         public bool EnableEndgameRoundingEval = true;
         public bool EnableStrategicBonus = true;
         public bool EnableDynamicRouteStance = false;
+        /// <summary>关闭动态路线姿态时，若显式指定红区/蹲坑路线，仍复用对应规则环境的第三层训练路线参数。</summary>
+        public StrategicRouteStance FixedRouteStance = StrategicRouteStance.Undecided;
         public bool EnableRelationBonus = true;
         public double RelationLambda = 5.0;
         public double RelationHalfScale = 30.0;
@@ -69,6 +71,7 @@ namespace YC.AI.Tactical
     public sealed class TacticalDecisionService : IBotPolicy
     {
         private readonly ValueProfileService valueProfileService;
+        private readonly ValueProfileService fixedReferenceOverlay;
         private readonly ValueProfileService redZoneRouteOverlay;
         private readonly ValueProfileService campRouteOverlay;
         private readonly Dictionary<string, ValueProfileService> effectiveProfileCache = new Dictionary<string, ValueProfileService>(StringComparer.Ordinal);
@@ -91,12 +94,53 @@ namespace YC.AI.Tactical
         {
             this.options = options ?? new TacticalScoringOptions();
             valueProfileService = new ValueProfileService(profile);
+            fixedReferenceOverlay = new ValueProfileService(BuildFixedReferenceOverlay(valueProfileService.Profile));
             redZoneRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, this.options.RedZoneOverlay ?? RouteStanceOverlayParams.CreateDefaultRedZone()));
             campRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, this.options.CampOverlay ?? RouteStanceOverlayParams.CreateDefaultCamp()));
             spatialService = new SpatialValuationService(mapQuery);
             styleEvaluator = new OneStepCityStyleEvaluator();
             PolicyId = policyId;
             phaseDecisionService = new PhaseDecisionService(this);
+        }
+
+        private static ValueProfile BuildFixedReferenceOverlay(ValueProfile src)
+        {
+            // 保留第一层 ReferencePrices 与玩家自定义 EffectReferenceValues，仅清零回合转化曲线与第三层分流曲线（供简单档与固定参考基线复用）
+            var zeroCurves = new Dictionary<AssetValueKind, double[]>();
+            foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
+            {
+                zeroCurves[kind] = new double[8];
+            }
+            return new ValueProfile
+            {
+                ProfileVersion = src.ProfileVersion + ":fixed_ref",
+                ReferencePrices = src.ReferencePrices,
+                RoundConversionCurves = zeroCurves,
+                EffectRoundCurves = new Dictionary<string, double[]>(StringComparer.Ordinal),
+                EffectReferenceValues = src.EffectReferenceValues,
+                SpecialMarkerValues = src.SpecialMarkerValues,
+                CategoryFallbackPriors = src.CategoryFallbackPriors,
+                LuaSummaryBindings = src.LuaSummaryBindings,
+                ScoringConfig = src.ScoringConfig,
+                OpponentHarmWeight = src.OpponentHarmWeight,
+                RegionEarlyWeight = src.RegionEarlyWeight,
+                RegionAbandonDeficit = src.RegionAbandonDeficit,
+                RegionSafeLead = src.RegionSafeLead,
+                ActionOpportunityCostScale = src.ActionOpportunityCostScale,
+                RedZoneApproachPotential = src.RedZoneApproachPotential,
+                RedZoneEntryBonus = src.RedZoneEntryBonus,
+                CityMoveBaseBonus = src.CityMoveBaseBonus,
+                UnrevealedCityMoveEventScale = src.UnrevealedCityMoveEventScale,
+                HarvestSpatialScale = src.HarvestSpatialScale,
+                RegionControlScale = src.RegionControlScale,
+                CityStyleGapScale = src.CityStyleGapScale,
+                BuildFacilityBoardProgressBonus = src.BuildFacilityBoardProgressBonus,
+                SpecialActionScale = src.SpecialActionScale,
+                Ar1CharacterHoldThresholdScale = src.Ar1CharacterHoldThresholdScale,
+                StrategicTuning = new StrategicTuningParams(),
+                EnvironmentProfiles = new Dictionary<string, RuleEnvironmentProfile>(StringComparer.OrdinalIgnoreCase),
+                EntrepreneurProfiles = new Dictionary<string, EntrepreneurLayer3Params>(StringComparer.OrdinalIgnoreCase)
+            };
         }
 
         private static ValueProfile BuildRouteOverlay(ValueProfile src, RouteStanceOverlayParams p)
@@ -140,6 +184,11 @@ namespace YC.AI.Tactical
         /// </summary>
         public ValueProfileService ResolveProfileForObservation(BotObservation observation, StrategicContext strategicContext)
         {
+            if (!options.EnableConversionCurve && !options.EnableStrategicBonus)
+            {
+                return fixedReferenceOverlay;
+            }
+
             var routeBaseSvc = ResolveRouteProfile(strategicContext);
             var routeBase = routeBaseSvc.Profile;
             string envKey = ValueProfileFactory.ResolveRuleEnvironmentKey(observation?.View);
@@ -147,8 +196,14 @@ namespace YC.AI.Tactical
                 ? ValueProfileFactory.ResolveEntrepreneurId(observation?.View, observation?.SeatPlayerId ?? -1, strategicContext)
                 : string.Empty;
 
-            bool useRoute = options.EnableDynamicRouteStance && strategicContext != null && strategicContext.RouteStance != StrategicRouteStance.Undecided;
-            string stanceKey = useRoute ? (strategicContext.RouteStance == StrategicRouteStance.Camp ? "camp" : "redzone") : "base";
+            StrategicRouteStance effectiveStance = StrategicRouteStance.Undecided;
+            if (options.EnableDynamicRouteStance && strategicContext != null && strategicContext.RouteStance != StrategicRouteStance.Undecided)
+                effectiveStance = strategicContext.RouteStance;
+            else if (!options.EnableDynamicRouteStance && options.FixedRouteStance != StrategicRouteStance.Undecided)
+                effectiveStance = options.FixedRouteStance;
+
+            bool useRoute = effectiveStance != StrategicRouteStance.Undecided;
+            string stanceKey = useRoute ? (effectiveStance == StrategicRouteStance.Camp ? "camp" : "redzone") : "base";
 
             bool hasEnvOverride = !string.IsNullOrEmpty(envKey) && routeBase.EnvironmentProfiles != null && routeBase.EnvironmentProfiles.ContainsKey(envKey);
             bool hasEntOverride = string.Equals(envKey, "entrepreneur", StringComparison.OrdinalIgnoreCase) &&
@@ -166,7 +221,7 @@ namespace YC.AI.Tactical
                 if (effectiveProfileCache.TryGetValue(cacheKey, out var cached))
                     return cached;
 
-                bool useCamp = useRoute && strategicContext.RouteStance == StrategicRouteStance.Camp;
+                bool useCamp = effectiveStance == StrategicRouteStance.Camp;
                 var composed = ValueProfileFactory.ComposeEffectiveProfile(routeBase, envKey, entId, useRouteOverlay: useRoute, useCampOverlay: useCamp);
                 var svc = new ValueProfileService(composed);
                 effectiveProfileCache[cacheKey] = svc;
@@ -250,7 +305,7 @@ namespace YC.AI.Tactical
             {
                 var effectiveProfile = options.EnableConversionCurve
                     ? routeProfileSvc
-                    : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
+                    : fixedReferenceOverlay;
                 var assetVal = effectiveProfile.EvaluateDelta(
                     summary.SelfDelta,
                     round,
@@ -323,6 +378,10 @@ namespace YC.AI.Tactical
             if (options.EnableDynamicRouteStance && strategicContext != null && strategicContext.RouteStance != StrategicRouteStance.Undecided)
             {
                 breakdown.Sources.Add(strategicContext.RouteStance == StrategicRouteStance.Camp ? "strategic_route:camp" : "strategic_route:redzone");
+            }
+            else if (!options.EnableDynamicRouteStance && options.FixedRouteStance != StrategicRouteStance.Undecided)
+            {
+                breakdown.Sources.Add(options.FixedRouteStance == StrategicRouteStance.Camp ? "fixed_route:camp" : "fixed_route:redzone");
             }
             if (options.EnableLocalSpatialEval)
             {
@@ -520,10 +579,10 @@ namespace YC.AI.Tactical
                     RequestId = phaseChosen.RequestId,
                     SelectedCandidateId = phaseChosen.CandidateId,
                     CommandKind = phaseChosen.CommandKind.ToString(),
-                    ProfileVersion = valueProfileService.Profile.ProfileVersion,
+                    ProfileVersion = ResolveProfileForObservation(observation, strategicContext).Profile.ProfileVersion,
                     StrategyVersion = strategicContext?.StrategyVersion ?? "none",
                     DifficultyId = PolicyId,
-                    StyleId = options.EnableRelationBonus ? "balanced" : "neutral",
+                    StyleId = ResolveStyleLabel(),
                     Breakdown = phaseBreakdown,
                     SelectionProbability = 1.0,
                     ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
@@ -787,6 +846,12 @@ namespace YC.AI.Tactical
                 SelectionProbability = prob,
                 ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
             };
+        }
+
+        private string ResolveStyleLabel()
+        {
+            if (!options.EnableRelationBonus || options.RelationLambda <= 1e-9) return "neutral";
+            return options.RelationLambda >= 9.0 ? "vindictive" : "balanced";
         }
 
         private static bool ShouldKeepPaymentDeclineCandidate(BotObservation observation, BotCandidate declineCandidate)

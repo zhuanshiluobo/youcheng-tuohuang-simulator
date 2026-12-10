@@ -94,13 +94,13 @@ namespace YC.Application.Sessions
         private static readonly BotOptionDescriptor[] DifficultyList =
         {
             new BotOptionDescriptor("easy", "简单", "保留较多容错与失误波动，适合新手练习"),
-            new BotOptionDescriptor("normal", "标准", "按常规局势估值与均衡策略推进"),
-            new BotOptionDescriptor("hard", "困难", "减少随机波动，优先高收益连携与抢点")
+            new BotOptionDescriptor("normal", "标准", "采用最新多模式估值与动态规划，保留适度随机波动"),
+            new BotOptionDescriptor("hard", "困难", "采用最新多模式训练策略与终局转化，无随机波动，优先高收益连携与抢点")
         };
 
         private static readonly BotOptionDescriptor[] RouteStyleList =
         {
-            new BotOptionDescriptor("auto", "自动搭配", "同局多位人机自动分配不同路线倾向"),
+            new BotOptionDescriptor("auto", "自动搭配", "根据地图局势、规则模式与资源进度动态自主切换拓荒或基建策略"),
             new BotOptionDescriptor("redzone", "积极拓荒", "更倾向移城推进与探索高收益红色区域"),
             new BotOptionDescriptor("camp", "稳健基建", "更倾向经营基建、转化资源与稳健控区")
         };

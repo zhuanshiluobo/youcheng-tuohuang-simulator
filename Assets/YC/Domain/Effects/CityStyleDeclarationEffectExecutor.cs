@@ -13,7 +13,7 @@ namespace YC.Domain.Effects
         public const string TypeId = "effect.city_style.declare";
         public static void Register(EffectRegistry registry)
         {
-            if (!registry.TryGet(TypeId, out _)) registry.Register(TypeId, Execute);
+            if (!registry.TryGet(TypeId, out _)) registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
         }
         public static EffectSpec Create(int player, string cityStyleId, IEnumerable<int> slots) => EffectSpec.Create(TypeId,
             Object("cityStyleId", NormalizedValue.CreateString(cityStyleId), "usedCityBoardSlotIndexes", NormalizedValue.CreateArray(slots.Select(index => NormalizedValue.CreateInteger(index)).ToList())), player);

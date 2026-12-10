@@ -25,8 +25,13 @@ namespace YC.Domain.State
         }
         private static bool SameEntityDefinitions(GameContentDefinitions baseline,GameContentDefinitions current)
         {
-            if(baseline==null || current==null)return ReferenceEquals(baseline,current);
+            if(ReferenceEquals(baseline,current))return true;
+            if(baseline==null || current==null)return false;
+#if ENABLE_IL2CPP || UNITY_EDITOR
+            return IdenticalNativeList(baseline.Awards,current.Awards,true) && IdenticalNativeList(baseline.UsageTracks,current.UsageTracks,true);
+#else
             return HaveIdenticalReadOnlyFields(baseline.Awards,current.Awards) && HaveIdenticalReadOnlyFields(baseline.UsageTracks,current.UsageTracks);
+#endif
         }
         // 私有基线不执行绑定，所选输入全部独立复制，其他字段保持独立默认值，不借用原世界。
         internal static GameState CloneEntityWorld(GameState source)
@@ -93,7 +98,14 @@ namespace YC.Domain.State
         internal static bool HaveIdenticalEntitySelectionRequest(InteractionRequest baseline,InteractionRequest current) =>
             ReferenceEquals(baseline.InteractionId,current.InteractionId) && ReferenceEquals(baseline.RequestId,current.RequestId) &&
             ReferenceEquals(baseline.OwnerEffectId,current.OwnerEffectId) && baseline.AnsweringPlayerId==current.AnsweringPlayerId &&
-            ReferenceEquals(baseline.Status,current.Status) && HaveIdenticalReadOnlyFields(baseline.NormalizedAnswer,current.NormalizedAnswer) &&
+            ReferenceEquals(baseline.Status,current.Status) &&
+#if ENABLE_IL2CPP || UNITY_EDITOR
+            IdenticalNormalizedField(baseline.NormalizedAnswer,current.NormalizedAnswer,true) &&
+            IdenticalNativeList(baseline.CandidateIds,current.CandidateIds,true) &&
+            IdenticalNormalizedField(baseline.PromptParameters,current.PromptParameters,true);
+#else
+            HaveIdenticalReadOnlyFields(baseline.NormalizedAnswer,current.NormalizedAnswer) &&
             HaveIdenticalReadOnlyFields(baseline.CandidateIds,current.CandidateIds) && HaveIdenticalReadOnlyFields(baseline.PromptParameters,current.PromptParameters);
+#endif
     }
 }

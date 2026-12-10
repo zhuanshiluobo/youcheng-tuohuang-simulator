@@ -37,6 +37,12 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             var guard = QuickActionCommandGuard.Validate(state, command);
             if (!guard.IsValid)
@@ -72,9 +78,9 @@ namespace YC.Application.Gameplay
                 var registry = effectRegistry ?? new EffectRegistry(); CityStyleDeclarationEffectExecutor.Register(registry);
                 var engine = new EffectTreeExecutor(state, registry);
                 var spec = CityStyleDeclarationEffectExecutor.Create(command.PlayerId, cityStyleId, selectedSlotIndexes);
-                if (!engine.TryCreatePlayerActionEffect(command.PlayerId, spec, "", command.CommandId, out var id))
+                if (!engine.TryCreatePlayerActionEffect(command.PlayerId, spec, "", command.CommandId, out var id, commandOwnsWork))
                     return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, engine.LastDiagnostic));
-                var execution = engine.RunUntilQuiescent();
+                var execution = commandOwnsWork ? engine.RunInCommandWorkUntilQuiescent() : engine.RunUntilQuiescent();
                 if (execution.Faulted || engine.GetNode(id).Status == EffectNodeStatus.Failed)
                     return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, execution.Faulted ? state.EffectRuntime.LastFaultMessage : engine.GetNode(id).FailureReason));
                 return CommandResult.SuccessResult(new List<GameEvent> { new GameEvent { Kind = GameEventKind.ScoreChanged, PlayerId = command.PlayerId, SubjectId = cityStyleId, Message = "城市样式宣告已结算。" } }, "城市样式宣告已结算。");

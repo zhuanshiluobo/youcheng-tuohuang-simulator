@@ -615,6 +615,10 @@ namespace YC.Domain.Facilities
             private bool open = true;
             private FacilityBuiltFacts builtFacts;
             private HashSet<string> authorizedSourceIds;
+            private bool? hasSlotRuleSources;
+            private IReadOnlyList<FacilityCellLayerSnapshot> cachedEmptyCells;
+            private readonly Dictionary<string, ResourceSet> effectiveCosts =
+                new Dictionary<string, ResourceSet>(StringComparer.Ordinal);
             private readonly Dictionary<string, IReadOnlyList<FacilityBuildSlotCandidate>> facilitySlots =
                 new Dictionary<string, IReadOnlyList<FacilityBuildSlotCandidate>>(StringComparer.Ordinal);
 
@@ -645,16 +649,26 @@ namespace YC.Domain.Facilities
                 return service.ValidatePaidPlacementCore(state, playerId, facilityId, slot, this);
             }
 
-            internal bool HasLegalCityBoardSlot(string itemId, int slotIndex)
+            public IReadOnlyList<FacilityBuildSlotCandidate> GetLegalCityBoardSlots(string itemId)
             {
                 EnsureOpen();
                 // 同一次同步只读作用域固定state/player；按真实实例区分，不跨查询保留授权或层序。
                 // ResolveSlots的输入不含单个槽号，一次已求出完整集合；最终执行仍走即时复验。
                 if (!facilitySlots.TryGetValue(itemId, out var slots))
                 {
-                    slots = service.facilityQueries.ResolveSlots(state, playerId, itemId);
+                    if (!hasSlotRuleSources.HasValue)
+                        hasSlotRuleSources = service.facilityQueries.TryGetHasSlotRuleSources(state, playerId);
+                    slots = hasSlotRuleSources == false
+                        ? service.facilityQueries.ResolveEmptySlotsFast(state, playerId, itemId, ref cachedEmptyCells)
+                        : service.facilityQueries.ResolveSlots(state, playerId, itemId);
                     facilitySlots.Add(itemId, slots);
                 }
+                return slots;
+            }
+
+            internal bool HasLegalCityBoardSlot(string itemId, int slotIndex)
+            {
+                var slots = GetLegalCityBoardSlots(itemId);
                 return slots.Any(candidate => candidate.SlotIndex == slotIndex);
             }
 
@@ -667,7 +681,13 @@ namespace YC.Domain.Facilities
             public ResourceSet GetEffectiveResourceCost(string rawFacilityId)
             {
                 EnsureOpen();
-                return service.GetEffectiveResourceCostCore(state, playerId, rawFacilityId, this);
+                var key = rawFacilityId ?? string.Empty;
+                if (!effectiveCosts.TryGetValue(key, out var cost))
+                {
+                    cost = service.GetEffectiveResourceCostCore(state, playerId, rawFacilityId, this);
+                    effectiveCosts.Add(key, cost);
+                }
+                return cost;
             }
 
             internal bool IsAuthorizedSource(string itemId)

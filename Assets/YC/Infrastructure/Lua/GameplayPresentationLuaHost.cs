@@ -131,9 +131,9 @@ namespace YC.Infrastructure.Lua
                 GameplayPresentationNormalizer.Validate(context);
                 if (context == null) throw new ArgumentException("显示上下文不能为空。");
                 var timer = Stopwatch.StartNew(); var guard = new ExecutionGuard(_budget.MaxInstructions, _budget.MaxMilliseconds, timer);
-                var script = new Script(SandboxedModules); script.Options.DebugPrint = _ => { };
+                var script = CreateSandboxedScript(); script.Options.DebugPrint = _ => { };
                 InstallForbiddenGlobals(script, guard); InstallTextConstructors(script, guard);
-                ResumeWithBudget(script.CreateCoroutine(script.LoadString(definition.Source, null, definition.ContentId)).Coroutine, Array.Empty<DynValue>(), guard);
+                ResumeWithBudget(script.CreateCoroutine(LoadCompiledOrString(script, definition.Source, definition.ContentHash, definition.ContentId)).Coroutine, Array.Empty<DynValue>(), guard);
                 DynValue handler = script.Globals.Get("Present");
                 if (handler.Type != DataType.Function) { code = LuaFailureCode.InvalidHandler; diagnostic = "显示脚本必须声明 Present(context)。"; return false; }
                 var raw = ResumeWithBudget(script.CreateCoroutine(handler).Coroutine,

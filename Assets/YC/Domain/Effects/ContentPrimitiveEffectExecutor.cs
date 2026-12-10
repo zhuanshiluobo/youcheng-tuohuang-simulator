@@ -260,8 +260,10 @@ namespace YC.Domain.Effects
             ContentLifecycleEffectExecutor.Register(registry);
             FacilitySelectionEffectExecutor.Register(registry);
             if (!registry.TryGet(IncompleteEffect, out _)) registry.Register(new EffectRegistration(IncompleteEffect, context =>
-                ItemTransferEffectExecutor.SkipIncomplete(context, ItemTransferEffectExecutor.Value(context.Node.NormalizedArguments, "missingFieldNames").Items.Select(value => value.StringValue)), EffectExecutorKind.Atomic));
-            if (!registry.TryGet(OverrideNextStartPlayer, out _)) registry.Register(new EffectRegistration(OverrideNextStartPlayer, SetNextStart, EffectExecutorKind.Atomic, "1.0.0"));
+                ItemTransferEffectExecutor.SkipIncomplete(context, ItemTransferEffectExecutor.Value(context.Node.NormalizedArguments, "missingFieldNames").Items.Select(value => value.StringValue)), EffectExecutorKind.Atomic)
+                { ExecutionDoesNotRetainState = true });
+            if (!registry.TryGet(OverrideNextStartPlayer, out _)) registry.Register(new EffectRegistration(OverrideNextStartPlayer, SetNextStart, EffectExecutorKind.Atomic, "1.0.0")
+                { ExecutionDoesNotRetainState = true });
             Register(registry, ActivateFacilityEntry, ActivateEntry);
             Register(registry, ChooseResources, ChooseResourceAmounts);
             Register(registry, LuaDomainEffectTypeIds.ResourceSell, Sell);
@@ -272,7 +274,8 @@ namespace YC.Domain.Effects
         }
         private static void Register(EffectRegistry registry, string type, Func<EffectExecutionContext, EffectStepResult> execute)
         {
-            if (!registry.TryGet(type, out _)) registry.Register(new EffectRegistration(type, execute, EffectExecutorKind.IntrinsicFlow, "1.0.0"));
+            if (!registry.TryGet(type, out _)) registry.Register(new EffectRegistration(type, execute, EffectExecutorKind.IntrinsicFlow, "1.0.0")
+                { ExecutionDoesNotRetainState = true });
         }
         private static EffectStepResult ExecuteContentFlow(EffectExecutionContext context, IMapQueryService mapQuery, InfluenceService influenceService)
         {

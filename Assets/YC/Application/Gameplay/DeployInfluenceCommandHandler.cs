@@ -43,6 +43,12 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             var guard = MainActionCommandGuard.Validate(state, command);
             if (!guard.IsValid)
@@ -68,12 +74,13 @@ namespace YC.Application.Gameplay
                     effect,
                     string.Empty,
                     "command.deploy_influence",
-                    out effectId))
+                    out effectId,
+                    commandOwnsWork))
             {
                 return CommandResult.Invalid(ValidationResult.Failure(
                     CommandErrorCode.WrongPhase, executor.LastDiagnostic));
             }
-            var report = executor.RunUntilQuiescent();
+            var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             EffectNodeRuntimeState node = executor.GetNode(effectId);
             if (!report.Faulted && report.WaitingForInput && node != null && node.Status == EffectNodeStatus.Blocked)
                 return CommandResult.SuccessResult(new List<GameEvent>(), "请选择放置位置；确认前可以取消。 ");

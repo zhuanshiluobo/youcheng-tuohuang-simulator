@@ -19,11 +19,14 @@ namespace YC.Domain.Facilities
         private readonly EffectRegistry registry;
         public FacilityBuildQueryService(EffectRegistry registry = null) { this.registry = registry; }
 
-        private AbilityQueryContext Context(GameState state, int player, string kind, string request, NormalizedValue facts) =>
-            new AbilityQueryContext { QueryKind = kind, SubjectPlayerId = player, MapId = state.MapId,
-                ContentVersion = state.ContentPackHash, Facts = facts, FactsDigest = Hash(facts.ToDeterministicString()),
+        private AbilityQueryContext Context(GameState state, int player, string kind, string request, NormalizedValue facts)
+        {
+            string factsDigest = Hash(facts.ToDeterministicString());
+            return new AbilityQueryContext { QueryKind = kind, SubjectPlayerId = player, MapId = state.MapId,
+                ContentVersion = state.ContentPackHash, Facts = facts, FactsDigest = factsDigest,
                 QueryId = StableIdFactory.Create("facility-query", state.GameId, kind, player.ToString(CultureInfo.InvariantCulture),
-                    request ?? "", (state.EffectRuntime?.StateRevision ?? 0).ToString(CultureInfo.InvariantCulture), Hash(facts.ToDeterministicString())) };
+                    request ?? "", (state.EffectRuntime?.StateRevision ?? 0).ToString(CultureInfo.InvariantCulture), factsDigest) };
+        }
         private IReadOnlyList<AbilityRuleQueryResult> Rules(GameState state, AbilityQueryContext context)
         {
             if (registry == null)
@@ -90,9 +93,53 @@ namespace YC.Domain.Facilities
                 throw new InvalidOperationException("facility_preview_identity_invalid");
             return ResolveSlotsCore(state, player, itemId, definitionId, "");
         }
+        private bool? HasRuleSources(GameState state, int player, string queryKind)
+        {
+            if (registry == null) return null;
+            var sources = registry.QuerySources(state, -1, "ruleQuery", queryKind: queryKind);
+            for (int i = 0; i < sources.Count; i++)
+            {
+                if (sources[i].AuthorizedPlayerId == player) return true;
+            }
+            return false;
+        }
+
+        internal bool TryGetHasSlotRuleSources(GameState state, int player)
+        {
+            return HasRuleSources(state, player, SlotKind) == true;
+        }
+
+        internal IReadOnlyList<FacilityBuildSlotCandidate> ResolveEmptySlotsFast(
+            GameState state, int player, string newItemId, ref IReadOnlyList<FacilityCellLayerSnapshot> cachedEmptyCells)
+        {
+            var item = state.ItemZones.Items.SingleOrDefault(i => i.ItemId == newItemId);
+            if (!FacilityLayerQuery.IsFacility(item)) throw new InvalidOperationException("facility_build_instance_required");
+            if (cachedEmptyCells == null)
+            {
+                var cells = FacilityLayerQuery.ResolveCity(state, player);
+                cachedEmptyCells = cells.Where(c => c.TopItemId.Length == 0).OrderBy(c => c.SlotIndex).ToList().AsReadOnly();
+            }
+            var fast = new List<FacilityBuildSlotCandidate>(cachedEmptyCells.Count);
+            for (int i = 0; i < cachedEmptyCells.Count; i++)
+                fast.Add(Candidate(cachedEmptyCells[i], newItemId, state));
+            return fast.AsReadOnly();
+        }
+
         private IReadOnlyList<FacilityBuildSlotCandidate> ResolveSlotsCore(GameState state, int player, string newItemId, string definitionId, string request)
         {
             var cells = FacilityLayerQuery.ResolveCity(state, player);
+            bool? hasSlotSources = HasRuleSources(state, player, SlotKind);
+            if (hasSlotSources == false || (hasSlotSources == null && !cells.Any(c => c.CoveredItemIds.Count > 0)))
+            {
+                var fast = new List<FacilityBuildSlotCandidate>(cells.Count);
+                for (int i = 0; i < cells.Count; i++)
+                {
+                    if (cells[i].TopItemId.Length == 0)
+                        fast.Add(Candidate(cells[i], newItemId, state));
+                }
+                if (fast.Count > 1) fast.Sort((a, b) => a.SlotIndex.CompareTo(b.SlotIndex));
+                return fast.AsReadOnly();
+            }
             var facts = Object("player", NormalizedValue.CreateInteger(player), "newItemId", NormalizedValue.CreateString(newItemId),
                 "definitionId", NormalizedValue.CreateString(definitionId),
                 "newScore", NormalizedValue.CreateInteger(FacilityCardDatabase.Get(state, definitionId).Score),
@@ -154,6 +201,8 @@ namespace YC.Domain.Facilities
         }
         public IReadOnlyList<FacilityBuildSourceAuthorization> ResolveAuthorizedSources(GameState state, int player, string sourceKind, string request, string sourceKey = "")
         {
+            if (registry != null && HasRuleSources(state, player, SourceKind) == false)
+                return Array.Empty<FacilityBuildSourceAuthorization>();
             var legal = state.ItemZones.Items.Where(i => FacilityLayerQuery.IsFacility(i) && LegalExtraSource(state, i, player)).Select(i => i.ItemId).ToList();
             var context = Context(state, player, SourceKind, request, Object("player", NormalizedValue.CreateInteger(player),
                 "requestedSource", NormalizedValue.CreateString(sourceKind), "candidatePoolIds", Strings(legal)));

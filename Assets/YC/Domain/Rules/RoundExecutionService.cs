@@ -1066,7 +1066,7 @@ namespace YC.Domain.Rules
             ExpansionSetupFlow.Register(effectRegistry);
             PreparationFrameworkFlow.Register(effectRegistry);
             if (!effectRegistry.TryGet(PlayerEntranceTaskTypeId, out _))
-                effectRegistry.Register(PlayerEntranceTaskTypeId, ExecuteEntrancePlayerTask, EffectExecutorKind.IntrinsicFlow);
+                effectRegistry.Register(new EffectRegistration(PlayerEntranceTaskTypeId, ExecuteEntrancePlayerTask, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
             if (!effectRegistry.TryGet(PlayerCharacterRecyclingTypeId, out _)) effectRegistry.RegisterWithoutStateRetention(PlayerCharacterRecyclingTypeId, context =>
             {
                 var player = context.State.FindPlayer(context.Node.PlayerId);

@@ -37,6 +37,10 @@ namespace YC.Domain.Effects
 
         public bool TryInvokeCleanupSource(int playerId, string commandId, CleanupSourceRequestRef request,
             out bool alreadyInvoked, out string invocationId, out string diagnostic)
+            => TryInvokeCleanupSource(playerId, commandId, request, out alreadyInvoked, out invocationId, out diagnostic, commandOwnsWork: false);
+
+        internal bool TryInvokeCleanupSource(int playerId, string commandId, CleanupSourceRequestRef request,
+            out bool alreadyInvoked, out string invocationId, out string diagnostic, bool commandOwnsWork)
         {
             alreadyInvoked = false; invocationId = ""; diagnostic = "cleanup_source_request_invalid";
             if (request == null) return false;
@@ -49,7 +53,9 @@ namespace YC.Domain.Effects
             { invocationId = CleanupSourceService.Invocations(state).Single(i => i.CommandId == commandId).InvocationId; return true; }
             try
             {
-                var work = GameStateCloneService.DeepClone(state);
+                bool inPlace = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && !GameStateCloneService.IsSchedulingCopyVerificationEnabled;
+                var work = inPlace ? state : GameStateCloneService.DeepClone(state);
+                if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 var owner = work.EffectRuntime.EffectNodes.Single(n => n.EffectId == sourceOwner.EffectId);
                 var window = owner.SettlementWindow; var entry = window.Entries.Single(e => e.OptionId == plan.OptionId);
                 var entries = new List<RuleJournalEntry>();
@@ -70,7 +76,8 @@ namespace YC.Domain.Effects
                 foreach (var main in work.EffectRuntime.MainNodes.Where(n => n.ExecutionEffectId == owner.EffectId))
                 { main.OrderedChildEffectIds.Clear(); main.OrderedChildEffectIds.AddRange(owner.ChildEffectIds); }
                 ActivateNextChild(work.EffectRuntime, owner);
-                CommitPreparedWork(work, commandId, entries, eventStart, receiptStart, new[] { owner.EffectId, id });
+                CommitPreparedWork(work, commandId, entries, eventStart, receiptStart, new[] { owner.EffectId, id }, alreadyInCommandWork: inPlace);
+                if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 invocationId = plan.InvocationId; diagnostic = ""; return true;
             }
             catch (KernelException error) { diagnostic = error.Message; return false; }

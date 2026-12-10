@@ -122,7 +122,7 @@ namespace YC.Presentation
             if (YC.PlayerJourney.EosAcceptanceRun.Root != null)
                 saveRoot = Path.Combine(YC.PlayerJourney.EosAcceptanceRun.Root, "saves");
 #endif
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
             var arguments = Environment.GetCommandLineArgs();
             saveRoot = PerformanceSavePath.Select(saveRoot, arguments);
             performance = MatchSavePerformanceOptions.Parse(arguments, saveRoot, UnityEngine.Application.dataPath);

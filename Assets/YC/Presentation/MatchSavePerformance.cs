@@ -15,7 +15,7 @@ namespace YC.Presentation
             : this(performance, off, trace, false) { }
         internal MatchSavePerformanceOptions(bool performance, bool off, bool trace, bool weak)
         { Performance = performance; DisableAutomatic = off; Trace = trace; Weak = weak; }
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
         internal static MatchSavePerformanceOptions Parse(string[] args, string saveRoot, string dataPath)
         {
             bool performance = Value(args, "--yc-ui-performance") == "true";

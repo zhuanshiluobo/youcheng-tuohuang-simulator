@@ -39,9 +39,13 @@ namespace YC.Domain.State
                 m.Status != EffectNodeStatus.Completed && m.Status != EffectNodeStatus.Failed))
                 return false;
 
+            static bool IsEntranceMainNode(MainlineNodeRuntimeState main) =>
+                main != null && (main.NodeTypeId == RoundMainlineNodeTypeIds.PlayerEntranceSetup ||
+                                 main.NodeTypeId == RoundMainlineNodeTypeIds.PlayerEntrance);
+
             bool hasOldMainNodes = runtime.MainNodes.Any(m => m != null && m.RoundNumber <= completedThroughRound &&
                 m.RoundExecutionId != runtime.CurrentRoundExecutionId &&
-                m.NodeTypeId != RoundMainlineNodeTypeIds.PlayerEntranceSetup);
+                !IsEntranceMainNode(m));
             if (!hasOldMainNodes && (runtime.Compaction?.CompactedThroughRound ?? 0) >= completedThroughRound)
                 return false;
 
@@ -59,7 +63,7 @@ namespace YC.Domain.State
                 bool keep = main.RoundExecutionId == runtime.CurrentRoundExecutionId ||
                     main.RoundNumber > completedThroughRound ||
                     (main.Status != EffectNodeStatus.Completed && main.Status != EffectNodeStatus.Failed) ||
-                    main.NodeTypeId == RoundMainlineNodeTypeIds.PlayerEntranceSetup ||
+                    IsEntranceMainNode(main) ||
                     keptResetRoundIds.Contains(main.RoundExecutionId);
                 if (keep) keptMainNodeIds.Add(main.NodeId);
             }
@@ -155,9 +159,49 @@ namespace YC.Domain.State
                 if (main.OrderedChildEffectIds != null)
                     foreach (var cid in main.OrderedChildEffectIds) AddNode(cid);
             }
-            void PinWindowFacts(OperationWindowState facts)
+            void PinNodeAndOwnerMainline(string effectId)
             {
-                if (facts == null) return;
+                if (string.IsNullOrEmpty(effectId)) return;
+                AddAncestors(effectId);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                string cur = effectId;
+                while (!string.IsNullOrEmpty(cur) && seen.Add(cur) && nodesById.TryGetValue(cur, out var anc))
+                {
+                    if (anc.EffectTypeId == RoundExecutionService.MainlineEffectTypeId)
+                    {
+                        string mainNodeId = anc.NormalizedArguments?.Properties?
+                            .FirstOrDefault(p => p.Name == "mainNodeId")?.Value?.StringValue;
+                        if (!string.IsNullOrEmpty(mainNodeId))
+                            AddMainNode(mainNodeId);
+                    }
+                    cur = anc.ParentEffectId;
+                }
+            }
+            bool IsPrunableCompletedWindow(OperationWindowState facts)
+            {
+                if (facts == null) return true;
+                if (runtime.OperationWindows.Any(w => w != null &&
+                    w.OperationWindowId == facts.OperationWindowId &&
+                    w.Lifecycle == OperationWindowLifecycle.Open))
+                {
+                    return false;
+                }
+                if (!string.IsNullOrEmpty(facts.SourceMainNodeId) &&
+                    mainNodesById.TryGetValue(facts.SourceMainNodeId, out var main) &&
+                    !keptMainNodeIds.Contains(facts.SourceMainNodeId) &&
+                    main.RoundNumber <= completedThroughRound &&
+                    main.RoundExecutionId != runtime.CurrentRoundExecutionId &&
+                    !IsEntranceMainNode(main) &&
+                    (main.Status == EffectNodeStatus.Completed || main.Status == EffectNodeStatus.Failed) &&
+                    !keptResetRoundIds.Contains(main.RoundExecutionId))
+                {
+                    return true;
+                }
+                return false;
+            }
+            void PinWindowFacts(OperationWindowState facts, bool forceKeep = false)
+            {
+                if (facts == null || (!forceKeep && IsPrunableCompletedWindow(facts))) return;
                 AddAncestors(facts.SourceEffectId);
                 if (!string.IsNullOrEmpty(facts.SourceMainNodeId))
                     AddMainNode(facts.SourceMainNodeId);
@@ -182,11 +226,11 @@ namespace YC.Domain.State
                     }
                 }
             }
-            void PinOperationContext(OperationCommandContext ctx)
+            void PinOperationContext(OperationCommandContext ctx, bool forceKeep = false)
             {
-                if (ctx == null) return;
+                if (ctx == null || (!forceKeep && IsPrunableCompletedWindow(ctx.WindowFacts))) return;
                 AddAncestors(ctx.SourceEffectId);
-                PinWindowFacts(ctx.WindowFacts);
+                PinWindowFacts(ctx.WindowFacts, forceKeep);
             }
 
             // 1. 种子集合
@@ -210,10 +254,10 @@ namespace YC.Domain.State
                     AddNode(node.EffectId);
             }
 
-            if (state.PreparationRuntime != null) AddNode(state.PreparationRuntime.OwnerEffectId);
+            if (state.PreparationRuntime != null) PinNodeAndOwnerMainline(state.PreparationRuntime.OwnerEffectId);
             if (state.EntrepreneurSetup != null)
             {
-                AddNode(state.EntrepreneurSetup.OwnerEffectId);
+                PinNodeAndOwnerMainline(state.EntrepreneurSetup.OwnerEffectId);
                 foreach (var player in state.EntrepreneurSetup.Players)
                 {
                     if (player == null) continue;
@@ -248,6 +292,49 @@ namespace YC.Domain.State
             // 固定已离位城市风格宣告的 ItemMovementV4 移动收据
             PinDepartedCityStyleReceiptNodes(state, runtime.EffectNodes, AddNode);
 
+            // 固定 ItemZones 跨区引用根集（占用中的 effect_staging 与物品已选来源收据）
+            var occupiedZoneIds = new HashSet<string>(StringComparer.Ordinal);
+            var parentZoneIds = new HashSet<string>(StringComparer.Ordinal);
+            var orderedZoneIds = new HashSet<string>(StringComparer.Ordinal);
+            if (state.ItemZones != null)
+            {
+                if (state.ItemZones.Items != null)
+                {
+                    foreach (var item in state.ItemZones.Items)
+                    {
+                        if (item == null) continue;
+                        if (!string.IsNullOrEmpty(item.ZoneId)) occupiedZoneIds.Add(item.ZoneId);
+                        if (!string.IsNullOrEmpty(item.OriginalSupplyZoneId)) occupiedZoneIds.Add(item.OriginalSupplyZoneId);
+                        if (item.LocalState == null) continue;
+                        var receipt = ItemTransferEffectExecutor.Value(item.LocalState, "sourceSelectionReceipt");
+                        if (receipt != null)
+                        {
+                            AddRequest(ItemTransferEffectExecutor.Text(receipt, "requestId"));
+                            AddNode(ItemTransferEffectExecutor.Text(receipt, "ownerEffectId"));
+                        }
+                    }
+                }
+                if (state.ItemZones.Orders != null)
+                {
+                    foreach (var order in state.ItemZones.Orders)
+                        if (order != null && !string.IsNullOrEmpty(order.ZoneId)) orderedZoneIds.Add(order.ZoneId);
+                }
+                if (state.ItemZones.Zones != null)
+                {
+                    foreach (var z in state.ItemZones.Zones)
+                        if (z != null && z.ParentKind == ZoneParentKind.Zone && !string.IsNullOrEmpty(z.ParentId))
+                            parentZoneIds.Add(z.ParentId);
+                    foreach (var z in state.ItemZones.Zones)
+                    {
+                        if (z != null && z.TemplateId == "core.zone.effect_staging" &&
+                            (occupiedZoneIds.Contains(z.ZoneId) || parentZoneIds.Contains(z.ZoneId) || orderedZoneIds.Contains(z.ZoneId)))
+                        {
+                            AddNode(z.OwnerEffectId);
+                        }
+                    }
+                }
+            }
+
             // 保留未完结或当回合以后的 CleanupObligations
             var keptObligations = runtime.CleanupObligations
                 .Where(o => o != null && (o.Status != "completed" || o.DueRound > completedThroughRound))
@@ -279,6 +366,7 @@ namespace YC.Domain.State
             var processedRequests = new HashSet<string>(StringComparer.Ordinal);
             var processedEvents = new HashSet<string>(StringComparer.Ordinal);
             var processedDeferred = new HashSet<string>(StringComparer.Ordinal);
+            var pinnedDeferredRootIds = new HashSet<string>(StringComparer.Ordinal);
 
             bool changed = true;
             while (changed)
@@ -527,6 +615,12 @@ namespace YC.Domain.State
                     AddEvent(resp.SourceEventId);
                     if (resp.SourceEventIds != null)
                         foreach (var seId in resp.SourceEventIds) AddEvent(seId);
+                    if (!string.IsNullOrEmpty(resp.ResponseRootEffectId))
+                    {
+                        pinnedDeferredRootIds.Add(resp.ResponseRootEffectId);
+                        if (nodesById.TryGetValue(resp.ResponseRootEffectId, out var respRoot))
+                            PinOperationContext(respRoot.OperationContext, forceKeep: true);
+                    }
                 }
             }
 
@@ -611,6 +705,20 @@ namespace YC.Domain.State
             runtime.DeferredResponses = runtime.DeferredResponses
                 .Where(r => r != null && !string.IsNullOrEmpty(r.DeferredResponseId) && keptDeferredResponseIds.Contains(r.DeferredResponseId))
                 .ToList();
+            if (state.ItemZones?.Zones != null)
+            {
+                var keptReservationZoneIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var resp in runtime.DeferredResponses)
+                    if (!string.IsNullOrEmpty(resp?.ReservationZoneId)) keptReservationZoneIds.Add(resp.ReservationZoneId);
+                state.ItemZones.Zones.RemoveAll(zone =>
+                    zone != null &&
+                    zone.TemplateId == "core.zone.effect_staging" &&
+                    !keptNodeIds.Contains(zone.OwnerEffectId) &&
+                    !occupiedZoneIds.Contains(zone.ZoneId) &&
+                    !parentZoneIds.Contains(zone.ZoneId) &&
+                    !orderedZoneIds.Contains(zone.ZoneId) &&
+                    !keptReservationZoneIds.Contains(zone.ZoneId));
+            }
             runtime.ContinuationBindings = runtime.ContinuationBindings
                 .Where(b => b != null && keptNodeIds.Contains(b.SourceEffectId))
                 .ToList();
@@ -636,8 +744,85 @@ namespace YC.Domain.State
             runtime.InfluencePlaceMappings = runtime.InfluencePlaceMappings
                 .Where(m => m != null && keptNodeIds.Contains(m.ActualRootEffectId))
                 .ToList();
+            var keptGroupsById = new Dictionary<string, EffectChildSchedulingGroup>(StringComparer.Ordinal);
+            var keptNodesById = new Dictionary<string, EffectNodeRuntimeState>(keptNodes.Count, StringComparer.Ordinal);
+            foreach (var node in keptNodes)
+            {
+                keptNodesById[node.EffectId] = node;
+                if (node.ChildSchedulingGroups == null) continue;
+                foreach (var g in node.ChildSchedulingGroups)
+                    if (g != null && !string.IsNullOrEmpty(g.GroupId)) keptGroupsById[g.GroupId] = g;
+            }
+            var keptMainNodesById = new Dictionary<string, MainlineNodeRuntimeState>(keptMainNodes.Count, StringComparer.Ordinal);
+            foreach (var main in keptMainNodes)
+                keptMainNodesById[main.NodeId] = main;
+            bool IsDescendantInKept(string startId, string ancestorId)
+            {
+                if (string.IsNullOrEmpty(startId) || string.IsNullOrEmpty(ancestorId)) return false;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                string cur = startId;
+                while (!string.IsNullOrEmpty(cur) && seen.Add(cur))
+                {
+                    if (cur == ancestorId) return true;
+                    cur = keptNodesById.TryGetValue(cur, out var node) ? node.ParentEffectId : null;
+                }
+                return false;
+            }
+            bool WindowSourcePruned(OperationWindowState facts)
+            {
+                if (facts == null) return true;
+                if (!keptNodeIds.Contains(facts.SourceEffectId)) return true;
+                if (pinnedDeferredRootIds.Contains(facts.SourceEffectId)) return false;
+                if (!string.IsNullOrEmpty(facts.SourceMainNodeId) &&
+                    (!keptMainNodesById.TryGetValue(facts.SourceMainNodeId, out var main) ||
+                     !IsDescendantInKept(facts.SourceEffectId, main.ExecutionEffectId)))
+                    return true;
+                if (!string.IsNullOrEmpty(facts.SourceSchedulingGroupId))
+                {
+                    if (!keptGroupsById.TryGetValue(facts.SourceSchedulingGroupId, out var grp)) return true;
+                    if ((facts.WindowKind == "enterprise_selection" ||
+                         facts.WindowKind == RoundMainlineNodeTypeIds.CharacterCover ||
+                         facts.WindowKind == RoundMainlineNodeTypeIds.Collection) &&
+                        grp.ChildEffectIds != null &&
+                        grp.ChildEffectIds.Any(cid => !keptNodeIds.Contains(cid)))
+                        return true;
+                }
+                if (facts.WindowKind == OperationWindowService.RequiredResponse)
+                {
+                    if (facts.AuthorizedPlayerIds == null || facts.AuthorizedPlayerIds.Count != 1) return true;
+                    int ansPlayer = facts.AuthorizedPlayerIds[0];
+                    if (!keptRequests.Any(r => r.AnsweringPlayerId == ansPlayer && IsDescendantInKept(r.OwnerEffectId, facts.SourceEffectId)))
+                        return true;
+                }
+                return false;
+            }
+            bool ContextSourcePruned(OperationCommandContext ctx)
+            {
+                if (ctx == null) return false;
+                if (!keptNodeIds.Contains(ctx.SourceEffectId) || WindowSourcePruned(ctx.WindowFacts)) return true;
+                return false;
+            }
+            foreach (var node in keptNodes)
+            {
+                if (pinnedDeferredRootIds.Contains(node.EffectId)) continue;
+                if (ContextSourcePruned(node.OperationContext)) node.OperationContext = null;
+                if (ContextSourcePruned(node.ContinuationOperationContext)) node.ContinuationOperationContext = null;
+            }
+            foreach (var ev in keptEvents)
+            {
+                if (ContextSourcePruned(ev.OperationContext)) ev.OperationContext = null;
+            }
+            foreach (var req in keptRequests)
+            {
+                if (ContextSourcePruned(req.OperationContext)) req.OperationContext = null;
+            }
+            if (ContextSourcePruned(runtime.CurrentOperationContext))
+            {
+                runtime.CurrentOperationContext = null;
+            }
+
             runtime.OperationWindows = runtime.OperationWindows
-                .Where(w => w != null && (w.Lifecycle == OperationWindowLifecycle.Open || keptNodeIds.Contains(w.SourceEffectId)))
+                .Where(w => w != null && (w.Lifecycle == OperationWindowLifecycle.Open || !WindowSourcePruned(w)))
                 .ToList();
 
             state.CharacterUses = state.CharacterUses

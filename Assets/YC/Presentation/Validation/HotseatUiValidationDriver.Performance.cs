@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -770,7 +770,7 @@ namespace YC.Presentation.Validation
             if (performanceLog == null) performanceLog = new StreamWriter(new FileStream(Path.Combine(output, "低开销样本.jsonl"), FileMode.CreateNew,
                 FileAccess.Write, FileShare.ReadWrite), new System.Text.UTF8Encoding(false));
             Write(performanceGameOrdinal == 0 ? "性能运行身份.json" : "性能运行身份-第二局.json", new { Pid = performanceProcess.Id, Arguments = Environment.GetCommandLineArgs(),
-                MainMvid = GetType().Assembly.ManifestModule.ModuleVersionId, ClockFrequency = Clock.Frequency,
+                MainMvid = SafeAssemblyMvid(GetType().Assembly), ClockFrequency = Clock.Frequency,
                 Scene = SceneManager.GetActiveScene().name, PerformanceIdle, MaximumRows = performanceRowLimit, PulseSeconds = performancePulseSeconds,
                 Games = performanceGameCount, GCMode = UnityEngine.Scripting.GarbageCollector.GCMode.ToString(),
                 IncrementalGC = UnityEngine.Scripting.GarbageCollector.isIncremental,
@@ -823,7 +823,7 @@ namespace YC.Presentation.Validation
             ObserveGateway(Read(mobile, "influenceActionPresenter"));
             PerformanceRecord("game.configuration", new { State.GameId, State.ContentPackHash,
                 State.RuleConfiguration.RuleModeId, State.RuleConfiguration.EnabledExpansionIds, Players = State.Players.Count,
-                State.MapId, Mode = GameLaunchContext.Instance.Mode.ToString(), MainMvid = GetType().Assembly.ManifestModule.ModuleVersionId,
+                State.MapId, Mode = GameLaunchContext.Instance.Mode.ToString(), MainMvid = SafeAssemblyMvid(GetType().Assembly),
                 SourceTreeIdentityFromRunner = Argument("--yc-ui-performance-source-tree="), PackageTreeIdentityFromRunner = Argument("--yc-ui-performance-package-tree=") });
             Require(State.Players.Count == performanceRoomPlan.Players && State.RuleConfiguration.RuleModeId == performanceRoomPlan.Mode &&
                 State.MapId == performanceRoomPlan.Map && State.RuleConfiguration.EnabledExpansionIds.OrderBy(value => value, StringComparer.Ordinal).SequenceEqual(performanceRoomPlan.Expansions),
@@ -1085,7 +1085,7 @@ namespace YC.Presentation.Validation
             checks.Add("实际程序集保留手动Save非自动入口；此处未绑定对局写盘");
             string path = Path.Combine(destination, "原生有限核验.json");
             using (var stream = new StreamWriter(new FileStream(path, FileMode.CreateNew))) stream.Write(JsonConvert.SerializeObject(new {
-                Passed = true, Checks = checks, ActualSaveOwner = observed, MainMvid = typeof(MatchSaveController).Assembly.ManifestModule.ModuleVersionId,
+                Passed = true, Checks = checks, ActualSaveOwner = observed, MainMvid = SafeAssemblyMvid(typeof(MatchSaveController).Assembly),
                 SaveWeak = weakSnapshot, ManualEntryIL = BitConverter.ToString(il), ManualDiskSaveExecuted = false, Scope = "隔离原生编译/参数/控制器检查，不算正常菜单游戏验收", Unity = UnityEngine.Application.unityVersion }, Formatting.Indented));
             UnityEngine.Object.DestroyImmediate(controller.gameObject);
         }

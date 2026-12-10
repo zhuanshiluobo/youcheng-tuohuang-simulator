@@ -139,7 +139,8 @@ namespace YC.Domain.Effects
                 ExecutionPreservesJournalPrefix = true,
                 ExecutionPreservesRuleEventPrefix = EffectRegistry.BuiltinFlowPublicationProofsEnabled
             });
-            registry.Register(new EffectRegistration(RefreshTypeId, ExecuteRefreshCommon,EffectExecutorKind.IntrinsicFlow,SupplyDefinitionVersion));
+            registry.Register(new EffectRegistration(RefreshTypeId, ExecuteRefreshCommon, EffectExecutorKind.IntrinsicFlow, SupplyDefinitionVersion)
+                { ExecutionDoesNotRetainState = true });
         }
         // Host 组合工厂；内容脚本由其归属任务装配，不识别具体企业或角色 ID。
         public static EffectSpec MoveSpec(int player, IEnumerable<string> ids, string source, string destination, string insertion, int required = 0, string profile = "core.facility_card_transfer") => EffectSpec.Create(TypeId,

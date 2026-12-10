@@ -41,6 +41,12 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             var guard = MainActionCommandGuard.Validate(state, command);
             if (!guard.IsValid)
@@ -70,12 +76,13 @@ namespace YC.Application.Gameplay
                     effect,
                     string.Empty,
                     "command.dispatch_influence",
-                    out effectId))
+                    out effectId,
+                    commandOwnsWork))
             {
                 return CommandResult.Invalid(ValidationResult.Failure(
                     CommandErrorCode.WrongPhase, executor.LastDiagnostic));
             }
-            var report = executor.RunUntilQuiescent();
+            var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted)
                 return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget,
                     "调度效果无法继续：" + state.EffectRuntime.LastFaultMessage));

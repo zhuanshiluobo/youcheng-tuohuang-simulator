@@ -92,9 +92,14 @@ namespace YC.Tests.EditMode.ExpansionRules
                         Assert.That(authority.Profile, Is.EqualTo(InteractionRequestValidity.NormalHarvest));
                         var submitted = session.Submit(command); Assert.That(submitted.Succeeded, Is.True, submitted.Validation?.Reason); state = session.State;
                         evidence.WriteLabeledText("采集逐次提交真实现场_" + string.Join("", order) + "_" + player, JsonConvert.SerializeObject(new { command, authority, state }));
-                        var actualGroup = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == collectionRootId).ChildSchedulingGroups.Single(g => g.StableGroupKey == "collection_players");
-                        var actualTask = state.EffectRuntime.EffectNodes.Single(n => actualGroup.ChildEffectIds.Contains(n.EffectId) && n.PlayerId == player);
-                        Assert.That(actualTask.Status, Is.EqualTo(EffectNodeStatus.Completed), "玩家="+player+"；"+actualTask.FlowStage+":"+actualTask.FailureReason);
+                        var actualCollectionRoot = state.EffectRuntime.EffectNodes.SingleOrDefault(n => n.EffectId == collectionRootId);
+                        if (state.Phase == GamePhase.ResourceCollection || (state.EffectRuntime.Compaction?.CompactedThroughRound ?? 0) < 1)
+                        {
+                            Assert.That(actualCollectionRoot, Is.Not.Null);
+                            var actualGroup = actualCollectionRoot.ChildSchedulingGroups.Single(g => g.StableGroupKey == "collection_players");
+                            var actualTask = state.EffectRuntime.EffectNodes.Single(n => actualGroup.ChildEffectIds.Contains(n.EffectId) && n.PlayerId == player);
+                            Assert.That(actualTask.Status, Is.EqualTo(EffectNodeStatus.Completed), "玩家="+player+"；"+actualTask.FlowStage+":"+actualTask.FailureReason);
+                        }
                         if (state.Phase == GamePhase.ResourceCollection) Assert.That(state.FindPlayer(player).HasCollectedResourcesThisRound, Is.True);
                         string once = JsonConvert.SerializeObject(state);
                         Assert.That(session.Submit(command).Succeeded, Is.False, "普通同步入口对已关闭请求拒绝重发，不借用网络排序器的去重回执"); Assert.That(JsonConvert.SerializeObject(session.State), Is.EqualTo(once));

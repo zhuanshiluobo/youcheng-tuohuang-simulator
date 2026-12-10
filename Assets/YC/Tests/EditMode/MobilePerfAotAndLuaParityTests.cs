@@ -20,8 +20,24 @@ namespace YC.Tests.EditMode
         {
             var getNativePlan = typeof(GameStateCloneService).GetMethod("GetNativeStatePlan", AnyStatic);
             Assert.That(getNativePlan, Is.Not.Null);
-            var nativePlan = getNativePlan.Invoke(null, new object[] { typeof(EffectRuntimeState) });
-            Assert.That(nativePlan, Is.Not.Null, "EffectRuntimeState 应已纳入编译期 NativeStatePlan。");
+            foreach (var dtoType in new[]
+            {
+                typeof(GameState),
+                typeof(EffectRuntimeState),
+                typeof(EffectNodeRuntimeState),
+                typeof(RuleEvent),
+                typeof(InteractionRequest),
+                typeof(GameStateView),
+                typeof(PlayerStateView),
+                typeof(ItemInstanceState),
+                typeof(ZoneInstanceState),
+                typeof(ItemZoneStateView),
+                typeof(ZoneStateView)
+            })
+            {
+                Assert.That(getNativePlan.Invoke(null, new object[] { dtoType }), Is.Not.Null,
+                    dtoType.FullName + " 应已纳入编译期 NativeStatePlan。");
+            }
 
             var state = new GameState
             {

@@ -154,6 +154,7 @@ namespace YC.Domain.Effects
                 EffectExecutorKind.IntrinsicFlow,
                 DefinitionVersion)
             {
+                ExecutionDoesNotRetainState = true,
                 Validator = ValidateSpec
             });
         }

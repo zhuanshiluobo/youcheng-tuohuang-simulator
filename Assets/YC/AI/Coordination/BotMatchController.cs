@@ -16,7 +16,7 @@ namespace YC.AI.Coordination
         public int PlayerId;
         public BotDifficultyId Difficulty = BotDifficultyId.Hard;
         public BotRelationStyleId Style = BotRelationStyleId.Balanced;
-        public BotRouteStrategyId RouteStrategy = BotRouteStrategyId.RedZone;
+        public BotRouteStrategyId RouteStrategy = BotRouteStrategyId.Auto;
         public int BotRngSeed;
         public string DisplayName = string.Empty;
         public Dictionary<string, double> EffectValueOverrides = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -156,10 +156,10 @@ namespace YC.AI.Coordination
 
         private static BotRouteStrategyId ParseRoute(string raw)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return BotRouteStrategyId.RedZone;
+            if (string.IsNullOrWhiteSpace(raw)) return BotRouteStrategyId.Auto;
             if (string.Equals(raw, "camp", StringComparison.OrdinalIgnoreCase)) return BotRouteStrategyId.Camp;
-            if (string.Equals(raw, "auto", StringComparison.OrdinalIgnoreCase)) return BotRouteStrategyId.Auto;
-            return BotRouteStrategyId.RedZone;
+            if (string.Equals(raw, "redzone", StringComparison.OrdinalIgnoreCase)) return BotRouteStrategyId.RedZone;
+            return BotRouteStrategyId.Auto;
         }
 
         private static BotDifficultyId ParseDifficulty(string raw)

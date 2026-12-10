@@ -200,7 +200,7 @@ namespace YC.Infrastructure.Multiplayer
             var hashes = files.Select(pair => new { File = pair.Key, Bytes = pair.Value.Length, Sha256 = Hash(pair.Value) }).ToArray();
             byte[] manifest = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new {
                 Schema = "yc.performance-replay.v1", CaptureOnly = true, options, TargetSequence = target, InitialEnvelope = envelope,
-                OriginalEpochUnmodified = true, MainMvid = typeof(NetworkPerformanceReplayCapture).Assembly.ManifestModule.ModuleVersionId,
+                OriginalEpochUnmodified = true, MainMvid = SafeAssemblyMvid(typeof(NetworkPerformanceReplayCapture).Assembly),
                 RecordCount = saved.Length, TargetApplied = targetApplied, InitialPresent = initial != null, ExportedTargetPoints = exportedPoints,
                 CompleteOrderedPrefix = coverage.Complete && initial != null, OrderedPrefixCount = coverage.Count, ReplayValidated = false,
                 Truncated = truncated, StopReason = stopReason, FirstError = firstError, PayloadBytes = contentBytes, Files = hashes,
@@ -211,6 +211,12 @@ namespace YC.Infrastructure.Multiplayer
             Directory.CreateDirectory(directory);
             foreach (var pair in files) WriteNew(Path.Combine(directory, pair.Key), pair.Value);
             WriteNew(Path.Combine(directory, "manifest.json"), manifest);
+        }
+        private static string SafeAssemblyMvid(System.Reflection.Assembly assembly)
+        {
+            if (assembly == null) return string.Empty;
+            try { return assembly.ManifestModule.ModuleVersionId.ToString(); }
+            catch (NotSupportedException) { return assembly.GetName().Name + ":" + UnityEngine.Application.buildGUID; }
         }
         private (bool Complete, int Count) InspectPrefix(byte[][] saved)
         {

@@ -72,13 +72,19 @@ namespace YC.Application.Gameplay
         }
 
         public CommandResult Handle(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: false);
+
+        internal CommandResult HandleInCommandWork(GameState state, GameCommand command)
+            => HandleCore(state, command, commandOwnsWork: true);
+
+        private CommandResult HandleCore(GameState state, GameCommand command, bool commandOwnsWork)
         {
             if (command.Kind == GameCommandKind.ResolvePendingChoice)
                 return HandleResolveExploreEvent(state, command);
-            return HandleConfirmedExploreSelection(state, command);
+            return HandleConfirmedExploreSelection(state, command, commandOwnsWork);
         }
 
-        private CommandResult HandleConfirmedExploreSelection(GameState state, GameCommand command)
+        private CommandResult HandleConfirmedExploreSelection(GameState state, GameCommand command, bool commandOwnsWork)
         {
             var guard = MainActionCommandGuard.Validate(state, command);
             if (!guard.IsValid) return CommandResult.Invalid(guard);
@@ -110,9 +116,9 @@ namespace YC.Application.Gameplay
             ExplorationActionEffectExecutor.Register(registry, explorationService.MapQuery);
             var executor = new EffectExecutor(state, registry);
             var spec = ExplorationContract.Explicit(command.PlayerId, command.TargetId, routeIds, recipients, true, command.CommandId);
-            if (!executor.TryCreatePlayerActionEffect(command.PlayerId, spec, string.Empty, command.CommandId, out var nodeId))
+            if (!executor.TryCreatePlayerActionEffect(command.PlayerId, spec, string.Empty, command.CommandId, out var nodeId, commandOwnsWork))
                 return Invalid(CommandErrorCode.InvalidTarget, executor.LastDiagnostic);
-            var report = executor.RunUntilQuiescent();
+            var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted) return Invalid(CommandErrorCode.InvalidTarget, report.FaultCode);
             var node = state.EffectRuntime.EffectNodes.Find(value => value.EffectId == nodeId);
             if (node == null || node.Status == EffectNodeStatus.Failed || node.PendingOutcome == EffectPendingOutcome.Failed)

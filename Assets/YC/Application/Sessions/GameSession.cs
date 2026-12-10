@@ -300,7 +300,22 @@ namespace YC.Application.Sessions
                 try
                 {
                     using (new ExecutionSample(ExecutionTimings, "submit.clone"))
-                        workState = GameStateCloneService.DeepClone(RuleState);
+                    {
+                        if (useOwnedBackgroundCommits && recycledSubmitWorkState != null &&
+                            !ExecutionWorkRetentionScope.RecyclingDisabled &&
+                            !ReferenceEquals(recycledSubmitWorkState, RuleState) &&
+                            !ReferenceEquals(recycledSubmitWorkState, Volatile.Read(ref backgroundReadState)))
+                        {
+                            workState = recycledSubmitWorkState;
+                            recycledSubmitWorkState = null;
+                            using (GameStateCloneService.BeginUniqueCopyTargetScope(workState))
+                                GameStateCloneService.CopyTo(workState, RuleState);
+                        }
+                        else
+                        {
+                            workState = GameStateCloneService.DeepClone(RuleState);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -314,7 +329,10 @@ namespace YC.Application.Sessions
                     workState.EffectRuntime?.SchemaVersion == EffectRuntimeState.CurrentSchemaVersion &&
                     (handler is MoveCityCommandHandler move && move.UsesEffectBasedMove(command) ||
                      handler is BuildFacilityCommandHandler build && build.UsesEffectBasedBuild ||
-                     handler is AnswerInteractionCommandHandler || handler is EndActionCommandHandler);
+                     handler is AnswerInteractionCommandHandler || handler is EndActionCommandHandler ||
+                     handler is CoverCharacterCardCommandHandler || handler is InvokeSettlementOptionCommandHandler ||
+                     handler is ExploreLocationCommandHandler || handler is DeployInfluenceCommandHandler ||
+                     handler is DispatchInfluenceCommandHandler || handler is DeclareCityStyleCommandHandler);
                 ExecutionWorkRetentionScope recoveryWork = null;
                 var before = PublicActionStateSnapshot.Capture(workState);
                 CommandResult result = null;
@@ -352,6 +370,14 @@ namespace YC.Application.Sessions
                         { usedCommandWork = true; result = coverHandler.HandleInCommandWork(workState, command); }
                         else if (useOwnedBackgroundCommits && handler is InvokeSettlementOptionCommandHandler settlementHandler)
                         { usedCommandWork = true; result = settlementHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is ExploreLocationCommandHandler exploreHandler)
+                        { usedCommandWork = true; result = exploreHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is DeployInfluenceCommandHandler deployHandler)
+                        { usedCommandWork = true; result = deployHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is DispatchInfluenceCommandHandler dispatchHandler)
+                        { usedCommandWork = true; result = dispatchHandler.HandleInCommandWork(workState, command); }
+                        else if (useOwnedBackgroundCommits && handler is DeclareCityStyleCommandHandler styleHandler)
+                        { usedCommandWork = true; result = styleHandler.HandleInCommandWork(workState, command); }
                         else
                             result = verifiedOrderedRequestDigest != null && handler is IOrderedInteractionCommandHandler orderedHandler
                                 ? orderedHandler.HandleOrdered(workState, command, verifiedOrderedRequestDigest)

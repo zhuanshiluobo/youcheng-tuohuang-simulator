@@ -1,4 +1,4 @@
-#if DEVELOPMENT_BUILD || UNITY_EDITOR || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET
+#if DEVELOPMENT_BUILD || UNITY_EDITOR || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_TABLET || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -60,6 +60,9 @@ namespace YC.PlayerJourney
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Begin()
         {
+#if YC_CROSSPLAY_FIXTURE
+            return;
+#else
 #if UNITY_ANDROID && YC_CROSSPLAY_TABLET
             var path = TabletProbeLink.DirectoryPath;
             Directory.CreateDirectory(path);
@@ -78,6 +81,7 @@ namespace YC.PlayerJourney
             var host = new GameObject(nameof(NetworkDesktopProbe));
             DontDestroyOnLoad(host);
             host.AddComponent<NetworkDesktopProbe>().directory = path;
+#endif
         }
 
         private GameObject ResolveTarget(int id)

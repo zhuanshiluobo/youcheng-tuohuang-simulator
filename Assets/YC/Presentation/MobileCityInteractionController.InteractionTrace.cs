@@ -21,6 +21,13 @@ namespace YC.Presentation
         private string tracePendingEffect, tracePendingCharacter;
         private int traceWaitFacts = -1;
 
+        private static string SafeAssemblyMvid(System.Reflection.Assembly assembly)
+        {
+            if (assembly == null) return string.Empty;
+            try { return assembly.ManifestModule.ModuleVersionId.ToString(); }
+            catch (NotSupportedException) { return assembly.GetName().Name + ":" + UnityEngine.Application.buildGUID; }
+        }
+
         private void StartInteractionTrace()
         {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -33,10 +40,10 @@ namespace YC.Presentation
             using var process = System.Diagnostics.Process.GetCurrentProcess();
             InteractionLatencyTrace.Point("run.identity", detail: "unity=" + UnityEngine.Application.unityVersion +
                 ";pid=" + process.Id +
-                ";mainMvid=" + GetType().Assembly.ManifestModule.ModuleVersionId + ";appMvid=" +
-                typeof(YC.Application.Sessions.GameSession).Assembly.ManifestModule.ModuleVersionId);
-            InteractionLatencyTrace.Point("run.domain_workflows_identity", detail: "domainMvid=" + typeof(GameState).Assembly.ManifestModule.ModuleVersionId +
-                ";workflowsMvid=" + typeof(InteractionLatencyTrace).Assembly.ManifestModule.ModuleVersionId);
+                ";mainMvid=" + SafeAssemblyMvid(GetType().Assembly) + ";appMvid=" +
+                SafeAssemblyMvid(typeof(YC.Application.Sessions.GameSession).Assembly));
+            InteractionLatencyTrace.Point("run.domain_workflows_identity", detail: "domainMvid=" + SafeAssemblyMvid(typeof(GameState).Assembly) +
+                ";workflowsMvid=" + SafeAssemblyMvid(typeof(InteractionLatencyTrace).Assembly));
             traceLastPulse = Stopwatch.GetTimestamp();
 #endif
         }

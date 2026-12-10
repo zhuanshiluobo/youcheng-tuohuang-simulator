@@ -13,6 +13,7 @@ namespace YC.Domain.Effects
         public static void Register(EffectRegistry registry)
         {
             if (!registry.TryGet(TypeId, out _)) registry.Register(new EffectRegistration(TypeId, Execute, EffectExecutorKind.IntrinsicFlow, Version) {
+                ExecutionDoesNotRetainState = true,
                 Validator = s => ValidateArguments(s.NormalizedArguments) });
         }
         public static string ValidateArguments(NormalizedValue a) => a?.Kind == NormalizedValueKind.Object && a.IsValid() && a.Properties.Count == 3 &&

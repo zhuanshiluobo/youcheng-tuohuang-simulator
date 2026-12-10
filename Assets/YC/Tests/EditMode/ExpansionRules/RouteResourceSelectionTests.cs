@@ -391,5 +391,45 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             RunFormalHarvestBothOrders();
         }
+
+        [Test]
+        public void QueryPrepared_MatchesQueryFieldByFieldAcrossTrialDraftsAndSkipsDigestOnlyWhenDisabled()
+        {
+            var map = StaticMapDefinitions.CreateFourPlayerMap();
+            var state = State(map, 20);
+            state.FindPlayer(1).CityLocationId = "A-01";
+            var owner = Owner(state);
+            var upper = map.Locations.Select(l => l.LocationId).ToArray();
+            var authority = new RouteSelectionSessionAuthority(new MapQueryService(map));
+            Assert.That(authority.TryOpen(state, owner, new RouteSelectionOptions(RouteSelectionPurpose.Exploration, 1, "A-01", upper, 1, upper.Length, true), out var session).IsValid, Is.True);
+            Assert.That(authority.TryPrepareRequest(state, owner, session, session.SelectableLocationUpperBound, out _, out _).IsValid, Is.True);
+            var service = new RouteResourceSelectionService(new MapQueryService(map));
+            var prepared = service.PrepareQuery(state, session, upper);
+
+            var drafts = new[]
+            {
+                Draft(session, Array.Empty<string>(), "A-01"),
+                Draft(session, new[] { map.Routes[0].RouteId }, map.Routes[0].ToLocationId),
+                Draft(session, map.Routes.Take(3).Select(r => r.RouteId).ToArray(), upper[Math.Min(2, upper.Length - 1)])
+            };
+
+            foreach (var d in drafts)
+            {
+                var baseline = service.Query(state, session, d, upper);
+                var withDigest = service.QueryPrepared(prepared, d, computePlanDigest: true);
+                Assert.That(JsonConvert.SerializeObject(withDigest), Is.EqualTo(JsonConvert.SerializeObject(baseline)));
+
+                var withoutDigest = service.QueryPrepared(prepared, d, computePlanDigest: false);
+                var expectedToken = Newtonsoft.Json.Linq.JObject.FromObject(baseline);
+                var actualToken = Newtonsoft.Json.Linq.JObject.FromObject(withoutDigest);
+                if (withoutDigest.Preview != null && baseline.Preview != null)
+                {
+                    Assert.That(withoutDigest.Preview.PlanDigest, Is.EqualTo(string.Empty));
+                    ((Newtonsoft.Json.Linq.JObject)expectedToken["Preview"]).Remove("PlanDigest");
+                    ((Newtonsoft.Json.Linq.JObject)actualToken["Preview"]).Remove("PlanDigest");
+                }
+                Assert.That(actualToken.ToString(Formatting.None), Is.EqualTo(expectedToken.ToString(Formatting.None)));
+            }
+        }
     }
 }

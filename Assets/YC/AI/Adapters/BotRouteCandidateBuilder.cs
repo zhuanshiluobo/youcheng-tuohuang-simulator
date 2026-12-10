@@ -32,22 +32,26 @@ namespace YC.AI.Adapters
             var eligible = RouteResourceSelectionEffectExecutor.GetSelectableLocations(clientState, session, ctx.MapQuery)
                 .Where(id => session.SelectableLocationUpperBound.Contains(id)).ToArray();
 
+            var candidateIdSet = new HashSet<string>(request.CandidateIds ?? (IEnumerable<string>)Array.Empty<string>(), StringComparer.Ordinal);
+            var prepared = ctx.RouteService.PrepareQuery(clientState, session, eligible);
+            var oppScoreCache = new Dictionary<int, double>();
+
             string commit = RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Commit);
-            if (request.CandidateIds.Contains(commit))
+            if (candidateIdSet.Contains(commit))
             {
                 if (session.Purpose != RouteSelectionPurpose.Exploration || session.MaximumLocations > 1)
                 {
-                    EnumerateMultiLocationCollectionBundles(ctx, clientState, session, binding, request, eligible, commit, output);
+                    EnumerateMultiLocationCollectionBundles(ctx, prepared, session, binding, request, candidateIdSet, oppScoreCache, commit, output);
                 }
                 else
                 {
-                    EnumerateSingleLocationRouteTargets(ctx, clientState, session, binding, request, eligible, commit, output);
+                    EnumerateSingleLocationRouteTargets(ctx, prepared, session, binding, request, candidateIdSet, oppScoreCache, commit, output);
                 }
 
                 if (session.MinimumLocations == 0)
                 {
                     var empty = new RouteSelectionDraft(session.SessionId, 0, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<RouteRecipientChoice>(), "", true);
-                    var emptyProj = ctx.RouteService.Query(clientState, session, empty, eligible);
+                    var emptyProj = ctx.RouteService.QueryPrepared(prepared, empty, computePlanDigest: false);
                     if (emptyProj.Validation.IsValid && emptyProj.Preview != null && emptyProj.Preview.FinalizationValidation.IsValid)
                     {
                         var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
@@ -73,7 +77,7 @@ namespace YC.AI.Adapters
             }
 
             string cancel = RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Cancel);
-            if (session.AllowCancelBeforeCommit && request.CandidateIds.Contains(cancel))
+            if (session.AllowCancelBeforeCommit && candidateIdSet.Contains(cancel))
             {
                 var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
                 cmd.OptionIds.Add(cancel);
@@ -163,6 +167,8 @@ namespace YC.AI.Adapters
 
             var eligible = RouteResourceSelectionEffectExecutor.GetSelectableLocations(clientState, expSession, ctx.MapQuery)
                 .Where(id => expSession.SelectableLocationUpperBound.Contains(id)).ToArray();
+            var prepared = ctx.RouteService.PrepareQuery(clientState, expSession, eligible);
+            var oppScoreCache = new Dictionary<int, double>();
             var seenExp = new HashSet<string>(StringComparer.Ordinal);
             var visitedExpPaths = new HashSet<string>(StringComparer.Ordinal);
             var expQueue = new Queue<(List<string> Routes, List<RouteRecipientChoice> Recipients)>();
@@ -176,12 +182,12 @@ namespace YC.AI.Adapters
                 var (routes, recipients) = expQueue.Dequeue();
                 states++;
                 var d = expDraft.WithSelection(routes, Array.Empty<string>(), recipients);
-                var proj = ctx.RouteService.Query(clientState, expSession, d, eligible);
+                var proj = ctx.RouteService.QueryPrepared(prepared, d, computePlanDigest: false);
                 foreach (var loc in proj.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
                 {
                     if (!loc.IsReachableInOriginalDraft || !seenExp.Add(loc.LocationId)) continue;
                     var sel = expDraft.WithSelection(routes, new[] { loc.LocationId }, recipients);
-                    var selProj = ctx.RouteService.Query(clientState, expSession, sel, eligible);
+                    var selProj = ctx.RouteService.QueryPrepared(prepared, sel, computePlanDigest: false);
                     if (!selProj.Validation.IsValid || selProj.Preview == null || !selProj.Preview.FinalizationValidation.IsValid)
                         continue;
 
@@ -220,7 +226,7 @@ namespace YC.AI.Adapters
                     if (!nextRoute.IsFrontier || nextRoute.FreeReason != RouteFreeReason.None || !nextRoute.CanAffordIfCharged ||
                         routes.Contains(nextRoute.RouteId) || nextRoute.EligibleRecipients.Count == 0)
                         continue;
-                    var bestRec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, nextRoute);
+                    var bestRec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, nextRoute, null, oppScoreCache);
                     if (bestRec == null) continue;
                     var nr = new List<string>(routes) { nextRoute.RouteId };
                     string key = string.Join(",", nr.OrderBy(x => x, StringComparer.Ordinal));
@@ -239,7 +245,8 @@ namespace YC.AI.Adapters
             IMapQueryService mapQuery,
             int selfPlayerId,
             RouteSelectionRouteOption route,
-            Func<RouteRecipient, bool> isLegal = null)
+            Func<RouteRecipient, bool> isLegal = null,
+            Dictionary<int, double> opponentScoreCache = null)
         {
             if (route?.EligibleRecipients == null || route.EligibleRecipients.Count == 0) return null;
             RouteRecipient best = null;
@@ -255,8 +262,16 @@ namespace YC.AI.Adapters
                     int.TryParse(rec.SubjectKey.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out int pid) &&
                     pid != selfPlayerId)
                 {
-                    var pl = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == pid);
-                    oppScore = EstimateOpponentProjectedTotalScore(view, mapQuery, pl);
+                    if (opponentScoreCache != null && opponentScoreCache.TryGetValue(pid, out double cachedOpp))
+                    {
+                        oppScore = cachedOpp;
+                    }
+                    else
+                    {
+                        var pl = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == pid);
+                        oppScore = EstimateOpponentProjectedTotalScore(view, mapQuery, pl);
+                        if (opponentScoreCache != null) opponentScoreCache[pid] = oppScore;
+                    }
                 }
                 if (best == null || oppScore < bestProjScore)
                 {
@@ -382,11 +397,12 @@ namespace YC.AI.Adapters
 
         private static void EnumerateMultiLocationCollectionBundles(
             CandidateEvaluationContext ctx,
-            GameState clientState,
+            RouteResourceSelectionService.PreparedQuery prepared,
             RouteSelectionSession session,
             RouteSelectionRequestBinding binding,
             InteractionView request,
-            string[] eligible,
+            HashSet<string> candidateIdSet,
+            Dictionary<int, double> oppScoreCache,
             string commit,
             List<BotCandidate> output)
         {
@@ -434,7 +450,7 @@ namespace YC.AI.Adapters
                 if (cap <= 0) return new List<string>();
                 var candidates = (proj.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
                     .Where(l => (l.IsReachableInOriginalDraft || l.IsFreeCollection) &&
-                                request.CandidateIds.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, l.LocationId)))
+                                candidateIdSet.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, l.LocationId)))
                     .ToList();
 
                 if (ctx.Round >= 7 && candidates.Count > cap)
@@ -483,7 +499,7 @@ namespace YC.AI.Adapters
             {
                 if (locIds.Count < Math.Max(1, session.MinimumLocations)) return false;
                 var selected = new RouteSelectionDraft(session.SessionId, expansionDepth, routes, locIds, recipients);
-                var selectedProj = ctx.RouteService.Query(clientState, session, selected, eligible);
+                var selectedProj = ctx.RouteService.QueryPrepared(prepared, selected, computePlanDigest: false);
                 if (!selectedProj.Validation.IsValid || selectedProj.Preview == null || !selectedProj.Preview.FinalizationValidation.IsValid)
                     return false;
 
@@ -494,7 +510,7 @@ namespace YC.AI.Adapters
                     answer.Add(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, r.RouteId, r.ReceiverSubjectKey));
 
                 if (answer.Count < request.MinSelections || answer.Count > request.MaxSelections ||
-                    answer.Any(id => !request.CandidateIds.Contains(id)))
+                    answer.Any(id => !candidateIdSet.Contains(id)))
                     return false;
 
                 string key = string.Join(",", locIds.OrderBy(x => x, StringComparer.Ordinal)) + "|" + string.Join(",", routes.OrderBy(x => x, StringComparer.Ordinal));
@@ -521,7 +537,7 @@ namespace YC.AI.Adapters
             var curRoutes = new List<string>();
             var curRecipients = new List<RouteRecipientChoice>();
             var baseDraft = new RouteSelectionDraft(session.SessionId, 0, curRoutes, Array.Empty<string>(), curRecipients);
-            var curProj = ctx.RouteService.Query(clientState, session, baseDraft, eligible);
+            var curProj = ctx.RouteService.QueryPrepared(prepared, baseDraft, computePlanDigest: false);
             var curLocs = PickBestLocations(curProj, 0);
             TryEmitBundle(curRoutes, curRecipients, 0, curLocs, "free");
 
@@ -543,14 +559,14 @@ namespace YC.AI.Adapters
 
                 foreach (var route in frontier)
                 {
-                    var rec = SelectBestTollRecipient(view, ctx.MapQuery, ctx.PlayerId, route, r => request.CandidateIds.Contains(
-                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)));
+                    var rec = SelectBestTollRecipient(view, ctx.MapQuery, ctx.PlayerId, route, r => candidateIdSet.Contains(
+                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)), oppScoreCache);
                     if (rec == null) continue;
 
                     var trialRoutes = new List<string>(curRoutes) { route.RouteId };
                     var trialRecs = new List<RouteRecipientChoice>(curRecipients) { new RouteRecipientChoice(route.RouteId, rec.SubjectKey) };
                     var trialDraft = new RouteSelectionDraft(session.SessionId, depth, trialRoutes, Array.Empty<string>(), trialRecs);
-                    var trialProj = ctx.RouteService.Query(clientState, session, trialDraft, eligible);
+                    var trialProj = ctx.RouteService.QueryPrepared(prepared, trialDraft, computePlanDigest: false);
                     var trialLocs = PickBestLocations(trialProj, trialRoutes.Count);
 
                     double addedVal = trialLocs.Where(l => !curLocSet.Contains(l)).Sum(EstimateLocationRawValue);
@@ -587,13 +603,13 @@ namespace YC.AI.Adapters
                             .ToList();
                         foreach (var r2 in nextFrontier)
                         {
-                            var rec2 = SelectBestTollRecipient(view, ctx.MapQuery, ctx.PlayerId, r2, r => request.CandidateIds.Contains(
-                                RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, r2.RouteId, r.SubjectKey)));
+                            var rec2 = SelectBestTollRecipient(view, ctx.MapQuery, ctx.PlayerId, r2, r => candidateIdSet.Contains(
+                                RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, r2.RouteId, r.SubjectKey)), oppScoreCache);
                             if (rec2 == null) continue;
                             var t2Routes = new List<string>(br.TrialRoutes) { r2.RouteId };
                             var t2Recs = new List<RouteRecipientChoice>(br.TrialRecs) { new RouteRecipientChoice(r2.RouteId, rec2.SubjectKey) };
                             var t2Draft = new RouteSelectionDraft(session.SessionId, depth + 1, t2Routes, Array.Empty<string>(), t2Recs);
-                            var t2Proj = ctx.RouteService.Query(clientState, session, t2Draft, eligible);
+                            var t2Proj = ctx.RouteService.QueryPrepared(prepared, t2Draft, computePlanDigest: false);
                             var t2Locs = PickBestLocations(t2Proj, t2Routes.Count);
                             double v2 = t2Locs.Where(l => !curLocSet.Contains(l)).Sum(EstimateLocationRawValue);
                             if (v2 > bestSecondVal)
@@ -626,17 +642,18 @@ namespace YC.AI.Adapters
 
             if (output.Count == 0)
             {
-                EnumerateSingleLocationRouteTargets(ctx, clientState, session, binding, request, eligible, commit, output);
+                EnumerateSingleLocationRouteTargets(ctx, prepared, session, binding, request, candidateIdSet, oppScoreCache, commit, output);
             }
         }
 
         private static void EnumerateSingleLocationRouteTargets(
             CandidateEvaluationContext ctx,
-            GameState clientState,
+            RouteResourceSelectionService.PreparedQuery prepared,
             RouteSelectionSession session,
             RouteSelectionRequestBinding binding,
             InteractionView request,
-            string[] eligible,
+            HashSet<string> candidateIdSet,
+            Dictionary<int, double> oppScoreCache,
             string commit,
             List<BotCandidate> output)
         {
@@ -654,16 +671,16 @@ namespace YC.AI.Adapters
                 var (routes, recipients) = queue.Dequeue();
                 exploredStates++;
                 var draft = new RouteSelectionDraft(session.SessionId, routes.Count, routes, Array.Empty<string>(), recipients);
-                var projection = ctx.RouteService.Query(clientState, session, draft, eligible);
+                var projection = ctx.RouteService.QueryPrepared(prepared, draft, computePlanDigest: false);
 
                 foreach (var loc in projection.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
                 {
                     if ((!loc.IsReachableInOriginalDraft && !loc.IsFreeCollection) || !seenLocations.Add(loc.LocationId)) continue;
                     string locCandidate = RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, loc.LocationId);
-                    if (!request.CandidateIds.Contains(locCandidate)) continue;
+                    if (!candidateIdSet.Contains(locCandidate)) continue;
 
                     var selected = new RouteSelectionDraft(session.SessionId, routes.Count, routes, new[] { loc.LocationId }, recipients);
-                    var selectedProj = ctx.RouteService.Query(clientState, session, selected, eligible);
+                    var selectedProj = ctx.RouteService.QueryPrepared(prepared, selected, computePlanDigest: false);
                     if (!selectedProj.Validation.IsValid || selectedProj.Preview == null || !selectedProj.Preview.FinalizationValidation.IsValid)
                         continue;
 
@@ -671,7 +688,7 @@ namespace YC.AI.Adapters
                     foreach (var r in recipients)
                         answer.Add(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, r.RouteId, r.ReceiverSubjectKey));
                     if (answer.Count < request.MinSelections || answer.Count > request.MaxSelections ||
-                        answer.Any(id => !request.CandidateIds.Contains(id)))
+                        answer.Any(id => !candidateIdSet.Contains(id)))
                         continue;
 
                     var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
@@ -696,8 +713,8 @@ namespace YC.AI.Adapters
                 {
                     if (!route.IsFrontier || route.FreeReason != RouteFreeReason.None || !route.CanAffordIfCharged || routes.Contains(route.RouteId))
                         continue;
-                    var rec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, route, r => request.CandidateIds.Contains(
-                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)));
+                    var rec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, route, r => candidateIdSet.Contains(
+                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)), oppScoreCache);
                     if (rec == null) continue;
 
                     var nextRoutes = new List<string>(routes) { route.RouteId };

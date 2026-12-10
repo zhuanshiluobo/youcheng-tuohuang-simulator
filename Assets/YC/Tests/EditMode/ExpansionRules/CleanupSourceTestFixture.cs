@@ -56,7 +56,7 @@ end
         internal ZoneInstanceState Storage => State.ItemZones.Zones.Single(z => z.ParentId == CardId && z.LocalZoneId == "markers");
 
         internal CleanupSourceTestFixture(IsolatedTestArtifacts artifacts, bool legacyResource = false, int initialMarkers = 6, bool mandatory = false, string bodyOverride = null, bool replenish = false, int playerCount = 3, bool storageResponse = false,
-            int markerSupply = 6, int additionalCarriers = 0, bool mixedMarkers = false, bool concurrent = false, bool inMemoryInput = false, bool lateGrant = false, bool lateRepeat = false)
+            int markerSupply = 6, int additionalCarriers = 0, bool mixedMarkers = false, bool concurrent = false, bool inMemoryInput = false, bool lateGrant = false, bool lateRepeat = false, int startPlayerId = 1)
         {
             Artifacts = artifacts;
             string installed = Path.Combine(Directory.GetCurrentDirectory(), "Assets/StreamingAssets/Content/core");
@@ -182,7 +182,7 @@ return {Effect.Choice({player=ctx.playerId,interactionType='effect.choice.execut
             AbilitySourceLuaCatalog.Register(Registry, pack);
             if (!inMemoryInput) artifacts.RecordContent("008正式装载", ContentRoot, pack.ContentHash);
             var initial = new GameState { GameId = "qy008.isolated", ContentPackHash = pack.ContentHash, MapId = map.MapId,
-                LaunchPlayerOrder = order.ToList(), Round = 1, MaxRounds = 8, ActionRound = 1, CurrentPlayerId = 1, StartPlayerId = 1, Phase = GamePhase.Cleanup,
+                LaunchPlayerOrder = order.ToList(), Round = 1, MaxRounds = 8, ActionRound = 1, CurrentPlayerId = startPlayerId, StartPlayerId = startPlayerId, Phase = GamePhase.Cleanup,
                 RuleConfiguration = new GameRuleConfiguration { MapId = map.MapId, PlayerCount = playerCount, ContentPackHash = pack.ContentHash, EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" },
                     PlayerStageSchedulingMode = concurrent ? PlayerStageSchedulingMode.Concurrent : PlayerStageSchedulingMode.Sequential },
                 ContentDefinitions = new GameContentDefinitions { AbilitySources = Registry.AbilityDeclarations.ToList(), Facilities = pack.CreateFacilities().ToList(),
@@ -203,13 +203,14 @@ return {Effect.Choice({player=ctx.playerId,interactionType='effect.choice.execut
             // 清楚标记的隔离初始库存；不是正常游戏验收或对原存档的修改。
             foreach (var marker in State.ItemZones.Items.Where(i => i.TypeId == "core.player_marker" && i.OwnerSubject.PlayerId == 1).Take(initialMarkers)) marker.ZoneId = Storage.ZoneId;
             Rounds = new RoundExecutionService(Registry);
-            var chain = new RoundMainChainBuilder().Build(State.GameId, "", 1, order, 1);
-            var main = chain.Nodes.Single(n => n.NodeTypeId == RoundMainlineNodeTypeIds.PlayerCleanupWindow && n.PlayerId == 1);
+            var roundOrder = new TurnOrderService().GetTurnOrder(State, startPlayerId).ToList();
+            var chain = new RoundMainChainBuilder().Build(State.GameId, "", 1, roundOrder, startPlayerId);
+            var main = chain.Nodes.Single(n => n.NodeTypeId == RoundMainlineNodeTypeIds.PlayerCleanupWindow && n.PlayerId == startPlayerId);
             State.EffectRuntime.MainNodes.AddRange(chain.Nodes);
             foreach (var previous in chain.Nodes.Where(n => n.MainlineIndex < main.MainlineIndex)) previous.Status = EffectNodeStatus.Completed;
             State.EffectRuntime.ActiveMainNodeId = main.NodeId; State.EffectRuntime.FirstMainNodeId = chain.FirstNodeId; State.EffectRuntime.CurrentRoundExecutionId = chain.RoundExecutionId;
-            State.EffectRuntime.CurrentRoundNumber = 1; State.EffectRuntime.CurrentRoundStartPlayerId = 1; State.EffectRuntime.PlayerOrderSnapshot = order.ToList();
-            RootId = Engine.CreateRoot(EffectSpec.Create(RoundExecutionService.MainlineEffectTypeId, Object("mainNodeId", NormalizedValue.CreateString(main.NodeId)), 1));
+            State.EffectRuntime.CurrentRoundNumber = 1; State.EffectRuntime.CurrentRoundStartPlayerId = startPlayerId; State.EffectRuntime.PlayerOrderSnapshot = new List<int>(chain.PlayerOrderSnapshot);
+            RootId = Engine.CreateRoot(EffectSpec.Create(RoundExecutionService.MainlineEffectTypeId, Object("mainNodeId", NormalizedValue.CreateString(main.NodeId)), startPlayerId));
             main.ExecutionEffectId = RootId; main.Status = EffectNodeStatus.Running; Drain();
         }
         internal void Drain()

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -58,6 +59,195 @@ namespace YC.Infrastructure.Lua
             CoreModules.Basic |
             CoreModules.Bit32;
 
+        private const int MaxCompiledChunkCacheEntries = 512;
+        private static readonly ConcurrentDictionary<string, byte[]> CompiledChunkCache =
+            new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
+
+        private sealed class SandboxedGlobalEntry
+        {
+            public string Key;
+            public DataType Kind;
+            public double NumberValue;
+            public string StringValue;
+            public CallbackFunction Callback;
+            public SandboxedGlobalEntry[] Children;
+
+            public DynValue MaterializeValue(Script script, out Table createdTable)
+            {
+                createdTable = null;
+                switch (Kind)
+                {
+                    case DataType.Nil: return DynValue.Nil;
+                    case DataType.Boolean: return DynValue.NewBoolean(NumberValue != 0);
+                    case DataType.Number: return DynValue.NewNumber(NumberValue);
+                    case DataType.String: return DynValue.NewString(StringValue);
+                    case DataType.ClrFunction: return DynValue.NewCallback(Callback);
+                    case DataType.Table:
+                        createdTable = new Table(script);
+                        for (int i = 0; i < Children.Length; i++)
+                        {
+                            var child = Children[i];
+                            createdTable.Set(child.Key, child.MaterializeValue(script, out _));
+                        }
+                        return DynValue.NewTable(createdTable);
+                    default:
+                        throw new InvalidOperationException("unsupported_sandbox_template_kind:" + Kind);
+                }
+            }
+        }
+
+        private static readonly SandboxedGlobalEntry[] SandboxedGlobalTemplate = BuildSandboxedGlobalTemplate();
+
+        private static SandboxedGlobalEntry[] BuildSandboxedGlobalTemplate()
+        {
+            try
+            {
+                var templateScript = new Script(SandboxedModules);
+                if (!TryCaptureTableEntries(templateScript.Globals, templateScript.Globals, out var entries))
+                    return null;
+                return entries;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static bool TryCaptureTableEntries(Table table, Table rootGlobals, out SandboxedGlobalEntry[] entries)
+        {
+            if (table == null || table.MetaTable != null)
+            {
+                entries = null;
+                return false;
+            }
+
+            var list = new List<SandboxedGlobalEntry>();
+            foreach (var pair in table.Pairs)
+            {
+                if (pair.Key.Type != DataType.String)
+                {
+                    entries = null;
+                    return false;
+                }
+                string key = pair.Key.String;
+                if (ReferenceEquals(table, rootGlobals) && key == "_G")
+                    continue;
+
+                var val = pair.Value;
+                switch (val.Type)
+                {
+                    case DataType.Nil:
+                    case DataType.Boolean:
+                    case DataType.Number:
+                    case DataType.String:
+                    case DataType.ClrFunction:
+                        list.Add(new SandboxedGlobalEntry
+                        {
+                            Key = key,
+                            Kind = val.Type,
+                            NumberValue = val.Type == DataType.Boolean ? (val.Boolean ? 1.0 : 0.0) : val.Number,
+                            StringValue = val.String,
+                            Callback = val.Callback
+                        });
+                        break;
+                    case DataType.Table:
+                        if (ReferenceEquals(val.Table, rootGlobals) ||
+                            !TryCaptureTableEntries(val.Table, rootGlobals, out var children))
+                        {
+                            entries = null;
+                            return false;
+                        }
+                        list.Add(new SandboxedGlobalEntry
+                        {
+                            Key = key,
+                            Kind = DataType.Table,
+                            Children = children
+                        });
+                        break;
+                    default:
+                        entries = null;
+                        return false;
+                }
+            }
+
+            entries = list.ToArray();
+            return true;
+        }
+
+        internal static Script CreateSandboxedScript()
+        {
+            var template = SandboxedGlobalTemplate;
+            if (template == null)
+                return new Script(SandboxedModules);
+
+            var script = new Script(CoreModules.None);
+            Table stringTable = null;
+            for (int i = 0; i < template.Length; i++)
+            {
+                var entry = template[i];
+                var value = entry.MaterializeValue(script, out var createdTable);
+                script.Globals.Set(entry.Key, value);
+                if (entry.Key == "string" && createdTable != null)
+                    stringTable = createdTable;
+            }
+
+            script.Globals.Set("_G", DynValue.NewTable(script.Globals));
+            if (stringTable != null)
+                MoonSharp.Interpreter.CoreLib.StringModule.MoonSharpInit(script.Globals, stringTable);
+            return script;
+        }
+
+        internal static DynValue LoadCompiledOrString(Script script, string source, string contentHash, string chunkName)
+        {
+            if (!string.IsNullOrEmpty(source) && !source.StartsWith(MoonSharp.Interpreter.CoreLib.StringModule.BASE64_DUMP_HEADER, StringComparison.Ordinal))
+            {
+                string cacheKey = !string.IsNullOrEmpty(contentHash)
+                    ? contentHash + "\0" + (chunkName ?? string.Empty)
+                    : source.Length.ToString(CultureInfo.InvariantCulture) + "\0" + (chunkName ?? string.Empty) + "\0" + source;
+
+                if (!CompiledChunkCache.TryGetValue(cacheKey, out var bytecode))
+                {
+                    try
+                    {
+                        var compiler = new Script(CoreModules.None);
+                        DynValue compiled = compiler.LoadString(source, null, chunkName);
+                        using var dumpStream = new MemoryStream();
+                        compiler.Dump(compiled, dumpStream);
+                        bytecode = dumpStream.ToArray();
+                        if (bytecode != null && bytecode.Length > 0)
+                        {
+                            if (CompiledChunkCache.Count >= MaxCompiledChunkCacheEntries)
+                                CompiledChunkCache.Clear();
+                            CompiledChunkCache.TryAdd(cacheKey, bytecode);
+                        }
+                    }
+                    catch (SyntaxErrorException)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        bytecode = null;
+                    }
+                }
+
+                if (bytecode != null && bytecode.Length > 0)
+                {
+                    try
+                    {
+                        using var loadStream = new MemoryStream(bytecode, writable: false);
+                        return script.LoadStream(loadStream, null, chunkName);
+                    }
+                    catch (Exception)
+                    {
+                        // 回退到源码加载，保证语义完全一致。
+                    }
+                }
+            }
+
+            return script.LoadString(source, null, chunkName);
+        }
+
         private readonly LuaExecutionBudget _budget;
         private readonly Func<Stopwatch> startExecutionClock;
 
@@ -98,7 +288,7 @@ namespace YC.Infrastructure.Lua
             try
             {
                 // 只允许显式注册的回调；本宿主不注册任何 UserData，因此 Lua 永远拿不到 CLR 对象。
-                Script script = new Script(SandboxedModules);
+                Script script = CreateSandboxedScript();
                 script.Options.DebugPrint = _ => { };
                 InstallForbiddenGlobals(script, guard);
 
@@ -114,7 +304,7 @@ namespace YC.Infrastructure.Lua
                 InstallSourceFactsApi(script, context, guard);
                 if (context.ResponseKind != "settlementAvailability" && context.ResponseKind != "abilityRuleQuery" && context.ResponseKind != "operatorDispatchPatches") InstallSettlementConstructors(script, guard);
 
-                DynValue chunk = script.LoadString(definition.Source, null, definition.ContentId);
+                DynValue chunk = LoadCompiledOrString(script, definition.Source, definition.ContentHash, definition.ContentId);
                 Coroutine chunkCoroutine = script.CreateCoroutine(chunk).Coroutine;
                 DynValue handler = ResumeWithBudget(chunkCoroutine, Array.Empty<DynValue>(), guard);
                 if (!string.IsNullOrEmpty(context.EntryPoint)) handler = handler.Type == DataType.Table ? handler.Table.Get(context.EntryPoint) : script.Globals.Get(context.EntryPoint);

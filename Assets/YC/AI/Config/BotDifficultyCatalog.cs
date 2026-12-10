@@ -33,10 +33,10 @@ namespace YC.AI.Config
     [Serializable]
     public sealed class BotParameterBundle
     {
-        public string BundleVersion = "yc.bot_bundle.v2";
+        public string BundleVersion = "yc.bot_bundle.v3";
         public string DifficultyId = "hard";
         public string StyleId = "balanced";
-        public string RouteStrategyId = "redzone";
+        public string RouteStrategyId = "auto";
         public string FallbackBundleId = "random_baseline";
         public ValueProfile ValueProfile;
         public TacticalScoringOptions ScoringOptions = new TacticalScoringOptions();
@@ -60,13 +60,18 @@ namespace YC.AI.Config
 
         public static BotParameterBundle CreateBundle(BotDifficultyId difficulty, BotRelationStyleId style, BotRouteStrategyId route)
         {
-            var profile = difficulty == BotDifficultyId.Hard || difficulty == BotDifficultyId.Normal
+            bool isTrainedTier = difficulty == BotDifficultyId.Hard || difficulty == BotDifficultyId.Normal;
+            var profile = isTrainedTier
                 ? (route == BotRouteStrategyId.Camp ? ValueProfileFactory.CreateCampRouteProfile() : ValueProfileFactory.CreateRedZoneRouteProfile())
                 : ValueProfileFactory.CreateDefault();
             var opts = new TacticalScoringOptions
             {
-                EnableDynamicRouteStance = route == BotRouteStrategyId.Auto &&
-                                           (difficulty == BotDifficultyId.Hard || difficulty == BotDifficultyId.Normal)
+                EnableDynamicRouteStance = isTrainedTier && route == BotRouteStrategyId.Auto,
+                FixedRouteStance = isTrainedTier
+                    ? (route == BotRouteStrategyId.Camp ? StrategicRouteStance.Camp
+                        : route == BotRouteStrategyId.RedZone ? StrategicRouteStance.RedZone
+                        : StrategicRouteStance.Undecided)
+                    : StrategicRouteStance.Undecided
             };
 
             switch (difficulty)
@@ -186,7 +191,7 @@ namespace YC.AI.Config
 
         public static IBotPolicy CreatePolicy(BotDifficultyId difficulty, BotRelationStyleId style, IMapQueryService mapQuery)
         {
-            return CreatePolicy(difficulty, style, BotRouteStrategyId.RedZone, mapQuery);
+            return CreatePolicy(difficulty, style, BotRouteStrategyId.Auto, mapQuery);
         }
 
         public static IBotPolicy CreatePolicy(BotDifficultyId difficulty, BotRelationStyleId style, BotRouteStrategyId route, IMapQueryService mapQuery)

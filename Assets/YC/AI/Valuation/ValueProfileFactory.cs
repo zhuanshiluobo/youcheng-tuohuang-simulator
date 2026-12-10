@@ -11,7 +11,7 @@ namespace YC.AI.Valuation
     /// </summary>
     public static class ValueProfileFactory
     {
-        public static ValueProfile CreateDefault(string profileVersion = "yc.value_profile.v1")
+        public static ValueProfile CreateDefault(string profileVersion = "yc.value_profile.l3_20261209")
         {
             var profile = new ValueProfile
             {
@@ -427,7 +427,7 @@ namespace YC.AI.Valuation
         /// <summary>
         /// 蹲坑基建路线预设（高城市样式缺口权重 + 强特殊行动消化动数，基于 Track B v4 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v5")
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v6")
         {
             var profile = CreateDefault(profileVersion);
             profile.OpponentHarmWeight = 0.37;
@@ -452,7 +452,7 @@ namespace YC.AI.Valuation
         /// <summary>
         /// 主动进红区路线预设（强化红区发育与全盘满建房推进、抑制无收益裸移城，基于 Track B v4 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v5")
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v6")
         {
             var profile = CreateDefault(profileVersion);
             profile.OpponentHarmWeight = 0.37;
@@ -481,6 +481,9 @@ namespace YC.AI.Valuation
             {
                 profile.RoundConversionCurves[key] = new double[8];
             }
+            profile.EffectRoundCurves.Clear();
+            profile.EnvironmentProfiles.Clear();
+            profile.EntrepreneurProfiles.Clear();
             return profile;
         }
 

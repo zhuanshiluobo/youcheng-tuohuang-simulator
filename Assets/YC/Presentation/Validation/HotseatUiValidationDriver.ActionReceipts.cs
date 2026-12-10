@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -422,10 +422,27 @@ namespace YC.Presentation.Validation
                 if (State.GameId != action.GameId || State.ContentPackHash != action.ContentHash)
                     StopObservedAction(action, "pending_action_scope_changed");
                 var nodes = action.Roots.Select(id => State.EffectRuntime.EffectNodes.SingleOrDefault(n => n.EffectId == id)).ToArray();
-                if (nodes.Any(n => n == null || n.Status == EffectNodeStatus.Failed)) StopObservedAction(action, "accepted_action_effect_missing_or_failed");
-                action.StateObserved |= ObservedActionState(action);
-                if (!nodes.All(n => n.Status == EffectNodeStatus.Completed)) continue;
-                if (!action.StateObserved) StopObservedAction(action, "completed_effect_without_actual_action_state");
+                bool roundCompacted = action.BeforeBoundary != null &&
+                    State.Round > action.BeforeBoundary.Round &&
+                    (State.EffectRuntime.Compaction?.CompactedThroughRound ?? 0) >= action.BeforeBoundary.Round &&
+                    State.EffectRuntime.Status == EffectRuntimeStatus.Active &&
+                    string.IsNullOrEmpty(State.EffectRuntime.LastFaultCode);
+                bool compactedHarvestSettled = roundCompacted &&
+                    action.Key == "action:harvest" &&
+                    !nodes.Any(n => n != null && n.Status != EffectNodeStatus.Completed) &&
+                    (string.IsNullOrEmpty(action.RequestId) ||
+                     !State.EffectRuntime.InteractionRequests.Any(r => r.GetStableInteractionId() == action.RequestId && r.Status == "open"));
+                if (compactedHarvestSettled)
+                {
+                    action.StateObserved = true;
+                }
+                else
+                {
+                    if (nodes.Any(n => n == null || n.Status == EffectNodeStatus.Failed)) StopObservedAction(action, "accepted_action_effect_missing_or_failed");
+                    action.StateObserved |= ObservedActionState(action);
+                    if (!nodes.All(n => n.Status == EffectNodeStatus.Completed)) continue;
+                    if (!action.StateObserved) StopObservedAction(action, "completed_effect_without_actual_action_state");
+                }
                 action.Completed = true; verifiedActionReceipts[action.Key] = action;
                 if (action.Cover) Covered(action.Key);
                 if (CampaignMode && (action.Kind == GameCommandKind.DeployInfluence || action.Kind == GameCommandKind.ExploreLocation ||

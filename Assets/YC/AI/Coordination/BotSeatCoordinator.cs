@@ -45,6 +45,22 @@ namespace YC.AI.Coordination
         public bool TurnMoveCityCostRejected;
     }
 
+    [Serializable]
+    public sealed class BotDecisionTiming
+    {
+        public double ObservationMs;
+        public double ProfileMs;
+        public double LedgerMs;
+        public double StrategicMs;
+        public double EnumerateMs;
+        public double FilterMs;
+        public double ScoreMs;
+        public double MintMs;
+        public double TotalMs;
+        public int AllCandidateCount;
+        public int SelectableCandidateCount;
+    }
+
     public sealed class BotPreparedDecision
     {
         public int PlayerId;
@@ -55,6 +71,7 @@ namespace YC.AI.Coordination
         public BotDecision Decision;
         public GameCommand MintedCommand;
         public bool UsedFallback;
+        public BotDecisionTiming Timing;
     }
 
     public sealed class BotRunReport
@@ -130,7 +147,10 @@ namespace YC.AI.Coordination
                 return false;
             }
 
+            long tTotal0 = Stopwatch.GetTimestamp();
+            double toMs = 1000.0 / Stopwatch.Frequency;
             var observation = BotObservationBuilder.Build(playerProjectedView, playerId);
+            long tObs1 = Stopwatch.GetTimestamp();
             if (observation != null && observation.PublicDefinitions == null)
                 observation.PublicDefinitions = publicDefinitions;
             if (!ShouldBotAct(observation))
@@ -172,16 +192,24 @@ namespace YC.AI.Coordination
             }
 
             // 自动同步 P4 交互账本（直接记账+去重）与 P5 长期上下文（按当前规则环境与席位企业家解析生效的第三层参数包）
+            long tProf0 = Stopwatch.GetTimestamp();
             var tacticalPolicy = runtime.Policy as TacticalDecisionService;
             var profileSvc = tacticalPolicy != null
                 ? tacticalPolicy.ResolveProfileForObservation(observation, runtime.StrategicContext)
                 : defaultValueProfile;
+            long tProf1 = Stopwatch.GetTimestamp();
             ledgerService.SyncFromView(runtime.Ledger, playerProjectedView, profileSvc);
+            long tLedger1 = Stopwatch.GetTimestamp();
+            long tStrat0 = tLedger1;
+            long tStrat1 = tStrat0;
             if (tacticalPolicy != null && tacticalPolicy.Options.EnableStrategicBonus)
             {
                 runtime.StrategicContext = strategicService.UpdateIfNeeded(runtime.StrategicContext, observation, profileSvc);
+                tStrat1 = Stopwatch.GetTimestamp();
                 // 路线姿态或企业家刚更新后重新解析一次生效第三层配置，保证候选枚举立即可见最新配置
+                long tProf2Start = tStrat1;
                 profileSvc = tacticalPolicy.ResolveProfileForObservation(observation, runtime.StrategicContext);
+                tProf1 += Stopwatch.GetTimestamp() - tProf2Start;
             }
 
             if (runtime.OperationIntent != null && runtime.OperationIntent.IsActive)
@@ -205,12 +233,14 @@ namespace YC.AI.Coordination
 
             beforeDecision?.Invoke(runtime, observation);
 
+            long tEnum0 = Stopwatch.GetTimestamp();
             var candidates = candidateAdapter.EnumerateCandidates(
                 observation,
                 runtime.OperationIntent,
                 allowOptionalInsertions,
                 valueProfileService: profileSvc,
                 strategicContext: runtime.StrategicContext);
+            long tEnum1 = Stopwatch.GetTimestamp();
             if (candidates.Count == 0)
             {
                 skipReason = "no_candidates";
@@ -237,6 +267,7 @@ namespace YC.AI.Coordination
                      !runtime.InteractionInsertionInvokeCounts.TryGetValue(BuildInsertionKey(c), out int cnt) ||
                      cnt < 1)).ToList();
             }
+            long tFilter1 = Stopwatch.GetTimestamp();
 
             if (selectable.Count == 0)
             {
@@ -281,9 +312,11 @@ namespace YC.AI.Coordination
                 chosenDecision.FallbackReason = string.IsNullOrEmpty(runtime.LastDiagnostic) ? "empty_policy_selection" : runtime.LastDiagnostic;
                 selected = selectable.First(c => c.CandidateId == chosenDecision.SelectedCandidateId);
             }
+            long tScore1 = Stopwatch.GetTimestamp();
 
             var mintedCommand = GameCommandDto.FromCommand(selected.Command).ToCommand();
             mintedCommand.CommandId = $"bot-p{playerId}-r{observation.StateRevision}-n{++runtime.MintedCommandSequence}-{Guid.NewGuid():N}";
+            long tMint1 = Stopwatch.GetTimestamp();
 
             prepared = new BotPreparedDecision
             {
@@ -294,7 +327,21 @@ namespace YC.AI.Coordination
                 SelectedCandidate = selected,
                 Decision = chosenDecision,
                 MintedCommand = mintedCommand,
-                UsedFallback = usedFallback
+                UsedFallback = usedFallback,
+                Timing = new BotDecisionTiming
+                {
+                    ObservationMs = (tObs1 - tTotal0) * toMs,
+                    ProfileMs = (tProf1 - tProf0) * toMs,
+                    LedgerMs = (tLedger1 - tProf1) * toMs,
+                    StrategicMs = (tStrat1 - tStrat0) * toMs,
+                    EnumerateMs = (tEnum1 - tEnum0) * toMs,
+                    FilterMs = (tFilter1 - tEnum1) * toMs,
+                    ScoreMs = (tScore1 - tFilter1) * toMs,
+                    MintMs = (tMint1 - tScore1) * toMs,
+                    TotalMs = (tMint1 - tTotal0) * toMs,
+                    AllCandidateCount = candidates.Count,
+                    SelectableCandidateCount = selectable.Count
+                }
             };
             return true;
         }

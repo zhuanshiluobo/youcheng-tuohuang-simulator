@@ -34,7 +34,7 @@ namespace YC.Application.Interactions
             var args = NormalizedValue.CreateObject(argumentFields);
             var phase = CommandPhasePolicy.ValidatePhase(state, command.Kind); if (!phase.IsValid) return CommandResult.Invalid(phase);
             var executor = rounds?.CreateCommandExecutor(state) ?? new EffectTreeExecutor(state, registry);
-            if (!executor.TryInvokeAbilityAction(command.PlayerId, P("optionId"), P("requestId"), P("factsDigest"), P("contentHash"), command.CommandId, args, out var ownerId, out string reason)) return Invalid(reason);
+            if (!executor.TryInvokeAbilityAction(command.PlayerId, P("optionId"), P("requestId"), P("factsDigest"), P("contentHash"), command.CommandId, args, out var ownerId, out string reason, commandOwnsWork)) return Invalid(reason);
             var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted) return Paused(state);
             var owner = executor.GetNode(ownerId);

@@ -99,7 +99,7 @@ namespace YC.Infrastructure.Multiplayer
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
                 SteamAvatarCache.Changed += OnAvatarChanged;
                 bool useSteamLobby = true;
-#if DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE
+#if DEVELOPMENT_BUILD || YC_EOS_ACCEPTANCE || YC_CROSSPLAY_FIXTURE
                 // 仅用于按房间号对照 EOS 数据线路。中继或直连仍由 EOS 的策略决定。
                 useSteamLobby = hosting || Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-test-eos-data") < 0;
 #endif

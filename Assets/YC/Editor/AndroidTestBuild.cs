@@ -89,6 +89,10 @@ namespace YC.Editor
                     if (Environment.GetEnvironmentVariable("YC_QA_GENERIC_PAYLOAD_COMPARISON") == "1")
                         defines.Add("YC_QA_GENERIC_PAYLOAD_COMPARISON");
                 }
+                if (Environment.GetEnvironmentVariable("YC_CROSSPLAY_FIXTURE") == "1")
+                {
+                    defines.Add("YC_CROSSPLAY_FIXTURE");
+                }
                 var result = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
                     scenes = EditorBuildSettings.scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray(),
                     locationPathName = output, target = BuildTarget.Android, options = BuildOptions.None,

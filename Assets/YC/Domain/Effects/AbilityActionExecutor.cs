@@ -40,6 +40,15 @@ namespace YC.Domain.Effects
             return found != null && (found.Phase == "activated" || found.Phase == "body" || found.Phase == "completed") &&
                 registry.HasBuiltinEmptyActionArgumentProtocol(found.ActionId);
         }
+
+        internal static bool CanRunInCommandWork(GameState state, EffectNodeRuntimeState node, EffectRegistry registry, EffectRegistration registration)
+        {
+            if (node == null || registry == null || registration == null ||
+                (node.EffectTypeId != TypeId && node.EffectTypeId != DirectTypeId) ||
+                registration.DefinitionVersion != Version || !registration.Executor.Equals((Func<EffectExecutionContext, EffectStepResult>)Execute))
+                return false;
+            return registry.CanRunActionCatalogInCommandWork || CanRecycleClosedContinuation(state, node, registry, registration);
+        }
         public static string Digest(NormalizedValue value)
         { using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value.ToDeterministicString())).Select(b => b.ToString("x2", CultureInfo.InvariantCulture))); }
         public static NormalizedValue CostValue(ResourceSet value) => Object("Originium", NormalizedValue.CreateInteger(value.Originium), "OriginiumShard", NormalizedValue.CreateInteger(value.OriginiumShard),
@@ -384,6 +393,10 @@ namespace YC.Domain.Effects
     {
         public bool TryInvokeAbilityAction(int player, string optionId, string requestId, string factsDigest, string contentHash, string commandId,
             NormalizedValue arguments, out string invocationOwnerId, out string diagnostic)
+            => TryInvokeAbilityAction(player, optionId, requestId, factsDigest, contentHash, commandId, arguments, out invocationOwnerId, out diagnostic, commandOwnsWork: false);
+
+        internal bool TryInvokeAbilityAction(int player, string optionId, string requestId, string factsDigest, string contentHash, string commandId,
+            NormalizedValue arguments, out string invocationOwnerId, out string diagnostic, bool commandOwnsWork)
         {
             invocationOwnerId = ""; diagnostic = "";
             var existing = Runtime.AbilityActionInvocations.Find(i => i.CommandId == commandId);
@@ -402,7 +415,7 @@ namespace YC.Domain.Effects
             { diagnostic = option?.DisabledReason.Length > 0 ? option.DisabledReason : "action_request_expired"; return false; }
             diagnostic = registry.NormalizeActionArguments(option.ActionId, arguments ?? Object(), out var canonicalArguments);
             if (diagnostic.Length > 0) return false;
-            return TryCreatePlayerActionEffect(player, AbilityActionExecutor.Create(option, commandId, canonicalArguments), "", commandId, out invocationOwnerId) || FailInvoke(out diagnostic);
+            return TryCreatePlayerActionEffect(player, AbilityActionExecutor.Create(option, commandId, canonicalArguments), "", commandId, out invocationOwnerId, commandOwnsWork) || FailInvoke(out diagnostic);
         }
         private bool FailInvoke(out string diagnostic) { diagnostic = LastDiagnostic; return false; }
     }

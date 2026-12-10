@@ -32,8 +32,8 @@ namespace YC.Domain.Rules
         {
 
             EntrepreneurFlow.Register(registry);
-            if (!registry.TryGet(RetentionTypeId, out _)) registry.Register(RetentionTypeId, RetainPostEntranceHand, EffectExecutorKind.IntrinsicFlow);
-            if (!registry.TryGet(ProtectFromDiscardTypeId, out _)) registry.Register(ProtectFromDiscardTypeId, ProtectFromEntranceDiscard, EffectExecutorKind.IntrinsicFlow);
+            if (!registry.TryGet(RetentionTypeId, out _)) registry.Register(new EffectRegistration(RetentionTypeId, RetainPostEntranceHand, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
+            if (!registry.TryGet(ProtectFromDiscardTypeId, out _)) registry.Register(new EffectRegistration(ProtectFromDiscardTypeId, ProtectFromEntranceDiscard, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
             if (!registry.TryGet(RoundPreparationTypeId, out _))
                 registry.Register(new EffectRegistration(RoundPreparationTypeId, PrepareRound, EffectExecutorKind.IntrinsicFlow, "2.0.0")
                 {
@@ -42,7 +42,7 @@ namespace YC.Domain.Rules
                     ExecutionPreservesJournalPrefix = EffectRegistry.BuiltinFlowPublicationProofsEnabled,
                     ExecutionPreservesRuleEventPrefix = EffectRegistry.BuiltinFlowPublicationProofsEnabled
                 });
-            if (!registry.TryGet(InitialInfluenceTypeId, out _)) registry.Register(InitialInfluenceTypeId, InitialInfluence, EffectExecutorKind.IntrinsicFlow);
+            if (!registry.TryGet(InitialInfluenceTypeId, out _)) registry.Register(new EffectRegistration(InitialInfluenceTypeId, InitialInfluence, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
         }
         public static EffectSpec RetentionSpec(int player) => EffectSpec.Create(RetentionTypeId, playerId: player);
         public static EffectSpec RoundPreparationSpec(int player) => EffectSpec.Create(RoundPreparationTypeId, playerId: player);

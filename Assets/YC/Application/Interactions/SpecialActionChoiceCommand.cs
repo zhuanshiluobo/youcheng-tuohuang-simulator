@@ -33,7 +33,7 @@ namespace YC.Application.Interactions
             {
                 var phase = CommandPhasePolicy.ValidatePhase(state, GameCommandKind.UseSpecialAction); if (!phase.IsValid) return CommandResult.Invalid(phase);
                 if (revision != state.EffectRuntime.StateRevision || !registry.QuerySpecialActionSources(state, command.PlayerId, false).Any(o => o.Enabled)) return Invalid("special_choice_request_expired");
-                if (!executor.TryCreatePlayerActionEffect(command.PlayerId, EffectSpec.Create(OrdinarySpecialActionChoice.TypeId, args, command.PlayerId), "", command.CommandId, out _)) return Invalid(executor.LastDiagnostic);
+                if (!executor.TryCreatePlayerActionEffect(command.PlayerId, EffectSpec.Create(OrdinarySpecialActionChoice.TypeId, args, command.PlayerId), "", command.CommandId, out _, commandOwnsWork)) return Invalid(executor.LastDiagnostic);
             }
             var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent();
             if (report.Faulted) return AbilityActionCommand.Paused(state);

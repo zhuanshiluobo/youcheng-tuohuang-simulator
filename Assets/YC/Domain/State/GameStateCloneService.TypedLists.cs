@@ -56,6 +56,43 @@ namespace YC.Domain.State
             return true;
 #endif
         }
+
+        private static bool IdenticalIntList(List<int> left, List<int> right, bool readOnly)
+        {
+#if YC_QA_PREVIOUS_FIELD_COMPARISON && YC_CROSSPLAY_TABLET
+            return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(List<int>));
+#else
+            if (left == null || right == null) return ReferenceEquals(left, right);
+            if (left.GetType() != typeof(List<int>) || right.GetType() != typeof(List<int>))
+                return readOnly && HaveIdenticalReadOnlyFields(left, right);
+            if (left.Count != right.Count) return false;
+            for (int i = 0; i < left.Count; i++)
+                if (left[i] != right[i]) return false;
+            return true;
+#endif
+        }
+
+        private static bool IdenticalNormalizedList(List<NormalizedValue> left, List<NormalizedValue> right, bool readOnly)
+        {
+#if YC_QA_PREVIOUS_FIELD_COMPARISON && YC_CROSSPLAY_TABLET
+            return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(List<NormalizedValue>));
+#else
+            if (!UseTypedNormalizedComparison)
+                return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(List<NormalizedValue>));
+            return IdenticalNormalizedChildren(left, right, readOnly, ComparePayloadItem);
+#endif
+        }
+
+        private static bool IdenticalNormalizedEntryList(List<NormalizedValueEntry> left, List<NormalizedValueEntry> right, bool readOnly)
+        {
+#if YC_QA_PREVIOUS_FIELD_COMPARISON && YC_CROSSPLAY_TABLET
+            return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(List<NormalizedValueEntry>));
+#else
+            if (!UseTypedNormalizedComparison)
+                return readOnly ? HaveIdenticalReadOnlyFields(left, right) : HasIdenticalCopyValue(left, right, typeof(List<NormalizedValueEntry>));
+            return IdenticalNormalizedChildren(left, right, readOnly, ComparePayloadProperty);
+#endif
+        }
 #endif
 
         private static T CloneKnownDto<T>(T source, DiagnosticPath path, HashSet<object> active) where T : class

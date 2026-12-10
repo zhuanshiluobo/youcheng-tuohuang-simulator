@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using YC.AI.Config;
 using YC.AI.Contracts;
@@ -18,6 +19,28 @@ using YC.Domain.State;
 
 namespace YC.Presentation
 {
+    public sealed class BotHostDecisionMetric
+    {
+        public string GameId;
+        public int PlayerId;
+        public int Round;
+        public int ActionRound;
+        public string Phase;
+        public int Revision;
+        public string Context;
+        public string SelectedCandidateId;
+        public string CommandKind;
+        public string SourceId;
+        public string TargetId;
+        public string CommandId;
+        public double PrepareMs;
+        public double PreVerifyMs;
+        public double SubmitMs;
+        public double TotalMs;
+        public bool Accepted;
+        public BotDecisionTiming Timing;
+    }
+
     /// <summary>
     /// 局内人机运行驱动器：负责将房间人机配置接入 YC.AI 决策策略，
     /// 并分别通过本地 GameSession 或联机 Host DeterministicSimulationCoordinator 推进出招。
@@ -25,6 +48,7 @@ namespace YC.Presentation
     public sealed class GameplayBotDriver : IDisposable
     {
         public const float DefaultStepIntervalSeconds = 0.25f;
+        public static Action<BotHostDecisionMetric> DecisionObserved;
 
         private readonly GameSession session;
         private readonly LaunchMode launchMode;
@@ -184,12 +208,17 @@ namespace YC.Presentation
                 return;
             }
 
+            double toMs = 1000.0 / Stopwatch.Frequency;
+            long t0 = Stopwatch.GetTimestamp();
             if (!botController.Coordinator.TryPrepareDecision(view, botPlayerId, out var prepared, out _))
             {
                 return;
             }
+            long t1 = Stopwatch.GetTimestamp();
 
-            if (!BotCommandAdapter.PreVerifyCandidate(prepared.Observation, prepared.SelectedCandidate, out string preReason))
+            bool preOk = BotCommandAdapter.PreVerifyCandidate(prepared.Observation, prepared.SelectedCandidate, out string preReason);
+            long t2 = Stopwatch.GetTimestamp();
+            if (!preOk)
             {
                 bool isStale = preReason == "interaction_not_open" ||
                                preReason == "interaction_revision_stale" ||
@@ -201,16 +230,20 @@ namespace YC.Presentation
                     errorCode: isStale ? CommandErrorCode.StateRevisionMismatch : CommandErrorCode.InvalidTarget,
                     reason: preReason,
                     needsRefresh: isStale);
+                EmitHostDecisionMetric(view, botPlayerId, prepared, (t1 - t0) * toMs, (t2 - t1) * toMs, 0d, (t2 - t0) * toMs, false);
                 return;
             }
 
-            if (coordinator.TrySubmitBotCommand(prepared.MintedCommand, out var submitResult) &&
-                submitResult?.Succeeded == true)
+            bool submitted = coordinator.TrySubmitBotCommand(prepared.MintedCommand, out var submitResult) &&
+                submitResult?.Succeeded == true;
+            long t3 = Stopwatch.GetTimestamp();
+            if (submitted)
             {
                 botController.Coordinator.RecordSubmissionOutcome(
                     botPlayerId,
                     prepared,
                     accepted: true);
+                EmitHostDecisionMetric(view, botPlayerId, prepared, (t1 - t0) * toMs, (t2 - t1) * toMs, (t3 - t2) * toMs, (t3 - t0) * toMs, true);
                 return;
             }
 
@@ -225,6 +258,54 @@ namespace YC.Presentation
                 errorCode: errCode,
                 reason: errReason,
                 needsRefresh: needsRefresh);
+            EmitHostDecisionMetric(view, botPlayerId, prepared, (t1 - t0) * toMs, (t2 - t1) * toMs, (t3 - t2) * toMs, (t3 - t0) * toMs, false);
+        }
+
+        private static void EmitHostDecisionMetric(
+            GameStateView view,
+            int botPlayerId,
+            BotPreparedDecision prepared,
+            double prepareMs,
+            double preVerifyMs,
+            double submitMs,
+            double totalMs,
+            bool accepted)
+        {
+            var observer = DecisionObserved;
+            if (observer == null || prepared == null) return;
+            var obs = prepared.Observation;
+            var sel = prepared.SelectedCandidate;
+            string contextTag = obs?.OpenRequests != null && obs.OpenRequests.Count > 0
+                ? "request:" + (!string.IsNullOrEmpty(obs.OpenRequests[0]?.Kind) ? obs.OpenRequests[0].Kind : obs.OpenRequests[0]?.PromptKey ?? "open")
+                : "main_action";
+            try
+            {
+                observer(new BotHostDecisionMetric
+                {
+                    GameId = obs?.GameId ?? view?.GameId,
+                    PlayerId = botPlayerId,
+                    Round = obs?.Round ?? view?.Round ?? 0,
+                    ActionRound = obs?.ActionRound ?? view?.ActionRound ?? 0,
+                    Phase = (obs?.Phase ?? view?.Phase ?? GamePhase.Setup).ToString(),
+                    Revision = obs?.StateRevision ?? view?.StateRevision ?? -1,
+                    Context = contextTag,
+                    SelectedCandidateId = sel?.CandidateId,
+                    CommandKind = sel?.CommandKind.ToString(),
+                    SourceId = sel?.SourceId,
+                    TargetId = sel?.TargetId,
+                    CommandId = prepared.MintedCommand?.CommandId,
+                    PrepareMs = prepareMs,
+                    PreVerifyMs = preVerifyMs,
+                    SubmitMs = submitMs,
+                    TotalMs = totalMs,
+                    Accepted = accepted,
+                    Timing = prepared.Timing
+                });
+            }
+            catch
+            {
+                // 诊断回调失败不影响人机正常落子。
+            }
         }
 
         private int SelectEligibleBotPlayer(
@@ -276,39 +357,20 @@ namespace YC.Presentation
 
         private void ConfigurePoliciesAndRestore(IReadOnlyList<PlayerSeat> botSeats, MatchSaveData restoreData)
         {
-            var autoRouteSeats = botSeats
-                .Where(s => MapRouteStrategy((s.BotProfile ?? BotSeatProfileCatalog.CreateDefault()).RouteStyleId) == BotRouteStrategyId.Auto)
-                .ToList();
-            var assignedAutoRoutes = autoRouteSeats.Count >= 2
-                ? BotDifficultyCatalog.AssignRoutesForBots(autoRouteSeats.Count, ComputeStableSeed(gameId + ":route_mix"))
-                : null;
-            var autoRouteByPlayer = new Dictionary<int, BotRouteStrategyId>();
-            if (assignedAutoRoutes != null)
-            {
-                for (int i = 0; i < autoRouteSeats.Count && i < assignedAutoRoutes.Length; i++)
-                {
-                    autoRouteByPlayer[autoRouteSeats[i].PlayerId] = assignedAutoRoutes[i];
-                }
-            }
-
             foreach (var seat in botSeats)
             {
                 var profile = seat.BotProfile ?? BotSeatProfileCatalog.CreateDefault();
                 var diff = MapDifficulty(profile.DifficultyId);
                 var rel = MapRelationStyle(profile.RelationStyleId);
                 var configuredRoute = MapRouteStrategy(profile.RouteStyleId);
-                var effectiveRoute = autoRouteByPlayer.TryGetValue(seat.PlayerId, out var mixedRoute)
-                    ? mixedRoute
-                    : configuredRoute;
-
-                var bundle = BotDifficultyCatalog.CreateBundle(diff, rel, effectiveRoute);
-                if (configuredRoute == BotRouteStrategyId.Auto && (diff == BotDifficultyId.Hard || diff == BotDifficultyId.Normal))
-                {
-                    bundle.ScoringOptions.EnableDynamicRouteStance = true;
-                }
-                ApplyEffectOverrides(bundle.ValueProfile, profile.EffectValueOverrides);
                 var policyId = $"room_bot.{profile.DifficultyId}.{profile.RouteStyleId}.{profile.RelationStyleId}";
-                var policy = new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, policyId);
+                var policy = BotDifficultyCatalog.CreatePolicy(
+                    diff,
+                    rel,
+                    configuredRoute,
+                    mapQuery,
+                    profile.EffectValueOverrides,
+                    policyId);
                 var botSeed = ComputeStableSeed(gameId + ":" + seat.PlayerId);
 
                 var seatConfig = new BotSeatConfiguration
@@ -316,7 +378,7 @@ namespace YC.Presentation
                     PlayerId = seat.PlayerId,
                     Difficulty = diff,
                     Style = rel,
-                    RouteStrategy = effectiveRoute,
+                    RouteStrategy = configuredRoute,
                     BotRngSeed = botSeed,
                     DisplayName = profile.DisplayName ?? string.Empty,
                     EffectValueOverrides = profile.EffectValueOverrides != null
@@ -347,12 +409,12 @@ namespace YC.Presentation
 
             int? restoredRev = null;
             int? maxEventSeq = null;
-            if (commandSubmission?.UsesNetworkProjection == true && commandSubmission.PublishedState != null)
+            if (commandSubmission?.UsesNetworkProjection == true && commandSubmission.PublishedView != null)
             {
-                restoredRev = commandSubmission.PublishedState.StateRevision;
-                if (commandSubmission.PublishedState.Events != null && commandSubmission.PublishedState.Events.Count > 0)
+                restoredRev = commandSubmission.PublishedView.StateRevision;
+                if (commandSubmission.PublishedView.Events != null && commandSubmission.PublishedView.Events.Count > 0)
                 {
-                    maxEventSeq = commandSubmission.PublishedState.Events.Max(e => e?.Sequence ?? 0);
+                    maxEventSeq = commandSubmission.PublishedView.Events.Max(e => e?.Sequence ?? 0);
                 }
             }
             else if (session?.RuleState != null && botSeats.Count > 0)

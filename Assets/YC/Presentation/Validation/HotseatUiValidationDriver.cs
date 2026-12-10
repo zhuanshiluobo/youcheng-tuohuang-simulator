@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || YC_CROSSPLAY_FIXTURE
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -138,8 +138,20 @@ namespace YC.Presentation.Validation
         private bool CampaignMode => selectedCase == "full-game" || NetworkMode;
         private bool SaveResumeMode => selectedCase == "save-resume" || selectedCase == "save-resume-continue";
         private bool CoverageMode => SalesMode || CampaignMode;
-        private string Argument(string prefix) => Environment.GetCommandLineArgs()
-            .FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal))?.Substring(prefix.Length);
+        private readonly Dictionary<string, string> crossplayArguments = new Dictionary<string, string>(StringComparer.Ordinal);
+        private bool SkipRoutineCaptures => Argument("--yc-skip-routine-captures=") == "true";
+        private static string SafeAssemblyMvid(System.Reflection.Assembly assembly)
+        {
+            if (assembly == null) return string.Empty;
+            try { return assembly.ManifestModule.ModuleVersionId.ToString(); }
+            catch (NotSupportedException) { return assembly.GetName().Name + ":" + UnityEngine.Application.buildGUID; }
+        }
+        private string Argument(string prefix)
+        {
+            if (crossplayArguments.TryGetValue(prefix, out var value)) return value;
+            return Environment.GetCommandLineArgs()
+                .FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal))?.Substring(prefix.Length);
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void StartRequested()
@@ -147,7 +159,13 @@ namespace YC.Presentation.Validation
             string Argument(string prefix) => Environment.GetCommandLineArgs()
                 .FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal))?.Substring(prefix.Length);
             var path = Argument("--yc-hotseat-ui-validation-output=");
-            if (string.IsNullOrEmpty(path)) return;
+            if (string.IsNullOrEmpty(path))
+            {
+#if UNITY_ANDROID && YC_CROSSPLAY_FIXTURE
+                StartCrossplayTabletBootstrapIfConfigured();
+#endif
+                return;
+            }
             if (!Path.IsPathRooted(path) || !Directory.Exists(path))
             { Debug.LogError("UI验证输出必须是已经建立的绝对目录。"); return; }
             if (FindObjectOfType<HotseatUiValidationDriver>() != null) return;
@@ -280,18 +298,21 @@ namespace YC.Presentation.Validation
             const float timeoutSeconds = 90f;
             while (Time.realtimeSinceStartup - waitStarted < timeoutSeconds)
             {
+                if (NetworkMode) NetworkEnsureTransportSubscribed();
                 mobile = FindObjectOfType<MobileCityInteractionController>();
                 // 对象出现不代表切换或启用已经完成；只观察，不主动启用或刷新控制器。
                 if (!SceneTransitionContext.IsTransitionInProgress && mobile != null && mobile.isActiveAndEnabled)
                 {
                     yield return Settle();
                     if (SceneTransitionContext.IsTransitionInProgress || mobile == null || !mobile.isActiveAndEnabled) continue;
+                    if (NetworkMode) NetworkEnsureTransportSubscribed();
                     Write("正式场景切换完成.json", new { Frame = Time.frameCount,
                         Scene = SceneManager.GetActiveScene().name, SceneTransitionContext.IsTransitionInProgress,
                         WaitedSeconds = Time.realtimeSinceStartup - waitStarted });
                     yield break;
                 }
-                yield return new WaitForSecondsRealtime(.2f);
+                if (NetworkMode && !networkTransportSubscribed) yield return null;
+                else yield return new WaitForSecondsRealtime(.2f);
             }
             Write("游戏场景进入超时原观察.json", new { Frame = Time.frameCount,
                 WaitedSeconds = Time.realtimeSinceStartup - waitStarted, TimeoutSeconds = timeoutSeconds,
@@ -315,8 +336,9 @@ namespace YC.Presentation.Validation
                  NetworkMode && !string.IsNullOrEmpty(Argument("--yc-test-content-root="))), "UI测试规则模式参数无效或缺少隔离内容根");
             Require(!LocalFullGameResumeMode || !NetworkMode && selectedCase == "full-game", "本地同局恢复只允许本地full-game，不复用入场/移城专项用例");
             if (NetworkMode) NetworkConfigureShortRun();
+            if (CrossplayEosMode) CrossplayStartCoordinatorWorkers();
             Write("运行身份.json", new { Case = selectedCase, ProcessId = System.Diagnostics.Process.GetCurrentProcess().Id,
-                UnityVersion = UnityEngine.Application.unityVersion, Assembly = typeof(HotseatUiValidationDriver).Assembly.ManifestModule.ModuleVersionId,
+                UnityVersion = UnityEngine.Application.unityVersion, Assembly = SafeAssemblyMvid(typeof(HotseatUiValidationDriver).Assembly),
                 DataPath = UnityEngine.Application.dataPath, PersistentDataPath = UnityEngine.Application.persistentDataPath,
                 TemporaryCachePath = UnityEngine.Application.temporaryCachePath,
                 Arguments = Environment.GetCommandLineArgs(), ExternalMouseInput = false,
@@ -652,7 +674,10 @@ namespace YC.Presentation.Validation
         private IEnumerator SaveResumeAdvance()
         {
             stage = "存读档正常推进-" + State.Phase + "-" + (Request?.InteractionTypeId ?? "无请求");
-            Append("正常流程轨迹.jsonl", Observe());
+            Append("正常流程轨迹.jsonl", SkipRoutineCaptures
+                ? (object)new { Frame = Time.frameCount, Stage = stage, State.Round, Phase = State.Phase.ToString(),
+                    State.CurrentPlayerId, Revision = State.EffectRuntime.StateRevision, RequestId = Request?.InteractionId }
+                : Observe());
             ObserveMoveCompletion();
             var condition = FindConditionPaymentView();
             if (condition != null) { yield return ConditionPaymentChoice(condition); yield break; }
@@ -2117,13 +2142,17 @@ namespace YC.Presentation.Validation
             campaign = campaign ?? new CampaignProgress();
             string mode = State.RuleConfiguration.RuleModeId + ":" + State.RuleConfiguration.MapId + ":" + State.Players.Count + ":" +
                 string.Join(",", State.RuleConfiguration.EnabledExpansionIds.OrderBy(id => id));
-            string assembly = typeof(HotseatUiValidationDriver).Assembly.ManifestModule.ModuleVersionId.ToString();
+            string assembly = SafeAssemblyMvid(typeof(HotseatUiValidationDriver).Assembly);
             string versionKey = mode + ":" + State.ContentPackHash + ":" + assembly + ":main-action-receipts-v1";
             campaignVersion = campaign.Versions.FirstOrDefault(v => v.Key == versionKey);
             if (campaignVersion == null)
             {
                 campaignVersion = new CampaignVersion { Key = versionKey };
+#if UNITY_ANDROID && !UNITY_EDITOR
+                var root = AndroidPackagedContent.Prepare();
+#else
                 var root = Path.Combine(UnityEngine.Application.streamingAssetsPath, "Content/core");
+#endif
                 var pack = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Combine(root, "pack.json")));
                 foreach (var relative in pack["definitions"].Values<string>())
                 {
@@ -3761,7 +3790,10 @@ namespace YC.Presentation.Validation
                     Expected = new {State.GameId, ViewerPlayerId = LocalPlayer, Revision = State.EffectRuntime.StateRevision, State.ContentPackHash},
                     CurrentRequest = Request, PublishedRequests = published?.Interactions.Where(r => r.Status == "open").ToArray()});
             }
-            Append("正常流程轨迹.jsonl", Observe());
+            Append("正常流程轨迹.jsonl", SkipRoutineCaptures
+                ? (object)new { Frame = Time.frameCount, Stage = stage, State.Round, Phase = State.Phase.ToString(),
+                    State.CurrentPlayerId, Revision = State.EffectRuntime.StateRevision, RequestId = Request?.InteractionId }
+                : Observe());
             if (EntrepreneurUiMode) RecordEntrepreneurVisibleFacts();
             RecordLuaApiMarkerFacts();
             if (CampaignMode) ObservePlayerPlayPositions();
@@ -4165,7 +4197,7 @@ namespace YC.Presentation.Validation
             using (var writer = new StreamWriter(new FileStream(Path.Combine(destination, "原生路线有限核验.json"), FileMode.CreateNew)))
                 writer.Write(JsonConvert.SerializeObject(new { Passed = true, OverBudgetRejected = overBudgetRejected,
                     AffordableContinues = affordableContinues, RepeatedCurrentOwnedCanCancel = repeatedCanCancel,
-                    MainMvid = typeof(HotseatUiValidationDriver).Assembly.ManifestModule.ModuleVersionId, Unity = UnityEngine.Application.unityVersion,
+                    MainMvid = SafeAssemblyMvid(typeof(HotseatUiValidationDriver).Assembly), Unity = UnityEngine.Application.unityVersion,
                     Scope = "当前Unity编译及隔离驱动决策核查；没有创建游戏状态、提交命令或执行真实UI取消，不算正常UI验收" }, Formatting.Indented));
         }
 #endif
@@ -4620,8 +4652,9 @@ namespace YC.Presentation.Validation
                     Action = "原地图控件点击前正常显露", Before = MapInputDiagnostics(target) });
                 yield return RevealMapTarget(target, details => Append("地图候选导航.jsonl", details));
                 if (expectedInput != null && !MapContextStillCurrent(expectedInput)) yield break;
-                Require(State.GameId == gameId && State.EffectRuntime.StateRevision == revision && LocalPlayer == actor &&
-                    commands.Count == commandCount && Request?.InteractionId == requestId && target.IsSelected == selected,
+                Require(State.GameId == gameId && (NetworkMode || State.EffectRuntime.StateRevision == revision) && LocalPlayer == actor &&
+                    commands.Count == commandCount && Request?.InteractionId == requestId &&
+                    target != null && target.IsInteractive && target.IsSelected == selected,
                     description + "：正常地图导航意外改变了对局、请求、命令或原预选");
                 point = Camera.main.WorldToScreenPoint(target.HitArea.bounds.center);
             }
@@ -4728,6 +4761,8 @@ namespace YC.Presentation.Validation
         private IEnumerator Capture(string name)
         {
             if (PerformanceMode) yield break; // 少量性能画面由明确里程碑采集，避免旧逐步全量取证。
+            if (SkipRoutineCaptures && name != "八回合正式终局" && name != "本实例八回合联机终局" &&
+                !name.StartsWith("首失败", StringComparison.Ordinal) && !name.StartsWith("联机无进展", StringComparison.Ordinal)) yield break;
             yield return Settle();
             if (CampaignMode && session != null && (!NetworkMode || NetworkTryReadPublication(out _)) && name != "八回合正式终局" &&
                 !campaignCaptureKeys.Add(State.Round + ":" + State.Phase + ":" + (Request?.InteractionTypeId ?? name))) yield break;
@@ -4735,6 +4770,8 @@ namespace YC.Presentation.Validation
         }
         private void SaveCapture(string name)
         {
+            if (SkipRoutineCaptures && name != "八回合正式终局" && name != "本实例八回合联机终局" &&
+                !name.StartsWith("首失败", StringComparison.Ordinal) && !name.StartsWith("联机无进展", StringComparison.Ordinal)) return;
             using var timing=MeasureFixtureWork("fixture.capture");
             var file = (++captureNumber).ToString("00") + "-" + name + ".png";
             var texture = ScreenCapture.CaptureScreenshotAsTexture();
@@ -4873,6 +4910,7 @@ namespace YC.Presentation.Validation
             if (actionCoverage.Count > 0)
                 try { ObserveActionCleanupCoverage(); PersistActionCleanupCoverage(failure == null ? "本轮结束" : "首次失败或驱动待接"); }
                 catch (Exception coverageError) { Write("行动收尾覆盖导出错误.json", coverageError.ToString()); if (failure == null) failure = coverageError; }
+            CrossplayDrainHostBotMetrics();
             foreach (var writer in appendLogs.Values) writer.Dispose();
             appendLogs.Clear();
             if (CrossNavigationAudit)

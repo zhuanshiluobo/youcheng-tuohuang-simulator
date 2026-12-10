@@ -373,10 +373,10 @@ namespace NoMadCity.AiSim
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Vindictive, BotRouteStrategyId.RedZone, mapQuery);
 
                 case "normal":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Normal, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Normal, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery);
 
                 case "easy":
-                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Easy, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
+                    return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Easy, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery);
 
                 default:
                     throw new ArgumentException("Unknown policy id: " + policyId);

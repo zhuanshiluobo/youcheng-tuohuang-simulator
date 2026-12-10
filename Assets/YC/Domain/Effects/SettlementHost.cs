@@ -360,6 +360,10 @@ namespace YC.Domain.Effects
         }
         public bool TryEndSettlementAction(int playerId, string windowId, string currentNodeEffectId, string interactionId, int expectedRevision,
             string commandId, out string diagnostic)
+            => TryEndSettlementAction(playerId, windowId, currentNodeEffectId, interactionId, expectedRevision, commandId, out diagnostic, commandOwnsWork: false);
+
+        internal bool TryEndSettlementAction(int playerId, string windowId, string currentNodeEffectId, string interactionId, int expectedRevision,
+            string commandId, out string diagnostic, bool commandOwnsWork)
         {
             diagnostic = "settlement_window_not_active";
             var source = Runtime.EffectNodes.Find(n => n.SettlementWindow?.Context?.Id == windowId);
@@ -368,11 +372,14 @@ namespace YC.Domain.Effects
             if (!SettlementEntryService.TryPrepareEndAction(state, source.SettlementWindow, playerId, currentNodeEffectId, interactionId, expectedRevision,
                 n => SettlementHostProtocol.CanStopOriginalNode(state, n, playerId, interactionId), out var plan, out diagnostic)) return false;
             if (plan.Kind == SettlementEndActionKind.StopCurrentNode)
-                return string.IsNullOrEmpty(plan.InteractionId) ? TryDeclineEffect(playerId, plan.NodeEffectId, out diagnostic)
-                    : TrySubmitInteraction(plan.InteractionId, playerId, expectedRevision, NormalizedValue.CreateBoolean(false), out diagnostic);
+                return string.IsNullOrEmpty(plan.InteractionId)
+                    ? TryDeclineEffect(playerId, plan.NodeEffectId, out diagnostic, commandOwnsWork)
+                    : TrySubmitInteraction(plan.InteractionId, playerId, expectedRevision, NormalizedValue.CreateBoolean(false), out diagnostic, out _, commandOwnsWork);
             try
             {
-                var work = GameStateCloneService.DeepClone(state);
+                bool inPlace = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && !GameStateCloneService.IsSchedulingCopyVerificationEnabled;
+                var work = inPlace ? state : GameStateCloneService.DeepClone(state);
+                if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 var owner = work.EffectRuntime.EffectNodes.Find(n => n.EffectId == source.EffectId);
                 if (!CleanupSourceService.CanClose(work, owner.SettlementWindow, out diagnostic) ||
                     !SettlementEntryService.TryCloseCleanup(owner.SettlementWindow, out var declined, out diagnostic)) return false;
@@ -390,12 +397,13 @@ namespace YC.Domain.Effects
                 }
                 ActivateNextChild(work.EffectRuntime, owner);
                 CommitPreparedWork(work, string.IsNullOrEmpty(commandId) ? "settlement.end:" + windowId : commandId, entries, eventStart, receiptStart,
-                    new[] { owner.EffectId }.Concat(declined).ToArray());
+                    new[] { owner.EffectId }.Concat(declined).ToArray(), alreadyInCommandWork: inPlace);
+                if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
                 diagnostic = string.Empty; return true;
             }
             catch (KernelException error) { diagnostic = error.Message; return false; }
         }
-        private bool TryInvokeSettlementEntry(int playerId, string optionId, string useId, int expectedRevision, out bool alreadyInvoked, out string diagnostic)
+        private bool TryInvokeSettlementEntry(int playerId, string optionId, string useId, int expectedRevision, out bool alreadyInvoked, out string diagnostic, bool commandOwnsWork = false)
         {
             alreadyInvoked = false; diagnostic = "settlement_option_missing";
             var source = Runtime.EffectNodes.Find(n => n.SettlementWindow?.Entries.Exists(e => e.OptionId == optionId) == true);
@@ -405,7 +413,9 @@ namespace YC.Domain.Effects
             if (!SettlementEntryService.TryPrepareInvocation(state, window, playerId, optionId, useId, expectedRevision,
                 e => registry.QuerySettlementEntry(state, window, e, true), out alreadyInvoked, out var plan, out diagnostic)) return false;
             if (alreadyInvoked) return true;
-            var work = GameStateCloneService.DeepClone(state);
+            bool inPlace = commandOwnsWork && !ExecutionWorkRetentionScope.RecyclingDisabled && !GameStateCloneService.IsSchedulingCopyVerificationEnabled;
+            var work = inPlace ? state : GameStateCloneService.DeepClone(state);
+            if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
             var owner = work.EffectRuntime.EffectNodes.Find(n => n.EffectId == source.EffectId); var savedWindow = owner.SettlementWindow;
             var entries = new List<RuleJournalEntry>(); string targetId = plan.TargetEffectId;
             if (plan.EntryKind == SettlementEntryService.OptionalInsertion)
@@ -429,7 +439,8 @@ namespace YC.Domain.Effects
             }
             SettlementEntryService.RecordInvocation(savedWindow, plan, targetId);
             ActivateNextChild(work.EffectRuntime, owner);
-            CommitPreparedWork(work, "settlement.invoke:" + optionId, entries, -1, -1, new[] { owner.EffectId, targetId });
+            CommitPreparedWork(work, "settlement.invoke:" + optionId, entries, -1, -1, new[] { owner.EffectId, targetId }, alreadyInCommandWork: inPlace);
+            if (inPlace) YC.Domain.Items.ItemZoneLegacyProjection.Bind(work);
             diagnostic = string.Empty; return true;
         }
     }

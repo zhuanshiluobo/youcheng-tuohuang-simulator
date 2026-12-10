@@ -22,11 +22,11 @@ namespace YC.Domain.Enterprises
             if (definitions != null) registry.EnterpriseDefinitions = definitions;
             foreach (string typeId in new[] { LuaDomainEffectTypeIds.UpgradeEnterprise, ChangeLevelTypeId, LuaDomainEffectTypeIds.SwitchDepartment })
                 if (!registry.TryGet(typeId, out _)) registry.Register(new EffectRegistration(typeId,
-                    typeId == LuaDomainEffectTypeIds.SwitchDepartment ? (Func<EffectExecutionContext, EffectStepResult>)SwitchDepartment : typeId == LuaDomainEffectTypeIds.UpgradeEnterprise ? Upgrade : ChangeLevel, EffectExecutorKind.IntrinsicFlow, typeId == LuaDomainEffectTypeIds.UpgradeEnterprise ? UpgradeDefinitionVersion : "v2.marker_state"));
+                    typeId == LuaDomainEffectTypeIds.SwitchDepartment ? (Func<EffectExecutionContext, EffectStepResult>)SwitchDepartment : typeId == LuaDomainEffectTypeIds.UpgradeEnterprise ? Upgrade : ChangeLevel, EffectExecutorKind.IntrinsicFlow, typeId == LuaDomainEffectTypeIds.UpgradeEnterprise ? UpgradeDefinitionVersion : "v2.marker_state") { ExecutionDoesNotRetainState = true });
             if (!registry.TryGet(UpgradeAllPlayersTypeId, out _))
                 // 该流程只冻结目标并顺序派生子节点；奖励和事件回调仍由内核单独隔离。
                 registry.RegisterWithoutStateRetention(UpgradeAllPlayersTypeId, UpgradeAllPlayers, EffectExecutorKind.IntrinsicFlow, "v2.marker_state");
-            if (!registry.TryGet(IncompleteTypeId, out _)) registry.Register(IncompleteTypeId, context => SkipIncomplete(context, new[] { "abilityEffects" }));
+            if (!registry.TryGet(IncompleteTypeId, out _)) registry.Register(new EffectRegistration(IncompleteTypeId, context => SkipIncomplete(context, new[] { "abilityEffects" }), EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
             foreach (string eventType in new[] { LevelChangedEvent, DepartmentChangedEvent, "EnterpriseSpecialEffectActivated" })
             {
                 string subscriptionId = "enterprise.resolve:" + eventType;

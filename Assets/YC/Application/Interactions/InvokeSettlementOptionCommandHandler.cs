@@ -39,9 +39,9 @@ namespace YC.Application.Interactions
             if (Parameter(command, "intent") == CleanupSourceCommand.Intent)
             {
                 if (!CleanupSourceCommand.TryRead(command, out var request, out reason) ||
-                    !executor.TryInvokeCleanupSource(command.PlayerId, command.CommandId, request, out alreadyInvoked, out _, out reason)) return Invalid("收尾来源请求无法受理：" + reason);
+                    !executor.TryInvokeCleanupSource(command.PlayerId, command.CommandId, request, out alreadyInvoked, out _, out reason, commandOwnsWork)) return Invalid("收尾来源请求无法受理：" + reason);
             }
-            else if (!executor.TryInvokeCharacterSettlementOption(command.PlayerId, Parameter(command, "optionId"), Parameter(command, "useId"), revision, out alreadyInvoked, out reason)) return Invalid(reason);
+            else if (!executor.TryInvokeCharacterSettlementOption(command.PlayerId, Parameter(command, "optionId"), Parameter(command, "useId"), revision, out alreadyInvoked, out reason, commandOwnsWork)) return Invalid(reason);
             if (!alreadyInvoked)
             {
                 var report = commandOwnsWork ? executor.RunInCommandWorkUntilQuiescent() : executor.RunUntilQuiescent(); if (report.Faulted) return Invalid("结算效果无法继续：" + report.FaultCode);
