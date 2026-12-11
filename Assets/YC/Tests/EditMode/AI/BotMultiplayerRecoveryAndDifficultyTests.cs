@@ -1134,9 +1134,14 @@ namespace YC.Tests.EditMode.AI
             Assert.That(hardCamp.Options.FixedRouteStance, Is.EqualTo(StrategicRouteStance.Camp));
             var coreObs = BotObservationBuilder.Build(MakeModeView("standard", "core"), 1);
             var coreCampProfile = hardCamp.ResolveProfileForObservation(coreObs, new StrategicContext { SeatPlayerId = 1 }).Profile;
-            Assert.That(coreCampProfile.BuildFacilityBoardProgressBonus, Is.EqualTo(3.0526).Within(1e-4));
-            Assert.That(coreCampProfile.CityStyleGapScale, Is.EqualTo(1.7370).Within(1e-4));
-            Assert.That(coreCampProfile.StrategicTuning.StyleCellPenalty, Is.EqualTo(4.8).Within(1e-4));
+            Assert.That(coreCampProfile.BuildFacilityBoardProgressBonus, Is.EqualTo(5.2252).Within(1e-4));
+            Assert.That(coreCampProfile.CityStyleGapScale, Is.EqualTo(1.7744).Within(1e-4));
+            Assert.That(coreCampProfile.StrategicTuning.StyleCellPenalty, Is.EqualTo(6.5020).Within(1e-4));
+
+            var enterpriseObs = BotObservationBuilder.Build(MakeModeView("standard", "core", "enterprise"), 1);
+            var enterpriseProfile = hardAuto.ResolveProfileForObservation(enterpriseObs, new StrategicContext { SeatPlayerId = 1, RouteStance = StrategicRouteStance.RedZone }).Profile;
+            Assert.That(enterpriseProfile.FormulaTuning.RedZoneLocationHarvestMult, Is.EqualTo(1.4369).Within(1e-4));
+            Assert.That(enterpriseProfile.FormulaTuning.OuterZoneLocationHarvestMult, Is.EqualTo(0.7713).Within(1e-4));
 
             var hardRedZone = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
                 BotDifficultyId.Hard, BotRelationStyleId.Vindictive, BotRouteStrategyId.RedZone, mapQuery);

@@ -435,10 +435,9 @@ namespace YC.AI.Adapters
             {
                 if (locRawValCache.TryGetValue(locId, out double cached)) return cached;
                 var locDelta = GetLocationResourceDelta(locId);
-                double val = locDelta.IsZero() ? 0.0
-                    : ctx.Round >= 7
-                        ? vp.EvaluateEndgameRoundingDelta(ctx.Self?.Resources, locDelta).TotalValue
-                        : vp.EvaluateDelta(locDelta, ctx.Round, isExchange: false).TotalValue;
+                double val = locDelta.IsZero()
+                    ? 0.0
+                    : vp.EvaluateDelta(locDelta, ctx.Round, isExchange: false).TotalValue;
                 locRawValCache[locId] = val;
                 return val;
             }
@@ -452,40 +451,6 @@ namespace YC.AI.Adapters
                     .Where(l => (l.IsReachableInOriginalDraft || l.IsFreeCollection) &&
                                 candidateIdSet.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, l.LocationId)))
                     .ToList();
-
-                if (ctx.Round >= 7 && candidates.Count > cap)
-                {
-                    // R7/R8 受上限截断时，按累计库存动态跨取整线边际价值贪心挑选
-                    var accInv = ctx.Self?.Resources != null ? ctx.Self.Resources.Clone() : new ResourceSet();
-                    var chosen = new List<string>(cap);
-                    var remaining = new List<RouteSelectionLocationOption>(candidates);
-                    for (int step = 0; step < cap && remaining.Count > 0; step++)
-                    {
-                        int bestIdx = 0;
-                        double bestStepVal = double.NegativeInfinity;
-                        for (int i = 0; i < remaining.Count; i++)
-                        {
-                            var ld = GetLocationResourceDelta(remaining[i].LocationId);
-                            double sv = ld.IsZero() ? 0.0 : vp.EvaluateEndgameRoundingDelta(accInv, ld).TotalValue;
-                            if (sv > bestStepVal + 1e-9 ||
-                                (Math.Abs(sv - bestStepVal) <= 1e-9 && string.Compare(remaining[i].LocationId, remaining[bestIdx].LocationId, StringComparison.Ordinal) < 0))
-                            {
-                                bestStepVal = sv;
-                                bestIdx = i;
-                            }
-                        }
-                        string pickedLoc = remaining[bestIdx].LocationId;
-                        chosen.Add(pickedLoc);
-                        var pickedDelta = GetLocationResourceDelta(pickedLoc);
-                        accInv.Set(ResourceType.Originium, accInv.Get(ResourceType.Originium) + pickedDelta.Originium);
-                        accInv.Set(ResourceType.OriginiumShard, accInv.Get(ResourceType.OriginiumShard) + pickedDelta.OriginiumShard);
-                        accInv.Set(ResourceType.Iron, accInv.Get(ResourceType.Iron) + pickedDelta.Iron);
-                        accInv.Set(ResourceType.PureOriginium, accInv.Get(ResourceType.PureOriginium) + pickedDelta.PureOriginium);
-                        accInv.Set(ResourceType.GoldVoucher, accInv.Get(ResourceType.GoldVoucher) + pickedDelta.GoldVoucher);
-                        remaining.RemoveAt(bestIdx);
-                    }
-                    return chosen;
-                }
 
                 return candidates
                     .OrderByDescending(l => EstimateLocationRawValue(l.LocationId))

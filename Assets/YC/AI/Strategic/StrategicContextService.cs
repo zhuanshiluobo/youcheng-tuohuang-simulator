@@ -346,7 +346,8 @@ namespace YC.AI.Strategic
                     }
                     else if (empFeatMap.TryGetValue(empDef, out var empFeat))
                     {
-                        empBase = empFeat.RemainingTrackScore > 0.0 ? empFeat.RemainingTrackScore * 0.55 : 25.0;
+                        double trackScale = ActiveProfile.Profile?.FormulaTuning?.T1EnterpriseTrackScoreScale ?? 0.55;
+                        empBase = empFeat.RemainingTrackScore > 0.0 ? empFeat.RemainingTrackScore * trackScale : 25.0;
                         syn = capabilityInspector.ScoreEntrepreneurEnterpriseComboSynergy(entFeat, empFeat);
                     }
                     else
@@ -410,7 +411,8 @@ namespace YC.AI.Strategic
                 {
                     var empFeat = capabilityInspector.InspectEnterprise(
                         previewState, view, obs.SeatPlayerId, 1, string.Empty, e, 0, ActiveProfile, dispatchUnit);
-                    double baseScore = empFeat.RemainingTrackScore > 0.0 ? empFeat.RemainingTrackScore * 0.55 : 25.0;
+                    double trackScale = ActiveProfile.Profile?.FormulaTuning?.T1EnterpriseTrackScoreScale ?? 0.55;
+                    double baseScore = empFeat.RemainingTrackScore > 0.0 ? empFeat.RemainingTrackScore * trackScale : 25.0;
                     double syn = capabilityInspector.ScoreEntrepreneurEnterpriseComboSynergy(entFeat, empFeat);
                     return baseScore + syn;
                 })
@@ -482,7 +484,7 @@ namespace YC.AI.Strategic
                     int availRounds = feat.HasFiniteUsageTrack
                         ? Math.Min(Math.Max(1, feat.InitialUsageCharges), Math.Max(0, 9 - estFinishRound))
                         : Math.Max(0, 9 - estFinishRound);
-                    double perUse = Math.Max(6.0, feat.EstimatedSpecialNetValue);
+                    double perUse = Math.Max(0.0, feat.EstimatedSpecialNetValue);
                     engineLifetimeVal = perUse * Math.Min(3.5, 0.70 * availRounds);
                 }
 
@@ -1052,7 +1054,7 @@ namespace YC.AI.Strategic
                 if (ctx.CardTracker != null && ctx.CardTracker.SupplyEnterpriseSpecialFacilityCount > 0 &&
                     (feat.HasBuildSpecial || feat.HasExtraActionSpecial))
                 {
-                    trackScore += Math.Max(5.0, overflowVal * 0.55) * coopScale;
+                    trackScore += Math.Max(0.0, overflowVal * 0.55) * coopScale;
                 }
                 if (ctx.EntrepreneurPlan != null &&
                     ctx.EntrepreneurPlan.HasBlueprintStackPlan &&
@@ -1109,10 +1111,9 @@ namespace YC.AI.Strategic
 
         private double EstimateOperatorDispatchForRound(int estRound)
         {
-            double baseRef = valueProfile?.GetEffectReferenceValue("operator.dispatch") ?? 15.0;
-            double scoreFloor = valueProfile?.GetBaseUnitPrice(AssetValueKind.Score) ?? 12.0;
+            double baseRef = ActiveProfile.GetEffectValue("operator.dispatch", estRound);
             double tf = GetOperatorDispatchTimeFactor(estRound, GamePhase.RoundStart);
-            return Math.Max(scoreFloor, baseRef * tf);
+            return baseRef * tf;
         }
 
         internal static double GetOperatorDispatchTimeFactor(int round, GamePhase phase)
@@ -1644,9 +1645,8 @@ namespace YC.AI.Strategic
             }
             double timeFactor = GetOperatorDispatchTimeFactor(round, obs.Phase);
             double baseDispatchRef = ActiveProfile.GetEffectValue("operator.dispatch", round);
-            double scoreFloor = ActiveProfile.GetBaseUnitPrice(AssetValueKind.Score);
             plan.OperatorDispatchUsesFactor = timeFactor;
-            plan.OperatorDispatchExpectedValue = Math.Max(scoreFloor, baseDispatchRef * timeFactor * dilution);
+            plan.OperatorDispatchExpectedValue = baseDispatchRef * timeFactor * dilution;
 
             ctx.ComboSynergy = plan;
         }
@@ -1859,7 +1859,7 @@ namespace YC.AI.Strategic
             // 以当前基础边际行动值为基准，再检查己方已激活的可重复特殊行动（排除 1 换 1 主行动外壳）
             ctx.OverflowAction = new OverflowActionPlan
             {
-                MarginalActionValue = Math.Max(5.0, Math.Min(22.0, bestVal)),
+                MarginalActionValue = Math.Min(22.0, Math.Max(0.0, bestVal)),
                 BestOverflowPurpose = bestPurpose
             };
 
@@ -1885,7 +1885,7 @@ namespace YC.AI.Strategic
 
                     double spVal = 0.0;
                     bool hasOfficeSynergy = (ctx.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
-                    double curOverflow = Math.Max(10.0, bestVal);
+                    double curOverflow = Math.Max(0.0, bestVal);
                     if (isUpgrade)
                     {
                         double baseUpg = ActiveProfile.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, false).TotalValue;
@@ -1943,7 +1943,7 @@ namespace YC.AI.Strategic
                     }
                 }
 
-                ctx.OverflowAction.MarginalActionValue = Math.Max(5.0, Math.Min(22.0, bestVal));
+                ctx.OverflowAction.MarginalActionValue = Math.Min(22.0, Math.Max(0.0, bestVal));
                 ctx.OverflowAction.BestOverflowPurpose = bestPurpose;
             }
         }

@@ -70,8 +70,6 @@ namespace YC.AI.Contracts
         /// <summary>第三层效果价值曲线 c_eff[effectKey, r]（索引 0..7 对应第 1..8 回合，有效值 = 基础效果值 * (1 + c_eff)）。</summary>
         public Dictionary<string, double[]> EffectRoundCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
         public Dictionary<string, SpecialMarkerValueDefinition> SpecialMarkerValues = new Dictionary<string, SpecialMarkerValueDefinition>(StringComparer.Ordinal);
-        /// <summary>未知效果按来源类别的可调先验兜底值。</summary>
-        public Dictionary<string, double> CategoryFallbackPriors = new Dictionary<string, double>(StringComparer.Ordinal);
         public List<LuaScriptSummaryBinding> LuaSummaryBindings = new List<LuaScriptSummaryBinding>();
         public EndgameScoringConfig ScoringConfig = new EndgameScoringConfig();
         public double ActionOpportunityCostScale = 1.0;
@@ -93,6 +91,8 @@ namespace YC.AI.Contracts
         public double Ar1CharacterHoldThresholdScale = 1.0;
         /// <summary>第三层战略调节参数包（按模式环境与企业家独立可训，严禁触碰第一层静态参考价）。</summary>
         public StrategicTuningParams StrategicTuning = new StrategicTuningParams();
+        /// <summary>第二/三层全量空间、区控、样式、经济与企业前瞻公式可训练参数包（全面消除硬编码魔数，默认严格等价既有基准常数）。</summary>
+        public TacticalFormulaParams FormulaTuning = new TacticalFormulaParams();
         /// <summary>当前生效的企业家第三层专属调节参数（仅企业家模式运行时解析赋值；DIY 企业家自动回退 default）。</summary>
         public EntrepreneurLayer3Params ActiveEntrepreneurTuning;
         /// <summary>
@@ -114,7 +114,8 @@ namespace YC.AI.Contracts
                 case ResourceType.Iron: return AssetValueKind.Iron;
                 case ResourceType.PureOriginium: return AssetValueKind.PureOriginium;
                 case ResourceType.GoldVoucher: return AssetValueKind.GoldVoucher;
-                default: return AssetValueKind.GoldVoucher;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(resourceType), resourceType, $"Unsupported ResourceType '{resourceType}' for AssetValueKind.");
             }
         }
     }
@@ -164,21 +165,137 @@ namespace YC.AI.Contracts
     }
 
     /// <summary>
+    /// 全量空间、区控、城市样式、经济变现、企业前瞻与关系账本公式参数包：
+    /// 将原先散落在 SpatialValuationService / OneStepCityStyleEvaluator / TacticalDecisionService /
+    /// EffectSpecValuationAnalyzer / EnterpriseAndFacilityValuationService / BotInteractionCandidateBuilder
+    /// 中的硬编码魔数统一抽取为可序列化、可按规则环境独立寻参的显式配置，默认值与原实现保持一致。
+    /// </summary>
+    [Serializable]
+    public sealed class TacticalFormulaParams
+    {
+        // --- A. 区控概率曲线与对抗核心（12 维） ---
+        public double OpponentHarmWeight = 0.37;
+        public double RegionEarlyWeight = 0.25;
+        public double RegionAbandonDeficit = 2.4113;
+        public double RegionSafeLead = 3.70;
+        public double RegionRoundExponent = 1.35;
+        public double RegionLeadScaleBase = 0.65;
+        public double RegionLeadScaleDecay = 0.30;
+        public double RegionWinTieBaseProb = 0.28;
+        public double RegionWinTieDecay = 0.18;
+        public double RegionTieProbBase = 0.24;
+        public double RegionTieProbDecay = 0.16;
+        public double RegionDeficitProbBase = 0.20;
+        public double RegionDeficitExponent = 1.50;
+
+        // --- B. 红区/外圈空间采集解耦、探索与未揭露期望（10 维） ---
+        public double RedZoneLocationHarvestMult = 1.00;
+        public double OuterZoneLocationHarvestMult = 1.00;
+        public double HarvestBaseOffset = 0.55;
+        public double HarvestPerRoundSlope = 0.38;
+        public double HarvestHorizonCap = 3.80;
+        public double HarvestSlotScale = 0.36;
+        public double ExploreFutureYieldScale = 0.35;
+        public double UnrevealedRedExpectedUnits = 2.20;
+        public double UnrevealedYellowExpectedUnits = 1.80;
+        public double UnrevealedGreenExpectedUnits = 1.50;
+
+        // --- C. 城市目的地、邻接辐射、离开留子与红区推进斜率（12 维） ---
+        public double CityDestSelfWeight = 0.55;
+        public double CityDestAdjWeight = 0.22;
+        public double CityDestHorizonOffset = 0.70;
+        public double CityDestHorizonSlope = 0.45;
+        public double CityDestHorizonCap = 4.50;
+        public double CityDepartureRetentionRatio = 0.45;
+        public double RedApproachRampR1 = 0.55;
+        public double RedApproachRampR2 = 0.85;
+        public double RedApproachRampR3 = 1.25;
+        public double RedEntryRampR4 = 1.15;
+        public double RedEntryRampR5 = 0.90;
+        public double RedEntryRampR6 = 0.65;
+        public double RedEntryInnerUnrevealedRatio = 0.70;
+        public double TwoHopSecondMoveDiscount = 0.90;
+
+        // --- D. 航道过路费与落子/移子/替换/拔子空间奖惩（13 维） ---
+        public double RouteOwnCityTrafficWeight = 2.50;
+        public double RouteOppCityTrafficWeight = 2.00;
+        public double RouteHorizonOffset = 0.40;
+        public double RouteHorizonSlope = 0.30;
+        public double RouteHorizonCap = 3.00;
+        public double SlotOwnCityFootPenalty = 4.00;
+        public double SlotDuplicateOwnPenalty = 2.50;
+        public double MoveOwnFromHarvestLossRatio = 0.65;
+        public double MoveOppHarvestSwingScale = 0.35;
+        public double ReplaceOwnSlotPenalty = 12.00;
+        public double ReplaceOppHarvestBonusRatio = 0.25;
+        public double ReplaceTempoFlatBonus = 3.00;
+        public double RemoveOwnHarvestLossRatio = 0.65;
+        public double RemoveOwnBasePenalty = 9.00;
+        public double RemoveOwnDuplicatePenalty = 4.00;
+        public double RemoveOppBaseBonus = 2.50;
+        public double RemoveOppLocResourceScale = 0.12;
+        public double RemoveOppRouteScale = 0.75;
+
+        // --- E. 城市样式一步匹配与棋盘预留（8 维） ---
+        public double StyleGapBaseUnit = 6.00;
+        public double StylePrimaryDirectionMult = 1.40;
+        public double StyleScoreTiltBase = 0.75;
+        public double StyleScoreTiltSlope = 0.15;
+        public double StyleImmediateScoreMult = 7.50;
+        public double StyleImmediateFlatBonus = 8.00;
+        public double StyleMultiDeclareMult = 1.35;
+        public double StyleReservedSlotImproveBonus = 3.50;
+        public double StyleReservedSlotProtectPenalty = 4.00;
+        public double PrimaryStyleActionBonus = 6.00;
+
+        // --- F. 主行动机会成本、租期配对与交互关系账本（6 维） ---
+        public double MainActionOpportunityBaseCost = 4.00;
+        public double DelayedRemoveRentalBonusEarly = 3.00;
+        public double DelayedRemoveRentalBonusLate = 2.00;
+        public double RelationLambda = 5.00;
+        public double RelationHalfScale = 30.00;
+        public double RelationClampLimit = 12.00;
+
+        // --- G. 经济出售变现、资源减免与企业升级/开局选企前瞻（11 维） ---
+        public double SaleLiqWithOutletRate = 0.28;
+        public double SaleLiqWithOutletCap = 10.00;
+        public double SaleLiqNoOutletRate = 0.16;
+        public double SaleLiqNoOutletCap = 6.00;
+        public double ReservationBreachUnitPenalty = 4.50;
+        public double SalePreviewSpreadScale = 0.65;
+        public double SalePreviewRemainderUnitBonus = 1.20;
+        public double ResourceDiscountUnitValue = 3.00;
+        public double SharedCompanyInfluencePlaceRatio = 0.45;
+        public double EnterpriseFutureTriggerSlope = 0.34;
+        public double EnterpriseStep2Discount = 0.42;
+        public double EnterpriseStep3Discount = 0.26;
+        public double EnterpriseProgressionNeutralMult = 1.15;
+        public double EnterpriseProgressionDeltaScale = 0.55;
+        public double T1EnterpriseTrackScoreScale = 0.55;
+        public double DispatchReturnBasicCardBonus = 8.00;
+
+        public TacticalFormulaParams Clone() => (TacticalFormulaParams)MemberwiseClone();
+    }
+
+    /// <summary>
     /// 规则环境第三层独立规划包（core / enterprise / infected / entrepreneur）。
-    /// 一层静态参考价与二层即时评估算法全模式统一；本层包含第三层路线姿态（RedZone/Camp）、
-    /// 5 条资源回合预期曲线、核心效果价值曲线与第三层战略参数。
+    /// 一层静态参考价全模式共享；本层包含路线姿态（RedZone/Camp）、5 条资源回合预期曲线、全量原子效果价值曲线、
+    /// 第三层战略参数与全量公式权重（FormulaTuning）。
     /// </summary>
     [Serializable]
     public sealed class RuleEnvironmentProfile
     {
         public string EnvironmentKey = string.Empty;
         public Dictionary<AssetValueKind, double[]> RoundConversionCurves = new Dictionary<AssetValueKind, double[]>();
-        /// <summary>第三层效果回合价值曲线（键如 influence.place / influence.remove / enterprise.upgrade / facility.build / city.move / operator.dispatch）。</summary>
+        /// <summary>第三层效果回合价值曲线（覆盖全部注册原子效果，每条长度必须为 8）。</summary>
         public Dictionary<string, double[]> EffectRoundCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
+        /// <summary>环境专属特殊标记 8 回合曲线覆写（键如 entrepreneur.gang_marker / core.die）。</summary>
+        public Dictionary<string, double[]> SpecialMarkerCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
         public double Ar1CharacterHoldThresholdScale = 0.60;
         public RouteOverlaySpec RedZoneOverlay;
         public RouteOverlaySpec CampOverlay;
         public StrategicTuningParams StrategicTuning;
+        public TacticalFormulaParams FormulaTuning;
     }
 
     /// <summary>
@@ -206,18 +323,22 @@ namespace YC.AI.Contracts
         public double LiquidationScaleMult = 1.0;
         public double ScoreConversionScaleMult = 1.0;
         public double EnterpriseCoopScaleMult = 1.0;
-        public double GoldCurveR4Delta = 0.0;
-        public double GoldCurveR8Delta = 0.0;
-        public double PureCurveR1Delta = 0.0;
-        public double PureCurveR4Delta = 0.0;
-        public double ShardCurveR4Delta = 0.0;
-        public double IronCurveR4Delta = 0.0;
-        /// <summary>该企业家专属的第三层效果价值曲线增量（叠加在 entrepreneur 环境层的 EffectRoundCurves 之上，长度 8）。</summary>
+        /// <summary>该企业家专属的第三层资源回合曲线增量（叠加在 entrepreneur 环境层的 RoundConversionCurves 之上，每条长度必须为 8）。</summary>
+        public Dictionary<AssetValueKind, double[]> RoundConversionCurveDeltas = new Dictionary<AssetValueKind, double[]>();
+        /// <summary>该企业家专属的第三层效果价值曲线增量（叠加在 entrepreneur 环境层的 EffectRoundCurves 之上，每条长度必须为 8）。</summary>
         public Dictionary<string, double[]> EffectRoundCurveDeltas = new Dictionary<string, double[]>(StringComparer.Ordinal);
 
         public EntrepreneurLayer3Params Clone()
         {
             var copy = (EntrepreneurLayer3Params)MemberwiseClone();
+            copy.RoundConversionCurveDeltas = new Dictionary<AssetValueKind, double[]>();
+            if (RoundConversionCurveDeltas != null)
+            {
+                foreach (var kv in RoundConversionCurveDeltas)
+                {
+                    if (kv.Value != null) copy.RoundConversionCurveDeltas[kv.Key] = (double[])kv.Value.Clone();
+                }
+            }
             copy.EffectRoundCurveDeltas = new Dictionary<string, double[]>(StringComparer.Ordinal);
             if (EffectRoundCurveDeltas != null)
             {

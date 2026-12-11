@@ -15,7 +15,7 @@ namespace YC.AI.Adapters
 
     /// <summary>
     /// P0 规则与接口清点矩阵：登记全部正式请求类型、公开边界、AnswerSchema 与可见性合同。
-    /// 未登记的未知请求将显式输出诊断并走受控兜底。
+    /// 未登记或未实现的非可放弃请求将在交互枚举阶段直接显式抛出异常。
     /// </summary>
     public static class BotRequestRegistry
     {

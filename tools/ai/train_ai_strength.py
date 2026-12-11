@@ -26,54 +26,56 @@ import time
 from pathlib import Path
 from typing import Any
 
+def _curve8_specs(prefix: str, defaults: list[float], lo: float, hi: float, sigma: float) -> list[tuple[str, float, float, float, float]]:
+    assert len(defaults) == 8, f"{prefix} defaults must have 8 rounds"
+    return [(f"{prefix}_r{r}", defaults[r - 1], lo, hi, sigma) for r in range(1, 9)]
+
+
+def _extract_curve8(vec: dict[str, float], prefix: str) -> list[float]:
+    return [round(float(vec[f"{prefix}_r{r}"]), 4) for r in range(1, 9)]
+
+
+def _curve8_override(prefix: str, values: list[float]) -> dict[str, float]:
+    assert len(values) == 8, f"{prefix} override must have 8 values"
+    return {f"{prefix}_r{r}": values[r - 1] for r in range(1, 9)}
+
+
 # (key, default_val, lo, hi, step_sigma)
 PARAM_SPECS: list[tuple[str, float, float, float, float]] = [
-    # --- A. 5 条资源回合曲线控制点 (R1, R4, R8 -> 平滑插值 8 回合；Score 恒为 0.00 锁定不动) ---
-    # 以 Track B v4 优胜山头 r1_isl2_proto_prov_mut（32 局独立盲测 33.92，32/32 Quiz 全通）为默认锚点
-    # 约束 R8 金券 <= -0.20（保证 KP-01 终局换矿恒通过）、R8 碎石 <= -0.10、R8 铁 <= 0.05（防终局囤积）
-    ("gold_r1",  0.250, -0.10,  0.75, 0.12),
-    ("gold_r4",  0.600, -0.25,  0.75, 0.14),
-    ("gold_r8", -0.250, -0.95, -0.20, 0.12),
-    ("ori_r1",   0.046, -0.40,  0.45, 0.12),
-    ("ori_r4",  -0.300, -0.58,  0.25, 0.12),
-    ("ori_r8",  -0.540, -0.75, -0.15, 0.10),
-    ("shard_r1", 0.150, -0.20,  0.75, 0.14),
-    ("shard_r4", 0.410, -0.20,  0.75, 0.14),
-    ("shard_r8",-0.100, -0.68, -0.10, 0.12),
-    ("iron_r1", -0.200, -0.45,  0.40, 0.12),
-    ("iron_r4", -0.100, -0.45,  0.40, 0.12),
-    ("iron_r8",  0.050, -0.68,  0.05, 0.12),
-    ("pure_r1",  0.920,  0.00,  1.15, 0.16),
-    ("pure_r4",  0.500,  0.00,  0.85, 0.14),
-    ("pure_r8",  0.250, -0.10,  0.35, 0.08),
-    # --- B. 共享二/三层参数 ---
-    ("ar1_hold_scale", 0.60, 0.00, 1.50, 0.22),
-    ("opp_harm",       0.37, 0.08, 0.55, 0.08),
-    ("region_early",   0.25, 0.10, 0.65, 0.09),
-    ("region_abandon", 2.4113, 1.50, 6.00, 0.70),
-    ("region_safe",    3.70, 1.20, 5.00, 0.60),
-    # --- C. RedZone 姿态叠加 ---
-    ("rz_opp_cost",      1.45, 0.70, 1.80, 0.16),
-    ("rz_approach",      9.20, 2.00, 20.0, 2.50),
-    ("rz_entry",        12.13, 3.00, 24.0, 3.00),
-    ("rz_move_base",     1.9996, 0.00, 16.0, 2.50),
-    ("rz_unrev_scale",   1.10, 0.75, 2.00, 0.20),
-    ("rz_harvest_scale", 0.70, 0.45, 1.35, 0.15),
-    ("rz_region_scale",  0.68, 0.50, 1.60, 0.18),
-    ("rz_style_gap",     0.9724, 0.75, 2.00, 0.20),
-    ("rz_build_prog",   13.67, 2.00, 16.0, 2.00),
-    ("rz_special_scale", 1.08, 0.75, 1.35, 0.10),
-    # --- D. Camp 姿态叠加 ---
-    ("cp_opp_cost",      0.84, 0.75, 2.00, 0.18),
-    ("cp_approach",      0.90, 0.00,  9.0, 1.50),
-    ("cp_entry",         3.10, 0.00,  9.0, 1.80),
-    ("cp_move_base",     4.25, 0.00,  8.0, 1.50),
-    ("cp_unrev_scale",   1.3380, 0.50, 1.50, 0.18),
-    ("cp_harvest_scale", 0.49, 0.40, 1.25, 0.15),
-    ("cp_region_scale",  1.1340, 0.45, 1.50, 0.18),
-    ("cp_style_gap",     1.89, 0.85, 2.20, 0.22),
-    ("cp_build_prog",    4.75, 2.00, 16.0, 2.20),
-    ("cp_special_scale", 1.2065, 0.75, 1.35, 0.10),
+    # --- A. 5 条资源 8 回合独立曲线 (宽范围 [-1.00, +2.50]：无插值、无 R8 人为顶盖约束；Score 恒为 0.00 锁定不动) ---
+    *_curve8_specs("gold",  [0.250, 0.367, 0.483, 0.600, 0.388, 0.175, -0.037, -0.250], -1.00, 2.50, 0.22),
+    *_curve8_specs("ori",   [0.046, -0.070, -0.185, -0.300, -0.360, -0.420, -0.480, -0.540], -1.00, 2.50, 0.22),
+    *_curve8_specs("shard", [0.150, 0.237, 0.324, 0.410, 0.283, 0.155, 0.028, -0.100], -1.00, 2.50, 0.24),
+    *_curve8_specs("iron",  [-0.200, -0.167, -0.133, -0.100, -0.062, -0.025, 0.013, 0.050], -1.00, 2.50, 0.22),
+    *_curve8_specs("pure",  [0.920, 0.780, 0.640, 0.500, 0.438, 0.375, 0.312, 0.250], -1.00, 2.50, 0.24),
+    # --- B. 共享二/三层参数（宽范围） ---
+    ("ar1_hold_scale", 0.60, 0.00, 3.00, 0.35),
+    ("opp_harm",       0.37, 0.00, 1.00, 0.14),
+    ("region_early",   0.25, 0.00, 1.20, 0.16),
+    ("region_abandon", 2.4113, 0.50, 10.00, 1.10),
+    ("region_safe",    3.70, 0.50, 10.00, 1.10),
+    # --- C. RedZone 姿态叠加（宽范围） ---
+    ("rz_opp_cost",      1.45,   0.20,  3.00, 0.30),
+    ("rz_approach",      9.20,  -5.00, 32.00, 3.50),
+    ("rz_entry",        12.13,  -5.00, 36.00, 4.00),
+    ("rz_move_base",     1.9996,-8.00, 24.00, 3.00),
+    ("rz_unrev_scale",   1.10,   0.00,  3.50, 0.35),
+    ("rz_harvest_scale", 0.70,   0.00,  3.00, 0.30),
+    ("rz_region_scale",  0.68,   0.00,  3.50, 0.35),
+    ("rz_style_gap",     0.9724, 0.00,  4.00, 0.40),
+    ("rz_build_prog",   13.67,  -4.00, 30.00, 3.50),
+    ("rz_special_scale", 1.08,   0.10,  3.00, 0.30),
+    # --- D. Camp 姿态叠加（宽范围） ---
+    ("cp_opp_cost",      0.84,   0.20,  3.00, 0.30),
+    ("cp_approach",      0.90,  -5.00, 24.00, 3.00),
+    ("cp_entry",         3.10,  -5.00, 28.00, 3.20),
+    ("cp_move_base",     4.25,  -8.00, 24.00, 3.00),
+    ("cp_unrev_scale",   1.3380, 0.00,  3.50, 0.35),
+    ("cp_harvest_scale", 0.49,   0.00,  3.00, 0.30),
+    ("cp_region_scale",  1.1340, 0.00,  3.50, 0.35),
+    ("cp_style_gap",     1.89,   0.00,  4.00, 0.40),
+    ("cp_build_prog",    4.75,  -4.00, 30.00, 3.50),
+    ("cp_special_scale", 1.2065, 0.10,  3.00, 0.30),
 ]
 
 SPEC_MAP: dict[str, tuple[float, float, float, float]] = {
@@ -89,36 +91,11 @@ def default_vec() -> dict[str, float]:
     return {k: d for k, d, _, _, _ in PARAM_SPECS}
 
 
-def interp_curve(r1: float, r4: float, r8: float) -> list[float]:
-    """3 控制点 (R1, R4, R8) 线性平滑插值生成 8 回合数组，满足 c >= -0.98。"""
-    pts = [
-        r1,
-        r1 + (r4 - r1) * (1.0 / 3.0),
-        r1 + (r4 - r1) * (2.0 / 3.0),
-        r4,
-        r4 + (r8 - r4) * (1.0 / 4.0),
-        r4 + (r8 - r4) * (2.0 / 4.0),
-        r4 + (r8 - r4) * (3.0 / 4.0),
-        r8,
-    ]
-    return [round(max(-0.98, v), 4) for v in pts]
-
-
 def clamp_and_enforce(vec: dict[str, float]) -> dict[str, float]:
     out: dict[str, float] = {}
     for k, d, lo, hi, _ in PARAM_SPECS:
         v = float(vec.get(k, d))
         out[k] = round(max(lo, min(hi, v)), 4)
-    # 物理语义：RedZone 姿态的进红区权应不低于 Camp 姿态
-    if out["rz_entry"] < out["cp_entry"] + 1.0:
-        out["rz_entry"] = round(min(SPEC_MAP["rz_entry"][2], out["cp_entry"] + 1.0), 4)
-    if out["rz_approach"] < out["cp_approach"] + 1.0:
-        out["rz_approach"] = round(min(SPEC_MAP["rz_approach"][2], out["cp_approach"] + 1.0), 4)
-    # PureOriginium 不允许后期高于前期（避免倒挂）
-    if out["pure_r4"] > out["pure_r1"]:
-        out["pure_r4"] = out["pure_r1"]
-    if out["pure_r8"] > out["pure_r4"]:
-        out["pure_r8"] = out["pure_r4"]
     return out
 
 
@@ -148,11 +125,11 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
         (
             "proto_v3_anchor",
             make({
-                "gold_r1": 0.306, "gold_r4": 0.517, "gold_r8": -0.250,
-                "ori_r1": -0.180, "ori_r4": -0.533, "ori_r8": -0.202,
-                "shard_r1": 0.155, "shard_r4": 0.392, "shard_r8": -0.545,
-                "iron_r1": -0.337, "iron_r4": -0.065, "iron_r8": -0.632,
-                "pure_r1": 0.675, "pure_r4": 0.670, "pure_r8": 0.060,
+                **_curve8_override("gold",  [0.306, 0.376, 0.447, 0.517, 0.325, 0.134, -0.058, -0.250]),
+                **_curve8_override("ori",   [-0.180, -0.298, -0.415, -0.533, -0.450, -0.368, -0.285, -0.202]),
+                **_curve8_override("shard", [0.155, 0.234, 0.313, 0.392, 0.158, -0.077, -0.311, -0.545]),
+                **_curve8_override("iron",  [-0.337, -0.246, -0.156, -0.065, -0.207, -0.349, -0.490, -0.632]),
+                **_curve8_override("pure",  [0.675, 0.673, 0.672, 0.670, 0.518, 0.365, 0.213, 0.060]),
                 "ar1_hold_scale": 1.15, "region_abandon": 2.95,
                 "rz_move_base": 1.82, "rz_style_gap": 1.12,
                 "cp_unrev_scale": 1.41, "cp_region_scale": 1.15, "cp_special_scale": 1.27,
@@ -161,12 +138,12 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
         (
             "proto_monotone_rebalanced",
             make({
-                # 物理单调衰减曲线 + 匹配抬高建房/样式权重与至纯采矿激励
-                "gold_r1": 0.30, "gold_r4": 0.15, "gold_r8": -0.60,
-                "ori_r1": 0.00, "ori_r4": -0.28, "ori_r8": -0.60,
-                "shard_r1": 0.25, "shard_r4": 0.15, "shard_r8": -0.42,
-                "iron_r1": -0.05, "iron_r4": -0.12, "iron_r8": -0.45,
-                "pure_r1": 0.78, "pure_r4": 0.45, "pure_r8": 0.12,
+                # 物理单调衰减 8 回合曲线 + 匹配抬高建房/样式权重与至纯采矿激励
+                **_curve8_override("gold",  [0.30, 0.25, 0.20, 0.15, -0.04, -0.23, -0.45, -0.80]),
+                **_curve8_override("ori",   [0.00, -0.09, -0.19, -0.28, -0.36, -0.44, -0.52, -0.56]),
+                **_curve8_override("shard", [0.25, 0.22, 0.18, 0.15, 0.01, -0.14, -0.32, -0.50]),
+                **_curve8_override("iron",  [-0.05, -0.07, -0.10, -0.12, -0.18, -0.26, -0.38, -0.50]),
+                **_curve8_override("pure",  [0.78, 0.67, 0.56, 0.45, 0.34, 0.22, 0.11, 0.00]),
                 "ar1_hold_scale": 0.45,
                 "rz_build_prog": 9.0, "rz_style_gap": 1.55,
                 "cp_build_prog": 12.0, "cp_style_gap": 1.75,
@@ -175,12 +152,12 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
         (
             "proto_minimal_clean",
             make({
-                # 极简低人为偏置：靠平滑曲线与第一/三层主导
-                "gold_r1": 0.18, "gold_r4": 0.05, "gold_r8": -0.55,
-                "ori_r1": -0.05, "ori_r4": -0.25, "ori_r8": -0.58,
-                "shard_r1": 0.20, "shard_r4": 0.10, "shard_r8": -0.45,
-                "iron_r1": -0.08, "iron_r4": -0.15, "iron_r8": -0.50,
-                "pure_r1": 0.55, "pure_r4": 0.30, "pure_r8": 0.05,
+                # 极简低人为偏置：靠 8 回合曲线与第一/三层主导
+                **_curve8_override("gold",  [0.18, 0.14, 0.09, 0.05, -0.10, -0.25, -0.45, -0.75]),
+                **_curve8_override("ori",   [-0.05, -0.12, -0.18, -0.25, -0.33, -0.42, -0.50, -0.56]),
+                **_curve8_override("shard", [0.20, 0.17, 0.13, 0.10, -0.04, -0.18, -0.34, -0.50]),
+                **_curve8_override("iron",  [-0.08, -0.10, -0.13, -0.15, -0.22, -0.30, -0.40, -0.50]),
+                **_curve8_override("pure",  [0.55, 0.47, 0.38, 0.30, 0.22, 0.15, 0.08, 0.00]),
                 "ar1_hold_scale": 0.30,
                 "opp_harm": 0.22,
                 "rz_opp_cost": 1.02, "rz_approach": 5.0, "rz_entry": 6.5, "rz_move_base": 2.5,
@@ -195,9 +172,9 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
             "proto_hyper_tempo",
             make({
                 # 极速开图红区 + 强采矿激励 + 低行动机会成本
-                "gold_r1": 0.35, "gold_r4": 0.30, "gold_r8": -0.40,
-                "shard_r1": 0.10, "shard_r4": 0.25, "shard_r8": -0.30,
-                "pure_r1": 1.05, "pure_r4": 0.65, "pure_r8": 0.22,
+                **_curve8_override("gold",  [0.35, 0.33, 0.32, 0.30, 0.12, -0.08, -0.32, -0.65]),
+                **_curve8_override("shard", [0.10, 0.15, 0.20, 0.25, 0.15, 0.00, -0.25, -0.50]),
+                **_curve8_override("pure",  [1.05, 0.92, 0.78, 0.65, 0.50, 0.34, 0.17, 0.00]),
                 "ar1_hold_scale": 0.20,
                 "opp_harm": 0.18, "region_early": 0.20,
                 "rz_opp_cost": 0.85, "rz_approach": 16.5, "rz_entry": 20.0, "rz_move_base": 13.0,
@@ -211,8 +188,8 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
             "proto_control_bully",
             make({
                 # 高对抗压制 + 深度区控 + 中高留牌等待反制
-                "gold_r1": 0.20, "gold_r4": 0.35, "gold_r8": -0.35,
-                "pure_r1": 0.75, "pure_r4": 0.45, "pure_r8": 0.15,
+                **_curve8_override("gold", [0.20, 0.25, 0.30, 0.35, 0.18, -0.02, -0.28, -0.65]),
+                **_curve8_override("pure", [0.75, 0.65, 0.55, 0.45, 0.34, 0.23, 0.12, 0.00]),
                 "ar1_hold_scale": 1.05,
                 "opp_harm": 0.46, "region_early": 0.52, "region_abandon": 4.8, "region_safe": 4.0,
                 "rz_opp_cost": 1.10, "rz_region_scale": 1.45, "rz_approach": 9.5, "rz_entry": 12.0,
@@ -224,12 +201,12 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
         (
             "proto_builder_economy",
             make({
-                # 重经济转化 + 低碎片溢价鼓励猛建房凑样式 + 稳健拿矿
-                "gold_r1": 0.35, "gold_r4": 0.45, "gold_r8": -0.30,
-                "ori_r1": -0.15, "ori_r4": -0.35, "ori_r8": -0.58,
-                "shard_r1": 0.05, "shard_r4": 0.12, "shard_r8": -0.35,
-                "iron_r1": -0.15, "iron_r4": -0.18, "iron_r8": -0.35,
-                "pure_r1": 0.85, "pure_r4": 0.50, "pure_r8": 0.18,
+                # 重经济转化 + 猛建房凑样式 + 终局回归理论边界
+                **_curve8_override("gold",  [0.35, 0.38, 0.42, 0.45, 0.26, 0.05, -0.28, -0.70]),
+                **_curve8_override("ori",   [-0.15, -0.22, -0.28, -0.35, -0.41, -0.47, -0.52, -0.56]),
+                **_curve8_override("shard", [0.05, 0.07, 0.10, 0.12, 0.05, -0.08, -0.28, -0.50]),
+                **_curve8_override("iron",  [-0.15, -0.12, -0.08, -0.05, 0.02, -0.05, -0.28, -0.50]),
+                **_curve8_override("pure",  [0.85, 0.73, 0.62, 0.50, 0.38, 0.25, 0.12, 0.00]),
                 "ar1_hold_scale": 0.40,
                 "opp_harm": 0.16, "region_early": 0.22, "region_abandon": 2.2, "region_safe": 1.8,
                 "rz_opp_cost": 1.32, "rz_approach": 7.5, "rz_entry": 9.5, "rz_move_base": 4.0,
@@ -242,8 +219,8 @@ def build_diverse_prototypes() -> list[tuple[str, dict[str, float]]]:
             "proto_special_combo",
             make({
                 # 高特殊行动/企业特效/企业家循环 + 中性行动成本
-                "gold_r1": 0.28, "gold_r4": 0.42, "gold_r8": -0.30,
-                "pure_r1": 0.88, "pure_r4": 0.48, "pure_r8": 0.20,
+                **_curve8_override("gold", [0.28, 0.33, 0.37, 0.42, 0.24, 0.04, -0.28, -0.70]),
+                **_curve8_override("pure", [0.88, 0.75, 0.61, 0.48, 0.36, 0.24, 0.12, 0.00]),
                 "ar1_hold_scale": 0.85,
                 "opp_harm": 0.28, "region_early": 0.35,
                 "rz_opp_cost": 0.92, "rz_special_scale": 1.34, "rz_unrev_scale": 1.55,
@@ -301,16 +278,16 @@ def build_bundle(
         "RegionSafeLead": round(vec["region_safe"], 4),
         "Ar1CharacterHoldThresholdScale": round(vec["ar1_hold_scale"], 4),
         "RoundConversionCurves": {
-            "GoldVoucher":    interp_curve(vec["gold_r1"], vec["gold_r4"], vec["gold_r8"]),
-            "Originium":      interp_curve(vec["ori_r1"], vec["ori_r4"], vec["ori_r8"]),
-            "OriginiumShard": interp_curve(vec["shard_r1"], vec["shard_r4"], vec["shard_r8"]),
-            "Iron":           interp_curve(vec["iron_r1"], vec["iron_r4"], vec["iron_r8"]),
-            "PureOriginium":  interp_curve(vec["pure_r1"], vec["pure_r4"], vec["pure_r8"]),
+            "GoldVoucher":    _extract_curve8(vec, "gold"),
+            "Originium":      _extract_curve8(vec, "ori"),
+            "OriginiumShard": _extract_curve8(vec, "shard"),
+            "Iron":           _extract_curve8(vec, "iron"),
+            "PureOriginium":  _extract_curve8(vec, "pure"),
             "Score":          [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         },
     }
     if base_profile_override:
-        for k in ("ReferencePrices", "EffectReferenceValues", "SpecialMarkerValues", "CategoryFallbackPriors"):
+        for k in ("ReferencePrices", "EffectReferenceValues", "SpecialMarkerValues"):
             if k in base_profile_override:
                 vp[k] = base_profile_override[k]
 
@@ -326,7 +303,7 @@ def build_bundle(
             "EnableLocalSpatialEval": True,
             "EnableOneStepStyleEval": True,
             "EnableConditionPairEval": True,
-            "EnableEndgameRoundingEval": True,
+            "EnableEndgameRoundingEval": False,
             "EnableStrategicBonus": True,
             "EnableDynamicRouteStance": True,
             "EnableRelationBonus": True,
@@ -684,7 +661,7 @@ def write_multipeak_report(
         dvec = default_vec()
         lines.extend(["", "## 六、优胜配置二/三层关键参数", "", "| 参数 | 默认值 | 优胜值 | 变化 |", "|---|---:|---:|---:|"])
         for k, d, _, _, _ in PARAM_SPECS:
-            if k.endswith(("_r1", "_r4", "_r8")):
+            if any(k == f"{p}_r{r}" for p in ("gold", "ori", "shard", "iron", "pure") for r in range(1, 9)):
                 continue
             nv = best_record["vec"][k]
             lines.append(f"| `{k}` | {d:.4f} | {nv:.4f} | {nv - d:+.4f} |")

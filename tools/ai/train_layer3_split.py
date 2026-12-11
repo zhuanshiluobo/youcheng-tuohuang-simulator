@@ -24,85 +24,84 @@ from pathlib import Path
 from typing import Any
 
 # ==============================================================================
-# 1. 4 档规则环境的第三层参数空间（绝不包含任何一层静态价或二层即时权重）
+# 1. 4 档规则环境的第三层参数空间（所有曲线均为独立 8 回合参数 r1..r8，无任何插值与人为顶盖保底）
 # ==============================================================================
+def _curve8_specs(
+    prefix: str,
+    defaults: list[float],
+    lo: float,
+    hi: float,
+    sigma: float,
+    scope: str | None = None,
+) -> list[tuple]:
+    assert len(defaults) == 8, f"{prefix} defaults must have 8 rounds"
+    if scope is None:
+        return [(f"{prefix}_r{r}", defaults[r - 1], lo, hi, sigma) for r in range(1, 9)]
+    return [(f"{prefix}_r{r}", defaults[r - 1], lo, hi, sigma, scope) for r in range(1, 9)]
+
+
+def _extract_curve8(vec: dict[str, float], prefix: str) -> list[float]:
+    return [round(float(vec[f"{prefix}_r{r}"]), 4) for r in range(1, 9)]
+
+
+def _curve8_override(prefix: str, values: list[float]) -> dict[str, float]:
+    assert len(values) == 8, f"{prefix} override must have 8 values"
+    return {f"{prefix}_r{r}": values[r - 1] for r in range(1, 9)}
+
+
 # (key, default, lo, hi, sigma, scopes)
 # scopes: "all" | "ent" (enterprise/infected/entrepreneur) | "inf" (infected/entrepreneur)
 MODE_L3_SPECS: list[tuple[str, float, float, float, float, str]] = [
-    # --- A. 5 条资源回合预期曲线 (R1, R4, R8 -> 8 回合插值；约束 R8 金 <= -0.20 保 KP-01) ---
-    ("gold_r1",  0.250, -0.10,  0.75, 0.12, "all"),
-    ("gold_r4",  0.600, -0.25,  0.75, 0.14, "all"),
-    ("gold_r8", -0.250, -0.95, -0.20, 0.12, "all"),
-    ("ori_r1",   0.046, -0.40,  0.45, 0.12, "all"),
-    ("ori_r4",  -0.300, -0.58,  0.25, 0.12, "all"),
-    ("ori_r8",  -0.540, -0.75, -0.15, 0.10, "all"),
-    ("shard_r1", 0.150, -0.20,  0.75, 0.14, "all"),
-    ("shard_r4", 0.410, -0.20,  0.75, 0.14, "all"),
-    ("shard_r8",-0.100, -0.68, -0.10, 0.12, "all"),
-    ("iron_r1", -0.200, -0.45,  0.40, 0.12, "all"),
-    ("iron_r4", -0.100, -0.45,  0.40, 0.12, "all"),
-    ("iron_r8",  0.050, -0.68,  0.05, 0.12, "all"),
-    ("pure_r1",  0.920,  0.00,  1.15, 0.16, "all"),
-    ("pure_r4",  0.500,  0.00,  0.85, 0.14, "all"),
-    ("pure_r8",  0.250, -0.10,  0.35, 0.08, "all"),
-    # --- B. 第三层效果价值曲线 EffectRoundCurves (R1, R4, R8 -> 8 回合修正 c_eff) ---
-    ("eff_place_r1",   0.00, -0.40, 0.55, 0.14, "all"),
-    ("eff_place_r4",   0.00, -0.40, 0.55, 0.14, "all"),
-    ("eff_place_r8",   0.00, -0.50, 0.45, 0.14, "all"),
-    ("eff_remove_r1",  0.00, -0.40, 0.55, 0.14, "all"),
-    ("eff_remove_r4",  0.00, -0.40, 0.55, 0.14, "all"),
-    ("eff_remove_r8",  0.00, -0.40, 0.55, 0.14, "all"),
-    ("eff_build_r1",   0.00, -0.10, 0.55, 0.14, "all"),
-    ("eff_build_r4",   0.00, -0.10, 0.55, 0.14, "all"),
-    ("eff_build_r8",   0.00, -0.45, 0.45, 0.14, "all"),
-    ("eff_move_r1",    0.00, -0.45, 0.55, 0.14, "all"),
-    ("eff_move_r4",    0.00, -0.45, 0.60, 0.14, "all"),
-    ("eff_move_r8",    0.00, -0.55, 0.40, 0.14, "all"),
-    ("eff_upg_r1",     0.00, -0.35, 0.65, 0.15, "ent"),
-    ("eff_upg_r4",     0.00, -0.40, 0.55, 0.15, "ent"),
-    ("eff_upg_r8",     0.00, -0.60, 0.25, 0.15, "ent"),
-    ("eff_spec_r1",    0.00, -0.45, 0.50, 0.14, "ent"),
-    ("eff_spec_r4",    0.00, -0.35, 0.55, 0.14, "ent"),
-    ("eff_spec_r8",    0.00, -0.40, 0.55, 0.14, "ent"),
-    ("eff_disp_r1",    0.00, -0.35, 0.60, 0.15, "inf"),
-    ("eff_disp_r4",    0.00, -0.40, 0.50, 0.15, "inf"),
-    ("eff_disp_r8",    0.00, -0.60, 0.25, 0.15, "inf"),
-    # --- C. 第三层战略规划参数 (StrategicTuning + AR1 留牌) ---
-    ("ar1_hold_scale",       0.60,  0.00,  1.50, 0.22, "all"),
-    ("route_rz_bias",        0.00, -6.00,  6.00, 1.50, "all"),
-    ("style_cell_penalty",   6.00,  2.50, 10.00, 1.20, "all"),
-    ("reservation_scale",    1.00,  0.20,  2.20, 0.30, "all"),
-    ("liquidation_scale",    1.00,  0.30,  2.20, 0.30, "all"),
-    ("score_conv_scale",     1.00,  0.30,  2.20, 0.30, "all"),
-    ("remove_own_syn_scale", 1.00,  0.40,  1.80, 0.25, "all"),
-    ("ent_coop_scale",       1.00,  0.30,  2.20, 0.30, "ent"),
-    ("wild_style_penalty",   4.20,  1.50,  8.00, 1.00, "inf"),
-    ("wild_high_style_b",    4.00,  0.00, 10.00, 1.80, "inf"),
-    ("wild_build_early",     9.00,  1.00, 16.00, 2.50, "inf"),
-    ("wild_build_late",      5.00,  0.00, 12.00, 2.00, "inf"),
-    ("wild_retire_bonus",    4.00,  0.00, 12.00, 2.00, "inf"),
-    ("dispatch_uses_scale",  1.00,  0.50,  1.65, 0.20, "inf"),
-    # --- D. 第三层路线方向盘（RedZone / Camp 姿态如何调节第二层价值判断实现路线区分） ---
-    ("rz_opp_cost",          1.45,  0.70,  1.80, 0.16, "all"),
-    ("rz_approach",          9.20,  2.00, 20.00, 2.20, "all"),
-    ("rz_entry",            12.13,  3.00, 24.00, 2.50, "all"),
-    ("rz_move_base",         2.00,  0.00, 14.00, 2.00, "all"),
-    ("rz_unrev_scale",       1.10,  0.70,  2.00, 0.18, "all"),
-    ("rz_harvest_scale",     0.70,  0.40,  1.35, 0.14, "all"),
-    ("rz_region_scale",      0.68,  0.45,  1.60, 0.16, "all"),
-    ("rz_style_gap",         0.97,  0.65,  2.00, 0.18, "all"),
-    ("rz_build_prog",       13.67,  2.00, 18.00, 2.00, "all"),
-    ("rz_special_scale",     1.08,  0.75,  1.35, 0.10, "all"),
-    ("cp_opp_cost",          0.84,  0.70,  1.80, 0.16, "all"),
-    ("cp_approach",          0.90,  0.00,  9.00, 1.40, "all"),
-    ("cp_entry",             3.10,  0.00,  9.00, 1.50, "all"),
-    ("cp_move_base",         4.25,  0.00,  9.00, 1.40, "all"),
-    ("cp_unrev_scale",       1.34,  0.50,  1.65, 0.18, "all"),
-    ("cp_harvest_scale",     0.49,  0.35,  1.25, 0.14, "all"),
-    ("cp_region_scale",      1.13,  0.45,  1.60, 0.16, "all"),
-    ("cp_style_gap",         1.89,  0.85,  2.30, 0.22, "all"),
-    ("cp_build_prog",        4.75,  2.00, 16.00, 2.00, "all"),
-    ("cp_special_scale",     1.21,  0.75,  1.38, 0.10, "all"),
+    # --- A. 5 条资源 8 回合独立预期曲线 (宽范围 [-1.00, +2.50]：允许终局直达 0 单价，前期最高 3.5x 账面价) ---
+    *_curve8_specs("gold",  [0.250, 0.367, 0.483, 0.600, 0.388, 0.175, -0.037, -0.250], -1.00, 2.50, 0.22, "all"),
+    *_curve8_specs("ori",   [0.046, -0.070, -0.185, -0.300, -0.360, -0.420, -0.480, -0.540], -1.00, 2.50, 0.22, "all"),
+    *_curve8_specs("shard", [0.150, 0.237, 0.324, 0.410, 0.283, 0.155, 0.028, -0.100], -1.00, 2.50, 0.24, "all"),
+    *_curve8_specs("iron",  [-0.200, -0.167, -0.133, -0.100, -0.062, -0.025, 0.013, 0.050], -1.00, 2.50, 0.22, "all"),
+    *_curve8_specs("pure",  [0.920, 0.780, 0.640, 0.500, 0.438, 0.375, 0.312, 0.250], -1.00, 2.50, 0.24, "all"),
+    # --- B. 第三层效果 8 回合独立价值曲线 EffectRoundCurves (宽范围 [-1.00, +2.50]：0x ~ 3.5x 基础效果值) ---
+    *_curve8_specs("eff_place",  [0.0]*8, -1.00, 2.50, 0.24, "all"),
+    *_curve8_specs("eff_remove", [0.0]*8, -1.00, 2.50, 0.24, "all"),
+    *_curve8_specs("eff_build",  [0.0]*8, -1.00, 2.50, 0.24, "all"),
+    *_curve8_specs("eff_move",   [0.0]*8, -1.00, 2.50, 0.24, "all"),
+    *_curve8_specs("eff_upg",    [0.0]*8, -1.00, 2.50, 0.25, "ent"),
+    *_curve8_specs("eff_spec",   [0.0]*8, -1.00, 2.50, 0.24, "ent"),
+    *_curve8_specs("eff_disp",   [0.0]*8, -1.00, 2.50, 0.25, "inf"),
+    # --- C. 第三层战略规划参数 (宽范围 StrategicTuning + AR1 留牌) ---
+    ("ar1_hold_scale",       0.60,   0.00,  3.00, 0.35, "all"),
+    ("route_rz_bias",        0.00, -18.00, 18.00, 3.00, "all"),
+    ("style_cell_penalty",   6.00,   0.00, 18.00, 2.20, "all"),
+    ("reservation_scale",    1.00,   0.00,  4.00, 0.50, "all"),
+    ("liquidation_scale",    1.00,   0.00,  4.00, 0.50, "all"),
+    ("score_conv_scale",     1.00,   0.00,  4.00, 0.50, "all"),
+    ("remove_own_syn_scale", 1.00,   0.00,  3.50, 0.45, "all"),
+    ("ent_coop_scale",       1.00,   0.00,  4.00, 0.50, "ent"),
+    ("wild_style_penalty",   4.20,   0.00, 15.00, 2.00, "inf"),
+    ("wild_high_style_b",    4.00,  -5.00, 24.00, 3.50, "inf"),
+    ("wild_build_early",     9.00,  -5.00, 28.00, 4.00, "inf"),
+    ("wild_build_late",      5.00,  -5.00, 24.00, 3.50, "inf"),
+    ("wild_retire_bonus",    4.00,  -5.00, 24.00, 3.50, "inf"),
+    ("dispatch_uses_scale",  1.00,   0.00,  3.50, 0.45, "inf"),
+    # --- D. 第三层路线方向盘（宽范围 RedZone / Camp 姿态权重，不再人为切窄盒子） ---
+    ("rz_opp_cost",          1.45,   0.20,  3.00, 0.30, "all"),
+    ("rz_approach",          9.20,  -5.00, 32.00, 3.50, "all"),
+    ("rz_entry",            12.13,  -5.00, 36.00, 4.00, "all"),
+    ("rz_move_base",         2.00,  -8.00, 24.00, 3.00, "all"),
+    ("rz_unrev_scale",       1.10,   0.00,  3.50, 0.35, "all"),
+    ("rz_harvest_scale",     0.70,   0.00,  3.00, 0.30, "all"),
+    ("rz_region_scale",      0.68,   0.00,  3.50, 0.35, "all"),
+    ("rz_style_gap",         0.97,   0.00,  4.00, 0.40, "all"),
+    ("rz_build_prog",       13.67,  -4.00, 30.00, 3.50, "all"),
+    ("rz_special_scale",     1.08,   0.10,  3.00, 0.30, "all"),
+    ("cp_opp_cost",          0.84,   0.20,  3.00, 0.30, "all"),
+    ("cp_approach",          0.90,  -5.00, 24.00, 3.00, "all"),
+    ("cp_entry",             3.10,  -5.00, 28.00, 3.20, "all"),
+    ("cp_move_base",         4.25,  -8.00, 24.00, 3.00, "all"),
+    ("cp_unrev_scale",       1.34,   0.00,  3.50, 0.35, "all"),
+    ("cp_harvest_scale",     0.49,   0.00,  3.00, 0.30, "all"),
+    ("cp_region_scale",      1.13,   0.00,  3.50, 0.35, "all"),
+    ("cp_style_gap",         1.89,   0.00,  4.00, 0.40, "all"),
+    ("cp_build_prog",        4.75,  -4.00, 30.00, 3.50, "all"),
+    ("cp_special_scale",     1.21,   0.10,  3.00, 0.30, "all"),
 ]
 
 # ==============================================================================
@@ -125,37 +124,35 @@ ENT_SHORT: dict[str, str] = {
 }
 
 ENT_L3_SPECS: list[tuple[str, float, float, float, float]] = [
-    ("ability_focus",      0.00, -5.00,  8.00, 2.00),
-    ("round_face_syn",     1.00,  0.30,  2.20, 0.30),
-    ("fuel_gain_scale",    1.00,  0.45,  1.85, 0.22),
-    ("fuel_spend_scale",   1.00,  0.35,  1.80, 0.22),
-    ("route_rz_delta",     0.00, -5.00,  5.00, 1.40),
-    ("rz_entry_delta",     0.00, -6.00,  6.00, 1.60),
-    ("build_prog_delta",   0.00, -5.00,  6.00, 1.50),
-    ("style_gap_mult",     1.00,  0.60,  1.50, 0.16),
-    ("special_scale_mult", 1.00,  0.75,  1.30, 0.10),
-    ("ar1_hold_mult",      1.00,  0.30,  1.80, 0.25),
-    ("style_cell_delta",   0.00, -3.50,  3.50, 0.90),
-    ("wild_build_delta",   0.00, -6.00,  6.00, 1.60),
-    ("disp_uses_mult",     1.00,  0.55,  1.60, 0.20),
-    ("resv_mult",          1.00,  0.30,  2.00, 0.28),
-    ("liq_mult",           1.00,  0.30,  2.00, 0.28),
-    ("score_conv_mult",    1.00,  0.30,  2.00, 0.28),
-    ("ent_coop_mult",      1.00,  0.30,  2.00, 0.28),
-    ("gold_r4_d",          0.00, -0.35,  0.35, 0.10),
-    ("gold_r8_d",          0.00, -0.55,  0.05, 0.12),
-    ("pure_r1_d",          0.00, -0.35,  0.35, 0.10),
-    ("pure_r4_d",          0.00, -0.35,  0.35, 0.10),
-    ("shard_r4_d",         0.00, -0.35,  0.35, 0.10),
-    ("iron_r4_d",          0.00, -0.35,  0.35, 0.10),
-    # 企业家专属第三层效果价值曲线增量 (R1/R4/R8 简明双控点：早中期 d_early + 后期 d_late)
-    ("deff_place_early",   0.00, -0.35,  0.45, 0.12),
-    ("deff_place_late",    0.00, -0.40,  0.35, 0.12),
-    ("deff_build_early",   0.00, -0.35,  0.45, 0.12),
-    ("deff_build_late",    0.00, -0.35,  0.40, 0.12),
-    ("deff_upg_early",     0.00, -0.35,  0.45, 0.12),
-    ("deff_move_mid",      0.00, -0.35,  0.45, 0.12),
-    ("deff_disp_early",    0.00, -0.35,  0.45, 0.12),
+    ("ability_focus",      0.00, -12.00, 18.00, 3.00),
+    ("round_face_syn",     1.00,   0.00,  3.50, 0.45),
+    ("fuel_gain_scale",    1.00,   0.10,  3.50, 0.40),
+    ("fuel_spend_scale",   1.00,   0.10,  3.50, 0.40),
+    ("route_rz_delta",     0.00, -14.00, 14.00, 2.50),
+    ("rz_entry_delta",     0.00, -16.00, 16.00, 2.80),
+    ("build_prog_delta",   0.00, -14.00, 16.00, 2.60),
+    ("style_gap_mult",     1.00,   0.20,  3.00, 0.35),
+    ("special_scale_mult", 1.00,   0.25,  2.50, 0.28),
+    ("ar1_hold_mult",      1.00,   0.00,  3.00, 0.40),
+    ("style_cell_delta",   0.00,  -8.00,  8.00, 1.60),
+    ("wild_build_delta",   0.00, -14.00, 16.00, 2.60),
+    ("disp_uses_mult",     1.00,   0.15,  3.00, 0.35),
+    ("resv_mult",          1.00,   0.00,  3.50, 0.45),
+    ("liq_mult",           1.00,   0.00,  3.50, 0.45),
+    ("score_conv_mult",    1.00,   0.00,  3.50, 0.45),
+    ("ent_coop_mult",      1.00,   0.00,  3.50, 0.45),
+    # 企业家专属第三层资源 8 回合独立曲线增量（宽范围）
+    *_curve8_specs("dgold",  [0.0]*8, -1.20, 1.50, 0.20),
+    *_curve8_specs("dori",   [0.0]*8, -1.20, 1.50, 0.20),
+    *_curve8_specs("dshard", [0.0]*8, -1.20, 1.50, 0.20),
+    *_curve8_specs("diron",  [0.0]*8, -1.20, 1.50, 0.20),
+    *_curve8_specs("dpure",  [0.0]*8, -1.20, 1.50, 0.20),
+    # 企业家专属第三层效果 8 回合独立曲线增量（宽范围）
+    *_curve8_specs("deff_place", [0.0]*8, -1.20, 1.50, 0.22),
+    *_curve8_specs("deff_build", [0.0]*8, -1.20, 1.50, 0.22),
+    *_curve8_specs("deff_upg",   [0.0]*8, -1.20, 1.50, 0.22),
+    *_curve8_specs("deff_move",  [0.0]*8, -1.20, 1.50, 0.22),
+    *_curve8_specs("deff_disp",  [0.0]*8, -1.20, 1.50, 0.22),
 ]
 
 
@@ -168,36 +165,10 @@ def active_mode_specs(mode: str) -> list[tuple[str, float, float, float, float]]
     return [(k, d, lo, hi, s) for k, d, lo, hi, s, sc in MODE_L3_SPECS if sc in allowed]
 
 
-def interp3(r1: float, r4: float, r8: float, lo: float = -0.98, hi: float = 1.25) -> list[float]:
-    pts = [
-        r1,
-        r1 + (r4 - r1) * (1.0 / 3.0),
-        r1 + (r4 - r1) * (2.0 / 3.0),
-        r4,
-        r4 + (r8 - r4) * (1.0 / 4.0),
-        r4 + (r8 - r4) * (2.0 / 4.0),
-        r4 + (r8 - r4) * (3.0 / 4.0),
-        r8,
-    ]
-    return [round(max(lo, min(hi, v)), 4) for v in pts]
-
-
-def interp2(early: float, late: float, lo: float = -0.65, hi: float = 0.85) -> list[float]:
-    return [round(max(lo, min(hi, early + (late - early) * (i / 7.0))), 4) for i in range(8)]
-
-
 def clamp_vec(vec: dict[str, float], specs: list[tuple[str, float, float, float, float]]) -> dict[str, float]:
     out = {}
     for k, d, lo, hi, _ in specs:
         out[k] = round(max(lo, min(hi, float(vec.get(k, d)))), 4)
-    if "pure_r4" in out and "pure_r1" in out and out["pure_r4"] > out["pure_r1"]:
-        out["pure_r4"] = out["pure_r1"]
-    if "pure_r8" in out and "pure_r4" in out and out["pure_r8"] > out["pure_r4"]:
-        out["pure_r8"] = out["pure_r4"]
-    if "rz_entry" in out and "cp_entry" in out and out["rz_entry"] < out["cp_entry"] + 1.0:
-        out["rz_entry"] = round(min(24.0, out["cp_entry"] + 1.0), 4)
-    if "rz_approach" in out and "cp_approach" in out and out["rz_approach"] < out["cp_approach"] + 1.0:
-        out["rz_approach"] = round(min(20.0, out["cp_approach"] + 1.0), 4)
     return out
 
 
@@ -268,58 +239,74 @@ def build_mode_prototypes(mode: str, specs: list[tuple[str, float, float, float,
     protos = [
         ("proto_v4_anchor", mk({})),
         ("proto_build_heavy_eff", mk({
-            "eff_build_r1": 0.25, "eff_build_r4": 0.20, "eff_build_r8": 0.10,
-            "eff_place_r1": 0.10, "eff_place_r8": -0.20,
-            "eff_move_r4": 0.15, "eff_move_r8": -0.25,
+            **_curve8_override("eff_build", [0.25, 0.23, 0.22, 0.20, 0.18, 0.15, 0.13, 0.10]),
+            **_curve8_override("eff_place", [0.10, 0.07, 0.03, 0.00, -0.05, -0.10, -0.15, -0.20]),
+            **_curve8_override("eff_move",  [0.00, 0.05, 0.10, 0.15, 0.05, -0.05, -0.15, -0.25]),
             "style_cell_penalty": 4.8, "score_conv_scale": 1.35, "liquidation_scale": 1.35,
-            "gold_r8": -0.45,
+            "gold_r7": -0.35, "gold_r8": -0.75,
+            "iron_r7": -0.35, "iron_r8": -0.50,
+            "shard_r7": -0.25, "shard_r8": -0.50,
         })),
         ("proto_tempo_upgrade_eff", mk({
-            "eff_upg_r1": 0.35, "eff_upg_r4": 0.20, "eff_upg_r8": -0.35,
-            "eff_spec_r4": 0.25, "eff_spec_r8": 0.20,
-            "eff_disp_r1": 0.30, "eff_disp_r4": 0.15, "eff_disp_r8": -0.40,
+            **_curve8_override("eff_upg",  [0.35, 0.30, 0.25, 0.20, 0.06, -0.08, -0.21, -0.35]),
+            **_curve8_override("eff_spec", [0.00, 0.08, 0.17, 0.25, 0.24, 0.23, 0.21, 0.20]),
+            **_curve8_override("eff_disp", [0.30, 0.25, 0.20, 0.15, 0.01, -0.13, -0.26, -0.40]),
             "ent_coop_scale": 1.45, "ar1_hold_scale": 0.95,
-            "pure_r1": 0.80, "pure_r4": 0.62, "gold_r8": -0.35,
+            **_curve8_override("pure", [0.80, 0.74, 0.68, 0.62, 0.45, 0.28, 0.12, 0.00]),
+            "gold_r7": -0.30, "gold_r8": -0.70,
         })),
         ("proto_redzone_pure_push", mk({
-            "route_rz_bias": 3.0, "eff_move_r1": 0.10, "eff_move_r4": 0.35, "eff_move_r8": -0.25,
-            "pure_r1": 1.05, "pure_r4": 0.72, "pure_r8": 0.25,
-            "shard_r1": 0.28, "shard_r4": 0.45, "shard_r8": -0.35,
-            "gold_r4": 0.42, "gold_r8": -0.45,
+            "route_rz_bias": 3.0,
+            **_curve8_override("eff_move", [0.10, 0.18, 0.26, 0.35, 0.20, 0.05, -0.10, -0.25]),
+            **_curve8_override("pure",  [1.05, 0.94, 0.83, 0.72, 0.55, 0.36, 0.18, 0.00]),
+            **_curve8_override("shard", [0.28, 0.34, 0.40, 0.45, 0.30, 0.10, -0.20, -0.50]),
+            "gold_r4": 0.42, "gold_r7": -0.35, "gold_r8": -0.75,
         })),
         ("proto_camp_style_reshape", mk({
             "route_rz_bias": -3.0, "style_cell_penalty": 4.2,
             "wild_style_penalty": 2.8, "wild_high_style_b": 7.0,
             "wild_build_early": 12.5, "wild_retire_bonus": 7.5,
-            "eff_build_r1": 0.20, "eff_build_r4": 0.25, "eff_build_r8": 0.05,
-            "iron_r1": 0.05, "iron_r4": 0.10, "iron_r8": -0.25,
-            "gold_r8": -0.40,
+            **_curve8_override("eff_build", [0.20, 0.22, 0.23, 0.25, 0.20, 0.15, 0.10, 0.05]),
+            **_curve8_override("iron", [0.05, 0.07, 0.08, 0.10, 0.12, 0.05, -0.22, -0.50]),
+            "gold_r7": -0.30, "gold_r8": -0.70,
         })),
         ("proto_liquid_endgame", mk({
-            "gold_r1": 0.32, "gold_r4": 0.48, "gold_r8": -0.60,
-            "ori_r1": -0.10, "ori_r4": -0.35, "ori_r8": -0.58,
-            "shard_r1": 0.18, "shard_r4": 0.25, "shard_r8": -0.48,
-            "iron_r1": -0.15, "iron_r4": -0.15, "iron_r8": -0.42,
+            **_curve8_override("gold",  [0.32, 0.37, 0.43, 0.48, 0.21, -0.06, -0.42, -0.80]),
+            **_curve8_override("ori",   [-0.10, -0.18, -0.27, -0.35, -0.41, -0.47, -0.52, -0.56]),
+            **_curve8_override("shard", [0.18, 0.20, 0.23, 0.25, 0.12, -0.05, -0.28, -0.50]),
+            **_curve8_override("iron",  [-0.15, -0.12, -0.08, -0.05, 0.02, -0.06, -0.28, -0.50]),
+            **_curve8_override("pure",  [0.92, 0.78, 0.64, 0.50, 0.35, 0.20, 0.08, 0.00]),
             "liquidation_scale": 1.65, "score_conv_scale": 1.55, "reservation_scale": 1.25,
+        })),
+        ("proto_midpeak_endgame_exact", mk({
+            # 8 回合独立非折线形态：中盘 R4-R6 保留建房/冲红资源高峰，R7-R8 自然回归终局理论边界 (9土/8碎/6铁=1分)
+            **_curve8_override("gold",  [0.25, 0.36, 0.48, 0.55, 0.32, 0.08, -0.45, -0.88]),
+            **_curve8_override("ori",   [0.05, -0.07, -0.18, -0.28, -0.35, -0.42, -0.50, -0.56]),
+            **_curve8_override("shard", [0.15, 0.25, 0.35, 0.42, 0.35, 0.18, -0.22, -0.50]),
+            **_curve8_override("iron",  [-0.20, -0.16, -0.10, -0.04, 0.06, 0.04, -0.25, -0.50]),
+            **_curve8_override("pure",  [0.90, 0.76, 0.62, 0.48, 0.36, 0.24, 0.10, 0.00]),
+            **_curve8_override("eff_place", [0.10, 0.07, 0.03, 0.00, -0.05, -0.10, -0.18, -0.28]),
+            **_curve8_override("eff_build", [0.22, 0.22, 0.20, 0.20, 0.18, 0.14, 0.08, 0.00]),
+            "liquidation_scale": 1.35, "score_conv_scale": 1.35,
         })),
     ]
     return protos
 
 
 def build_mode_bundle(mode: str, vec: dict[str, float], version_tag: str) -> dict[str, Any]:
-    """锁定第一层静态价与第二层统一即时战术权重，仅覆写本模式的第三层规划包、资源曲线与效果价值曲线。"""
+    """锁定第一层静态价与第二层统一即时战术权重，仅覆写本模式的第三层规划包、8 回合独立资源曲线与效果价值曲线。"""
     eff_curves: dict[str, list[float]] = {
-        "influence.place":  interp3(vec.get("eff_place_r1", 0.0), vec.get("eff_place_r4", 0.0), vec.get("eff_place_r8", 0.0), -0.65, 0.85),
-        "influence.remove": interp3(vec.get("eff_remove_r1", 0.0), vec.get("eff_remove_r4", 0.0), vec.get("eff_remove_r8", 0.0), -0.65, 0.85),
-        "facility.build":   interp3(vec.get("eff_build_r1", 0.0), vec.get("eff_build_r4", 0.0), vec.get("eff_build_r8", 0.0), -0.65, 0.85),
-        "city.move":        interp3(vec.get("eff_move_r1", 0.0), vec.get("eff_move_r4", 0.0), vec.get("eff_move_r8", 0.0), -0.65, 0.85),
+        "influence.place":  _extract_curve8(vec, "eff_place"),
+        "influence.remove": _extract_curve8(vec, "eff_remove"),
+        "facility.build":   _extract_curve8(vec, "eff_build"),
+        "city.move":        _extract_curve8(vec, "eff_move"),
     }
     if "eff_upg_r1" in vec:
-        eff_curves["enterprise.upgrade"] = interp3(vec["eff_upg_r1"], vec["eff_upg_r4"], vec["eff_upg_r8"], -0.65, 0.85)
+        eff_curves["enterprise.upgrade"] = _extract_curve8(vec, "eff_upg")
     if "eff_spec_r1" in vec:
-        eff_curves["enterprise.special"] = interp3(vec["eff_spec_r1"], vec["eff_spec_r4"], vec["eff_spec_r8"], -0.65, 0.85)
+        eff_curves["enterprise.special"] = _extract_curve8(vec, "eff_spec")
     if "eff_disp_r1" in vec:
-        eff_curves["operator.dispatch"] = interp3(vec["eff_disp_r1"], vec["eff_disp_r4"], vec["eff_disp_r8"], -0.65, 0.85)
+        eff_curves["operator.dispatch"] = _extract_curve8(vec, "eff_disp")
 
     rz_ov = {
         "ActionOpportunityCostScale": round(vec["rz_opp_cost"], 4),
@@ -350,11 +337,11 @@ def build_mode_bundle(mode: str, vec: dict[str, float], version_tag: str) -> dic
     env_profile = {
         "EnvironmentKey": env_key,
         "RoundConversionCurves": {
-            "GoldVoucher":    interp3(vec["gold_r1"], vec["gold_r4"], vec["gold_r8"]),
-            "Originium":      interp3(vec["ori_r1"], vec["ori_r4"], vec["ori_r8"]),
-            "OriginiumShard": interp3(vec["shard_r1"], vec["shard_r4"], vec["shard_r8"]),
-            "Iron":           interp3(vec["iron_r1"], vec["iron_r4"], vec["iron_r8"]),
-            "PureOriginium":  interp3(vec["pure_r1"], vec["pure_r4"], vec["pure_r8"]),
+            "GoldVoucher":    _extract_curve8(vec, "gold"),
+            "Originium":      _extract_curve8(vec, "ori"),
+            "OriginiumShard": _extract_curve8(vec, "shard"),
+            "Iron":           _extract_curve8(vec, "iron"),
+            "PureOriginium":  _extract_curve8(vec, "pure"),
             "Score":          [0.0] * 8,
         },
         "EffectRoundCurves": eff_curves,
@@ -398,7 +385,7 @@ def build_mode_bundle(mode: str, vec: dict[str, float], version_tag: str) -> dic
             "EnableLocalSpatialEval": True,
             "EnableOneStepStyleEval": True,
             "EnableConditionPairEval": True,
-            "EnableEndgameRoundingEval": True,
+            "EnableEndgameRoundingEval": False,
             "EnableStrategicBonus": True,
             "EnableDynamicRouteStance": True,
             "EnableRelationBonus": True,
@@ -432,18 +419,19 @@ def vec_to_ent_l3_obj(ent_id: str, v: dict[str, float]) -> dict[str, Any]:
         "LiquidationScaleMult": round(v["liq_mult"], 4),
         "ScoreConversionScaleMult": round(v["score_conv_mult"], 4),
         "EnterpriseCoopScaleMult": round(v["ent_coop_mult"], 4),
-        "GoldCurveR4Delta": round(v["gold_r4_d"], 4),
-        "GoldCurveR8Delta": round(v["gold_r8_d"], 4),
-        "PureCurveR1Delta": round(v["pure_r1_d"], 4),
-        "PureCurveR4Delta": round(v["pure_r4_d"], 4),
-        "ShardCurveR4Delta": round(v["shard_r4_d"], 4),
-        "IronCurveR4Delta": round(v["iron_r4_d"], 4),
+        "RoundConversionCurveDeltas": {
+            "GoldVoucher":    _extract_curve8(v, "dgold"),
+            "Originium":      _extract_curve8(v, "dori"),
+            "OriginiumShard": _extract_curve8(v, "dshard"),
+            "Iron":           _extract_curve8(v, "diron"),
+            "PureOriginium":  _extract_curve8(v, "dpure"),
+        },
         "EffectRoundCurveDeltas": {
-            "influence.place":    interp2(v["deff_place_early"], v["deff_place_late"]),
-            "facility.build":     interp2(v["deff_build_early"], v["deff_build_late"]),
-            "enterprise.upgrade": interp2(v["deff_upg_early"], -0.15 * max(0.0, v["deff_upg_early"])),
-            "city.move":          interp3(0.0, v["deff_move_mid"], -0.10 * max(0.0, v["deff_move_mid"]), -0.65, 0.85),
-            "operator.dispatch":  interp2(v["deff_disp_early"], -0.20 * max(0.0, v["deff_disp_early"])),
+            "influence.place":    _extract_curve8(v, "deff_place"),
+            "facility.build":     _extract_curve8(v, "deff_build"),
+            "enterprise.upgrade": _extract_curve8(v, "deff_upg"),
+            "city.move":          _extract_curve8(v, "deff_move"),
+            "operator.dispatch":  _extract_curve8(v, "deff_disp"),
         },
     }
 
@@ -493,8 +481,6 @@ def run_quiz_gate(sim_cmd: list[str], cfg_path: Path, env: dict[str, str], cwd: 
         [*sim_cmd, "quiz", "--policy", "hard_auto", "--policy-config", str(cfg_path)],
         cwd=cwd, env=env, capture_output=True, text=True, check=False,
     )
-    if proc.returncode != 0:
-        return (False, 0, 32)
     try:
         d = json.loads(proc.stdout)
         passed = int(d.get("Passed", 0))
@@ -502,6 +488,36 @@ def run_quiz_gate(sim_cmd: list[str], cfg_path: Path, env: dict[str, str], cwd: 
         return (passed == total and total > 0, passed, total)
     except Exception:
         return (False, 0, 32)
+
+
+def _extract_error_snippet(log_path: Path, out_json: Path, rc: int) -> tuple[str, str]:
+    fail_reason = ""
+    if out_json.exists():
+        try:
+            d = json.loads(out_json.read_text(encoding="utf-8"))
+            gd = (d.get("GamesDetail") or [{}])[0]
+            fail_reason = str(gd.get("FailureReason") or "")
+        except Exception as ex:
+            fail_reason = f"json_parse_error:{ex}"
+    log_tail = ""
+    if log_path.exists():
+        try:
+            txt = log_path.read_text(encoding="utf-8", errors="replace").strip()
+            if txt:
+                log_tail = txt[-4000:]
+        except Exception:
+            pass
+    if not fail_reason and log_tail:
+        for ln in log_tail.splitlines():
+            s = ln.strip()
+            if "Exception:" in s or s.startswith("Unhandled exception") or "FAIL" in s or "Error" in s:
+                fail_reason = s
+                break
+        if not fail_reason:
+            fail_reason = log_tail.splitlines()[-1].strip()
+    if not fail_reason:
+        fail_reason = f"exit_code_{rc}"
+    return fail_reason, log_tail
 
 
 def run_elastic_games(
@@ -514,6 +530,7 @@ def run_elastic_games(
     max_cores: int,
     min_cores: int,
     headroom: int,
+    err_dir: Path | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     t0 = time.time()
     pending = list(jobs)
@@ -535,7 +552,12 @@ def run_elastic_games(
                 fh.close()
                 done += 1
                 dt = time.time() - st
-                row: dict[str, Any] = {"seed": seed, "ok": False, "avg": 0.0, "win": 0.0, "fac": 0.0, "sty": 0.0, "pure": 0.0, "gold": 0.0, "players": [], "dt": round(dt, 1)}
+                log_path = Path(str(out_json).replace(".json", ".log"))
+                row: dict[str, Any] = {
+                    "stage": stage, "candidate": name, "seed": seed, "rc": rc,
+                    "ok": False, "avg": 0.0, "win": 0.0, "fac": 0.0, "sty": 0.0,
+                    "pure": 0.0, "gold": 0.0, "players": [], "dt": round(dt, 1),
+                }
                 if rc == 0 and out_json.exists():
                     try:
                         d = json.loads(out_json.read_text(encoding="utf-8"))
@@ -555,6 +577,22 @@ def run_elastic_games(
                             })
                     except Exception:
                         pass
+                if not row["ok"]:
+                    fail_reason, log_tail = _extract_error_snippet(log_path, out_json, rc)
+                    row["failure_reason"] = fail_reason
+                    row["log_tail"] = log_tail
+                    if err_dir is not None:
+                        err_dir.mkdir(parents=True, exist_ok=True)
+                        saved_log = err_dir / f"{stage}_{name}_{seed}.log"
+                        try:
+                            saved_log.write_text(
+                                f"stage={stage}\ncandidate={name}\nseed={seed}\nrc={rc}\nfailure_reason={fail_reason}\n\n--- LOG ---\n{log_tail}\n",
+                                encoding="utf-8",
+                            )
+                            row["saved_error_log"] = str(saved_log)
+                        except Exception:
+                            pass
+                    print(f"    [HARD-ERROR] stage={stage} cand={name} seed={seed} rc={rc} reason={fail_reason[:240]}", flush=True)
                 results.setdefault(name, []).append(row)
                 if done % max(1, min(8, tot)) == 0 or done == tot or not row["ok"]:
                     sl = elastic_slots(len(still), max_cores, min_cores, headroom)
@@ -630,12 +668,14 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
     mode = "infected" if args.mode in ("standard", "enterprise_infected") else args.mode
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    err_dir = out_dir / "errors"
     specs = active_mode_specs(mode)
     rng = random.Random(args.seed)
     seed_gen = FreshSeedGen()
+    hard_errors: list[dict[str, Any]] = []
 
-    protos = build_mode_prototypes(mode, specs)
-    if args.warm_start_summary:
+    protos = [] if args.no_prototypes else build_mode_prototypes(mode, specs)
+    if args.warm_start_summary and not args.no_prototypes:
         ws_path = Path(args.warm_start_summary)
         if ws_path.exists():
             try:
@@ -649,7 +689,7 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
     s1_cands = list(protos) + [(f"lhs_{i+1:02d}", v) for i, v in enumerate(lhs)]
 
     if args.dry_run:
-        print(f"[DRY-RUN mode={mode}] {len(specs)} L3 dims, {len(s1_cands)} S1 cands")
+        print(f"[DRY-RUN mode={mode}] {len(specs)} L3 dims, {len(s1_cands)} S1 cands (no_prototypes={args.no_prototypes})")
         return
 
     def run_stage(stage: str, cands: list[tuple[str, dict[str, float]]], n_games: int) -> list[dict[str, Any]]:
@@ -657,17 +697,28 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
         sdir.mkdir(parents=True, exist_ok=True)
         jobs: list[tuple[str, int, Path, Path]] = []
         cfgs: dict[str, Path] = {}
-        vecs = {n: v for n, v in cands}
         for name, vec in cands:
             cp = sdir / f"cfg_{name}.json"
             cp.write_text(json.dumps(build_mode_bundle(mode, vec, f"{stage}_{name}"), ensure_ascii=False, indent=2), encoding="utf-8")
             cfgs[name] = cp
             for s in seed_gen.draw(n_games):
                 jobs.append((name, s, cp, sdir / f"res_{name}_{s}.json"))
-        res_map = run_elastic_games(sim_cmd, stage, mode, jobs, env, args.cwd, args.max_cores, args.min_cores, args.headroom)
+        res_map = run_elastic_games(sim_cmd, stage, mode, jobs, env, args.cwd, args.max_cores, args.min_cores, args.headroom, err_dir=err_dir)
         out = []
         for name, vec in cands:
-            ev = eval_mode_rows(res_map.get(name, []))
+            rows = res_map.get(name, [])
+            for r in rows:
+                if not r.get("ok"):
+                    hard_errors.append({
+                        "stage": stage,
+                        "candidate": name,
+                        "seed": r.get("seed"),
+                        "rc": r.get("rc"),
+                        "failure_reason": r.get("failure_reason", ""),
+                        "saved_error_log": r.get("saved_error_log", ""),
+                        "log_tail": r.get("log_tail", ""),
+                    })
+            ev = eval_mode_rows(rows)
             print(f"  => [{stage}] {name:24s} | fit={ev['fitness']:.3f} avg={ev['avg']:.2f} win={ev['win']:.2f} fac={ev['fac']:.2f} sty={ev['sty']:.2f} pure={ev['pure']:.2f} gold={ev['gold']:.2f} ok={ev['ok']}/{ev['tot']}", flush=True)
             out.append({"stage": stage, "name": name, "vec": vec, "eval": ev, "cfg": str(cfgs[name])})
         return out
@@ -675,7 +726,7 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
     s1 = run_stage("stage1", s1_cands, args.s1_games)
     elites = select_diverse(s1, args.top_peaks, specs, min_dist=0.16)
     s2 = run_stage("stage2", [(e["name"], e["vec"]) for e in elites], args.s2_games)
-    islands = [{"name": e["name"], "vec": dict(e["vec"]), "fitness": e["eval"]["fitness"], "rec": e} for e in select_diverse(s2, min(3, len(s2)), specs, min_dist=0.14)]
+    islands = [{"name": e["name"], "vec": dict(e["vec"]), "fitness": e["eval"]["fitness"], "rec": e} for e in select_diverse(s2, min(args.num_islands, len(s2)), specs, min_dist=0.14)]
 
     s3: list[dict[str, Any]] = []
     for rd in range(1, args.iters + 1):
@@ -685,12 +736,20 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
             cname = f"r{rd}_isl{idx+1}_{isl['name'][:10]}"
             if len(islands) >= 2 and (rd + idx) % 2 == 1:
                 others = [x["vec"] for j, x in enumerate(islands) if j != idx]
-                pa = rng.choice(others)
-                pb = default_vec(specs) if len(others) < 2 else others[-1]
+                if len(others) >= 2:
+                    pa, pb = rng.sample(others, 2)
+                else:
+                    pa = others[0]
+                    pb = (
+                        clamp_vec({k: rng.uniform(lo, hi) for k, _, lo, hi, _ in specs}, specs)
+                        if args.no_prototypes
+                        else default_vec(specs)
+                    )
                 v = de_vec(isl["vec"], pa, pb, specs, rng, 0.60 * scale, 0.45, 0.25 * scale)
                 cname += "_de"
             else:
-                v = mutate_vec(isl["vec"], specs, rng, scale, 8 if rd <= 2 else 5)
+                k_mut = max(12, len(specs) // 4) if rd <= max(2, args.iters // 2) else max(8, len(specs) // 7)
+                v = mutate_vec(isl["vec"], specs, rng, scale, k_mut)
                 cname += "_mut"
             rcands.append((cname, v))
         recs = run_stage(f"stage3_r{rd}", rcands, args.s3_games)
@@ -711,22 +770,29 @@ def run_mode_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, s
 
     summary = {
         "task": "mode_l3", "mode": mode, "l3_dims": len(specs),
+        "no_prototypes": bool(args.no_prototypes),
         "winner_name": best["name"], "winner_stage": best["stage"],
         "train_eval": best["eval"], "blind_eval": blind["eval"],
         "quiz": {"passed": quiz[0], "score": quiz[1], "total": quiz[2]},
         "best_vec": best["vec"], "best_bundle_path": str(best_cfg),
         "total_unique_seeds": len(seed_gen.used),
+        "hard_error_count": len(hard_errors),
+        "hard_errors": hard_errors,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = [
-        f"# 第三层独立训练报告（模式：`{mode}`，锁定第一层静态价 & 统一第二层即时战术）", "",
-        f"- 优胜候选：`{best['name']}`（`{best['stage']}`） | 第三层维度：`{len(specs)}` | 独立随机种子总数：`{len(seed_gen.used)}`",
+        f"# 第三层独立训练报告（模式：`{mode}`，纯随机起点=`{args.no_prototypes}`）", "",
+        f"- 优胜候选：`{best['name']}`（`{best['stage']}`） | 第三层维度：`{len(specs)}` | 独立随机种子总数：`{len(seed_gen.used)}` | 硬报错数：`{len(hard_errors)}`",
         f"- Quiz 门禁：`{quiz[1]}/{quiz[2]}`（{'PASS' if quiz[0] else 'FAIL'}）",
         f"- 训练精评：fit=`{best['eval']['fitness']:.3f}` | avg=`{best['eval']['avg']:.2f}` | win=`{best['eval']['win']:.2f}` | fac=`{best['eval']['fac']:.2f}` | sty=`{best['eval']['sty']:.2f}` | ok=`{best['eval']['ok']}/{best['eval']['tot']}`",
         f"- **独立盲测**：fit=`{blind['eval']['fitness']:.3f}` | **avg=`{blind['eval']['avg']:.2f}`** | win=`{blind['eval']['win']:.2f}` | fac=`{blind['eval']['fac']:.2f}` | sty=`{blind['eval']['sty']:.2f}` | pure=`{blind['eval']['pure']:.2f}` | gold=`{blind['eval']['gold']:.2f}` | ok=`{blind['eval']['ok']}/{blind['eval']['tot']}`",
     ]
+    if hard_errors:
+        lines.extend(["", "## 捕获的硬报错明细", ""])
+        for err in hard_errors[:30]:
+            lines.append(f"- `{err['stage']}` / `{err['candidate']}` / seed=`{err['seed']}` / rc=`{err['rc']}`: `{err['failure_reason'][:260]}`")
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"[DONE mode={mode}] blind avg={blind['eval']['avg']:.2f} (ok={blind['eval']['ok']}/{blind['eval']['tot']})", flush=True)
+    print(f"[DONE mode={mode}] blind avg={blind['eval']['avg']:.2f} (ok={blind['eval']['ok']}/{blind['eval']['tot']}) hard_errors={len(hard_errors)}", flush=True)
 
 
 def run_entrepreneurs_task(args: argparse.Namespace, sim_cmd: list[str], env: dict[str, str]) -> None:
@@ -750,22 +816,50 @@ def run_entrepreneurs_task(args: argparse.Namespace, sim_cmd: list[str], env: di
             v = clamp_vec(v, specs)
             return {eid: dict(v) for eid in ENTREPRENEUR_IDS}
 
-        # 外加 1 组按 5 位企业家机制特点定制的差异化起点
+        # 外加 1 组按 5 位企业家机制特点定制的差异化起点（全 8 回合独立增量，无插值）
         custom = {eid: dict(dvec) for eid in ENTREPRENEUR_IDS}
-        custom["entrepreneur.ability.A01"].update({"ability_focus": 2.5, "fuel_gain_scale": 1.25, "fuel_spend_scale": 0.75, "deff_place_early": 0.15, "gold_r8_d": -0.25})
-        custom["entrepreneur.ability.D09"].update({"ability_focus": 2.0, "round_face_syn": 1.45, "fuel_gain_scale": 1.30, "fuel_spend_scale": 0.70, "liq_mult": 1.45, "score_conv_mult": 1.40, "gold_r8_d": -0.35})
-        custom["entrepreneur.ability.M13"].update({"ability_focus": 2.0, "round_face_syn": 1.45, "deff_build_early": 0.25, "deff_build_late": 0.15, "style_cell_delta": -1.2, "gold_r8_d": -0.25})
-        custom["entrepreneur.ability.P09"].update({"ability_focus": 2.5, "round_face_syn": 1.45, "deff_place_early": 0.25, "deff_place_late": 0.15, "route_rz_delta": 1.5, "gold_r8_d": -0.20})
-        custom["entrepreneur.ability.T09"].update({"ability_focus": 2.0, "deff_upg_early": 0.28, "ent_coop_mult": 1.35, "ar1_hold_mult": 1.25, "gold_r8_d": -0.25})
+        custom["entrepreneur.ability.A01"].update({
+            "ability_focus": 2.5, "fuel_gain_scale": 1.25, "fuel_spend_scale": 0.75,
+            **_curve8_override("deff_place", [0.15, 0.14, 0.12, 0.10, 0.06, 0.03, 0.00, 0.00]),
+            "dgold_r8": -0.25,
+        })
+        custom["entrepreneur.ability.D09"].update({
+            "ability_focus": 2.0, "round_face_syn": 1.45, "fuel_gain_scale": 1.30, "fuel_spend_scale": 0.70,
+            "liq_mult": 1.45, "score_conv_mult": 1.40, "dgold_r8": -0.35,
+        })
+        custom["entrepreneur.ability.M13"].update({
+            "ability_focus": 2.0, "round_face_syn": 1.45, "style_cell_delta": -1.2,
+            **_curve8_override("deff_build", [0.25, 0.24, 0.22, 0.20, 0.19, 0.18, 0.16, 0.15]),
+            "dgold_r8": -0.25,
+        })
+        custom["entrepreneur.ability.P09"].update({
+            "ability_focus": 2.5, "round_face_syn": 1.45, "route_rz_delta": 1.5,
+            **_curve8_override("deff_place", [0.25, 0.24, 0.22, 0.20, 0.19, 0.18, 0.16, 0.15]),
+            "dgold_r8": -0.20,
+        })
+        custom["entrepreneur.ability.T09"].update({
+            "ability_focus": 2.0, "ent_coop_mult": 1.35, "ar1_hold_mult": 1.25,
+            **_curve8_override("deff_upg", [0.28, 0.24, 0.20, 0.16, 0.10, 0.04, -0.02, -0.04]),
+            "dgold_r8": -0.25,
+        })
         custom = {eid: clamp_vec(v, specs) for eid, v in custom.items()}
 
         return [
             ("p_neutral", uniform({})),
             ("p_archetype_seed", custom),
-            ("p_focus_build", uniform({"ability_focus": 2.5, "deff_build_early": 0.22, "deff_build_late": 0.12, "style_cell_delta": -1.5, "gold_r8_d": -0.30})),
-            ("p_focus_engine", uniform({"ability_focus": 4.0, "fuel_gain_scale": 1.35, "fuel_spend_scale": 0.65, "round_face_syn": 1.55, "gold_r8_d": -0.25})),
-            ("p_liquid_pure", uniform({"pure_r1_d": 0.18, "pure_r4_d": 0.15, "liq_mult": 1.50, "score_conv_mult": 1.45, "gold_r8_d": -0.40})),
-            ("p_tempo_disp", uniform({"deff_upg_early": 0.25, "deff_disp_early": 0.25, "deff_move_mid": 0.20, "disp_uses_mult": 1.25, "gold_r8_d": -0.25})),
+            ("p_focus_build", uniform({
+                "ability_focus": 2.5, "style_cell_delta": -1.5,
+                **_curve8_override("deff_build", [0.22, 0.21, 0.19, 0.18, 0.16, 0.15, 0.13, 0.12]),
+                "dgold_r8": -0.30,
+            })),
+            ("p_focus_engine", uniform({"ability_focus": 4.0, "fuel_gain_scale": 1.35, "fuel_spend_scale": 0.65, "round_face_syn": 1.55, "dgold_r8": -0.25})),
+            ("p_liquid_pure", uniform({"dpure_r1": 0.18, "dpure_r2": 0.17, "dpure_r3": 0.16, "dpure_r4": 0.15, "liq_mult": 1.50, "score_conv_mult": 1.45, "dgold_r8": -0.40})),
+            ("p_tempo_disp", uniform({
+                "disp_uses_mult": 1.25, "dgold_r8": -0.25,
+                **_curve8_override("deff_upg",  [0.25, 0.21, 0.17, 0.13, 0.08, 0.03, -0.01, -0.04]),
+                **_curve8_override("deff_disp", [0.25, 0.21, 0.17, 0.13, 0.07, 0.02, -0.02, -0.05]),
+                **_curve8_override("deff_move", [0.00, 0.07, 0.13, 0.20, 0.15, 0.09, 0.03, -0.02]),
+            })),
         ]
 
     if args.dry_run:
@@ -920,6 +1014,8 @@ def main() -> None:
     p.add_argument("--headroom", type=int, default=26)
     p.add_argument("--lhs-samples", type=int, default=6)
     p.add_argument("--top-peaks", type=int, default=4)
+    p.add_argument("--num-islands", type=int, default=3)
+    p.add_argument("--no-prototypes", action="store_true", help="去掉所有手写 proto 原型，100% 从纯随机 LHS 起点开始演化")
     p.add_argument("--s1-games", type=int, default=4)
     p.add_argument("--s2-games", type=int, default=6)
     p.add_argument("--s3-games", type=int, default=6)

@@ -49,7 +49,7 @@ namespace YC.AI.Tactical
         public bool EnableLocalSpatialEval = true;
         public bool EnableOneStepStyleEval = true;
         public bool EnableConditionPairEval = true;
-        public bool EnableEndgameRoundingEval = true;
+        public bool EnableEndgameRoundingEval = false;
         public bool EnableStrategicBonus = true;
         public bool EnableDynamicRouteStance = false;
         /// <summary>关闭动态路线姿态时，若显式指定红区/蹲坑路线，仍复用对应规则环境的第三层训练路线参数。</summary>
@@ -111,15 +111,22 @@ namespace YC.AI.Tactical
             {
                 zeroCurves[kind] = new double[8];
             }
+            var zeroEffCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            if (src.EffectReferenceValues != null)
+            {
+                foreach (string key in src.EffectReferenceValues.Keys)
+                {
+                    zeroEffCurves[key] = new double[8];
+                }
+            }
             return new ValueProfile
             {
                 ProfileVersion = src.ProfileVersion + ":fixed_ref",
                 ReferencePrices = src.ReferencePrices,
                 RoundConversionCurves = zeroCurves,
-                EffectRoundCurves = new Dictionary<string, double[]>(StringComparer.Ordinal),
+                EffectRoundCurves = zeroEffCurves,
                 EffectReferenceValues = src.EffectReferenceValues,
                 SpecialMarkerValues = src.SpecialMarkerValues,
-                CategoryFallbackPriors = src.CategoryFallbackPriors,
                 LuaSummaryBindings = src.LuaSummaryBindings,
                 ScoringConfig = src.ScoringConfig,
                 OpponentHarmWeight = src.OpponentHarmWeight,
@@ -138,6 +145,7 @@ namespace YC.AI.Tactical
                 SpecialActionScale = src.SpecialActionScale,
                 Ar1CharacterHoldThresholdScale = src.Ar1CharacterHoldThresholdScale,
                 StrategicTuning = new StrategicTuningParams(),
+                FormulaTuning = (src.FormulaTuning ?? new TacticalFormulaParams()).Clone(),
                 EnvironmentProfiles = new Dictionary<string, RuleEnvironmentProfile>(StringComparer.OrdinalIgnoreCase),
                 EntrepreneurProfiles = new Dictionary<string, EntrepreneurLayer3Params>(StringComparer.OrdinalIgnoreCase)
             };
@@ -154,7 +162,6 @@ namespace YC.AI.Tactical
                 EffectRoundCurves = src.EffectRoundCurves,
                 EffectReferenceValues = src.EffectReferenceValues,
                 SpecialMarkerValues = src.SpecialMarkerValues,
-                CategoryFallbackPriors = src.CategoryFallbackPriors,
                 LuaSummaryBindings = src.LuaSummaryBindings,
                 ScoringConfig = src.ScoringConfig,
                 OpponentHarmWeight = src.OpponentHarmWeight,
@@ -173,6 +180,7 @@ namespace YC.AI.Tactical
                 SpecialActionScale = p.SpecialActionScale,
                 Ar1CharacterHoldThresholdScale = src.Ar1CharacterHoldThresholdScale,
                 StrategicTuning = src.StrategicTuning,
+                FormulaTuning = src.FormulaTuning ?? new TacticalFormulaParams(),
                 EnvironmentProfiles = src.EnvironmentProfiles,
                 EntrepreneurProfiles = src.EntrepreneurProfiles
             };
@@ -276,10 +284,8 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 1. 统一核心评估：基础资产 + R7–R8 终局取整（含非资源行动项保留） + 补动 + 机制奖励 + 对抗损益
-            bool useEndgameRounding = options.EnableEndgameRoundingEval && round >= 7 &&
-                                      (strategicContext?.EndgameModeActive == true || round >= 7);
-            double overflowActionVal = Math.Max(5.0, strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
+            // 1. 统一核心评估：基础资产（全程统一 8 回合曲线） + 补动 + 机制奖励 + 对抗损益
+            double overflowActionVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 0.0;
             var oppTags = new List<string>();
             var core = EffectSpecValuationAnalyzer.EvaluateSummaryCore(
                 summary,
@@ -288,7 +294,7 @@ namespace YC.AI.Tactical
                 observation.SeatPlayerId,
                 round,
                 overflowActionValue: overflowActionVal,
-                useEndgameRounding: useEndgameRounding,
+                useEndgameRounding: false,
                 useConversionCurve: true,
                 opponentImpactTags: oppTags);
 
@@ -311,15 +317,11 @@ namespace YC.AI.Tactical
                 breakdown.Sources.Add(core.ExtraBudgetSourceTag);
             }
 
-            // 2. 未知效果按来源类别施加可调先验兜底值（保留未覆盖标记）
+            // 2. 未完全解析的效果不再给任何先验保底分（按已解析真实值计，0 就是 0），仅记录未覆盖诊断标签显式暴露
             if (summary.CoverageLevel != ValuationCoverageLevel.Full && !summary.IsDeclineOrEnd)
             {
-                double prior = routeProfileSvc.GetCategoryPrior(summary.SourceCategory);
-                if (Math.Abs(prior) > 1e-9)
-                {
-                    breakdown.PriorFallbackValue = prior;
-                    breakdown.Sources.Add("prior:" + summary.SourceCategory);
-                }
+                breakdown.PriorFallbackValue = 0.0;
+                breakdown.Sources.Add("uncovered:" + summary.SourceCategory);
             }
 
             if (Math.Abs(core.MechanismScoreBonus) > 1e-9)
@@ -348,15 +350,17 @@ namespace YC.AI.Tactical
                     breakdown.Sources.Add("local_spatial");
             }
 
+            var ft = routeProfileSvc.Profile.FormulaTuning ?? new TacticalFormulaParams();
+
             // 5. 一步可达城市样式匹配（同时覆盖主动建设、额外/免费建设选牌与建造落位）
             if (options.EnableOneStepStyleEval && !string.IsNullOrEmpty(summary.FacilityDefinitionId))
             {
                 string preferredStyle = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
                 var boardPlan = strategicContext?.StyleBoardPlan;
                 StyleMatchEvaluationResult styleRes = summary.CityBoardSlotIndex >= 0
-                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle, observation.PublicDefinitions, boardPlan)
+                    ? styleEvaluator.EvaluatePlacement(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, summary.CityBoardSlotIndex, preferredStyle, observation.PublicDefinitions, boardPlan, ft)
                     : summary.CityBoardSlotIndex == -2
-                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle, observation.PublicDefinitions, boardPlan)
+                        ? styleEvaluator.EvaluateBestSlotForFacility(observation.View, observation.SeatPlayerId, summary.FacilityDefinitionId, preferredStyle, observation.PublicDefinitions, boardPlan, ft)
                         : null;
                 if (styleRes != null)
                 {
@@ -446,7 +450,7 @@ namespace YC.AI.Tactical
                 if (!string.IsNullOrEmpty(summary.CityStyleId) &&
                     strategicContext.PrimaryStyleDirection?.CityStyleId == summary.CityStyleId)
                 {
-                    breakdown.StrategicBonus += 6.0;
+                    breakdown.StrategicBonus += ft.PrimaryStyleActionBonus;
                     breakdown.Sources.Add("strategic:primary_style");
                 }
                 if (strategicContext.ValueAdjustments != null)
@@ -543,7 +547,8 @@ namespace YC.AI.Tactical
             }
 
             // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]，统一复用 InteractionLedgerService.ComputeRelationBonus）
-            if (options.EnableRelationBonus && ledger != null && options.RelationLambda > 0 &&
+            double effRelLambda = options.RelationLambda > 0.0 ? ft.RelationLambda * (options.RelationLambda / 5.0) : 0.0;
+            if (options.EnableRelationBonus && ledger != null && effRelLambda > 0.0 &&
                 summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
             {
                 breakdown.RelationBonus = InteractionLedgerService.ComputeRelationBonus(
@@ -552,9 +557,9 @@ namespace YC.AI.Tactical
                     summary.DirectPlayerImpacts,
                     routeProfileSvc,
                     round,
-                    options.RelationLambda,
-                    options.RelationHalfScale,
-                    options.RelationClampLimit);
+                    effRelLambda,
+                    ft.RelationHalfScale,
+                    ft.RelationClampLimit);
                 if (Math.Abs(breakdown.RelationBonus) > 1e-9)
                     breakdown.Sources.Add("relation_ledger");
             }
@@ -563,7 +568,7 @@ namespace YC.AI.Tactical
             if (summary.ConsumesMainAction && !summary.IsDeclineOrEnd)
             {
                 // 若存在不耗主行动的免费宣告，自然让免费宣告净分更高；在耗主行动动作间比较时为统一常数偏移
-                breakdown.ActionOpportunityCost = 4.0 * routeProfileSvc.Profile.ActionOpportunityCostScale;
+                breakdown.ActionOpportunityCost = ft.MainActionOpportunityBaseCost * routeProfileSvc.Profile.ActionOpportunityCostScale;
             }
 
             breakdown.CoverageRatio = summary.CoverageLevel == ValuationCoverageLevel.Full ? 1.0 :

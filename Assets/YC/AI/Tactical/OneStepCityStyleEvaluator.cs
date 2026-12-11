@@ -35,6 +35,7 @@ namespace YC.AI.Tactical
     {
         private readonly CityStylePatternMatcher matcher = new CityStylePatternMatcher();
         private readonly GameContentDefinitions defaultDefinitions;
+        private static readonly TacticalFormulaParams DefaultFormula = new TacticalFormulaParams();
 
         public OneStepCityStyleEvaluator(GameContentDefinitions publicDefinitions = null)
         {
@@ -132,9 +133,11 @@ namespace YC.AI.Tactical
             int slotIndex,
             string preferredStyleId = "",
             GameContentDefinitions contentDefs = null,
-            CityStyleBoardPlan boardPlan = null)
+            CityStyleBoardPlan boardPlan = null,
+            TacticalFormulaParams formula = null)
         {
             var result = new StyleMatchEvaluationResult();
+            var ft = formula ?? DefaultFormula;
             if (view == null || string.IsNullOrEmpty(facilityDefinitionId) ||
                 slotIndex < 0 || slotIndex >= BuildFacilityService.CityBoardSlotCount)
             {
@@ -193,29 +196,27 @@ namespace YC.AI.Tactical
                 if (isPrimary && ((!beforeMatch.Succeeded && afterMatch.Succeeded) || afterFit > beforeFit))
                     improvesPrimary = true;
 
-                double styleWeight = isPrimary ? 1.4 : 1.0;
+                double styleWeight = isPrimary ? ft.StylePrimaryDirectionMult : 1.0;
                 if (boardPlan?.TargetDeclareCounts != null &&
                     boardPlan.TargetDeclareCounts.TryGetValue(styleDef.CityStyleId, out int targetDeclCnt) &&
                     targetDeclCnt > 1)
                 {
                     int alreadyDeclared = self.DeclaredCityStyles?.Count(d => d != null && string.Equals(d.CityStyleId, styleDef.CityStyleId, StringComparison.Ordinal)) ?? 0;
                     if (alreadyDeclared < targetDeclCnt)
-                        styleWeight = Math.Max(styleWeight, 1.35);
+                        styleWeight = Math.Max(styleWeight, ft.StyleMultiDeclareMult);
                 }
 
                 if (afterFit > beforeFit)
                 {
-                    // 回归简洁基准尺度（每步缺口收窄以 6.0 为基准按样式分温和倾斜），具体强度交由 ValueProfile.CityStyleGapScale 离线训练校准
-                    double scoreTilt = 0.75 + Math.Min(1.25, styleDef.Score * 0.15);
+                    double scoreTilt = ft.StyleScoreTiltBase + Math.Min(1.25, styleDef.Score * ft.StyleScoreTiltSlope);
                     result.BestGapReduction = Math.Max(result.BestGapReduction, afterFit - beforeFit);
-                    result.BonusScore = Math.Max(result.BonusScore, (afterFit - beforeFit) * 6.0 * scoreTilt * styleWeight);
+                    result.BonusScore = Math.Max(result.BonusScore, (afterFit - beforeFit) * ft.StyleGapBaseUnit * scoreTilt * styleWeight);
                 }
             }
 
             if (result.ImmediateDeclarationReady)
             {
-                // 立即达成可宣告：给予接近该样式真实分数一半的即时激励（不压过前期地图占点与高产采集引擎）
-                double readyBoost = result.MatchedStyleScore * 7.5 + 8.0;
+                double readyBoost = result.MatchedStyleScore * ft.StyleImmediateScoreMult + ft.StyleImmediateFlatBonus;
                 if (boardPlan?.TargetDeclareCounts != null &&
                     !string.IsNullOrEmpty(result.MatchedStyleId) &&
                     boardPlan.TargetDeclareCounts.TryGetValue(result.MatchedStyleId, out int tgtCnt) &&
@@ -223,7 +224,7 @@ namespace YC.AI.Tactical
                 {
                     int alreadyDecl = self.DeclaredCityStyles?.Count(d => d != null && string.Equals(d.CityStyleId, result.MatchedStyleId, StringComparison.Ordinal)) ?? 0;
                     if (alreadyDecl < tgtCnt)
-                        readyBoost *= 1.35;
+                        readyBoost *= ft.StyleMultiDeclareMult;
                 }
                 result.BonusScore = Math.Max(result.BonusScore, readyBoost);
             }
@@ -233,9 +234,9 @@ namespace YC.AI.Tactical
                 if (boardPlan.ReservedPrimarySlots != null && boardPlan.ReservedPrimarySlots.Contains(slotIndex))
                 {
                     if (improvesPrimary)
-                        result.BonusScore += 3.5;
+                        result.BonusScore += ft.StyleReservedSlotImproveBonus;
                     else if (boardPlan.ProtectBoardFromSmallConsume)
-                        result.BonusScore -= 4.0;
+                        result.BonusScore -= ft.StyleReservedSlotProtectPenalty;
                 }
 
                 if (boardPlan.AdjacencyReserveSlots != null && boardPlan.AdjacencyReserveSlots.Contains(slotIndex))
@@ -258,7 +259,8 @@ namespace YC.AI.Tactical
             string facilityDefinitionId,
             string preferredStyleId = "",
             GameContentDefinitions contentDefs = null,
-            CityStyleBoardPlan boardPlan = null)
+            CityStyleBoardPlan boardPlan = null,
+            TacticalFormulaParams formula = null)
         {
             var best = new StyleMatchEvaluationResult();
             if (view == null || string.IsNullOrEmpty(facilityDefinitionId)) return best;
@@ -276,7 +278,7 @@ namespace YC.AI.Tactical
             for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
             {
                 if (!allOccupied && occupied.Contains(slot)) continue;
-                var eval = EvaluatePlacement(view, playerId, facilityDefinitionId, slot, preferredStyleId, effectiveDefs, boardPlan);
+                var eval = EvaluatePlacement(view, playerId, facilityDefinitionId, slot, preferredStyleId, effectiveDefs, boardPlan, formula);
                 if (eval.BonusScore > best.BonusScore) best = eval;
             }
             return best;

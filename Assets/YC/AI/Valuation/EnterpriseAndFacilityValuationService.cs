@@ -270,17 +270,9 @@ namespace YC.AI.Valuation
                                                      abilitySum.UnboundExploreCount > 0);
             }
 
-            if (isSpecial)
+            if (isSpecial && specVal > 0.0)
             {
-                double tierFloor = 6.0 + level * 2.2;
-                return specVal > 0.0 ? Math.Max(tierFloor, specVal + level * 0.4) : tierFloor;
-            }
-
-            if (isReward)
-            {
-                bool isDeptReward = lvDef != null && string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase);
-                double rewardFloor = isDeptReward ? (8.0 + level * 3.0) : (7.0 + level * 3.0);
-                return Math.Max(rewardFloor, specVal);
+                return specVal + level * 0.4;
             }
 
             return specVal;
@@ -316,7 +308,8 @@ namespace YC.AI.Valuation
             StrategicContext strategicContext,
             out bool hasAffordableSpecial,
             int topCount = 1,
-            int bonusLevelsBeforeSpecial = 0)
+            int bonusLevelsBeforeSpecial = 0,
+            double? overflowActionValueOverride = null)
         {
             hasAffordableSpecial = false;
             if (view == null || playerId <= 0 || topCount <= 0) return 0.0;
@@ -325,7 +318,7 @@ namespace YC.AI.Valuation
             int round = Math.Max(1, view.Round);
             var cons = strategicContext?.Consumption;
             var tracker = strategicContext?.CardTracker;
-            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+            double overflowVal = overflowActionValueOverride ?? strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
             var affordableValues = new List<double>();
 
             foreach (var st in allStates)
@@ -386,7 +379,7 @@ namespace YC.AI.Valuation
                                                         sum.UnboundExploreCount > 0;
                             if (tracker != null && tracker.SupplyEnterpriseSpecialFacilityCount > 0 && isExtraActionSpecial)
                             {
-                                specVal += Math.Max(6.0, overflowVal * 0.65);
+                                specVal += Math.Max(0.0, overflowVal * 0.65);
                             }
                             if (specVal <= 0.0) continue;
                             analyzed = true;
@@ -395,7 +388,7 @@ namespace YC.AI.Valuation
 
                     if (!analyzed)
                     {
-                        specVal = 6.0 + lv * 3.0;
+                        continue;
                     }
                     affordableValues.Add(specVal);
                 }
@@ -429,8 +422,12 @@ namespace YC.AI.Valuation
         {
             if (curLevel < 0 || curLevel >= 5) return -5.0;
             int round = Math.Max(1, view?.Round ?? 1);
+            var ft = vp?.Profile?.FormulaTuning;
+            double futSlope = ft?.EnterpriseFutureTriggerSlope ?? 0.34;
+            double d2 = ft?.EnterpriseStep2Discount ?? 0.42;
+            double d3 = ft?.EnterpriseStep3Discount ?? 0.26;
             int maxReachableSteps = round <= 4 ? 5 : (round == 5 ? 4 : (round == 6 ? 3 : (round == 7 ? 2 : 1)));
-            double baseFutureTriggers = Math.Max(0.45, Math.Min(2.0, (9 - round) * 0.34));
+            double baseFutureTriggers = Math.Max(0.45, Math.Min(2.0, (9 - round) * futSlope));
 
             double raw = 0.0;
             for (int lv = curLevel + 1; lv <= 5; lv++)
@@ -458,10 +455,10 @@ namespace YC.AI.Valuation
                 }
 
                 double stepWeight = dist == 1 ? 1.00
-                    : dist == 2 ? 0.42
-                    : dist == 3 ? 0.26
-                    : dist == 4 ? 0.16
-                    : 0.10;
+                    : dist == 2 ? d2
+                    : dist == 3 ? d3
+                    : dist == 4 ? d3 * 0.62
+                    : d3 * 0.38;
                 if (dist > maxReachableSteps)
                 {
                     stepWeight *= 0.25;
@@ -484,7 +481,7 @@ namespace YC.AI.Valuation
             if (upgradeCount <= 0 || allStates == null || allStates.Count == 0) return 0.0;
             int clampedCount = Math.Min(2, upgradeCount);
             int round = Math.Max(1, view?.Round ?? 1);
-            double baseRef = Math.Max(8.0, vp.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, isExchange: false).TotalValue);
+            double baseRef = vp.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, isExchange: false).TotalValue;
 
             if (!allStates.Any(s => s.Level >= 0 && s.Level < 5))
                 return -baseRef * clampedCount;
@@ -500,10 +497,11 @@ namespace YC.AI.Valuation
                 if (raw > bestRawProg) bestRawProg = raw;
             }
 
-            double neutralRef = baseRef * 1.15;
-            double delta = (bestRawProg - neutralRef) * 0.55;
-            double minDelta = round >= 7 ? -2.0 : 0.0;
-            double perUpgradeDelta = Math.Max(minDelta, Math.Min(18.0, delta));
+            var ft = vp?.Profile?.FormulaTuning;
+            double neutralMult = ft?.EnterpriseProgressionNeutralMult ?? 1.15;
+            double progScale = ft?.EnterpriseProgressionDeltaScale ?? 0.55;
+            double neutralRef = baseRef * neutralMult;
+            double perUpgradeDelta = Math.Min(18.0, (bestRawProg - neutralRef) * progScale);
             return perUpgradeDelta * clampedCount;
         }
 
@@ -515,16 +513,104 @@ namespace YC.AI.Valuation
             string facilityCardId,
             ValueProfileService vp,
             out CandidateEffectSummary entrySummary,
+            out double entryValue,
+            double overflowActionValue = 10.0,
+            int? sourceSlotIndex = null,
+            AssetDelta pendingCostDelta = null,
+            int extraOccupiedBoardSlots = 0,
+            string excludeFacilityItemId = "")
+        {
+            entrySummary = null;
+            entryValue = 0.0;
+            if (string.IsNullOrEmpty(facilityCardId) || effectRegistry == null || previewState == null)
+                return false;
+
+            FacilityCardDatabase.TryGet(previewState, facilityCardId, out var fDef);
+            if (!sourceSlotIndex.HasValue &&
+                fDef != null &&
+                (string.Equals(fDef.EffectId, FacilityCardEffectIds.CopyAdjacentEntryEffect, StringComparison.Ordinal) ||
+                 string.Equals(fDef.EffectId, FacilityCardEffectIds.GainGoldPerCoreAdjacentFacility, StringComparison.Ordinal)))
+            {
+                var occupiedSlots = new HashSet<int>();
+                if (view?.Map?.Facilities != null)
+                {
+                    foreach (var f in view.Map.Facilities)
+                    {
+                        if (f != null && f.PlayerId == playerId && f.CityBoardSlotIndex >= 0)
+                            occupiedSlots.Add(f.CityBoardSlotIndex);
+                    }
+                }
+
+                CandidateEffectSummary bestSum = null;
+                double bestVal = double.NegativeInfinity;
+                bool anyValid = false;
+                for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
+                {
+                    if (occupiedSlots.Contains(slot)) continue;
+                    if (!EvaluateFacilityEntryAtSlot(
+                            previewState, view, playerId, round, facilityCardId, fDef, vp,
+                            overflowActionValue, slot, pendingCostDelta, extraOccupiedBoardSlots, excludeFacilityItemId,
+                            out var slotSum, out double slotVal))
+                    {
+                        continue;
+                    }
+                    anyValid = true;
+                    if (bestSum == null || slotVal > bestVal)
+                    {
+                        bestSum = slotSum;
+                        bestVal = slotVal;
+                    }
+                }
+                if (anyValid && bestSum != null)
+                {
+                    entrySummary = bestSum;
+                    entryValue = bestVal;
+                    return true;
+                }
+            }
+
+            return EvaluateFacilityEntryAtSlot(
+                previewState, view, playerId, round, facilityCardId, fDef, vp,
+                overflowActionValue, sourceSlotIndex, pendingCostDelta, extraOccupiedBoardSlots, excludeFacilityItemId,
+                out entrySummary, out entryValue);
+        }
+
+        private bool EvaluateFacilityEntryAtSlot(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            int round,
+            string facilityCardId,
+            FacilityCardDefinition fDef,
+            ValueProfileService vp,
+            double overflowActionValue,
+            int? sourceSlotIndex,
+            AssetDelta pendingCostDelta,
+            int extraOccupiedBoardSlots,
+            string excludeFacilityItemId,
+            out CandidateEffectSummary entrySummary,
             out double entryValue)
         {
             entrySummary = null;
             entryValue = 0.0;
-            if (string.IsNullOrEmpty(facilityCardId)) return false;
 
-            if (effectRegistry != null && previewState != null &&
-                effectRegistry.TryPreviewFacilityEntrySpecs(previewState, playerId, facilityCardId, out var specs) &&
-                specs != null && specs.Count > 0)
+            if (!effectRegistry.TryPreviewFacilityEntrySpecs(previewState, playerId, facilityCardId, out var specs, sourceSlotIndex))
+                return false;
+
+            if (specs == null || specs.Count == 0)
             {
+                entrySummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "facility.entry_effect",
+                    SourceDefinitionId = facilityCardId,
+                    CoverageLevel = ValuationCoverageLevel.Full
+                };
+            }
+            else
+            {
+                string slotTag = sourceSlotIndex.HasValue
+                    ? ":slot" + sourceSlotIndex.Value.ToString(CultureInfo.InvariantCulture)
+                    : string.Empty;
                 entrySummary = specAnalyzer.AnalyzeSpecs(
                     specs,
                     view,
@@ -533,16 +619,77 @@ namespace YC.AI.Valuation
                     vp,
                     isCleanupContext: false,
                     defaultAsCost: false,
-                    cacheKey: "fac_entry:" + facilityCardId,
+                    cacheKey: "fac_entry:" + facilityCardId + slotTag,
                     sourceCategory: "facility.entry_effect",
                     sourceDefinitionId: facilityCardId,
                     effectRegistry: effectRegistry,
-                    previewState: previewState);
-                entryValue = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(entrySummary, vp, view, playerId, round);
-                return entrySummary.CoverageLevel != ValuationCoverageLevel.Uncovered;
+                    previewState: previewState,
+                    overflowActionValue: overflowActionValue,
+                    initialPendingCost: pendingCostDelta,
+                    extraOccupiedBoardSlots: extraOccupiedBoardSlots,
+                    excludeFacilityItemId: excludeFacilityItemId);
             }
 
-            return false;
+            if (entrySummary != null && entrySummary.CoverageLevel != ValuationCoverageLevel.Uncovered)
+            {
+                // 城市化区域：预览时尚未落位，补充计入落在核心指挥塔十字相邻空槽时自身新增的 +4 金券
+                if (fDef != null &&
+                    string.Equals(fDef.EffectId, FacilityCardEffectIds.GainGoldPerCoreAdjacentFacility, StringComparison.Ordinal) &&
+                    sourceSlotIndex.HasValue)
+                {
+                    int targetSlot = sourceSlotIndex.Value;
+                    bool slotAlreadyOccupied = view?.Map?.Facilities?.Any(f =>
+                        f != null && f.PlayerId == playerId && f.CityBoardSlotIndex == targetSlot) == true;
+                    if (!slotAlreadyOccupied)
+                    {
+                        int width = BuildFacilityService.CityBoardSlotCountPerRow;
+                        int targetRow = targetSlot / width;
+                        int targetCol = targetSlot % width;
+                        var towers = FacilityLayerQuery.ResolveTowerAdjacency(previewState, playerId);
+                        int newlyAdjacentTowers = 0;
+                        foreach (var tower in towers)
+                        {
+                            int tRow = tower.SlotIndex / width;
+                            int tCol = tower.SlotIndex % width;
+                            if (Math.Abs(tRow - targetRow) + Math.Abs(tCol - targetCol) == 1)
+                            {
+                                newlyAdjacentTowers++;
+                            }
+                        }
+                        if (newlyAdjacentTowers > 0)
+                        {
+                            entrySummary.SelfDelta.GoldVoucher += 4 * newlyAdjacentTowers;
+                        }
+                    }
+                }
+
+                // 企业办事处 / 罗德岛办事处：按当前已解锁最优企业特效（含海德/雷神补动）动态替换静态兜底价
+                if (entrySummary.SelfDelta.EnterpriseSpecialCount > 0 && view != null)
+                {
+                    var allStates = GetPlayerEnterpriseStates(view, playerId);
+                    if (allStates != null && allStates.Count > 0)
+                    {
+                        double staticSpec = entrySummary.SelfDelta.EnterpriseSpecialCount * vp.GetEffectValue("enterprise.special", round);
+                        double dynSpec = EvaluateBestAffordableEnterpriseSpecialValue(
+                            previewState, view, playerId, allStates, vp, null, out bool hasAff,
+                            topCount: entrySummary.SelfDelta.EnterpriseSpecialCount,
+                            bonusLevelsBeforeSpecial: entrySummary.SelfDelta.EnterpriseUpgradeCount,
+                            overflowActionValueOverride: overflowActionValue);
+                        entrySummary.MechanismScoreBonus += (hasAff ? dynSpec : 0.0) - staticSpec;
+                    }
+                }
+
+                // 护航调度中心（或复制护航）用 1 次建设打包完成 >= 2 次影响力放置/替换：计入 1 次节奏压缩补动
+                if (entrySummary.ExtraActionCount == 0 &&
+                    !entrySummary.ConsumesMainAction &&
+                    (entrySummary.SelfDelta.PlaceInfluenceCount + entrySummary.SelfDelta.ReplaceInfluenceCount) >= 2)
+                {
+                    entrySummary.ExtraActionCount = 1;
+                }
+            }
+
+            entryValue = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(entrySummary, vp, view, playerId, round, overflowActionValue);
+            return entrySummary != null && entrySummary.CoverageLevel != ValuationCoverageLevel.Uncovered;
         }
     }
 }

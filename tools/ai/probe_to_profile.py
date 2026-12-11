@@ -137,23 +137,21 @@ def build_profile_from_probe(
             "backfilled": round(blended, 3),
         })
 
-    # 2. 回填 R1-R8 逐回合资源转化曲线：先按 1/(SE^2+baseVar) 拟合平滑趋势线，再与单点实测与先验融合，消除单回合 N=24 锯齿毛刺
+    # 2. 回填 R1-R8 逐回合独立资源转化曲线（无终局人为保底锚点与压顶截断；缺失任意回合探针样本直接报错暴露）
     curves = vp.setdefault("RoundConversionCurves", {})
     for probe_id, (asset_name, ref_price) in RESOURCE_PROBE_TO_ASSET.items():
         prior_curve = list(curves.get(asset_name, DEFAULT_CURVES[asset_name]))
         round_map = by_round.get(probe_id, {})
-        min_gold = 14.5 if asset_name == "PureOriginium" else 0.15 * ref_price
-        max_gold = 2.2 * ref_price
 
         fit_pts: list[tuple[int, float, float]] = []
         total_n = 0
         for r in range(1, 9):
             entry = round_map.get(f"R{r}")
             if not entry or entry.get("N", 0) <= 0:
-                continue
+                raise ValueError(f"探针 '{probe_id}' ({asset_name}) 缺少 R{r} 有效样本，禁止用先验保底静默填充。")
             n_r = int(entry["N"])
             total_n += n_r
-            g_r = clamp(float(entry["UnitGoldEquiv"]), min_gold, max_gold)
+            g_r = max(0.0, float(entry["UnitGoldEquiv"]))
             se_r = float(entry.get("UnitStdErrGold", 0.0))
             w_inv = n_r / (se_r * se_r + (0.5 * ref_price) ** 2)
             fit_pts.append((r, g_r, w_inv))
@@ -162,39 +160,21 @@ def build_profile_from_probe(
 
         raw_curve = []
         for r in range(1, 9):
-            entry = round_map.get(f"R{r}")
+            entry = round_map[f"R{r}"]
             prior_c = prior_curve[r - 1]
-            if not entry or entry.get("N", 0) <= 0:
-                raw_curve.append(prior_c)
-                continue
-            n_r = int(entry["N"])
-            pt_gold = clamp(float(entry["UnitGoldEquiv"]), min_gold, max_gold)
+            pt_gold = max(0.0, float(entry["UnitGoldEquiv"]))
             if trend_gold is not None:
-                tr_g = clamp(trend_gold[r - 1], min_gold, max_gold)
-                # 线性趋势占主导（默认 70%），保留 30% 单回合局部特征
+                tr_g = max(0.0, trend_gold[r - 1])
                 est_gold = trend_weight * tr_g + (1.0 - trend_weight) * pt_gold
             else:
                 est_gold = pt_gold
             emp_c = est_gold / ref_price - 1.0
             w_r = min(max_blend, total_n / (total_n + max(1e-6, prior_strength)))
-            c_val = clamp((1.0 - w_r) * prior_c + w_r * emp_c, -0.90, 1.50)
+            c_val = max(-1.0, (1.0 - w_r) * prior_c + w_r * emp_c)
             raw_curve.append(c_val)
 
         smoothed = smooth_curve_3pt(raw_curve, strength=smooth_strength)
-        # 规则物理边界约束：
-        # 1) 至纯源石在 R6-R8 保持至少 0.00（>=15.0 终局保底锚点）
-        # 2) 金票终局仅作平分决胜，R6-R8 必须随终局无套利上限回落（确保终局前 130 金换 10 至纯源石等变现恒正收益）
-        if asset_name == "PureOriginium":
-            for idx in range(5, 8):
-                smoothed[idx] = max(0.0, smoothed[idx])
-        elif asset_name == "GoldVoucher":
-            endgame_caps = {5: 0.15, 6: -0.05, 7: -0.25}
-            for idx, cap in endgame_caps.items():
-                smoothed[idx] = min(smoothed[idx], cap)
-            # 保持 R4->R8 总体单调不增，避免单回合阈值跳变造成后期误囤金票
-            for idx in range(3, 8):
-                smoothed[idx] = min(smoothed[idx], smoothed[idx - 1])
-        curves[asset_name] = [round(clamp(v, -0.90, 1.50), 4) for v in smoothed]
+        curves[asset_name] = [round(max(-1.0, v), 4) for v in smoothed]
         ov = overall_by_id.get(probe_id)
         backfill_rows.append({
             "key": f"Curve.{asset_name} (ref={ref_price})",

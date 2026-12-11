@@ -598,13 +598,17 @@ namespace YC.Domain.Effects
             GameState previewState,
             int playerId,
             string facilityCardId,
-            out IList<EffectSpec> specs)
+            out IList<EffectSpec> specs,
+            int? sourceSlotIndex = null)
         {
             specs = Array.Empty<EffectSpec>();
             if (previewState?.EffectRuntime == null || string.IsNullOrEmpty(facilityCardId))
                 return false;
 
-            string cacheKey = $"fac|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{facilityCardId}";
+            string slotKey = sourceSlotIndex.HasValue
+                ? sourceSlotIndex.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : "-";
+            string cacheKey = $"fac|{previewState.GameId}|{previewState.EffectRuntime.StateRevision}|{playerId}|{facilityCardId}|{slotKey}";
             if (TryGetCachedPreview(cacheKey, out var cached))
             {
                 specs = cached.S1;
@@ -625,6 +629,18 @@ namespace YC.Domain.Effects
             }
 
             var reg = FindEventHandler(regInfo.SubscriptionId);
+            if (reg == null && !string.IsNullOrEmpty(regInfo.RouteKey))
+            {
+                reg = FindEventHandler("content." + regInfo.RouteKey);
+            }
+            if (reg == null && !string.IsNullOrEmpty(regInfo.RouteKey))
+            {
+                string facIndexKey = CreateHandlerIndexKey(regInfo.EventType, regInfo.RouteKey, EffectHandlerRole.Primary);
+                if (eventHandlerIndex.TryGetValue(facIndexKey, out var facList) && facList != null && facList.Count > 0)
+                {
+                    reg = facList[0];
+                }
+            }
             if (reg == null)
             {
                 StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>());
@@ -637,6 +653,19 @@ namespace YC.Domain.Effects
                 PlayerId = playerId,
                 EffectTypeId = FacilityEntryEffectTypeIds.Build
             };
+            var payloadEntries = new List<NormalizedValueEntry>
+            {
+                new NormalizedValueEntry { Name = "facilityId", Value = NormalizedValue.CreateString(facilityCardId) },
+                new NormalizedValueEntry { Name = "effectId", Value = NormalizedValue.CreateString(def.EffectId ?? string.Empty) }
+            };
+            if (sourceSlotIndex.HasValue)
+            {
+                payloadEntries.Add(new NormalizedValueEntry
+                {
+                    Name = "sourceSlotIndex",
+                    Value = NormalizedValue.CreateInteger(sourceSlotIndex.Value)
+                });
+            }
             var ev = new RuleEvent
             {
                 EventId = "ai-preview-ev-fac-" + facilityCardId,
@@ -646,11 +675,7 @@ namespace YC.Domain.Effects
                 OwnerNodeId = ownerNode.EffectId,
                 SourceEffectId = ownerNode.EffectId,
                 TargetEntityId = facilityCardId,
-                Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
-                {
-                    new NormalizedValueEntry { Name = "facilityId", Value = NormalizedValue.CreateString(facilityCardId) },
-                    new NormalizedValueEntry { Name = "effectId", Value = NormalizedValue.CreateString(def.EffectId ?? string.Empty) }
-                })
+                Payload = NormalizedValue.CreateObject(payloadEntries)
             };
 
             bool ok = InvokeWithLuaMemoryGuard(previewState,
@@ -1494,6 +1519,77 @@ namespace YC.Domain.Effects
                 {
                     runtime.LuaMemories.Clear();
                 }
+            }
+        }
+
+        public bool TryReadLiveNodeSpec(GameState previewState, string effectId, out EffectSpec liveSpec)
+        {
+            liveSpec = null;
+            if (previewState?.EffectRuntime?.EffectNodes == null || string.IsNullOrEmpty(effectId))
+                return false;
+
+            var node = previewState.EffectRuntime.EffectNodes.FirstOrDefault(n =>
+                n != null && string.Equals(n.EffectId, effectId, StringComparison.Ordinal));
+            if (node == null)
+                return false;
+
+            try
+            {
+                liveSpec = new EffectSpec(
+                    node.EffectTypeId ?? string.Empty,
+                    node.NormalizedArguments == null ? NormalizedValue.CreateNull() : node.NormalizedArguments.Clone())
+                {
+                    ItemMoveInput = GameStateCloneService.DeepClone(node.ItemMoveInput),
+                    BuildPaymentEffects = GameStateCloneService.DeepClone(node.BuildPaymentEffects),
+                    AllocationOptions = AllocationEffects.CloneOptions(node.AllocationOptions),
+                    Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(node.Presentation),
+                    Settlement = GameStateCloneService.DeepClone(node.Settlement),
+                    Visibility = node.Visibility ?? string.Empty,
+                    DefinitionVersion = node.DefinitionVersion ?? string.Empty,
+                    SourceId = node.SourceId ?? string.Empty,
+                    PlayerId = node.PlayerId,
+                    AllowDecline = node.AllowDecline,
+                    DecisionPlayerId = node.DecisionPlayerId,
+                    DeclinePromptKey = node.DeclinePromptKey ?? string.Empty,
+                    UnavailablePolicy = node.UnavailablePolicy ?? string.Empty,
+                    CompletionHandlerId = node.ContinuationHandlerId ?? string.Empty,
+                    RequiredOutcome = GameStateCloneService.DeepClone(node.RequiredOutcome),
+                    ExecutionBinding = GameStateCloneService.DeepClone(node.ExecutionBinding),
+                    PersistentSourceFacts = GameStateCloneService.DeepClone(node.PersistentSourceFacts),
+                    ContinuationContext = node.ContinuationContext?.Clone(),
+                    ContinuationContentId = node.ContinuationContentId ?? string.Empty,
+                    ContinuationContentInstanceId = node.ContinuationContentInstanceId ?? string.Empty,
+                    ContinuationAbilityId = node.ContinuationAbilityId ?? string.Empty,
+                    ContinuationDefinitionVersion = node.ContinuationDefinitionVersion ?? string.Empty,
+                    ContinuationContentHash = node.ContinuationContentHash ?? string.Empty
+                };
+
+                if (node.NestedGroupSizes != null && node.NestedEffects != null)
+                {
+                    int offset = 0;
+                    for (int i = 0; i < node.NestedGroupSizes.Count; i++)
+                    {
+                        int count = node.NestedGroupSizes[i];
+                        if (count < 0 || offset + count > node.NestedEffects.Count)
+                        {
+                            liveSpec = null;
+                            return false;
+                        }
+                        var group = new List<EffectSpec>(count);
+                        for (int j = 0; j < count; j++)
+                        {
+                            group.Add(FromRuntimeSpec(node.NestedEffects[offset + j]));
+                        }
+                        liveSpec.NestedEffectGroups.Add(group);
+                        offset += count;
+                    }
+                }
+                return true;
+            }
+            catch
+            {
+                liveSpec = null;
+                return false;
             }
         }
     }

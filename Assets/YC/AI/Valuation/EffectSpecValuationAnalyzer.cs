@@ -7,6 +7,7 @@ using YC.AI.Contracts;
 using YC.Domain.Cards;
 using YC.Domain.Effects;
 using YC.Domain.Enterprises;
+using YC.Domain.Exploration;
 using YC.Domain.Facilities;
 using YC.Domain.Harvest;
 using YC.Domain.Influence;
@@ -86,7 +87,7 @@ namespace YC.AI.Valuation
         {
             var vp = valueProfile ?? new ValueProfileService();
             int effRound = Math.Max(1, round);
-            double effOverflow = Math.Max(5.0, overflowActionValue);
+            double effOverflow = overflowActionValue;
             var effMap = mapQuery ?? defaultMapQuery;
             string effCacheKey = string.IsNullOrEmpty(cacheKey)
                 ? string.Empty
@@ -172,19 +173,32 @@ namespace YC.AI.Valuation
             bool preserveDirectConditionNetValue = false,
             IMapQueryService mapQuery = null,
             double overflowActionValue = 10.0,
-            bool outerConsumesMainAction = false)
+            bool outerConsumesMainAction = false,
+            AssetDelta initialPendingCost = null,
+            int extraOccupiedBoardSlots = 0,
+            string excludeFacilityItemId = "")
         {
             var vp = valueProfile ?? new ValueProfileService();
             int effRound = Math.Max(1, round);
-            double effOverflow = Math.Max(5.0, overflowActionValue);
+            double effOverflow = overflowActionValue;
             var effMap = mapQuery ?? defaultMapQuery;
+            string pendingKey = initialPendingCost == null || initialPendingCost.IsZero()
+                ? string.Empty
+                : $"|pc:{initialPendingCost.GoldVoucher},{initialPendingCost.Originium},{initialPendingCost.OriginiumShard},{initialPendingCost.Iron},{initialPendingCost.PureOriginium},{initialPendingCost.Score}";
+            string extraSlotKey = extraOccupiedBoardSlots > 0
+                ? $"|exSlot:{extraOccupiedBoardSlots}"
+                : string.Empty;
+            string exclFacKey = !string.IsNullOrEmpty(excludeFacilityItemId)
+                ? $"|exFac:{excludeFacilityItemId}"
+                : string.Empty;
             string effCacheKey = string.IsNullOrEmpty(cacheKey)
                 ? string.Empty
                 : cacheKey + (ignoreCurrentAffordability ? "|ignAff" : "|liveAff") +
                   (preserveDirectConditionNetValue ? "|rawCond" : "|optCond") +
                   (outerConsumesMainAction ? "|om" : "|fm") +
                   "|ov" + ((int)Math.Round(effOverflow * 10.0)).ToString(CultureInfo.InvariantCulture) +
-                  (effMap?.Map != null && !string.IsNullOrEmpty(effMap.Map.MapId) ? "|" + effMap.Map.MapId : string.Empty);
+                  (effMap?.Map != null && !string.IsNullOrEmpty(effMap.Map.MapId) ? "|" + effMap.Map.MapId : string.Empty) +
+                  pendingKey + extraSlotKey + exclFacKey;
 
             if (!string.IsNullOrEmpty(effCacheKey))
             {
@@ -207,10 +221,7 @@ namespace YC.AI.Valuation
 
             if (specs == null || specs.Count == 0)
             {
-                if (TryGetBuiltinLuaSummary(sourceDefinitionId, out var fallbackLua))
-                {
-                    CopySummaryInto(fallbackLua, result);
-                }
+                result.CoverageLevel = ValuationCoverageLevel.Uncovered;
                 return result;
             }
 
@@ -230,8 +241,15 @@ namespace YC.AI.Valuation
                 PendingCostDelta = new AssetDelta(),
                 MapQuery = effMap,
                 OverflowActionValue = effOverflow,
-                OuterConsumesMainAction = outerConsumesMainAction
+                OuterConsumesMainAction = outerConsumesMainAction,
+                ExtraOccupiedBoardSlots = Math.Max(0, extraOccupiedBoardSlots),
+                ExcludeFacilityItemId = excludeFacilityItemId ?? string.Empty,
+                SourceDefinitionId = sourceDefinitionId ?? string.Empty
             };
+            if (initialPendingCost != null)
+            {
+                AddAssetDelta(ctx.PendingCostDelta, initialPendingCost);
+            }
             ctx.VirtualSupplyRemaining = ignoreCurrentAffordability ? 20 : (ctx.SelfPlayer?.InfluenceSupply ?? 20);
             bool anyQuantified = false;
             bool anyUncovered = false;
@@ -296,14 +314,7 @@ namespace YC.AI.Valuation
 
             if (!anyQuantified && anyUncovered)
             {
-                if (TryGetBuiltinLuaSummary(sourceDefinitionId, out var luaFallback))
-                {
-                    CopySummaryInto(luaFallback, result);
-                }
-                else
-                {
-                    result.CoverageLevel = ValuationCoverageLevel.Uncovered;
-                }
+                result.CoverageLevel = ValuationCoverageLevel.Uncovered;
             }
             else if (anyUncovered)
             {
@@ -362,36 +373,20 @@ namespace YC.AI.Valuation
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == selfPlayerId);
             if (summary.SelfDelta != null && !summary.SelfDelta.IsZero())
             {
-                if (useEndgameRounding && r >= 7)
-                {
-                    var endVal = valueProfile.EvaluateDeltaWithEndgame(
-                        self?.Resources,
-                        summary.SelfDelta,
-                        r,
-                        summary.IsExchange,
-                        summary.IncludesWholeActionBudget,
-                        useEndgameRounding: true);
-                    result.BaseNetValue = endVal.BaseNetValue;
-                    result.ConversionDelta = endVal.ConversionDelta;
-                    result.UsedEndgameRounding = true;
-                }
-                else
-                {
-                    var effectiveProfile = useConversionCurve
-                        ? valueProfile
-                        : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
-                    var assetVal = effectiveProfile.EvaluateDelta(
-                        summary.SelfDelta,
-                        r,
-                        summary.IsExchange,
-                        includeActionBudget: summary.IncludesWholeActionBudget);
-                    result.BaseNetValue = assetVal.BaseNetValue;
-                    result.ConversionDelta = assetVal.ConversionDelta;
-                }
+                var effectiveProfile = useConversionCurve
+                    ? valueProfile
+                    : new ValueProfileService(ValueProfileFactory.CreateFixedReferenceBaseline());
+                var assetVal = effectiveProfile.EvaluateDelta(
+                    summary.SelfDelta,
+                    r,
+                    summary.IsExchange,
+                    includeActionBudget: summary.IncludesWholeActionBudget);
+                result.BaseNetValue = assetVal.BaseNetValue;
+                result.ConversionDelta = assetVal.ConversionDelta;
             }
 
             // EvaluateDelta 默认不计行动预算；统一将效果内净补出来的动数按长期规划溢出动数用途的实际价值估算。
-            double effOverflow = Math.Max(5.0, overflowActionValue);
+            double effOverflow = overflowActionValue;
             double extraBudgetVal = 0.0;
             string extraTag = string.Empty;
             if (summary.SelfDelta != null)
@@ -493,6 +488,110 @@ namespace YC.AI.Valuation
             summary = null;
             if (view == null || request == null) return false;
 
+            // 0. 优先读取活跃运行时节点自身挂载的编译后 EffectSpec（无需重跑源脚本，直接涵盖条件式/分支/多段续接节点）
+            if (registry != null && previewState != null && !string.IsNullOrEmpty(request.OwnerEffectId) &&
+                registry.TryReadLiveNodeSpec(previewState, request.OwnerEffectId, out var liveSpec) &&
+                liveSpec != null)
+            {
+                bool isCleanupNode = IsCleanupLiveSubtree(previewState, view, request.OwnerEffectId);
+                if (liveSpec.EffectTypeId == EffectTypeIds.Condition &&
+                    liveSpec.NestedEffectGroups != null &&
+                    liveSpec.NestedEffectGroups.Count >= 2 &&
+                    liveSpec.NestedEffectGroups[1].Count == 0 &&
+                    string.IsNullOrEmpty(liveSpec.CompletionHandlerId) &&
+                    TryResolveParentActionInvocation(previewState, request.OwnerEffectId, out var parentInv))
+                {
+                    var actBody = new List<EffectSpec>();
+                    if (registry.TryPreviewAbilityActionSpecs(
+                            previewState, parentInv.SourceRef, parentInv.ActionId, null, out _, out var bSpecs, out var aSpecs))
+                    {
+                        if (bSpecs != null && bSpecs.Count > 0) actBody.AddRange(bSpecs);
+                        if (!parentInv.OmitEntryAfterEffects && aSpecs != null && aSpecs.Count > 0) actBody.AddRange(aSpecs);
+                    }
+                    if (actBody.Count > 0)
+                    {
+                        liveSpec.NestedEffectGroups[1].AddRange(actBody);
+                        var entryGateSum = AnalyzeSpecs(
+                            new[] { liveSpec },
+                            view,
+                            playerId,
+                            round,
+                            valueProfile,
+                            isCleanupContext: isCleanupNode,
+                            defaultAsCost: false,
+                            cacheKey: string.Empty,
+                            sourceCategory: request.Kind,
+                            sourceDefinitionId: parentInv.ActionId ?? request.OwnerEffectId,
+                            effectRegistry: registry,
+                            previewState: previewState,
+                            ignoreCurrentAffordability: false,
+                            preserveDirectConditionNetValue: true);
+                        if (entryGateSum != null && entryGateSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            summary = entryGateSum;
+                            return true;
+                        }
+                    }
+
+                    if ((registry.TryPreviewStructuredValuation(
+                             previewState, playerId, parentInv.ActionId, out var actVp,
+                             sourceItemId: parentInv.SourceRef?.ItemId ?? string.Empty,
+                             activeFaceId: parentInv.SourceRef?.ActiveFaceId ?? string.Empty) ||
+                         (!string.IsNullOrEmpty(parentInv.SourceRef?.AbilityId) &&
+                          registry.TryPreviewStructuredValuation(
+                              previewState, playerId, parentInv.SourceRef.AbilityId, out actVp,
+                              sourceItemId: parentInv.SourceRef?.ItemId ?? string.Empty,
+                              activeFaceId: parentInv.SourceRef?.ActiveFaceId ?? string.Empty))) &&
+                        actVp != null)
+                    {
+                        var vpSum = AnalyzePreviewNode(
+                            actVp,
+                            view,
+                            playerId,
+                            round,
+                            valueProfile,
+                            isCleanupContext: isCleanupNode,
+                            cacheKey: string.Empty,
+                            sourceCategory: request.Kind,
+                            sourceDefinitionId: parentInv.ActionId ?? request.OwnerEffectId,
+                            effectRegistry: registry,
+                            previewState: previewState,
+                            ignoreCurrentAffordability: false,
+                            preserveDirectConditionNetValue: true);
+                        if (vpSum != null && vpSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            summary = vpSum;
+                            return true;
+                        }
+                    }
+                }
+
+                var liveSum = AnalyzeSpecs(
+                    new[] { liveSpec },
+                    view,
+                    playerId,
+                    round,
+                    valueProfile,
+                    isCleanupContext: isCleanupNode,
+                    defaultAsCost: false,
+                    cacheKey: string.Empty,
+                    sourceCategory: request.Kind,
+                    sourceDefinitionId: request.OwnerEffectId,
+                    effectRegistry: registry,
+                    previewState: previewState,
+                    ignoreCurrentAffordability: false,
+                    preserveDirectConditionNetValue: liveSpec.EffectTypeId == EffectTypeIds.Condition);
+                if (liveSum != null && liveSum.CoverageLevel == ValuationCoverageLevel.Full)
+                {
+                    summary = liveSum;
+                    return true;
+                }
+                if (liveSum != null && liveSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                {
+                    summary = liveSum;
+                }
+            }
+
             // 先尝试通过 EffectRegistry 溯源到所属能力/企业家/企业/设施/事件根节点预览 EffectSpec 树
             if (registry != null && previewState != null && !string.IsNullOrEmpty(request.OwnerEffectId))
             {
@@ -502,7 +601,7 @@ namespace YC.AI.Valuation
                     if (matchedSpec != null)
                     {
                         var single = new[] { matchedSpec };
-                        summary = AnalyzeSpecs(
+                        var resolvedSum = AnalyzeSpecs(
                             single,
                             view,
                             playerId,
@@ -517,9 +616,14 @@ namespace YC.AI.Valuation
                             previewState: previewState,
                             ignoreCurrentAffordability: false,
                             preserveDirectConditionNetValue: matchedSpec.EffectTypeId == EffectTypeIds.Condition);
-                        if (summary != null && summary.CoverageLevel == ValuationCoverageLevel.Full)
+                        if (resolvedSum != null && resolvedSum.CoverageLevel == ValuationCoverageLevel.Full)
                         {
+                            summary = resolvedSum;
                             return true;
+                        }
+                        if (summary == null && resolvedSum != null && resolvedSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            summary = resolvedSum;
                         }
                     }
                 }
@@ -538,7 +642,7 @@ namespace YC.AI.Valuation
                     var matchedSpec = LocateSubSpecForRequest(directEntSpecs, request) ?? directEntSpecs[0];
                     if (matchedSpec != null)
                     {
-                        summary = AnalyzeSpecs(
+                        var entSum = AnalyzeSpecs(
                             new[] { matchedSpec },
                             view,
                             playerId,
@@ -553,15 +657,140 @@ namespace YC.AI.Valuation
                             previewState: previewState,
                             ignoreCurrentAffordability: false,
                             preserveDirectConditionNetValue: matchedSpec.EffectTypeId == EffectTypeIds.Condition);
-                        if (summary != null && summary.CoverageLevel == ValuationCoverageLevel.Full)
+                        if (entSum != null && entSum.CoverageLevel == ValuationCoverageLevel.Full)
                         {
+                            summary = entSum;
                             return true;
+                        }
+                        if (summary == null && entSum != null && entSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            summary = entSum;
                         }
                     }
                 }
             }
 
+            return summary != null && summary.CoverageLevel != ValuationCoverageLevel.Uncovered;
+        }
+
+        public bool TryAnalyzeOpenChoiceBranch(
+            EffectRegistry registry,
+            GameState previewState,
+            GameStateView view,
+            InteractionView request,
+            string candidateId,
+            int playerId,
+            int round,
+            ValueProfileService valueProfile,
+            out CandidateEffectSummary summary,
+            double overflowActionValue = 10.0)
+        {
+            summary = null;
+            if (registry == null || previewState == null || view == null || request == null ||
+                string.IsNullOrEmpty(request.OwnerEffectId) || string.IsNullOrEmpty(candidateId))
+                return false;
+
+            if (!registry.TryReadLiveNodeSpec(previewState, request.OwnerEffectId, out var liveChoice) ||
+                liveChoice == null ||
+                liveChoice.EffectTypeId != LuaDomainEffectTypeIds.Choice ||
+                liveChoice.NestedEffectGroups == null ||
+                liveChoice.NestedEffectGroups.Count == 0)
+                return false;
+
+            int branchIdx = -1;
+            var opts = GetProp(liveChoice.NormalizedArguments, "options");
+            if (opts?.Kind == NormalizedValueKind.Array && opts.Items != null)
+            {
+                for (int i = 0; i < opts.Items.Count; i++)
+                {
+                    string optId = opts.Items[i]?.StringValue ?? opts.Items[i]?.ReferenceId ?? string.Empty;
+                    if (string.Equals(optId, candidateId, StringComparison.Ordinal))
+                    {
+                        branchIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (branchIdx < 0 && request.CandidateIds != null)
+            {
+                branchIdx = request.CandidateIds.IndexOf(candidateId);
+            }
+            if (branchIdx < 0 || branchIdx >= liveChoice.NestedEffectGroups.Count)
+                return false;
+
+            var branchSpecs = liveChoice.NestedEffectGroups[branchIdx];
+            if (branchSpecs == null) return false;
+
+            bool isCleanup = IsCleanupLiveSubtree(previewState, view, request.OwnerEffectId);
+            summary = AnalyzeSpecs(
+                branchSpecs,
+                view,
+                playerId,
+                round,
+                valueProfile,
+                isCleanupContext: isCleanup,
+                defaultAsCost: false,
+                cacheKey: string.Empty,
+                sourceCategory: request.Kind,
+                sourceDefinitionId: candidateId,
+                effectRegistry: registry,
+                previewState: previewState,
+                ignoreCurrentAffordability: false,
+                preserveDirectConditionNetValue: true,
+                overflowActionValue: overflowActionValue);
+            return summary != null && summary.CoverageLevel != ValuationCoverageLevel.Uncovered;
+        }
+
+        private static bool IsCleanupLiveSubtree(GameState state, GameStateView view, string effectId)
+        {
+            if (view?.Phase == GamePhase.Cleanup || state?.Phase == GamePhase.Cleanup)
+                return true;
+            if (state?.EffectRuntime?.EffectNodes == null || string.IsNullOrEmpty(effectId))
+                return false;
+
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            string curId = effectId;
+            for (int hop = 0; hop < 12 && !string.IsNullOrEmpty(curId) && visited.Add(curId); hop++)
+            {
+                var node = state.EffectRuntime.EffectNodes.FirstOrDefault(n =>
+                    n != null && string.Equals(n.EffectId, curId, StringComparison.Ordinal));
+                if (node == null) break;
+                if (node.EffectTypeId == CharacterContentEffectExecutor.CleanupOfferTypeId ||
+                    node.EffectTypeId == CleanupSourceInvocationExecutor.TypeId ||
+                    node.EffectTypeId == CleanupObligation.InvokeType)
+                    return true;
+                curId = node.ParentEffectId;
+            }
             return false;
+        }
+
+        private static bool TryResolveParentActionInvocation(
+            GameState state,
+            string effectId,
+            out AbilityActionInvocation invocation)
+        {
+            invocation = null;
+            if (state?.EffectRuntime?.EffectNodes == null ||
+                state.EffectRuntime.AbilityActionInvocations == null ||
+                string.IsNullOrEmpty(effectId))
+                return false;
+
+            var node = state.EffectRuntime.EffectNodes.FirstOrDefault(n =>
+                n != null && string.Equals(n.EffectId, effectId, StringComparison.Ordinal));
+            if (node == null || string.IsNullOrEmpty(node.ParentEffectId))
+                return false;
+
+            var parent = state.EffectRuntime.EffectNodes.FirstOrDefault(n =>
+                n != null && string.Equals(n.EffectId, node.ParentEffectId, StringComparison.Ordinal));
+            if (parent == null ||
+                (parent.EffectTypeId != AbilityActionExecutor.TypeId &&
+                 parent.EffectTypeId != AbilityActionExecutor.DirectTypeId))
+                return false;
+
+            invocation = state.EffectRuntime.AbilityActionInvocations.FirstOrDefault(inv =>
+                inv != null && string.Equals(inv.OwnerEffectId, parent.EffectId, StringComparison.Ordinal) &&
+                inv.SourceRef != null && !string.IsNullOrEmpty(inv.ActionId));
+            return invocation != null;
         }
 
         private sealed class AnalysisContext
@@ -583,6 +812,9 @@ namespace YC.AI.Valuation
             public double OverflowActionValue = 10.0;
             public bool OuterConsumesMainAction;
             public int ConsumedOuterMainActionSlots;
+            public int ExtraOccupiedBoardSlots;
+            public string ExcludeFacilityItemId = string.Empty;
+            public string SourceDefinitionId = string.Empty;
             public Dictionary<string, int> PinnedLocationPlacements = new Dictionary<string, int>(StringComparer.Ordinal);
             public HashSet<string> ActiveContinuationKeys = new HashSet<string>(StringComparer.Ordinal);
         }
@@ -809,7 +1041,8 @@ namespace YC.AI.Valuation
             else if (typeId == LuaDomainEffectTypeIds.ResourceDiscount)
             {
                 int disc = Math.Max(1, ReadInt(args, "amount", 1));
-                s.MechanismScoreBonus += disc * 3.0;
+                double discUnit = ctx.ValueProfile.Profile?.FormulaTuning?.ResourceDiscountUnitValue ?? 3.0;
+                s.MechanismScoreBonus += disc * discUnit;
                 quantified = true;
             }
             else if (typeId == ContentPrimitiveEffectExecutor.ChooseResources)
@@ -866,10 +1099,11 @@ namespace YC.AI.Valuation
                     // 非玩家共享/公司标记（如安保影响力或 DIY 阵营标记）
                     string companyId = ReadString(ownerObj, "definitionId");
                     if (string.IsNullOrEmpty(companyId)) companyId = ReadString(ownerObj, "instanceId");
-                    double sharedVal = !string.IsNullOrEmpty(companyId)
-                        ? ctx.ValueProfile.GetSpecialMarkerValue(companyId, ctx.Round)
-                        : 0.0;
-                    s.MechanismScoreBonus += count * (sharedVal > 0.0 ? sharedVal : ctx.ValueProfile.GetEffectValue("influence.place", ctx.Round) * 0.45);
+                    double sharedVal = 0.0;
+                    bool hasSharedMarkerVal = !string.IsNullOrEmpty(companyId) &&
+                                              ctx.ValueProfile.TryGetSpecialMarkerValue(companyId, ctx.Round, out sharedVal);
+                    double sharedPlaceRatio = ctx.ValueProfile.Profile?.FormulaTuning?.SharedCompanyInfluencePlaceRatio ?? 0.45;
+                    s.MechanismScoreBonus += count * (hasSharedMarkerVal ? sharedVal : ctx.ValueProfile.GetEffectValue("influence.place", ctx.Round) * sharedPlaceRatio);
                     quantified = true;
                 }
             }
@@ -992,6 +1226,74 @@ namespace YC.AI.Valuation
                 if (consumeMain) s.ConsumesMainAction = true;
                 quantified = true;
             }
+            else if (typeId == FacilityEntryEffectTypeIds.Activate ||
+                     typeId == ContentPrimitiveEffectExecutor.ActivateFacilityEntry)
+            {
+                string targetInstId = ReadRefOrString(args, "instanceId");
+                string targetDefId = ReadRefOrString(args, "facilityId");
+                int? targetSlot = null;
+                if (!string.IsNullOrEmpty(targetInstId))
+                {
+                    var builtView = ctx.View?.Map?.Facilities?.FirstOrDefault(f =>
+                        f != null && string.Equals(f.ContentInstanceId, targetInstId, StringComparison.Ordinal));
+                    if (builtView != null)
+                    {
+                        if (string.IsNullOrEmpty(targetDefId)) targetDefId = builtView.FacilityCardId;
+                        if (builtView.CityBoardSlotIndex >= 0) targetSlot = builtView.CityBoardSlotIndex;
+                    }
+                    if (string.IsNullOrEmpty(targetDefId) && ctx.PreviewState != null)
+                    {
+                        var facDef = FacilityCardDatabase.Get(ctx.PreviewState, targetInstId);
+                        if (facDef != null) targetDefId = facDef.FacilityId;
+                    }
+                    if (string.IsNullOrEmpty(targetDefId) && ctx.View?.ItemZones?.Items != null)
+                    {
+                        var itemView = ctx.View.ItemZones.Items.FirstOrDefault(it =>
+                            it != null && string.Equals(it.ItemId, targetInstId, StringComparison.Ordinal));
+                        if (itemView != null && !string.IsNullOrEmpty(itemView.DefinitionId))
+                            targetDefId = itemView.DefinitionId;
+                    }
+                }
+
+                string contKey = "fac_act:" + (string.IsNullOrEmpty(targetInstId) ? targetDefId : targetInstId);
+                if (!string.IsNullOrEmpty(targetDefId) &&
+                    ctx.EffectRegistry != null &&
+                    ctx.PreviewState != null &&
+                    ctx.ActiveContinuationKeys.Add(contKey))
+                {
+                    try
+                    {
+                        if (ctx.EffectRegistry.TryPreviewFacilityEntrySpecs(ctx.PreviewState, ctx.SelfPlayerId, targetDefId, out var actSpecs, targetSlot))
+                        {
+                            if (actSpecs != null && actSpecs.Count > 0)
+                            {
+                                var child = EvaluateSpecList(actSpecs, ctx, depth + 1, out bool cq, out bool cunc);
+                                MergeSummary(s, child);
+                                quantified = cq;
+                                hasUncovered = cunc;
+                            }
+                            else
+                            {
+                                quantified = true;
+                            }
+                        }
+                        else
+                        {
+                            hasUncovered = true;
+                            s.CoverageGaps.Add("facility_activate_preview_failed:" + targetDefId);
+                        }
+                    }
+                    finally
+                    {
+                        ctx.ActiveContinuationKeys.Remove(contKey);
+                    }
+                }
+                else
+                {
+                    hasUncovered = true;
+                    s.CoverageGaps.Add("facility_activate_unresolved:" + (string.IsNullOrEmpty(targetDefId) ? targetInstId : targetDefId));
+                }
+            }
             else if (typeId == CityMoveEffectTypeIds.Move)
             {
                 bool waive = ReadBool(args, "waiveBaseCost", false) ||
@@ -1024,22 +1326,35 @@ namespace YC.AI.Valuation
             else if (typeId == ExplorationEffectTypeIds.Explore)
             {
                 bool consumeMain = ReadBool(args, "consumeMainAction", false);
-                s.UnboundExploreCount += 1;
-                if (ctx.VirtualSupplyRemaining > 0)
+                if (!TryFindMinExploreGoldToll(ctx, out int minGoldToll))
                 {
-                    ctx.VirtualSupplyRemaining--;
-                    s.SelfDelta.PlaceInfluenceCount += 1;
-                }
-                if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5)
-                {
-                    s.ExtraActionCount += 1;
-                    s.MechanismScoreBonus += 2.0;
+                    // 地图上无任何可达或可负担路费的合法未探索点：探索分支不可执行
+                    s.MechanismScoreBonus -= 15.0;
+                    quantified = true;
                 }
                 else
                 {
-                    s.MechanismScoreBonus += 8.0;
+                    if (minGoldToll > 0)
+                    {
+                        s.SelfDelta.GoldVoucher -= minGoldToll;
+                    }
+                    s.UnboundExploreCount += 1;
+                    if (ctx.VirtualSupplyRemaining > 0)
+                    {
+                        ctx.VirtualSupplyRemaining--;
+                        s.SelfDelta.PlaceInfluenceCount += 1;
+                    }
+                    if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5)
+                    {
+                        // 前期不占主行动的探索：由 ExtraActionCount 与空间增量联合估价，不重复叠加固定奖励
+                        s.ExtraActionCount += 1;
+                    }
+                    else
+                    {
+                        s.MechanismScoreBonus += 8.0;
+                    }
+                    quantified = true;
                 }
-                quantified = true;
             }
             else if (typeId == ResourceCollectionEffectExecutor.TypeId)
             {
@@ -1123,7 +1438,7 @@ namespace YC.AI.Valuation
             else if (typeId == LuaDomainEffectTypeIds.DispatchOperator || typeId == OperatorDispatchFlow.ReplaceTypeId)
             {
                 double dispRef = ctx.ValueProfile.GetEffectValue("operator.dispatch", ctx.Round);
-                s.MechanismScoreBonus += dispRef > 0 ? dispRef : 14.0;
+                s.MechanismScoreBonus += dispRef;
                 quantified = true;
             }
             else if (typeId == RewardAcquisitionFlow.TypeId || typeId == RewardGrantEffectExecutor.TypeId)
@@ -1131,12 +1446,13 @@ namespace YC.AI.Valuation
                 string role = ReadString(args, "poolRole");
                 if (role == "contracts")
                 {
-                    double contractVal = ctx.ValueProfile.GetSpecialMarkerValue(CompanyInfluenceRules.ContractDefinitionId, ctx.Round);
-                    s.MechanismScoreBonus += contractVal > 0 ? contractVal : 14.0;
+                    s.MechanismScoreBonus += ctx.ValueProfile.TryGetSpecialMarkerValue(CompanyInfluenceRules.ContractDefinitionId, ctx.Round, out double contractVal)
+                        ? contractVal
+                        : ctx.ValueProfile.GetEffectValue("reward.contract", ctx.Round);
                 }
                 else
                 {
-                    s.MechanismScoreBonus += 16.0;
+                    s.MechanismScoreBonus += ctx.ValueProfile.GetEffectValue("reward.honor", ctx.Round);
                 }
                 quantified = true;
             }
@@ -1302,8 +1618,10 @@ namespace YC.AI.Valuation
                     if (cardZone != null)
                         storedCount = ctx.View.ItemZones.Items.Count(i => i != null && string.Equals(i.ZoneId, cardZone.ZoneId, StringComparison.Ordinal));
                 }
-                double markerVal = !string.IsNullOrEmpty(cardDefId) ? ctx.ValueProfile.GetSpecialMarkerValue(cardDefId, ctx.Round) : 0.0;
-                double storeBonus = markerVal > 0.0 ? markerVal : (storedCount >= 6 ? 4.5 : 7.0);
+                double markerVal = 0.0;
+                bool hasCardMarker = !string.IsNullOrEmpty(cardDefId) &&
+                                     ctx.ValueProfile.TryGetSpecialMarkerValue(cardDefId, ctx.Round, out markerVal);
+                double storeBonus = hasCardMarker ? markerVal : (storedCount >= 6 ? 4.5 : 7.0);
                 s.MechanismScoreBonus += storeBonus;
                 quantified = true;
             }
@@ -1786,12 +2104,6 @@ namespace YC.AI.Valuation
                     }
                     contResolved = true;
                 }
-                else if (TryGetBuiltinLuaSummary(spec.CompletionHandlerId, out var handlerLua))
-                {
-                    MergeSummary(target, handlerLua);
-                    quantified = true;
-                    contResolved = true;
-                }
 
                 if (!contResolved)
                 {
@@ -2265,8 +2577,8 @@ namespace YC.AI.Valuation
                 }
                 else if (toDiscard)
                 {
-                    double discCost = ctx.ValueProfile.GetEffectReferenceValue("card.discard_hand");
-                    s.MechanismScoreBonus += reqCount * (discCost < 0 ? discCost : -6.0);
+                    double discCost = ctx.ValueProfile.GetEffectValue("card.discard_hand", ctx.Round);
+                    s.MechanismScoreBonus += reqCount * discCost;
                     quantified = true;
                 }
                 else
@@ -2286,26 +2598,67 @@ namespace YC.AI.Valuation
                 double gainScale = entTuning?.FuelTokenGainScale ?? 1.0;
                 double spendScale = entTuning?.FuelTokenSpendScale ?? 1.0;
 
+                bool isDestRetired = destZoneId.IndexOf("retired", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     destZoneId.IndexOf("box", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isDestOriginalSupply = string.Equals(destKind, "original_supply", StringComparison.OrdinalIgnoreCase) ||
+                                            (!isDestRetired && destZoneId.IndexOf("supply", StringComparison.OrdinalIgnoreCase) >= 0);
+
                 // 检查是否引用了已配置 RoundValues 的 SpecialMarkerValues（例如终身合作标记等）
                 string tokenDefId = ReadString(args, "definitionId");
-                double markerUnit = !string.IsNullOrEmpty(tokenDefId)
-                    ? ctx.ValueProfile.GetSpecialMarkerValue(tokenDefId, ctx.Round)
-                    : 0.0;
+                double markerUnit = 0.0;
+                bool hasTokenMarker = !string.IsNullOrEmpty(tokenDefId) &&
+                                      ctx.ValueProfile.TryGetSpecialMarkerValue(tokenDefId, ctx.Round, out markerUnit);
 
-                if (isDestRetiredOrSupply || srcZoneId.IndexOf("ability", StringComparison.OrdinalIgnoreCase) >= 0 && !destZoneId.Contains("ability"))
+                if (isDestRetired)
                 {
-                    // 从卡牌/供应消耗燃料/充能标记
-                    double unitLoss = markerUnit > 0.0
+                    // 永久移除到弃盒：消耗燃料/销毁标记
+                    double unitLoss = hasTokenMarker
                         ? -markerUnit
-                        : ctx.ValueProfile.GetEffectReferenceValue("card.remove_marker");
-                    if (unitLoss >= 0.0) unitLoss = -4.0;
+                        : ctx.ValueProfile.GetEffectValue("card.remove_marker", ctx.Round);
+                    s.MechanismScoreBonus += reqCount * unitLoss * spendScale;
+                }
+                else if (isDestOriginalSupply ||
+                         (srcZoneId.IndexOf("ability", StringComparison.OrdinalIgnoreCase) >= 0 && !destZoneId.Contains("ability")))
+                {
+                    // 将己方蓄能/占用标记退回原供应区：实质同时补充可部署影响力供应，仅计温和燃料机会成本
+                    double unitLoss = hasTokenMarker
+                        ? -markerUnit * 0.5
+                        : ((ctx.SelfPlayer?.InfluenceSupply ?? 10) <= 3 ? -1.0 : -2.2);
                     s.MechanismScoreBonus += reqCount * unitLoss * spendScale;
                 }
                 else
                 {
-                    // 往技能卡/载体上蓄能或获得特殊标记
-                    double unitGain = markerUnit > 0.0 ? markerUnit : 6.0;
-                    s.MechanismScoreBonus += reqCount * unitGain * gainScale;
+                    // 往技能卡/载体上蓄能或获得特殊标记（保护最后可部署/调度的棋子不被抽干锁死）
+                    double unitGain = hasTokenMarker ? markerUnit : 6.0;
+                    if (!ctx.IgnoreCurrentAffordability &&
+                        ctx.SelfPlayer != null &&
+                        string.Equals(opProfile, "core.player_marker_storage", StringComparison.Ordinal))
+                    {
+                        int curSupply = ctx.SelfPlayer.InfluenceSupply;
+                        int supplyAfter = curSupply - reqCount;
+                        int ownOnMap = ctx.View?.Map?.Influences?.Count(i =>
+                            i != null && i.PlayerId == ctx.SelfPlayerId && i.OwnerSubject?.SubjectType != "company") ?? 0;
+                        if (supplyAfter < 0)
+                        {
+                            s.MechanismScoreBonus -= 30.0;
+                        }
+                        else if (supplyAfter == 0 && ownOnMap <= 1)
+                        {
+                            s.MechanismScoreBonus -= 18.0;
+                        }
+                        else if (supplyAfter == 0 && ctx.Round <= 6)
+                        {
+                            s.MechanismScoreBonus += Math.Max(0, reqCount - 1) * unitGain * gainScale + 1.5 * gainScale;
+                        }
+                        else
+                        {
+                            s.MechanismScoreBonus += reqCount * unitGain * gainScale;
+                        }
+                    }
+                    else
+                    {
+                        s.MechanismScoreBonus += reqCount * unitGain * gainScale;
+                    }
                 }
                 quantified = true;
                 return;
@@ -2360,10 +2713,12 @@ namespace YC.AI.Valuation
                 markerDefId = ctx.View.ItemZones.Items
                     .FirstOrDefault(i => i != null && string.Equals(i.ItemId, firstItemId, StringComparison.Ordinal))?.DefinitionId ?? string.Empty;
             }
-            double markerUnit = !string.IsNullOrEmpty(markerDefId) ? ctx.ValueProfile.GetSpecialMarkerValue(markerDefId, ctx.Round) : 0.0;
+            double markerUnit = 0.0;
+            bool hasTransferMarker = !string.IsNullOrEmpty(markerDefId) &&
+                                     ctx.ValueProfile.TryGetSpecialMarkerValue(markerDefId, ctx.Round, out markerUnit);
             double unitGainVal = isSpendToBox
-                ? (markerUnit > 0.0 ? -markerUnit : -4.0)
-                : (markerUnit > 0.0 ? markerUnit : 6.5);
+                ? (hasTransferMarker ? -markerUnit : ctx.ValueProfile.GetEffectValue("card.remove_marker", ctx.Round))
+                : (hasTransferMarker ? markerUnit : 6.5);
 
             var unitCostDelta = new AssetDelta();
             var unitCostProp = GetProp(args, "unitCost");
@@ -2385,6 +2740,11 @@ namespace YC.AI.Valuation
             int minK = allowDecline ? 0 : 1;
             int bestK = minK;
             double bestNet = double.NegativeInfinity;
+            int curSupplyTc = ctx.SelfPlayer?.InfluenceSupply ?? 20;
+            int ownOnMapTc = (!isSpendToBox && !ctx.IgnoreCurrentAffordability && ctx.SelfPlayer != null)
+                ? (ctx.View?.Map?.Influences?.Count(i =>
+                    i != null && i.PlayerId == ctx.SelfPlayerId && i.OwnerSubject?.SubjectType != "company") ?? 0)
+                : 99;
             for (int k = minK; k <= maxCount; k++)
             {
                 var kCost = new AssetDelta
@@ -2397,7 +2757,10 @@ namespace YC.AI.Valuation
                 };
                 bool affordable = k == 0 || CanAffordDelta(ctx.SelfPlayer?.Resources, kCost);
                 if (!affordable && allowDecline) break;
-                double net = k * (unitGainVal - unitCostVal) - (affordable ? 0.0 : 35.0);
+                double starvationPenalty = (!isSpendToBox && !ctx.IgnoreCurrentAffordability && ctx.SelfPlayer != null && k > 0 && curSupplyTc - k == 0 && ownOnMapTc <= 1)
+                    ? -18.0
+                    : 0.0;
+                double net = k * (unitGainVal - unitCostVal) + starvationPenalty - (affordable ? 0.0 : 35.0);
                 if (net > bestNet)
                 {
                     bestNet = net;
@@ -2630,10 +2993,29 @@ namespace YC.AI.Valuation
                 }
 
                 // D. 设施入口节点
-                if (typeId == FacilityEntryEffectTypeIds.Activate || typeId == FacilityEntryEffectTypeIds.Build)
+                if (typeId == FacilityEntryEffectTypeIds.Activate ||
+                    typeId == FacilityEntryEffectTypeIds.Build ||
+                    typeId == ContentPrimitiveEffectExecutor.ActivateFacilityEntry)
                 {
                     string facId = ReadString(args, "facilityId");
-                    if (!string.IsNullOrEmpty(facId) && registry.TryPreviewFacilityEntrySpecs(previewState, playerId, facId, out specs) && specs.Count > 0)
+                    string instId = ReadRefOrString(args, "instanceId");
+                    int? slotIdx = null;
+                    if (!string.IsNullOrEmpty(instId))
+                    {
+                        var built = view?.Map?.Facilities?.FirstOrDefault(f =>
+                            f != null && string.Equals(f.ContentInstanceId, instId, StringComparison.Ordinal));
+                        if (built != null)
+                        {
+                            if (string.IsNullOrEmpty(facId)) facId = built.FacilityCardId;
+                            if (built.CityBoardSlotIndex >= 0) slotIdx = built.CityBoardSlotIndex;
+                        }
+                        if (string.IsNullOrEmpty(facId))
+                        {
+                            var facDef = FacilityCardDatabase.Get(previewState, instId);
+                            if (facDef != null) facId = facDef.FacilityId;
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(facId) && registry.TryPreviewFacilityEntrySpecs(previewState, playerId, facId, out specs, slotIdx) && specs.Count > 0)
                         return true;
                 }
 
@@ -2930,16 +3312,39 @@ namespace YC.AI.Valuation
 
         private static double EstimateBestResourceSaleGain(AnalysisContext ctx)
         {
-            if (ctx.IgnoreCurrentAffordability) return 4.5;
+            var vp = ctx.ValueProfile;
+            var ft = vp?.Profile?.FormulaTuning;
+            double spreadScale = ft?.SalePreviewSpreadScale ?? 0.65;
+            double remUnitBonus = ft?.SalePreviewRemainderUnitBonus ?? 1.20;
+            int r = Math.Max(1, ctx.Round);
+            double vGold = vp != null ? vp.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, r) : 1.0;
+            double spO = (YC.Domain.Economy.ResourceSaleService.OriginiumUnitPrice * vGold) - (vp != null ? vp.GetEffectiveUnitPrice(AssetValueKind.Originium, r) : 3.0);
+            double spS = (YC.Domain.Economy.ResourceSaleService.OriginiumShardUnitPrice * vGold) - (vp != null ? vp.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, r) : 3.0);
+            double spI = (YC.Domain.Economy.ResourceSaleService.IronUnitPrice * vGold) - (vp != null ? vp.GetEffectiveUnitPrice(AssetValueKind.Iron, r) : 4.0);
+            double spP = (YC.Domain.Economy.ResourceSaleService.PureOriginiumUnitPrice * vGold) - (vp != null ? vp.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, r) : 12.0);
+
+            if (ctx.IgnoreCurrentAffordability)
+            {
+                double maxPos = Math.Max(0.0, Math.Max(Math.Max(spO * 2.0, spS * 2.0), Math.Max(spI * 2.0, spP)));
+                return maxPos * spreadScale + remUnitBonus * 2.5;
+            }
             var res = ctx.SelfPlayer?.Resources;
-            if (res == null) return 4.0;
-            // 若玩家有富余非终局整份的零头资源，变现正净值更高
+            if (res == null) return 0.0;
+
             int remO = res.Originium % 9;
             int remS = res.OriginiumShard % 8;
             int remI = res.Iron % 6;
-            double surplusGain = remO * 2.0 + remS * 2.0 + remI * 2.5;
-            if (ctx.Round >= 6 && surplusGain > 0.1) return Math.Min(12.0, surplusGain * 0.6);
-            return res.Originium + res.OriginiumShard + res.Iron > 0 ? 3.5 : 0.0;
+            double spreadGain = Math.Max(0.0, spO) * res.Originium
+                              + Math.Max(0.0, spS) * res.OriginiumShard
+                              + Math.Max(0.0, spI) * res.Iron
+                              + Math.Max(0.0, spP) * res.PureOriginium;
+            double remGain = (remO + remS + remI * 1.25) * remUnitBonus;
+            if (r >= 6 && (remO + remS + remI) > 0)
+            {
+                return Math.Min(16.0, spreadGain * spreadScale + remGain);
+            }
+            double total = spreadGain * spreadScale + ((res.Originium + res.OriginiumShard + res.Iron) > 0 ? remGain * 0.45 : 0.0);
+            return Math.Max(0.0, total);
         }
 
         private static IMapQueryService ResolveMapQuery(AnalysisContext ctx)
@@ -3034,14 +3439,266 @@ namespace YC.AI.Valuation
             s.MechanismScoreBonus += 2.0;
         }
 
-        private static bool HasFreeFacilityBuildSlot(AnalysisContext ctx)
+        private static bool HasFreeFacilityBuildSlot(AnalysisContext ctx, string probeSupplyItemId = "")
         {
             if (ctx.IgnoreCurrentAffordability || ctx.View?.Map?.Facilities == null) return true;
-            int occupied = ctx.View.Map.Facilities.Count(f => f != null && f.PlayerId == ctx.SelfPlayerId && f.CityBoardSlotIndex >= 0);
-            if (occupied >= BuildFacilityService.CityBoardSlotCount)
+            int occupiedDistinct = ctx.View.Map.Facilities
+                .Where(f => f != null && f.PlayerId == ctx.SelfPlayerId && f.CityBoardSlotIndex >= 0)
+                .Select(f => f.CityBoardSlotIndex)
+                .Distinct()
+                .Count();
+            if (occupiedDistinct + ctx.ExtraOccupiedBoardSlots < BuildFacilityService.CityBoardSlotCount)
+                return true;
+
+            if (ctx.PreviewState != null && ctx.EffectRegistry?.FacilityBuildQueries != null && !string.IsNullOrEmpty(probeSupplyItemId))
             {
-                return ctx.EffectRegistry?.FacilityBuildQueries != null;
+                try
+                {
+                    return ctx.EffectRegistry.FacilityBuildQueries
+                        .ResolveSlots(ctx.PreviewState, ctx.SelfPlayerId, probeSupplyItemId)
+                        .Any(slot => slot != null && slot.IsOverlay);
+                }
+                catch { }
             }
+
+            bool hasOverlayCapableEntrepreneur = ctx.View?.Entrepreneurs?.Players?.Any(p =>
+                p != null &&
+                p.PlayerId == ctx.SelfPlayerId &&
+                !string.IsNullOrEmpty(p.DefinitionId) &&
+                p.DefinitionId.IndexOf("M13", StringComparison.OrdinalIgnoreCase) >= 0) == true;
+            return hasOverlayCapableEntrepreneur && occupiedDistinct < BuildFacilityService.CityBoardSlotCount + 6;
+        }
+
+        internal static Dictionary<string, int> ComputeExploreReachableTolls(
+            IMapQueryService effMap,
+            GameStateView view,
+            int selfPlayerId,
+            int round,
+            int availableGold,
+            GameState previewState = null)
+        {
+            var result = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (view?.Map == null || effMap?.Map?.Locations == null || effMap.Map.Routes == null)
+                return result;
+
+            var selfPlayer = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == selfPlayerId);
+            string selfCity = selfPlayer?.CityLocationId ?? string.Empty;
+            if (string.IsNullOrEmpty(selfCity))
+                return result;
+
+            var legalTargets = new HashSet<string>(StringComparer.Ordinal);
+            if (previewState != null)
+            {
+                try
+                {
+                    var expSvc = new ExplorationService(effMap);
+                    foreach (string locId in expSvc.GetSelectableLocationIds(previewState, selfPlayerId, allowFacilityEntry: true))
+                        legalTargets.Add(locId);
+                }
+                catch { }
+            }
+            if (legalTargets.Count == 0 && previewState == null)
+            {
+                var tokens = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Map.ResourceTokens != null)
+                {
+                    foreach (var t in view.Map.ResourceTokens)
+                    {
+                        if (t != null && !string.IsNullOrEmpty(t.LocationId)) tokens.Add(t.LocationId);
+                    }
+                }
+                var occupied = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Map.Influences != null)
+                {
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf != null && !string.IsNullOrEmpty(inf.SlotId)) occupied.Add(inf.SlotId);
+                    }
+                }
+                var otherCities = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Players != null)
+                {
+                    foreach (var p in view.Players)
+                    {
+                        if (p != null && p.PlayerId != selfPlayerId && !string.IsNullOrEmpty(p.CityLocationId))
+                            otherCities.Add(p.CityLocationId);
+                    }
+                }
+                var decks = view.Decks;
+                foreach (var loc in effMap.Map.Locations)
+                {
+                    if (loc == null || tokens.Contains(loc.LocationId) || otherCities.Contains(loc.LocationId)) continue;
+                    if (loc.IsRedZone && round < 4) continue;
+                    bool hasSlot = false;
+                    for (int idx = 0; idx < loc.InfluenceSlotCount; idx++)
+                    {
+                        if (!occupied.Contains(InfluenceService.GetLocationSlotId(loc.LocationId, idx)))
+                        {
+                            hasSlot = true;
+                            break;
+                        }
+                    }
+                    if (!hasSlot) continue;
+                    if (decks != null)
+                    {
+                        int deckCnt = loc.EventColor == EventColor.Red ? decks.EventDeckRedCount
+                            : loc.EventColor == EventColor.Yellow ? decks.EventDeckYellowCount
+                            : decks.EventDeckGreenCount;
+                        if (deckCnt <= 0) continue;
+                    }
+                    legalTargets.Add(loc.LocationId);
+                }
+            }
+
+            if (legalTargets.Count == 0)
+                return result;
+
+            var tollByRouteId = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (previewState != null)
+            {
+                try
+                {
+                    var tollFacts = new RouteTollService(effMap).ReadRouteFacts(previewState, selfPlayerId);
+                    foreach (var rf in tollFacts)
+                    {
+                        if (rf != null && !string.IsNullOrEmpty(rf.RouteId))
+                            tollByRouteId[rf.RouteId] = rf.TollGoldVoucherAmount;
+                    }
+                }
+                catch { }
+            }
+            if (tollByRouteId.Count == 0)
+            {
+                var roads = new HashSet<string>(view.Map.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
+                var ownRoutes = new HashSet<string>(StringComparer.Ordinal);
+                if (view.Map.Influences != null)
+                {
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf == null || inf.PlayerId != selfPlayerId || inf.OwnerSubject?.SubjectType == "company")
+                            continue;
+                        if (!string.IsNullOrEmpty(inf.RouteId))
+                        {
+                            ownRoutes.Add(inf.RouteId);
+                        }
+                        else if (!string.IsNullOrEmpty(inf.SlotId) &&
+                                 InfluenceSlotReference.TryParse(effMap, inf.SlotId, out var slotRef, out _) &&
+                                 slotRef.Kind == InfluenceSlotKind.Route &&
+                                 !string.IsNullOrEmpty(slotRef.RouteId))
+                        {
+                            ownRoutes.Add(slotRef.RouteId);
+                        }
+                    }
+                }
+                foreach (var r in effMap.Map.Routes)
+                {
+                    if (r == null || string.IsNullOrEmpty(r.RouteId)) continue;
+                    tollByRouteId[r.RouteId] = (roads.Contains(r.RouteId) || ownRoutes.Contains(r.RouteId))
+                        ? 0
+                        : RouteTollService.RouteCostGoldVoucher;
+                }
+            }
+
+            var adj = new Dictionary<string, List<(string To, int Cost)>>(StringComparer.Ordinal);
+            foreach (var r in effMap.Map.Routes)
+            {
+                if (r == null || string.IsNullOrEmpty(r.RouteId)) continue;
+                int cost = tollByRouteId.TryGetValue(r.RouteId, out int c) ? c : RouteTollService.RouteCostGoldVoucher;
+                var covered = new List<string>();
+                if (r.CoveredLocationIds != null)
+                {
+                    foreach (string locId in r.CoveredLocationIds)
+                    {
+                        if (!string.IsNullOrEmpty(locId) && !covered.Contains(locId))
+                            covered.Add(locId);
+                    }
+                }
+                if (!string.IsNullOrEmpty(r.FromLocationId) && !covered.Contains(r.FromLocationId))
+                    covered.Add(r.FromLocationId);
+                if (!string.IsNullOrEmpty(r.ToLocationId) && !covered.Contains(r.ToLocationId))
+                    covered.Add(r.ToLocationId);
+
+                for (int i = 0; i < covered.Count; i++)
+                {
+                    for (int j = 0; j < covered.Count; j++)
+                    {
+                        if (i == j) continue;
+                        if (!adj.TryGetValue(covered[i], out var list))
+                        {
+                            list = new List<(string To, int Cost)>();
+                            adj[covered[i]] = list;
+                        }
+                        list.Add((covered[j], cost));
+                    }
+                }
+            }
+
+            var dist = new Dictionary<string, int>(StringComparer.Ordinal) { [selfCity] = 0 };
+            var unvisited = new HashSet<string>(StringComparer.Ordinal) { selfCity };
+            while (unvisited.Count > 0)
+            {
+                string cur = null;
+                int curDist = int.MaxValue;
+                foreach (string cand in unvisited)
+                {
+                    if (dist.TryGetValue(cand, out int cd) && cd < curDist)
+                    {
+                        curDist = cd;
+                        cur = cand;
+                    }
+                }
+                if (cur == null || curDist > availableGold)
+                    break;
+                unvisited.Remove(cur);
+                if (cur != selfCity && legalTargets.Contains(cur))
+                {
+                    result[cur] = curDist;
+                }
+                if (!adj.TryGetValue(cur, out var edges)) continue;
+                for (int i = 0; i < edges.Count; i++)
+                {
+                    var (to, w) = edges[i];
+                    int nd = curDist + w;
+                    if (nd > availableGold) continue;
+                    if (!dist.TryGetValue(to, out int old) || nd < old)
+                    {
+                        dist[to] = nd;
+                        unvisited.Add(to);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private static bool TryFindMinExploreGoldToll(AnalysisContext ctx, out int minGoldToll)
+        {
+            minGoldToll = 0;
+            if (ctx.IgnoreCurrentAffordability || ctx.View?.Map == null)
+                return true;
+
+            var effMap = ResolveMapQuery(ctx);
+            if (effMap?.Map?.Locations == null || effMap.Map.Routes == null)
+                return true;
+
+            string selfCity = ctx.SelfPlayer?.CityLocationId ?? string.Empty;
+            if (string.IsNullOrEmpty(selfCity))
+                return false;
+
+            int availableGold = Math.Max(0, (ctx.SelfPlayer?.Resources?.GoldVoucher ?? 0) + Math.Min(0, ctx.PendingCostDelta?.GoldVoucher ?? 0));
+            var tolls = ComputeExploreReachableTolls(effMap, ctx.View, ctx.SelfPlayerId, ctx.Round, availableGold, ctx.PreviewState);
+            if (tolls.Count == 0)
+                return false;
+
+            int bestMinToll = int.MaxValue;
+            foreach (var kv in tolls)
+            {
+                if (kv.Value < bestMinToll) bestMinToll = kv.Value;
+            }
+            if (bestMinToll == int.MaxValue || bestMinToll > availableGold)
+                return false;
+
+            minGoldToll = bestMinToll;
             return true;
         }
 
@@ -3056,8 +3713,6 @@ namespace YC.AI.Valuation
                 return;
             }
 
-            if (!HasFreeFacilityBuildSlot(ctx)) return;
-
             var res = ctx.SelfPlayer.Resources;
             int remOri = Math.Max(0, res.Originium + Math.Min(0, ctx.PendingCostDelta?.Originium ?? 0));
             int remShard = Math.Max(0, res.OriginiumShard + Math.Min(0, ctx.PendingCostDelta?.OriginiumShard ?? 0));
@@ -3068,42 +3723,96 @@ namespace YC.AI.Valuation
             string sourceKind = ReadString(args, "sourceKind", "supply");
             if (string.Equals(sourceKind, "deck", StringComparison.OrdinalIgnoreCase))
             {
+                if (!HasFreeFacilityBuildSlot(ctx)) return;
                 if (remGold >= 8 || remOri + remShard + remIron + remPure >= 3)
                 {
                     s.SelfDelta.BuildFacilityCount += 1;
-                    s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.5;
+                    if (ctx.ExtraOccupiedBoardSlots > 0)
+                    {
+                        double secondBoardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
+                        s.MechanismScoreBonus += (disc > 0 ? disc * 2.5 : 0.0) + secondBoardProg + 2.0;
+                    }
+                    else
+                    {
+                        s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.5;
+                    }
                     if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
                 }
                 return;
             }
 
-            IEnumerable<string> supplyIds = null;
+            List<string> supplyIds = null;
             if (ctx.PreviewState != null && ItemZoneLegacyProjection.IsActive(ctx.PreviewState))
             {
-                supplyIds = FacilityLayerQuery.Supply(ctx.PreviewState).Select(x => x.TopItemId).Where(id => !string.IsNullOrEmpty(id));
+                supplyIds = FacilityLayerQuery.Supply(ctx.PreviewState).Select(x => x.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList();
             }
             else if (ctx.View?.Decks?.PublicFacilitySupplyIds != null)
             {
-                supplyIds = ctx.View.Decks.PublicFacilitySupplyIds;
+                supplyIds = ctx.View.Decks.PublicFacilitySupplyIds.ToList();
             }
 
             if (supplyIds == null)
             {
+                if (!HasFreeFacilityBuildSlot(ctx)) return;
                 // 无供应区快照时的安全回退
                 s.SelfDelta.BuildFacilityCount += 1;
-                s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.0;
+                if (ctx.ExtraOccupiedBoardSlots > 0)
+                {
+                    double secondBoardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
+                    s.MechanismScoreBonus += (disc > 0 ? disc * 2.5 : 0.0) + secondBoardProg + 1.5;
+                }
+                else
+                {
+                    s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.0;
+                }
                 if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
                 return;
             }
+
+            string probeSupplyId = supplyIds.FirstOrDefault(id => !string.Equals(id, ctx.ExcludeFacilityItemId, StringComparison.Ordinal)) ?? string.Empty;
+            if (!HasFreeFacilityBuildSlot(ctx, probeSupplyId)) return;
 
             bool allowGold = string.Equals(payMode, "auto", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(payMode, BuildFacilityService.PaymentModeGold, StringComparison.OrdinalIgnoreCase);
             bool allowRes = string.Equals(payMode, "auto", StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(payMode, BuildFacilityService.PaymentModeResources, StringComparison.OrdinalIgnoreCase);
 
+            var ownedUniqueGroups = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(ctx.SourceDefinitionId))
+            {
+                FacilityCardDefinition srcDef = null;
+                if (ctx.PreviewState != null) srcDef = FacilityCardDatabase.Get(ctx.PreviewState, ctx.SourceDefinitionId);
+                if (srcDef == null) FacilityCardDatabase.TryGet(ctx.SourceDefinitionId, out srcDef);
+                if (srcDef != null && srcDef.Unique)
+                {
+                    ownedUniqueGroups.Add(string.IsNullOrEmpty(srcDef.UniqueGroupId) ? srcDef.FacilityId : srcDef.UniqueGroupId);
+                }
+            }
+            if (ctx.View?.Map?.Facilities != null)
+            {
+                foreach (var built in ctx.View.Map.Facilities)
+                {
+                    if (built == null || built.PlayerId != ctx.SelfPlayerId || string.IsNullOrEmpty(built.FacilityCardId)) continue;
+                    FacilityCardDefinition bDef = null;
+                    if (ctx.PreviewState != null) bDef = FacilityCardDatabase.Get(ctx.PreviewState, built.FacilityCardId);
+                    if (bDef == null) FacilityCardDatabase.TryGet(built.FacilityCardId, out bDef);
+                    if (bDef != null && bDef.Unique)
+                    {
+                        ownedUniqueGroups.Add(string.IsNullOrEmpty(bDef.UniqueGroupId) ? bDef.FacilityId : bDef.UniqueGroupId);
+                    }
+                }
+            }
+
             bool anyAffordable = false;
+            double bestFollowupNet = double.NegativeInfinity;
             foreach (string facId in supplyIds)
             {
+                if (!string.IsNullOrEmpty(ctx.ExcludeFacilityItemId) &&
+                    string.Equals(facId, ctx.ExcludeFacilityItemId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 FacilityCardDefinition def = null;
                 if (ctx.PreviewState != null) def = FacilityCardDatabase.Get(ctx.PreviewState, facId);
                 if (def == null)
@@ -3118,35 +3827,76 @@ namespace YC.AI.Valuation
                         continue;
                 }
                 if (def == null) continue;
-
-                if (allowGold && def.GoldVoucherCost > 0 && remGold >= def.GoldVoucherCost)
+                if (def.Unique)
                 {
-                    anyAffordable = true;
-                    break;
+                    string uKey = string.IsNullOrEmpty(def.UniqueGroupId) ? def.FacilityId : def.UniqueGroupId;
+                    if (ownedUniqueGroups.Contains(uKey)) continue;
                 }
+
+                bool canGold = allowGold && def.GoldVoucherCost > 0 && remGold >= def.GoldVoucherCost;
+                bool canRes = false;
                 if (allowRes && def.ResourceCost != null)
                 {
                     int shortfall = Math.Max(0, def.ResourceCost.Originium - remOri)
                                   + Math.Max(0, def.ResourceCost.OriginiumShard - remShard)
                                   + Math.Max(0, def.ResourceCost.Iron - remIron)
                                   + Math.Max(0, def.ResourceCost.PureOriginium - remPure);
-                    if (shortfall <= disc)
+                    canRes = shortfall <= disc;
+                }
+                if (!canGold && !canRes) continue;
+
+                anyAffordable = true;
+
+                double goldCostVal = canGold
+                    ? def.GoldVoucherCost * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round)
+                    : double.PositiveInfinity;
+                double resCostVal = double.PositiveInfinity;
+                if (canRes && def.ResourceCost != null)
+                {
+                    resCostVal = def.ResourceCost.Originium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Originium, ctx.Round)
+                               + def.ResourceCost.OriginiumShard * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, ctx.Round)
+                               + def.ResourceCost.Iron * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Iron, ctx.Round)
+                               + def.ResourceCost.PureOriginium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, ctx.Round)
+                               - disc * 3.0;
+                    resCostVal = Math.Max(0.0, resCostVal);
+                }
+                double cheapestCostVal = Math.Min(goldCostVal, resCostVal);
+                if (double.IsInfinity(cheapestCostVal)) cheapestCostVal = 0.0;
+
+                double rewardVal = 0.0;
+                if (def.OnBuiltReward != null)
+                {
+                    foreach (var kv in def.OnBuiltReward.Enumerate())
                     {
-                        anyAffordable = true;
-                        break;
+                        if (kv.Value == 0) continue;
+                        rewardVal += kv.Value * ctx.ValueProfile.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(kv.Key), ctx.Round);
                     }
                 }
+                double rawBenefit = def.Score * 12.0 + rewardVal + (def.HasEntryEffect ? 8.0 : 0.0);
+                double net = rawBenefit - cheapestCostVal;
+                if (net > bestFollowupNet) bestFollowupNet = net;
             }
 
             if (!anyAffordable)
             {
-                // 扣除外层左式代价后买不起供应区任何一座设施：净期望收益为 0
+                // 扣除外层左式代价后买不起供应区任何一座合法设施：净期望收益为 0
                 return;
             }
 
+            if (double.IsNegativeInfinity(bestFollowupNet)) bestFollowupNet = 0.0;
+
             s.SelfDelta.BuildFacilityCount += 1;
-            s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.5;
             if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
+            if (ctx.ExtraOccupiedBoardSlots > 0)
+            {
+                double secondBoardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
+                double netShare = Math.Max(0.0, Math.Min(6.5, bestFollowupNet * 0.45));
+                s.MechanismScoreBonus += (disc > 0 ? disc * 2.5 : 0.0) + secondBoardProg + netShare;
+            }
+            else
+            {
+                s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : Math.Min(5.0, Math.Max(0.0, bestFollowupNet * 0.35));
+            }
         }
 
         private static void EvaluateImmediateBoardHarvest(AnalysisContext ctx, CandidateEffectSummary s)
@@ -3383,9 +4133,7 @@ namespace YC.AI.Valuation
             double EvalDeltaValue(AssetDelta d)
             {
                 if (d == null || d.IsZero()) return 0.0;
-                return ctx.Round >= 7 && runningInv != null
-                    ? ctx.ValueProfile.EvaluateEndgameRoundingDelta(runningInv, d).TotalValue
-                    : ctx.ValueProfile.EvaluateDelta(d, ctx.Round, isExchange: false).TotalValue;
+                return ctx.ValueProfile.EvaluateDelta(d, ctx.Round, isExchange: false).TotalValue;
             }
 
             for (int step = 0; step < 7 && availGold >= 2; step++)

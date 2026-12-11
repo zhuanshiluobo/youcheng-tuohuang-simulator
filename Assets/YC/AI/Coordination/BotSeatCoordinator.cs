@@ -283,43 +283,24 @@ namespace YC.AI.Coordination
                 return false;
             }
 
-            BotDecision chosenDecision = null;
-            try
-            {
-                chosenDecision = runtime.Policy.SelectDecision(
-                    observation,
-                    selectable,
-                    runtime.StrategicContext,
-                    runtime.Ledger,
-                    runtime.OperationIntent,
-                    runtime.BotRandom);
-            }
-            catch (Exception ex)
-            {
-                runtime.FallbackCount++;
-                runtime.LastDiagnostic = "policy_exception:" + ex.Message;
-                chosenDecision = null;
-            }
+            BotDecision chosenDecision = runtime.Policy.SelectDecision(
+                observation,
+                selectable,
+                runtime.StrategicContext,
+                runtime.Ledger,
+                runtime.OperationIntent,
+                runtime.BotRandom);
 
             BotCandidate selected = chosenDecision == null
                 ? null
                 : selectable.FirstOrDefault(c => c.CandidateId == chosenDecision.SelectedCandidateId);
 
-            bool usedFallback = false;
             if (selected == null)
             {
-                usedFallback = true;
-                runtime.FallbackCount++;
-                chosenDecision = fallbackPolicy.SelectDecision(
-                    observation,
-                    selectable,
-                    runtime.StrategicContext,
-                    runtime.Ledger,
-                    runtime.OperationIntent,
-                    runtime.BotRandom);
-                chosenDecision.FallbackReason = string.IsNullOrEmpty(runtime.LastDiagnostic) ? "empty_policy_selection" : runtime.LastDiagnostic;
-                selected = selectable.First(c => c.CandidateId == chosenDecision.SelectedCandidateId);
+                throw new InvalidOperationException(
+                    $"人机策略 '{runtime.Policy?.PolicyId}' 在席位 {playerId} (Round={observation.Round}, Phase={observation.Phase}, Revision={observation.StateRevision}) 未能从 {selectable.Count} 个可选候选中返回有效决策: SelectedCandidateId='{chosenDecision?.SelectedCandidateId}'。");
             }
+            const bool usedFallback = false;
             long tScore1 = Stopwatch.GetTimestamp();
 
             var mintedCommand = GameCommandDto.FromCommand(selected.Command).ToCommand();

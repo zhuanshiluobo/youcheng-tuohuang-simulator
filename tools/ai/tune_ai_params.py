@@ -109,34 +109,49 @@ BASE_EFFECT_BOUNDS = {
 }
 
 
-def build_candidate_bundle(vec: dict, route: str = "redzone", mode: str = "enterprise") -> dict:
-    # 固定 Score=15.0 锚点；支持同步写入 12 项基础效果参考值（与房间高级人机设置同源）及曲线/路线系数
-    def interp_curve(early: float, mid: float, late: float) -> list[float]:
-        pts = [early, early * 0.8 + mid * 0.2, early * 0.4 + mid * 0.6, mid,
-               mid * 0.7 + late * 0.3, mid * 0.3 + late * 0.7, late * 0.8 + mid * 0.2, late]
-        return [max(-0.99, round(v, 4)) for v in pts]
+CURVE_ASSET_PREFIX = {
+    "GoldVoucher": "gold",
+    "Originium": "ori",
+    "OriginiumShard": "shard",
+    "Iron": "iron",
+    "PureOriginium": "pure",
+}
 
+DEFAULT_CURVE8 = {
+    "gold":  [0.250, 0.367, 0.483, 0.600, 0.388, 0.175, -0.037, -0.250],
+    "ori":   [0.046, -0.070, -0.185, -0.300, -0.360, -0.420, -0.480, -0.540],
+    "shard": [0.150, 0.237, 0.324, 0.410, 0.283, 0.155, 0.028, -0.100],
+    "iron":  [-0.200, -0.167, -0.133, -0.100, -0.062, -0.025, 0.013, 0.050],
+    "pure":  [0.920, 0.780, 0.640, 0.500, 0.438, 0.375, 0.312, 0.250],
+}
+
+
+def _extract_curve8(vec: dict, prefix: str) -> list[float]:
+    return [round(float(vec[f"{prefix}_r{r}"]), 4) for r in range(1, 9)]
+
+
+def build_candidate_bundle(vec: dict, route: str = "redzone", mode: str = "enterprise") -> dict:
     effect_refs = {
         eff_key: round(float(vec.get(vec_key, BASE_EFFECT_DEFAULTS[vec_key])), 2)
         for vec_key, eff_key in BASE_EFFECT_KEY_MAP.items()
     }
 
     return {
-        "BundleVersion": f"yc.bot_bundle.tuned.{mode}.{route}.v3",
+        "BundleVersion": f"yc.bot_bundle.tuned.{mode}.{route}.v4",
         "DifficultyId": f"hard_{route}",
         "StyleId": "balanced",
         "RouteStrategyId": route,
         "ModeId": mode,
         "ValueProfile": {
-            "ProfileVersion": f"yc.value_profile.tuned.{mode}.{route}.v3",
+            "ProfileVersion": f"yc.value_profile.tuned.{mode}.{route}.v4",
             "EffectReferenceValues": effect_refs,
             "RoundConversionCurves": {
-                "GoldVoucher": interp_curve(vec["gold_early"], vec["gold_mid"], vec["gold_late"]),
-                "Originium": interp_curve(vec["res_early"], 0.0, vec["res_late"]),
-                "OriginiumShard": interp_curve(vec["res_early"] + 0.03, 0.02, vec["res_late"] + 0.05),
-                "Iron": interp_curve(vec["res_early"], 0.02, vec["res_late"] + 0.08),
-                "PureOriginium": [0.0, 0.0, 0.0, 0.02, 0.04, 0.05, 0.05, 0.02],
-                "Score": [-0.05, -0.05, -0.03, 0.0, 0.02, 0.04, 0.05, 0.05]
+                "GoldVoucher": _extract_curve8(vec, "gold"),
+                "Originium": _extract_curve8(vec, "ori"),
+                "OriginiumShard": _extract_curve8(vec, "shard"),
+                "Iron": _extract_curve8(vec, "iron"),
+                "PureOriginium": _extract_curve8(vec, "pure"),
+                "Score": [0.0] * 8,
             },
             "OpponentHarmWeight": round(vec["opp_harm"], 4),
             "ActionOpportunityCostScale": round(vec["opp_cost_scale"], 4),
@@ -158,7 +173,7 @@ def build_candidate_bundle(vec: dict, route: str = "redzone", mode: str = "enter
             "EnableLocalSpatialEval": True,
             "EnableOneStepStyleEval": True,
             "EnableConditionPairEval": True,
-            "EnableEndgameRoundingEval": True,
+            "EnableEndgameRoundingEval": False,
             "EnableStrategicBonus": True,
             "EnableRelationBonus": True,
             "RelationLambda": 5.0,
@@ -198,13 +213,13 @@ def apply_init_config(vec: dict, init_config_path: str | None) -> dict:
         if json_k in vp and vp[json_k] is not None:
             out[vec_k] = float(vp[json_k])
     curves = vp.get("RoundConversionCurves") or {}
-    if isinstance(curves.get("GoldVoucher"), list) and len(curves["GoldVoucher"]) == 8:
-        out["gold_early"] = float(curves["GoldVoucher"][0])
-        out["gold_mid"] = float(curves["GoldVoucher"][3])
-        out["gold_late"] = float(curves["GoldVoucher"][7])
-    if isinstance(curves.get("Originium"), list) and len(curves["Originium"]) == 8:
-        out["res_early"] = float(curves["Originium"][0])
-        out["res_late"] = float(curves["Originium"][7])
+    for asset_name, prefix in CURVE_ASSET_PREFIX.items():
+        if asset_name in curves:
+            arr = curves[asset_name]
+            if not isinstance(arr, list) or len(arr) != 8:
+                raise ValueError(f"RoundConversionCurves['{asset_name}'] must have length 8")
+            for r in range(1, 9):
+                out[f"{prefix}_r{r}"] = float(arr[r - 1])
     eff_refs = vp.get("EffectReferenceValues") or {}
     for vec_k, eff_k in BASE_EFFECT_KEY_MAP.items():
         if eff_k in eff_refs:
@@ -217,14 +232,20 @@ def apply_init_config(vec: dict, init_config_path: str | None) -> dict:
 
 
 def get_route_defaults_and_bounds(route: str) -> tuple[dict, dict]:
+    curve_defaults = {
+        f"{prefix}_r{r}": vals[r - 1]
+        for prefix, vals in DEFAULT_CURVE8.items()
+        for r in range(1, 9)
+    }
+    curve_bounds = {
+        f"{prefix}_r{r}": (-1.00, 2.50)
+        for prefix in DEFAULT_CURVE8
+        for r in range(1, 9)
+    }
     if route == "camp":
         best_vec = {
             **BASE_EFFECT_DEFAULTS,
-            "gold_early": 0.28,
-            "gold_mid": 0.04,
-            "gold_late": -0.64,
-            "res_early": 0.08,
-            "res_late": -0.43,
+            **curve_defaults,
             "opp_harm": 0.27,
             "opp_cost_scale": 1.40,
             "red_zone_approach": 3.5,
@@ -242,11 +263,7 @@ def get_route_defaults_and_bounds(route: str) -> tuple[dict, dict]:
         }
         bounds = {
             **BASE_EFFECT_BOUNDS,
-            "gold_early": (0.16, 0.34),
-            "gold_mid": (-0.30, 0.14),
-            "gold_late": (-0.95, -0.40),
-            "res_early": (0.04, 0.22),
-            "res_late": (-0.48, -0.15),
+            **curve_bounds,
             "opp_harm": (0.10, 0.55),
             "opp_cost_scale": (0.6, 1.7),
             "red_zone_approach": (0.0, 10.0),
@@ -266,11 +283,7 @@ def get_route_defaults_and_bounds(route: str) -> tuple[dict, dict]:
 
     best_vec = {
         **BASE_EFFECT_DEFAULTS,
-        "gold_early": 0.26,
-        "gold_mid": 0.00,
-        "gold_late": -0.68,
-        "res_early": 0.10,
-        "res_late": -0.40,
+        **curve_defaults,
         "opp_harm": 0.27,
         "opp_cost_scale": 1.20,
         "red_zone_approach": 11.0,
@@ -288,11 +301,7 @@ def get_route_defaults_and_bounds(route: str) -> tuple[dict, dict]:
     }
     bounds = {
         **BASE_EFFECT_BOUNDS,
-        "gold_early": (0.16, 0.34),
-        "gold_mid": (-0.30, 0.14),
-        "gold_late": (-0.95, -0.40),
-        "res_early": (0.04, 0.24),
-        "res_late": (-0.48, -0.15),
+        **curve_bounds,
         "opp_harm": (0.10, 0.55),
         "opp_cost_scale": (0.5, 1.6),
         "red_zone_approach": (4.0, 26.0),
@@ -312,7 +321,8 @@ def get_route_defaults_and_bounds(route: str) -> tuple[dict, dict]:
 
 
 def select_active_keys(stage: str, mode: str, all_bounds: dict) -> list[str]:
-    base_keys = list(BASE_EFFECT_KEY_MAP.keys()) + ["gold_early", "gold_mid", "gold_late", "res_early", "res_late"]
+    curve_keys = [f"{prefix}_r{r}" for prefix in DEFAULT_CURVE8 for r in range(1, 9)]
+    base_keys = list(BASE_EFFECT_KEY_MAP.keys()) + curve_keys
     if mode == "core":
         base_keys = [k for k in base_keys if k not in ("eff_enterprise_upgrade", "eff_enterprise_special")]
     route_keys = [

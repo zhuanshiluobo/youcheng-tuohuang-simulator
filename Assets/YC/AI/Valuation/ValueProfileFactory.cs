@@ -70,22 +70,29 @@ namespace YC.AI.Valuation
             AddRef("facility.build", 30.0, 30.0, 30.0, true, true, "1 次建设约 30（已含平均宣告分预算）");
             AddRef("influence.remove_own", -12.0, -8.0, -10.0, true, true, "移除 1 枚自己影响力的通用负面代价");
             AddRef("card.remove_marker", -8.0, -4.0, -6.0, true, true, "移除 1 枚卡牌标记/指示物的通用负面代价");
-            AddRef("card.discard_hand", -2.0, 0.0, 0.0, true, true, "将 1 张手牌放入弃牌区（第一层暂按中性 0 记，不计质变）");
+            AddRef("card.discard_hand", -12.0, 0.0, -6.0, true, true, "将 1 张手牌放入弃牌区（基础锚点 -6.0，由 8 回合曲线调节）");
             AddRef("city.move", 8.0, 15.0, 10.0, true, true, "1 次城市移动静态基础参考（快速多一车/出矿率由二三层评估）");
             AddRef("location.harvest", 12.0, 20.0, 16.0, true, true, "1 次采集静态参考（偏高取值贴合 R4+ 出矿后使用；有具体地点由第二层精算）");
-            AddRef("operator.dispatch", 12.0, 22.0, 15.0, true, true, "1 次干员特派静态参考（下界 12 为放弃特派保底 +1 分，随剩余回合与牌库由第三层动态调整）");
+            AddRef("operator.dispatch", 12.0, 22.0, 15.0, true, true, "1 次干员特派静态参考（随剩余回合与牌库由第三层动态调整）");
+            AddRef("reward.contract", 10.0, 18.0, 14.0, true, true, "获取终身合作标记基础参考（由 8 回合曲线调节）");
+            AddRef("reward.honor", 12.0, 20.0, 16.0, true, true, "获取授勋卡基础参考（由 8 回合曲线调节）");
 
-            // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，满足 c >= -1）
-            // 锁定第一层静态锚点（Score=12, PureOriginium=12）不变，回填 Track B v4 400 局独立随机种子多峰寻优优胜山头（r1_isl2_proto_prov_mut，32 局盲测 33.92，32/32 Quiz 全通）：
-            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.250, 0.367, 0.483, 0.600, 0.388, 0.175, -0.037, -0.250 };
-            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.046, -0.070, -0.185, -0.300, -0.360, -0.420, -0.480, -0.540 };
-            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.150, 0.237, 0.324, 0.410, 0.283, 0.155, 0.028, -0.100 };
-            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.200, -0.167, -0.133, -0.100, -0.062, -0.025, 0.013, 0.050 };
-            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.920, 0.780, 0.640, 0.500, 0.438, 0.375, 0.312, 0.250 };
+            foreach (string effKey in profile.EffectReferenceValues.Keys)
+            {
+                profile.EffectRoundCurves[effKey] = new double[8];
+            }
+
+            // 3. 回合用途修正比例 c[x, r]（索引 0..7 对应第 1..8 回合，独立 8 回合无插值参数，满足 c >= -1）
+            // 锁定第一层静态锚点（Score=12, PureOriginium=12）不变，回填 2026-12-11 全 8 回合宽范围无保底训练底座：
+            profile.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3670, 0.4830, 0.4200, 0.3880, 0.1971, -0.3618, -0.7693 };
+            profile.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0251, -0.0700, -0.1850, -0.3000, -0.3600, -0.3548, -0.5594, -0.5400 };
+            profile.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.2800, 0.2950, 0.4000, 0.4210, 0.2625, 0.1000, -0.1160, -0.4643 };
+            profile.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.1670, -0.1330, -0.1000, 0.0050, -0.0175, 0.0130, 0.0886 };
+            profile.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 1.0197, 0.9400, 0.8305, 0.6786, 0.6117, 0.3347, 0.1800, 0.0000 };
             profile.RoundConversionCurves[AssetValueKind.Score] = new[] { 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00 };
 
             // 4. 固定参考价基准档（c = 0）所需辅助也可按此复制后归零
-            // 5. 特殊标记与类别先验兜底值（用于未覆盖 DIY/复杂机制排序）
+            // 5. 特殊标记 8 回合曲线
             profile.SpecialMarkerValues["entrepreneur.gang_marker"] = new SpecialMarkerValueDefinition
             {
                 MarkerDefinitionId = "entrepreneur.gang_marker",
@@ -101,16 +108,6 @@ namespace YC.AI.Valuation
                 Note = "骰子通用估算"
             };
 
-            // 未覆盖 DIY/复杂机制的低先验安全兜底（不为快速行动/特殊行动外壳设固定高参考价）
-            profile.CategoryFallbackPriors["enterprise.special"] = 10.0;
-            profile.CategoryFallbackPriors["use_character"] = 12.0;
-            profile.CategoryFallbackPriors["ability_action"] = 4.0;
-            profile.CategoryFallbackPriors["facility.entry_effect"] = 8.0;
-            profile.CategoryFallbackPriors["settlement_option"] = 6.0;
-            profile.CategoryFallbackPriors["settlement_insertion"] = 4.0;
-            profile.CategoryFallbackPriors["event"] = 9.0;
-            profile.CategoryFallbackPriors["unknown"] = 2.0;
-
             PopulateDefaultEnvironmentAndEntrepreneurProfiles(profile);
 
             ValidateProfile(profile);
@@ -121,18 +118,29 @@ namespace YC.AI.Valuation
         {
             if (profile == null) return;
             profile.StrategicTuning = new StrategicTuningParams();
+            profile.FormulaTuning = new TacticalFormulaParams();
 
             RuleEnvironmentProfile MakeEnv(string key)
             {
                 var curves = new Dictionary<AssetValueKind, double[]>();
                 foreach (var kv in profile.RoundConversionCurves)
                 {
-                    curves[kv.Key] = kv.Value != null ? (double[])kv.Value.Clone() : new double[8];
+                    if (kv.Value == null || kv.Value.Length != 8)
+                        throw new InvalidOperationException($"基础回合曲线必须为 8 回合数组: {kv.Key}");
+                    curves[kv.Key] = (double[])kv.Value.Clone();
+                }
+                var effCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
+                foreach (var kv in profile.EffectRoundCurves)
+                {
+                    if (kv.Value == null || kv.Value.Length != 8)
+                        throw new InvalidOperationException($"基础效果回合曲线必须为 8 回合数组: {kv.Key}");
+                    effCurves[kv.Key] = (double[])kv.Value.Clone();
                 }
                 return new RuleEnvironmentProfile
                 {
                     EnvironmentKey = key,
                     RoundConversionCurves = curves,
+                    EffectRoundCurves = effCurves,
                     Ar1CharacterHoldThresholdScale = profile.Ar1CharacterHoldThresholdScale,
                     RedZoneOverlay = new RouteOverlaySpec(),
                     CampOverlay = new RouteOverlaySpec
@@ -148,56 +156,199 @@ namespace YC.AI.Valuation
                         BuildFacilityBoardProgressBonus = 4.75,
                         SpecialActionScale = 1.2065
                     },
-                    StrategicTuning = new StrategicTuningParams()
+                    StrategicTuning = new StrategicTuningParams(),
+                    FormulaTuning = new TacticalFormulaParams()
                 };
             }
 
             // 4 档官方合法规则环境第三层规划包（core / enterprise / infected / entrepreneur；一层静态价与二层即时战术全模式统一共享）
-            // core 保留 2026-12-08 阶段 1 优胜参数；
-            // enterprise 与 infected 已回填 2026-12-10 328 纯随机种子第三层训练优胜包（enterprise 24/24 盲测 34.59，infected 24/24 盲测 31.43，均 32/32 Quiz PASS）；
-            // entrepreneur 保留 2026-12-09 日间纯随机盲测胜出包 proto_liquid_endgame，待夜间基座+5企业家共演化更新。
+            // core 与 enterprise 已回填 2026-12-11 全 8 回合独立无插值 + 宽寻参范围 + 无保底/无终局取整训练优胜包（core 24/24 盲测 29.92，enterprise 24/24 盲测 35.44）；
+            // infected 保留 2026-12-10 第三层优胜包；entrepreneur 保留 2026-12-09 proto_liquid_endgame，待后续 8 回合重训更新。
             var coreEnv = MakeEnv("core");
-            coreEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.2987, 0.3474, 0.3961, 0.2074, 0.0186, -0.1702, -0.3589 };
-            coreEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3664, -0.4328, -0.4992, -0.5656 };
-            coreEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1500, 0.2367, 0.3233, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
-            coreEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.2114, -0.2229, -0.2343, -0.1632, -0.0922, -0.0211, 0.0500 };
-            coreEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.9200, 0.7800, 0.6400, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
-            coreEnv.EffectRoundCurves["influence.place"] = new[] { 0.1000, 0.0667, 0.0333, 0.0000, -0.0500, -0.1000, -0.1500, -0.2000 };
-            coreEnv.EffectRoundCurves["influence.remove"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
-            coreEnv.EffectRoundCurves["facility.build"] = new[] { 0.2500, 0.2333, 0.2167, 0.2000, 0.1750, 0.1500, 0.1250, 0.1000 };
-            coreEnv.EffectRoundCurves["city.move"] = new[] { 0.0175, 0.0617, 0.1058, 0.1500, 0.0500, -0.0500, -0.1500, -0.2500 };
+            coreEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3670, 0.4830, 0.4200, 0.3880, 0.1971, -0.3618, -0.7693 };
+            coreEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0251, -0.0700, -0.1850, -0.3000, -0.3600, -0.3548, -0.5594, -0.5400 };
+            coreEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.2800, 0.2950, 0.4000, 0.4210, 0.2625, 0.1000, -0.1160, -0.4643 };
+            coreEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.1670, -0.1330, -0.1000, 0.0050, -0.0175, 0.0130, 0.0886 };
+            coreEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 1.0197, 0.9400, 0.8305, 0.6786, 0.6117, 0.3347, 0.1800, 0.0000 };
+            coreEnv.EffectRoundCurves["influence.place"] = new[] { -0.0419, -0.0042, -0.0477, 0.0000, 0.0000, 0.0000, -0.0139, -0.0555 };
+            coreEnv.EffectRoundCurves["influence.remove"] = new[] { 0.0009, -0.0563, -0.0400, 0.0401, 0.0000, -0.0831, 0.0000, 0.0000 };
+            coreEnv.EffectRoundCurves["facility.build"] = new[] { 0.0000, -0.0490, 0.0449, -0.0237, -0.0455, -0.0025, 0.0000, 0.0000 };
+            coreEnv.EffectRoundCurves["city.move"] = new[] { 0.0744, 0.1800, 0.2600, 0.3500, 0.1411, 0.0500, -0.1000, -0.2500 };
+            coreEnv.Ar1CharacterHoldThresholdScale = 0.6000;
+            coreEnv.RedZoneOverlay.ActionOpportunityCostScale = 1.4533;
+            coreEnv.RedZoneOverlay.RedZoneApproachPotential = 9.2000;
+            coreEnv.RedZoneOverlay.RedZoneEntryBonus = 11.6833;
             coreEnv.RedZoneOverlay.CityMoveBaseBonus = 2.0000;
-            coreEnv.RedZoneOverlay.CityStyleGapScale = 0.9700;
-            coreEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.3400;
-            coreEnv.CampOverlay.RegionControlScale = 1.1300;
-            coreEnv.CampOverlay.CityStyleGapScale = 1.7370;
-            coreEnv.CampOverlay.BuildFacilityBoardProgressBonus = 3.0526;
+            coreEnv.RedZoneOverlay.UnrevealedCityMoveEventScale = 0.9835;
+            coreEnv.RedZoneOverlay.HarvestSpatialScale = 0.7178;
+            coreEnv.RedZoneOverlay.RegionControlScale = 0.6800;
+            coreEnv.RedZoneOverlay.CityStyleGapScale = 1.1149;
+            coreEnv.RedZoneOverlay.BuildFacilityBoardProgressBonus = 13.6700;
+            coreEnv.RedZoneOverlay.SpecialActionScale = 1.0738;
+            coreEnv.CampOverlay.ActionOpportunityCostScale = 0.7502;
+            coreEnv.CampOverlay.RedZoneApproachPotential = 0.9000;
+            coreEnv.CampOverlay.RedZoneEntryBonus = 3.1000;
+            coreEnv.CampOverlay.CityMoveBaseBonus = 4.2500;
+            coreEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.4036;
+            coreEnv.CampOverlay.HarvestSpatialScale = 0.4900;
+            coreEnv.CampOverlay.RegionControlScale = 1.0576;
+            coreEnv.CampOverlay.CityStyleGapScale = 1.7744;
+            coreEnv.CampOverlay.BuildFacilityBoardProgressBonus = 5.2252;
             coreEnv.CampOverlay.SpecialActionScale = 1.2100;
-            coreEnv.StrategicTuning.StyleCellPenalty = 4.8000;
-            coreEnv.StrategicTuning.LiquidationPressureScale = 1.3500;
-            coreEnv.StrategicTuning.ScoreConversionScale = 1.3500;
+            coreEnv.StrategicTuning.RouteStanceRedZoneBias = 3.3702;
+            coreEnv.StrategicTuning.StyleCellPenalty = 6.5020;
+            coreEnv.StrategicTuning.ReservationWeightScale = 0.8053;
+            coreEnv.StrategicTuning.LiquidationPressureScale = 1.0000;
+            coreEnv.StrategicTuning.ScoreConversionScale = 1.0000;
+            coreEnv.StrategicTuning.RemoveOwnSynergyScale = 1.1333;
             profile.EnvironmentProfiles["core"] = coreEnv;
 
+            // enterprise 已回填 2026-12-11 298 维全零无偏起点正交蛇形对偶 ES 优胜包（352 局 0 硬报错，同局对战旧基线 37.75 vs 33.06 净胜 +4.69 VP、胜率 75.0%，24 局盲测 34.02）
             var enterpriseEnv = MakeEnv("enterprise");
-            enterpriseEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3667, 0.4833, 0.6000, 0.3881, 0.1763, -0.0355, -0.2474 };
-            enterpriseEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0460, -0.0693, -0.1847, -0.3000, -0.3600, -0.4200, -0.4800, -0.5400 };
-            enterpriseEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { 0.1500, 0.2367, 0.3233, 0.4100, 0.2825, 0.1550, 0.0275, -0.1000 };
-            enterpriseEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.2000, -0.1667, -0.1333, -0.1000, -0.0625, -0.0250, 0.0125, 0.0500 };
-            enterpriseEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.9200, 0.7800, 0.6400, 0.5000, 0.4375, 0.3750, 0.3125, 0.2500 };
-            enterpriseEnv.EffectRoundCurves["influence.place"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, -0.0498, -0.0995, -0.1492, -0.1990 };
-            enterpriseEnv.EffectRoundCurves["city.move"] = new[] { 0.0000, -0.0292, -0.0584, -0.0876, -0.0657, -0.0438, -0.0219, 0.0000 };
-            enterpriseEnv.EffectRoundCurves["enterprise.upgrade"] = new[] { -0.1334, -0.0889, -0.0445, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000 };
-            enterpriseEnv.EffectRoundCurves["enterprise.special"] = new[] { 0.0000, 0.0000, 0.0000, 0.0000, -0.0118, -0.0237, -0.0355, -0.0474 };
-            enterpriseEnv.Ar1CharacterHoldThresholdScale = 0.4806;
-            enterpriseEnv.RedZoneOverlay.RedZoneEntryBonus = 12.8104;
-            enterpriseEnv.RedZoneOverlay.CityMoveBaseBonus = 1.0367;
-            enterpriseEnv.RedZoneOverlay.UnrevealedCityMoveEventScale = 1.1653;
-            enterpriseEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.2268;
-            enterpriseEnv.CampOverlay.RegionControlScale = 1.1300;
-            enterpriseEnv.CampOverlay.SpecialActionScale = 1.2100;
-            enterpriseEnv.StrategicTuning.RouteStanceRedZoneBias = 0.1028;
-            enterpriseEnv.StrategicTuning.StyleCellPenalty = 7.0613;
-            enterpriseEnv.StrategicTuning.EnterpriseCoopBonusScale = 0.6988;
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { -0.1263, -0.1490, 0.1607, -0.0834, -0.2474, 0.0478, 0.2818, -0.2089 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { -0.0419, -0.0105, 0.2133, -0.1597, -0.1755, -0.2064, 0.1030, 0.1723 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.OriginiumShard] = new[] { -0.0954, 0.1165, 0.1607, 0.0904, 0.0825, 0.2377, -0.2496, -0.3041 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.Iron] = new[] { -0.3601, -0.2056, -0.0693, -0.3151, 0.1358, -0.2497, 0.1607, -0.1690 };
+            enterpriseEnv.RoundConversionCurves[AssetValueKind.PureOriginium] = new[] { 0.3676, 0.1512, 0.0836, -0.0868, 0.2675, 0.1312, 0.0573, -0.2638 };
+            enterpriseEnv.EffectRoundCurves["influence.place"] = new[] { -0.0163, 0.0979, 0.2138, 0.0736, -0.1210, 0.2770, -0.0961, 0.0098 };
+            enterpriseEnv.EffectRoundCurves["influence.remove"] = new[] { -0.1670, 0.0773, -0.0162, -0.3009, -0.0127, -0.2497, 0.0828, 0.1830 };
+            enterpriseEnv.EffectRoundCurves["influence.replace"] = new[] { -0.2673, -0.1903, 0.0068, -0.0304, 0.2079, 0.1343, -0.1677, 0.0606 };
+            enterpriseEnv.EffectRoundCurves["influence.move"] = new[] { -0.0667, -0.0155, -0.1926, -0.1985, 0.0358, 0.0110, -0.0560, 0.1875 };
+            enterpriseEnv.EffectRoundCurves["influence.remove_own"] = new[] { -0.2632, -0.1420, 0.1991, 0.0464, -0.1328, -0.2641, 0.1627, 0.0688 };
+            enterpriseEnv.EffectRoundCurves["card.remove_marker"] = new[] { -0.1088, -0.1634, 0.1106, -0.0313, -0.0504, 0.0739, 0.0545, 0.1438 };
+            enterpriseEnv.EffectRoundCurves["card.discard_hand"] = new[] { -0.2296, 0.0231, -0.2565, -0.0557, 0.1490, -0.1471, 0.1407, 0.2640 };
+            enterpriseEnv.EffectRoundCurves["action.main"] = new[] { 0.1807, -0.2310, 0.1405, 0.1532, -0.2312, 0.1588, -0.0302, 0.0187 };
+            enterpriseEnv.EffectRoundCurves["character.cover"] = new[] { -0.2899, -0.0536, -0.1640, -0.2772, -0.2341, 0.2272, -0.0234, -0.1877 };
+            enterpriseEnv.EffectRoundCurves["facility.build"] = new[] { -0.2910, 0.2128, -0.0769, 0.1161, -0.3078, -0.0919, 0.2581, 0.2007 };
+            enterpriseEnv.EffectRoundCurves["city.move"] = new[] { 0.1776, -0.0637, -0.1058, -0.0460, -0.0839, -0.1116, 0.0351, 0.0862 };
+            enterpriseEnv.EffectRoundCurves["location.harvest"] = new[] { -0.2393, -0.0009, 0.0706, -0.1996, -0.2079, -0.0297, -0.1963, 0.0320 };
+            enterpriseEnv.EffectRoundCurves["event.green"] = new[] { 0.1174, -0.1057, -0.0886, 0.2851, -0.1972, 0.0253, -0.2739, 0.1155 };
+            enterpriseEnv.EffectRoundCurves["event.yellow"] = new[] { 0.0275, -0.0120, -0.0045, -0.0081, -0.0105, 0.0743, -0.1464, -0.0965 };
+            enterpriseEnv.EffectRoundCurves["event.red"] = new[] { 0.1374, -0.0389, -0.2796, -0.0466, -0.2228, 0.2186, -0.0438, 0.0028 };
+            enterpriseEnv.EffectRoundCurves["enterprise.upgrade"] = new[] { -0.1189, -0.2154, -0.2314, -0.1587, 0.1926, -0.0236, -0.0438, -0.2260 };
+            enterpriseEnv.EffectRoundCurves["enterprise.special"] = new[] { -0.3089, 0.0315, -0.0769, -0.0783, 0.0264, 0.1484, 0.0139, -0.1757 };
+            enterpriseEnv.EffectRoundCurves["reward.contract"] = new[] { -0.1386, -0.2352, -0.2465, 0.1620, 0.1881, -0.2377, 0.1187, 0.0244 };
+            enterpriseEnv.Ar1CharacterHoldThresholdScale = 0.5867;
+            enterpriseEnv.RedZoneOverlay.ActionOpportunityCostScale = 1.1340;
+            enterpriseEnv.RedZoneOverlay.RedZoneApproachPotential = 9.1988;
+            enterpriseEnv.RedZoneOverlay.RedZoneEntryBonus = 14.5278;
+            enterpriseEnv.RedZoneOverlay.CityMoveBaseBonus = 1.7711;
+            enterpriseEnv.RedZoneOverlay.UnrevealedCityMoveEventScale = 0.9578;
+            enterpriseEnv.RedZoneOverlay.HarvestSpatialScale = 0.8205;
+            enterpriseEnv.RedZoneOverlay.RegionControlScale = 0.8774;
+            enterpriseEnv.RedZoneOverlay.CityStyleGapScale = 0.9314;
+            enterpriseEnv.RedZoneOverlay.BuildFacilityBoardProgressBonus = 15.5252;
+            enterpriseEnv.RedZoneOverlay.SpecialActionScale = 1.2372;
+            enterpriseEnv.CampOverlay.ActionOpportunityCostScale = 1.0073;
+            enterpriseEnv.CampOverlay.RedZoneApproachPotential = 1.1390;
+            enterpriseEnv.CampOverlay.RedZoneEntryBonus = 5.7262;
+            enterpriseEnv.CampOverlay.CityMoveBaseBonus = 1.5355;
+            enterpriseEnv.CampOverlay.UnrevealedCityMoveEventScale = 1.2803;
+            enterpriseEnv.CampOverlay.HarvestSpatialScale = 0.2278;
+            enterpriseEnv.CampOverlay.RegionControlScale = 1.3306;
+            enterpriseEnv.CampOverlay.CityStyleGapScale = 1.8578;
+            enterpriseEnv.CampOverlay.BuildFacilityBoardProgressBonus = 7.5556;
+            enterpriseEnv.CampOverlay.SpecialActionScale = 1.0570;
+            enterpriseEnv.StrategicTuning.RouteStanceRedZoneBias = 0.8069;
+            enterpriseEnv.StrategicTuning.StyleCellPenalty = 7.2588;
+            enterpriseEnv.StrategicTuning.WildcardStyleCellPenalty = 4.2000;
+            enterpriseEnv.StrategicTuning.WildcardHighStyleBonus = 4.0000;
+            enterpriseEnv.StrategicTuning.WildcardBuildBonusEarly = 9.0000;
+            enterpriseEnv.StrategicTuning.WildcardBuildBonusLate = 5.0000;
+            enterpriseEnv.StrategicTuning.WildcardRetireSlotBonus = 4.0000;
+            enterpriseEnv.StrategicTuning.DispatchExpectedUsesScale = 1.0000;
+            enterpriseEnv.StrategicTuning.ReservationWeightScale = 1.4711;
+            enterpriseEnv.StrategicTuning.LiquidationPressureScale = 1.1915;
+            enterpriseEnv.StrategicTuning.ScoreConversionScale = 1.4545;
+            enterpriseEnv.StrategicTuning.EnterpriseCoopBonusScale = 1.1729;
+            enterpriseEnv.StrategicTuning.RemoveOwnSynergyScale = 1.4361;
+            enterpriseEnv.FormulaTuning.OpponentHarmWeight = 0.2808;
+            enterpriseEnv.FormulaTuning.RegionEarlyWeight = 0.1576;
+            enterpriseEnv.FormulaTuning.RegionAbandonDeficit = 1.6539;
+            enterpriseEnv.FormulaTuning.RegionSafeLead = 4.1238;
+            enterpriseEnv.FormulaTuning.RegionRoundExponent = 0.9371;
+            enterpriseEnv.FormulaTuning.RegionLeadScaleBase = 0.6198;
+            enterpriseEnv.FormulaTuning.RegionLeadScaleDecay = 0.3130;
+            enterpriseEnv.FormulaTuning.RegionWinTieBaseProb = 0.3150;
+            enterpriseEnv.FormulaTuning.RegionWinTieDecay = 0.1302;
+            enterpriseEnv.FormulaTuning.RegionTieProbBase = 0.3225;
+            enterpriseEnv.FormulaTuning.RegionTieProbDecay = 0.1614;
+            enterpriseEnv.FormulaTuning.RegionDeficitProbBase = 0.1909;
+            enterpriseEnv.FormulaTuning.RegionDeficitExponent = 1.5450;
+            enterpriseEnv.FormulaTuning.RedZoneLocationHarvestMult = 1.4369;
+            enterpriseEnv.FormulaTuning.OuterZoneLocationHarvestMult = 0.7713;
+            enterpriseEnv.FormulaTuning.HarvestBaseOffset = 0.3067;
+            enterpriseEnv.FormulaTuning.HarvestPerRoundSlope = 0.3726;
+            enterpriseEnv.FormulaTuning.HarvestHorizonCap = 4.3439;
+            enterpriseEnv.FormulaTuning.HarvestSlotScale = 0.3041;
+            enterpriseEnv.FormulaTuning.ExploreFutureYieldScale = 0.5149;
+            enterpriseEnv.FormulaTuning.UnrevealedRedExpectedUnits = 1.6033;
+            enterpriseEnv.FormulaTuning.UnrevealedYellowExpectedUnits = 1.8022;
+            enterpriseEnv.FormulaTuning.UnrevealedGreenExpectedUnits = 1.8506;
+            enterpriseEnv.FormulaTuning.CityDestSelfWeight = 0.6777;
+            enterpriseEnv.FormulaTuning.CityDestAdjWeight = 0.3476;
+            enterpriseEnv.FormulaTuning.CityDestHorizonOffset = 0.8493;
+            enterpriseEnv.FormulaTuning.CityDestHorizonSlope = 0.3509;
+            enterpriseEnv.FormulaTuning.CityDestHorizonCap = 4.9150;
+            enterpriseEnv.FormulaTuning.CityDepartureRetentionRatio = 0.4938;
+            enterpriseEnv.FormulaTuning.RedApproachRampR1 = 0.6162;
+            enterpriseEnv.FormulaTuning.RedApproachRampR2 = 0.9762;
+            enterpriseEnv.FormulaTuning.RedApproachRampR3 = 1.6225;
+            enterpriseEnv.FormulaTuning.RedEntryRampR4 = 1.3067;
+            enterpriseEnv.FormulaTuning.RedEntryRampR5 = 0.6236;
+            enterpriseEnv.FormulaTuning.RedEntryRampR6 = 0.5668;
+            enterpriseEnv.FormulaTuning.RedEntryInnerUnrevealedRatio = 0.6015;
+            enterpriseEnv.FormulaTuning.TwoHopSecondMoveDiscount = 0.8299;
+            enterpriseEnv.FormulaTuning.RouteOwnCityTrafficWeight = 2.7407;
+            enterpriseEnv.FormulaTuning.RouteOppCityTrafficWeight = 1.3843;
+            enterpriseEnv.FormulaTuning.RouteHorizonOffset = 0.1480;
+            enterpriseEnv.FormulaTuning.RouteHorizonSlope = 0.3680;
+            enterpriseEnv.FormulaTuning.RouteHorizonCap = 3.3926;
+            enterpriseEnv.FormulaTuning.SlotOwnCityFootPenalty = 4.7357;
+            enterpriseEnv.FormulaTuning.SlotDuplicateOwnPenalty = 3.9244;
+            enterpriseEnv.FormulaTuning.MoveOwnFromHarvestLossRatio = 0.6609;
+            enterpriseEnv.FormulaTuning.MoveOppHarvestSwingScale = 0.4525;
+            enterpriseEnv.FormulaTuning.ReplaceOwnSlotPenalty = 14.9839;
+            enterpriseEnv.FormulaTuning.ReplaceOppHarvestBonusRatio = 0.2562;
+            enterpriseEnv.FormulaTuning.ReplaceTempoFlatBonus = 5.5309;
+            enterpriseEnv.FormulaTuning.RemoveOwnHarvestLossRatio = 0.6922;
+            enterpriseEnv.FormulaTuning.RemoveOwnBasePenalty = 11.0283;
+            enterpriseEnv.FormulaTuning.RemoveOwnDuplicatePenalty = 4.0047;
+            enterpriseEnv.FormulaTuning.RemoveOppBaseBonus = 2.7026;
+            enterpriseEnv.FormulaTuning.RemoveOppLocResourceScale = 0.1109;
+            enterpriseEnv.FormulaTuning.RemoveOppRouteScale = 0.9271;
+            enterpriseEnv.FormulaTuning.StyleGapBaseUnit = 6.2906;
+            enterpriseEnv.FormulaTuning.StylePrimaryDirectionMult = 1.2250;
+            enterpriseEnv.FormulaTuning.StyleScoreTiltBase = 0.7497;
+            enterpriseEnv.FormulaTuning.StyleScoreTiltSlope = 0.1031;
+            enterpriseEnv.FormulaTuning.StyleImmediateScoreMult = 6.3129;
+            enterpriseEnv.FormulaTuning.StyleImmediateFlatBonus = 6.9665;
+            enterpriseEnv.FormulaTuning.StyleMultiDeclareMult = 1.4079;
+            enterpriseEnv.FormulaTuning.StyleReservedSlotImproveBonus = 3.5359;
+            enterpriseEnv.FormulaTuning.StyleReservedSlotProtectPenalty = 3.3138;
+            enterpriseEnv.FormulaTuning.PrimaryStyleActionBonus = 6.6433;
+            enterpriseEnv.FormulaTuning.MainActionOpportunityBaseCost = 4.4017;
+            enterpriseEnv.FormulaTuning.DelayedRemoveRentalBonusEarly = 3.4043;
+            enterpriseEnv.FormulaTuning.DelayedRemoveRentalBonusLate = 2.6124;
+            enterpriseEnv.FormulaTuning.RelationLambda = 4.4731;
+            enterpriseEnv.FormulaTuning.RelationHalfScale = 25.0559;
+            enterpriseEnv.FormulaTuning.RelationClampLimit = 15.7378;
+            enterpriseEnv.FormulaTuning.SaleLiqWithOutletRate = 0.2767;
+            enterpriseEnv.FormulaTuning.SaleLiqWithOutletCap = 9.0410;
+            enterpriseEnv.FormulaTuning.SaleLiqNoOutletRate = 0.1045;
+            enterpriseEnv.FormulaTuning.SaleLiqNoOutletCap = 6.4168;
+            enterpriseEnv.FormulaTuning.ReservationBreachUnitPenalty = 3.9379;
+            enterpriseEnv.FormulaTuning.SalePreviewSpreadScale = 0.7338;
+            enterpriseEnv.FormulaTuning.SalePreviewRemainderUnitBonus = 0.6069;
+            enterpriseEnv.FormulaTuning.ResourceDiscountUnitValue = 3.2840;
+            enterpriseEnv.FormulaTuning.SharedCompanyInfluencePlaceRatio = 0.4956;
+            enterpriseEnv.FormulaTuning.EnterpriseFutureTriggerSlope = 0.2478;
+            enterpriseEnv.FormulaTuning.EnterpriseStep2Discount = 0.3187;
+            enterpriseEnv.FormulaTuning.EnterpriseStep3Discount = 0.1930;
+            enterpriseEnv.FormulaTuning.EnterpriseProgressionNeutralMult = 1.2326;
+            enterpriseEnv.FormulaTuning.EnterpriseProgressionDeltaScale = 0.4092;
+            enterpriseEnv.FormulaTuning.T1EnterpriseTrackScoreScale = 0.6588;
+            enterpriseEnv.FormulaTuning.DispatchReturnBasicCardBonus = 8.0000;
             profile.EnvironmentProfiles["enterprise"] = enterpriseEnv;
 
             var infectedEnv = MakeEnv("infected");
@@ -302,17 +453,22 @@ namespace YC.AI.Valuation
                 routeBaseProfile.EnvironmentProfiles.TryGetValue(envKey, out envProfile);
             }
 
-            // 1. 复制 5 条资源回合预期曲线与第三层效果价值曲线（优先取环境第三层）
+            // 1. 复制资源 8 回合预期曲线与第三层效果 8 回合价值曲线（优先取环境第三层，禁止缺失或非 8 长度数组静默补零）
             var curves = new Dictionary<AssetValueKind, double[]>();
             var srcCurves = (envProfile?.RoundConversionCurves != null && envProfile.RoundConversionCurves.Count > 0)
                 ? envProfile.RoundConversionCurves
                 : routeBaseProfile.RoundConversionCurves;
-            foreach (var kv in routeBaseProfile.RoundConversionCurves)
+            foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
             {
-                if (srcCurves != null && srcCurves.TryGetValue(kv.Key, out var ec) && ec != null && ec.Length == 8)
-                    curves[kv.Key] = (double[])ec.Clone();
-                else
-                    curves[kv.Key] = kv.Value != null ? (double[])kv.Value.Clone() : new double[8];
+                double[] chosenCurve = null;
+                if (srcCurves != null && srcCurves.TryGetValue(kind, out var ec))
+                    chosenCurve = ec;
+                else if (routeBaseProfile.RoundConversionCurves != null && routeBaseProfile.RoundConversionCurves.TryGetValue(kind, out var bc))
+                    chosenCurve = bc;
+
+                if (chosenCurve == null || chosenCurve.Length != 8)
+                    throw new InvalidOperationException($"环境 '{envKey}' 的资源回合曲线缺失或长度不为 8: {kind}");
+                curves[kind] = (double[])chosenCurve.Clone();
             }
 
             var effCurves = new Dictionary<string, double[]>(StringComparer.Ordinal);
@@ -320,25 +476,59 @@ namespace YC.AI.Valuation
             {
                 foreach (var kv in routeBaseProfile.EffectRoundCurves)
                 {
-                    if (kv.Value != null && kv.Value.Length == 8)
-                        effCurves[kv.Key] = (double[])kv.Value.Clone();
+                    if (kv.Value == null || kv.Value.Length != 8)
+                        throw new InvalidOperationException($"基础效果回合曲线为 null 或长度不为 8: {kv.Key}");
+                    effCurves[kv.Key] = (double[])kv.Value.Clone();
                 }
             }
             if (envProfile?.EffectRoundCurves != null)
             {
                 foreach (var kv in envProfile.EffectRoundCurves)
                 {
-                    if (kv.Value != null && kv.Value.Length == 8)
-                        effCurves[kv.Key] = (double[])kv.Value.Clone();
+                    if (kv.Value == null || kv.Value.Length != 8)
+                        throw new InvalidOperationException($"环境 '{envKey}' 的效果回合曲线为 null 或长度不为 8: {kv.Key}");
+                    effCurves[kv.Key] = (double[])kv.Value.Clone();
                 }
             }
 
             var tuning = (envProfile?.StrategicTuning ?? routeBaseProfile.StrategicTuning ?? new StrategicTuningParams()).Clone();
+            var formula = (envProfile?.FormulaTuning ?? routeBaseProfile.FormulaTuning ?? new TacticalFormulaParams()).Clone();
+            bool hasEnvFormula = envProfile?.FormulaTuning != null;
             RouteOverlaySpec envRoute = (useRouteOverlay && envProfile != null)
                 ? (useCampOverlay ? envProfile.CampOverlay : envProfile.RedZoneOverlay)
                 : null;
 
-            // 2. 应用第三层环境路线姿态驱动第二层即时价值判断
+            var specialMarkers = routeBaseProfile.SpecialMarkerValues;
+            if (envProfile?.SpecialMarkerCurves != null && envProfile.SpecialMarkerCurves.Count > 0)
+            {
+                specialMarkers = new Dictionary<string, SpecialMarkerValueDefinition>(StringComparer.Ordinal);
+                if (routeBaseProfile.SpecialMarkerValues != null)
+                {
+                    foreach (var kv in routeBaseProfile.SpecialMarkerValues)
+                    {
+                        specialMarkers[kv.Key] = new SpecialMarkerValueDefinition
+                        {
+                            MarkerDefinitionId = kv.Value.MarkerDefinitionId,
+                            RoundValues = (double[])kv.Value.RoundValues.Clone(),
+                            IsCalibrated = kv.Value.IsCalibrated,
+                            Note = kv.Value.Note
+                        };
+                    }
+                }
+                foreach (var kv in envProfile.SpecialMarkerCurves)
+                {
+                    if (kv.Value == null || kv.Value.Length != 8)
+                        throw new InvalidOperationException($"环境 '{envKey}' 的特殊标记曲线长度必须为 8: {kv.Key}");
+                    specialMarkers[kv.Key] = new SpecialMarkerValueDefinition
+                    {
+                        MarkerDefinitionId = kv.Key,
+                        RoundValues = (double[])kv.Value.Clone(),
+                        IsCalibrated = true
+                    };
+                }
+            }
+
+            // 2. 应用第三层环境路线姿态与全量公式参数驱动即时价值判断
             var composed = new ValueProfile
             {
                 ProfileVersion = routeBaseProfile.ProfileVersion + (string.IsNullOrEmpty(envKey) ? "" : ":" + envKey),
@@ -346,14 +536,13 @@ namespace YC.AI.Valuation
                 RoundConversionCurves = curves,
                 EffectRoundCurves = effCurves,
                 EffectReferenceValues = routeBaseProfile.EffectReferenceValues,
-                SpecialMarkerValues = routeBaseProfile.SpecialMarkerValues,
-                CategoryFallbackPriors = routeBaseProfile.CategoryFallbackPriors,
+                SpecialMarkerValues = specialMarkers,
                 LuaSummaryBindings = routeBaseProfile.LuaSummaryBindings,
                 ScoringConfig = routeBaseProfile.ScoringConfig,
-                OpponentHarmWeight = routeBaseProfile.OpponentHarmWeight,
-                RegionEarlyWeight = routeBaseProfile.RegionEarlyWeight,
-                RegionAbandonDeficit = routeBaseProfile.RegionAbandonDeficit,
-                RegionSafeLead = routeBaseProfile.RegionSafeLead,
+                OpponentHarmWeight = hasEnvFormula ? formula.OpponentHarmWeight : routeBaseProfile.OpponentHarmWeight,
+                RegionEarlyWeight = hasEnvFormula ? formula.RegionEarlyWeight : routeBaseProfile.RegionEarlyWeight,
+                RegionAbandonDeficit = hasEnvFormula ? formula.RegionAbandonDeficit : routeBaseProfile.RegionAbandonDeficit,
+                RegionSafeLead = hasEnvFormula ? formula.RegionSafeLead : routeBaseProfile.RegionSafeLead,
                 ActionOpportunityCostScale = envRoute != null ? envRoute.ActionOpportunityCostScale : routeBaseProfile.ActionOpportunityCostScale,
                 RedZoneApproachPotential = envRoute != null ? envRoute.RedZoneApproachPotential : routeBaseProfile.RedZoneApproachPotential,
                 RedZoneEntryBonus = envRoute != null ? envRoute.RedZoneEntryBonus : routeBaseProfile.RedZoneEntryBonus,
@@ -366,11 +555,12 @@ namespace YC.AI.Valuation
                 SpecialActionScale = envRoute != null ? envRoute.SpecialActionScale : routeBaseProfile.SpecialActionScale,
                 Ar1CharacterHoldThresholdScale = envProfile != null ? envProfile.Ar1CharacterHoldThresholdScale : routeBaseProfile.Ar1CharacterHoldThresholdScale,
                 StrategicTuning = tuning,
+                FormulaTuning = formula,
                 EnvironmentProfiles = routeBaseProfile.EnvironmentProfiles,
                 EntrepreneurProfiles = routeBaseProfile.EntrepreneurProfiles
             };
 
-            // 3. 叠加单个企业家的第三层专属参数（仅调节第三层战略与资源预期曲线，不触碰二层即时权重）
+            // 3. 叠加单个企业家的第三层专属参数（全 8 回合直接叠加，无任何插值或安全带夹紧）
             if (string.Equals(envKey, "entrepreneur", StringComparison.OrdinalIgnoreCase) &&
                 routeBaseProfile.EntrepreneurProfiles != null && routeBaseProfile.EntrepreneurProfiles.Count > 0)
             {
@@ -384,46 +574,44 @@ namespace YC.AI.Valuation
                 {
                     composed.ActiveEntrepreneurTuning = ep.Clone();
                     tuning.RouteStanceRedZoneBias += ep.RouteStanceRedZoneBiasDelta;
-                    tuning.StyleCellPenalty = Math.Max(1.0, tuning.StyleCellPenalty + ep.StyleCellPenaltyDelta);
-                    tuning.WildcardStyleCellPenalty = Math.Max(1.0, tuning.WildcardStyleCellPenalty + ep.StyleCellPenaltyDelta * 0.7);
-                    tuning.WildcardBuildBonusEarly = Math.Max(0.0, tuning.WildcardBuildBonusEarly + ep.WildcardBuildBonusDelta);
-                    tuning.WildcardBuildBonusLate = Math.Max(0.0, tuning.WildcardBuildBonusLate + ep.WildcardBuildBonusDelta * 0.6);
-                    tuning.DispatchExpectedUsesScale = Math.Max(0.3, tuning.DispatchExpectedUsesScale * ep.DispatchUsesScaleMult);
-                    tuning.ReservationWeightScale = Math.Max(0.0, tuning.ReservationWeightScale * ep.ReservationScaleMult);
-                    tuning.LiquidationPressureScale = Math.Max(0.2, tuning.LiquidationPressureScale * ep.LiquidationScaleMult);
-                    tuning.ScoreConversionScale = Math.Max(0.2, tuning.ScoreConversionScale * ep.ScoreConversionScaleMult);
-                    tuning.EnterpriseCoopBonusScale = Math.Max(0.2, tuning.EnterpriseCoopBonusScale * ep.EnterpriseCoopScaleMult);
-                    composed.RedZoneEntryBonus = Math.Max(0.0, composed.RedZoneEntryBonus + ep.RedZoneEntryDelta);
-                    composed.BuildFacilityBoardProgressBonus = Math.Max(0.0, composed.BuildFacilityBoardProgressBonus + ep.BuildProgressDelta);
-                    composed.CityStyleGapScale = Math.Max(0.4, composed.CityStyleGapScale * ep.CityStyleGapScaleMult);
-                    composed.SpecialActionScale = Math.Max(0.6, Math.Min(1.5, composed.SpecialActionScale * ep.SpecialActionScaleMult));
-                    composed.Ar1CharacterHoldThresholdScale = Math.Max(0.0, Math.Min(1.8, composed.Ar1CharacterHoldThresholdScale * ep.Ar1HoldScaleMult));
+                    tuning.StyleCellPenalty += ep.StyleCellPenaltyDelta;
+                    tuning.WildcardStyleCellPenalty += ep.StyleCellPenaltyDelta * 0.7;
+                    tuning.WildcardBuildBonusEarly += ep.WildcardBuildBonusDelta;
+                    tuning.WildcardBuildBonusLate += ep.WildcardBuildBonusDelta * 0.6;
+                    tuning.DispatchExpectedUsesScale *= ep.DispatchUsesScaleMult;
+                    tuning.ReservationWeightScale *= ep.ReservationScaleMult;
+                    tuning.LiquidationPressureScale *= ep.LiquidationScaleMult;
+                    tuning.ScoreConversionScale *= ep.ScoreConversionScaleMult;
+                    tuning.EnterpriseCoopBonusScale *= ep.EnterpriseCoopScaleMult;
+                    composed.RedZoneEntryBonus += ep.RedZoneEntryDelta;
+                    composed.BuildFacilityBoardProgressBonus += ep.BuildProgressDelta;
+                    composed.CityStyleGapScale *= ep.CityStyleGapScaleMult;
+                    composed.SpecialActionScale *= ep.SpecialActionScaleMult;
+                    composed.Ar1CharacterHoldThresholdScale *= ep.Ar1HoldScaleMult;
 
-                    void ShiftCurve(AssetValueKind kind, double r1d, double r4d, double r8d, double lo, double hi, double r8Max)
+                    if (ep.RoundConversionCurveDeltas != null)
                     {
-                        if (Math.Abs(r1d) <= 1e-6 && Math.Abs(r4d) <= 1e-6 && Math.Abs(r8d) <= 1e-6) return;
-                        if (!curves.TryGetValue(kind, out var c) || c == null || c.Length != 8) return;
-                        for (int i = 0; i < 8; i++)
+                        foreach (var kv in ep.RoundConversionCurveDeltas)
                         {
-                            double d = i <= 3
-                                ? r1d + (r4d - r1d) * (i / 3.0)
-                                : r4d + (r8d - r4d) * ((i - 3) / 4.0);
-                            c[i] = Math.Max(lo, Math.Min(hi, c[i] + d));
+                            if (kv.Value == null || kv.Value.Length != 8)
+                                throw new InvalidOperationException($"企业家 '{ep.EntrepreneurId}' 的资源曲线增量长度必须为 8: {kv.Key}");
+                            if (!curves.TryGetValue(kv.Key, out var baseCurve) || baseCurve == null || baseCurve.Length != 8)
+                                throw new InvalidOperationException($"企业家 '{ep.EntrepreneurId}' 引用的基础资源曲线缺失: {kv.Key}");
+                            for (int i = 0; i < 8; i++)
+                            {
+                                baseCurve[i] += kv.Value[i];
+                            }
                         }
-                        c[7] = Math.Min(r8Max, c[7]);
                     }
 
-                    ShiftCurve(AssetValueKind.GoldVoucher, 0.0, ep.GoldCurveR4Delta, ep.GoldCurveR8Delta, -0.98, 0.85, -0.20);
-                    ShiftCurve(AssetValueKind.PureOriginium, ep.PureCurveR1Delta, ep.PureCurveR4Delta, 0.0, -0.15, 1.25, 0.35);
-                    ShiftCurve(AssetValueKind.OriginiumShard, 0.0, ep.ShardCurveR4Delta, 0.0, -0.80, 0.85, -0.10);
-                    ShiftCurve(AssetValueKind.Iron, 0.0, ep.IronCurveR4Delta, 0.0, -0.80, 0.55, 0.05);
-
-                    // 叠加企业家专属的第三层效果价值曲线增量（夹紧在 [-0.65, +0.85] 安全带内）
                     if (ep.EffectRoundCurveDeltas != null)
                     {
                         foreach (var kv in ep.EffectRoundCurveDeltas)
                         {
-                            if (string.IsNullOrEmpty(kv.Key) || kv.Value == null || kv.Value.Length != 8) continue;
+                            if (string.IsNullOrEmpty(kv.Key) || kv.Value == null || kv.Value.Length != 8)
+                                throw new InvalidOperationException($"企业家 '{ep.EntrepreneurId}' 的效果曲线增量键无效或长度不为 8: {kv.Key}");
+                            if (routeBaseProfile.EffectReferenceValues == null || !routeBaseProfile.EffectReferenceValues.ContainsKey(kv.Key))
+                                throw new InvalidOperationException($"企业家 '{ep.EntrepreneurId}' 的效果曲线增量引用了未注册的 EffectKey: {kv.Key}");
                             if (!effCurves.TryGetValue(kv.Key, out var baseEff) || baseEff == null || baseEff.Length != 8)
                             {
                                 baseEff = new double[8];
@@ -431,13 +619,14 @@ namespace YC.AI.Valuation
                             }
                             for (int i = 0; i < 8; i++)
                             {
-                                baseEff[i] = Math.Max(-0.65, Math.Min(0.85, baseEff[i] + kv.Value[i]));
+                                baseEff[i] += kv.Value[i];
                             }
                         }
                     }
                 }
             }
 
+            ValidateProfile(composed);
             return composed;
         }
 
@@ -498,9 +687,13 @@ namespace YC.AI.Valuation
             {
                 profile.RoundConversionCurves[key] = new double[8];
             }
-            profile.EffectRoundCurves.Clear();
+            foreach (var key in new List<string>(profile.EffectRoundCurves.Keys))
+            {
+                profile.EffectRoundCurves[key] = new double[8];
+            }
             profile.EnvironmentProfiles.Clear();
             profile.EntrepreneurProfiles.Clear();
+            ValidateProfile(profile);
             return profile;
         }
 
@@ -528,27 +721,137 @@ namespace YC.AI.Valuation
         public static void ValidateProfile(ValueProfile profile)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
+
+            static void ValidateCurve8(double[] curve, string label)
+            {
+                if (curve == null || curve.Length != 8)
+                    throw new InvalidOperationException($"8 回合曲线缺失或长度不为 8: {label}");
+                for (int i = 0; i < 8; i++)
+                {
+                    if (double.IsNaN(curve[i]) || double.IsInfinity(curve[i]))
+                        throw new InvalidOperationException($"8 回合曲线含非法数值 NaN/Infinity: {label}[R{i + 1}]={curve[i]}");
+                }
+            }
+
+            if (profile.ReferencePrices == null)
+                throw new InvalidOperationException("ReferencePrices 不能为 null。");
+            if (profile.RoundConversionCurves == null)
+                throw new InvalidOperationException("RoundConversionCurves 不能为 null。");
+            if (profile.EffectReferenceValues == null || profile.EffectReferenceValues.Count == 0)
+                throw new InvalidOperationException("EffectReferenceValues 不能为空。");
+
             foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
             {
-                if (!profile.ReferencePrices.TryGetValue(kind, out double b) || b < 0)
+                if (!profile.ReferencePrices.TryGetValue(kind, out double b) || double.IsNaN(b) || double.IsInfinity(b) || b < 0)
                 {
-                    throw new InvalidOperationException($"参考价格非负约束失败: {kind}={b}");
+                    throw new InvalidOperationException($"参考价格缺失或非负约束失败: {kind}={b}");
                 }
-                if (profile.RoundConversionCurves.TryGetValue(kind, out var curve))
+                if (!profile.RoundConversionCurves.TryGetValue(kind, out var curve))
                 {
-                    if (curve == null || curve.Length != 8)
+                    throw new InvalidOperationException($"资源 8 回合转化曲线缺失: {kind}");
+                }
+                ValidateCurve8(curve, $"RoundConversionCurves[{kind}]");
+                for (int i = 0; i < 8; i++)
+                {
+                    if (b > 0 && curve[i] < -1.0 - 1e-9)
                     {
-                        throw new InvalidOperationException($"回合曲线长度必须为 8: {kind}");
+                        throw new InvalidOperationException($"正参考价资产约束 c >= -1 失败: {kind}[R{i + 1}]={curve[i]}");
                     }
-                    for (int i = 0; i < 8; i++)
+                    if (b * (1.0 + curve[i]) < -1e-9)
                     {
-                        if (b > 0 && curve[i] < -1.0 - 1e-9)
+                        throw new InvalidOperationException($"最终有效单价非负约束失败: {kind}[R{i + 1}]");
+                    }
+                }
+            }
+
+            foreach (var kv in profile.EffectReferenceValues)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null ||
+                    double.IsNaN(kv.Value.DefaultValue) || double.IsInfinity(kv.Value.DefaultValue))
+                {
+                    throw new InvalidOperationException($"基础效果参考值条目无效: {kv.Key}");
+                }
+            }
+
+            if (profile.EffectRoundCurves != null)
+            {
+                foreach (var kv in profile.EffectRoundCurves)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || !profile.EffectReferenceValues.ContainsKey(kv.Key))
+                        throw new InvalidOperationException($"EffectRoundCurves 引用了未注册的 EffectKey: '{kv.Key}'");
+                    ValidateCurve8(kv.Value, $"EffectRoundCurves[{kv.Key}]");
+                }
+            }
+
+            if (profile.SpecialMarkerValues != null)
+            {
+                foreach (var kv in profile.SpecialMarkerValues)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null)
+                        throw new InvalidOperationException($"SpecialMarkerValues 条目无效: '{kv.Key}'");
+                    ValidateCurve8(kv.Value.RoundValues, $"SpecialMarkerValues[{kv.Key}]");
+                }
+            }
+
+            if (profile.EnvironmentProfiles != null)
+            {
+                foreach (var envKv in profile.EnvironmentProfiles)
+                {
+                    var env = envKv.Value ?? throw new InvalidOperationException($"EnvironmentProfiles['{envKv.Key}'] 为 null");
+                    if (env.RoundConversionCurves == null)
+                        throw new InvalidOperationException($"EnvironmentProfiles['{envKv.Key}'].RoundConversionCurves 为 null");
+                    foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
+                    {
+                        if (!env.RoundConversionCurves.TryGetValue(kind, out var ec))
+                            throw new InvalidOperationException($"EnvironmentProfiles['{envKv.Key}'] 缺少资源 8 回合曲线: {kind}");
+                        ValidateCurve8(ec, $"EnvironmentProfiles[{envKv.Key}].RoundConversionCurves[{kind}]");
+                        double b = profile.ReferencePrices[kind];
+                        for (int i = 0; i < 8; i++)
                         {
-                            throw new InvalidOperationException($"正参考价资产约束 c >= -1 失败: {kind}[R{i + 1}]={curve[i]}");
+                            if (b > 0 && ec[i] < -1.0 - 1e-9)
+                                throw new InvalidOperationException($"环境 '{envKv.Key}' 正参考价资产约束 c >= -1 失败: {kind}[R{i + 1}]={ec[i]}");
                         }
-                        if (b * (1.0 + curve[i]) < -1e-9)
+                    }
+                    if (env.EffectRoundCurves != null)
+                    {
+                        foreach (var effKv in env.EffectRoundCurves)
                         {
-                            throw new InvalidOperationException($"最终有效单价非负约束失败: {kind}[R{i + 1}]");
+                            if (string.IsNullOrWhiteSpace(effKv.Key) || !profile.EffectReferenceValues.ContainsKey(effKv.Key))
+                                throw new InvalidOperationException($"EnvironmentProfiles['{envKv.Key}'].EffectRoundCurves 引用了未注册的 EffectKey: '{effKv.Key}'");
+                            ValidateCurve8(effKv.Value, $"EnvironmentProfiles[{envKv.Key}].EffectRoundCurves[{effKv.Key}]");
+                        }
+                    }
+                    if (env.SpecialMarkerCurves != null)
+                    {
+                        foreach (var smKv in env.SpecialMarkerCurves)
+                        {
+                            if (string.IsNullOrWhiteSpace(smKv.Key))
+                                throw new InvalidOperationException($"EnvironmentProfiles['{envKv.Key}'].SpecialMarkerCurves 包含空键。");
+                            ValidateCurve8(smKv.Value, $"EnvironmentProfiles[{envKv.Key}].SpecialMarkerCurves[{smKv.Key}]");
+                        }
+                    }
+                }
+            }
+
+            if (profile.EntrepreneurProfiles != null)
+            {
+                foreach (var entKv in profile.EntrepreneurProfiles)
+                {
+                    var ep = entKv.Value ?? throw new InvalidOperationException($"EntrepreneurProfiles['{entKv.Key}'] 为 null");
+                    if (ep.RoundConversionCurveDeltas != null)
+                    {
+                        foreach (var dKv in ep.RoundConversionCurveDeltas)
+                        {
+                            ValidateCurve8(dKv.Value, $"EntrepreneurProfiles[{entKv.Key}].RoundConversionCurveDeltas[{dKv.Key}]");
+                        }
+                    }
+                    if (ep.EffectRoundCurveDeltas != null)
+                    {
+                        foreach (var dKv in ep.EffectRoundCurveDeltas)
+                        {
+                            if (string.IsNullOrWhiteSpace(dKv.Key) || !profile.EffectReferenceValues.ContainsKey(dKv.Key))
+                                throw new InvalidOperationException($"EntrepreneurProfiles['{entKv.Key}'].EffectRoundCurveDeltas 引用了未注册的 EffectKey: '{dKv.Key}'");
+                            ValidateCurve8(dKv.Value, $"EntrepreneurProfiles[{entKv.Key}].EffectRoundCurveDeltas[{dKv.Key}]");
                         }
                     }
                 }

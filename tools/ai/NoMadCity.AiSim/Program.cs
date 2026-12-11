@@ -204,25 +204,43 @@ namespace NoMadCity.AiSim
                     {
                         foreach (var prop in curves.Properties())
                         {
-                            if (Enum.TryParse<AssetValueKind>(prop.Name, true, out var kind) && prop.Value is JArray arr && arr.Count == 8)
-                            {
-                                profile.RoundConversionCurves[kind] = arr.Select(x => x.Value<double>()).ToArray();
-                            }
+                            if (!Enum.TryParse<AssetValueKind>(prop.Name, true, out var kind))
+                                throw new InvalidOperationException($"RoundConversionCurves 包含未知资产键 '{prop.Name}'。");
+                            if (!(prop.Value is JArray arr) || arr.Count != 8)
+                                throw new InvalidOperationException($"RoundConversionCurves['{prop.Name}'] 必须为长度 8 的数组。");
+                            profile.RoundConversionCurves[kind] = arr.Select(x => x.Value<double>()).ToArray();
                         }
                     }
                     if (vpToken["EffectRoundCurves"] is JObject effCurves)
                     {
                         foreach (var prop in effCurves.Properties())
                         {
-                            if (prop.Value is JArray arr && arr.Count == 8)
-                            {
-                                profile.EffectRoundCurves[prop.Name] = arr.Select(x => x.Value<double>()).ToArray();
-                            }
+                            if (!(prop.Value is JArray arr) || arr.Count != 8)
+                                throw new InvalidOperationException($"EffectRoundCurves['{prop.Name}'] 必须为长度 8 的数组。");
+                            profile.EffectRoundCurves[prop.Name] = arr.Select(x => x.Value<double>()).ToArray();
                         }
                     }
                     if (vpToken["StrategicTuning"] != null)
                     {
                         profile.StrategicTuning = vpToken["StrategicTuning"].ToObject<StrategicTuningParams>() ?? new StrategicTuningParams();
+                    }
+                    if (vpToken["FormulaTuning"] != null)
+                    {
+                        profile.FormulaTuning = vpToken["FormulaTuning"].ToObject<TacticalFormulaParams>() ?? new TacticalFormulaParams();
+                    }
+                    if (vpToken["SpecialMarkerCurves"] is JObject smCurves)
+                    {
+                        foreach (var prop in smCurves.Properties())
+                        {
+                            if (!(prop.Value is JArray arr) || arr.Count != 8)
+                                throw new InvalidOperationException($"SpecialMarkerCurves['{prop.Name}'] 必须为长度 8 的数组。");
+                            profile.SpecialMarkerValues[prop.Name] = new SpecialMarkerValueDefinition
+                            {
+                                MarkerDefinitionId = prop.Name,
+                                RoundValues = arr.Select(x => x.Value<double>()).ToArray(),
+                                IsCalibrated = true
+                            };
+                        }
                     }
                     if (vpToken["ClearEnvironmentProfiles"]?.Value<bool>() == true)
                     {
@@ -350,7 +368,7 @@ namespace NoMadCity.AiSim
                         EnableLocalSpatialEval = true,
                         EnableOneStepStyleEval = true,
                         EnableConditionPairEval = true,
-                        EnableEndgameRoundingEval = true,
+                        EnableEndgameRoundingEval = false,
                         EnableStrategicBonus = false,
                         EnableRelationBonus = false
                     }, "conversion_local");
@@ -498,6 +516,14 @@ namespace NoMadCity.AiSim
             var modeCfg = ResolveModeConfig(opts, "entrepreneur");
             string policyId = GetStr(opts, "policy", "random_baseline");
             string policyConfig = GetStr(opts, "policy-config", null);
+            string seatConfigsRaw = GetStr(opts, "seat-configs", null);
+            List<string> seatConfigSpecs = !string.IsNullOrWhiteSpace(seatConfigsRaw)
+                ? seatConfigsRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).ToList()
+                : null;
+            if (seatConfigSpecs != null && seatConfigSpecs.Count != players)
+            {
+                throw new ArgumentException($"--seat-configs 数量 ({seatConfigSpecs.Count}) 必须等于 --players ({players})。");
+            }
             int maxCmds = GetInt(opts, "max-commands", 3000);
             bool verbose = GetBool(opts, "verbose");
             bool inProcess = GetBool(opts, "in-process");
@@ -553,6 +579,11 @@ namespace NoMadCity.AiSim
                     commonArgs.Add("--policy-config");
                     commonArgs.Add(Path.GetFullPath(policyConfig));
                 }
+                if (seatConfigSpecs != null)
+                {
+                    commonArgs.Add("--seat-configs");
+                    commonArgs.Add(string.Join(",", seatConfigSpecs.Select(s => File.Exists(s) ? Path.GetFullPath(s) : s)));
+                }
                 if (verbose) commonArgs.Add("--verbose");
 
                 list = RunMultiProcessWorkers(
@@ -583,10 +614,16 @@ namespace NoMadCity.AiSim
                     });
 
                     var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
-                    bool useMixedRoutes = string.IsNullOrWhiteSpace(policyConfig) &&
+                    Dictionary<string, IBotPolicy> perGamePolicyCache = null;
+                    if (seatConfigSpecs != null)
+                    {
+                        perGamePolicyCache = new Dictionary<string, IBotPolicy>(StringComparer.Ordinal);
+                    }
+                    bool useMixedRoutes = seatConfigSpecs == null &&
+                                          string.IsNullOrWhiteSpace(policyConfig) &&
                                           string.Equals(policyId, "hard_mix", StringComparison.OrdinalIgnoreCase);
                     var assignedRoutes = useMixedRoutes ? BotDifficultyCatalog.AssignRoutesForBots(players, seed) : null;
-                    var sharedPolicy = useMixedRoutes ? null : CreatePolicy(policyId, headless.MapQuery, policyConfig);
+                    var sharedPolicy = (seatConfigSpecs != null || useMixedRoutes) ? null : CreatePolicy(policyId, headless.MapQuery, policyConfig);
                     var stepSw = Stopwatch.StartNew();
                     int stepCounter = 0;
                     if (verbose)
@@ -602,9 +639,26 @@ namespace NoMadCity.AiSim
                     }
                     for (int p = 1; p <= players; p++)
                     {
-                        var seatPolicy = useMixedRoutes
-                            ? BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1], headless.MapQuery)
-                            : sharedPolicy;
+                        IBotPolicy seatPolicy;
+                        if (seatConfigSpecs != null)
+                        {
+                            string spec = seatConfigSpecs[p - 1];
+                            if (!perGamePolicyCache.TryGetValue(spec, out seatPolicy))
+                            {
+                                seatPolicy = File.Exists(spec)
+                                    ? CreatePolicy(policyId, headless.MapQuery, spec)
+                                    : CreatePolicy(spec, headless.MapQuery, null);
+                                perGamePolicyCache[spec] = seatPolicy;
+                            }
+                        }
+                        else if (useMixedRoutes)
+                        {
+                            seatPolicy = BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, assignedRoutes[p - 1], headless.MapQuery);
+                        }
+                        else
+                        {
+                            seatPolicy = sharedPolicy;
+                        }
                         coordinator.RegisterBotSeat(p, seatPolicy, seed * 31 + p, headless.Session.State.GameId);
                     }
 
@@ -1687,6 +1741,12 @@ namespace NoMadCity.AiSim
                     BaseScore = fs?.BaseScore ?? 0,
                     RegionScore = fs?.RegionScore ?? 0,
                     ResourceScore = fs?.ResourceScore ?? 0,
+                    Originium = pl.Resources?.Originium ?? 0,
+                    OriginiumShard = pl.Resources?.OriginiumShard ?? 0,
+                    Iron = pl.Resources?.Iron ?? 0,
+                    PureOriginium = pl.Resources?.PureOriginium ?? 0,
+                    GoldVoucher = pl.Resources?.GoldVoucher ?? 0,
+                    NonPureResourceScore = (fs?.ResourceScore ?? 0) - (pl.Resources?.PureOriginium ?? 0),
                     FacilityScore = fs?.FacilityScore ?? 0,
                     CityStyleScore = fs?.CityStyleScore ?? 0,
                     Facilities = stFinal.Map.Facilities.Count(f => f.PlayerId == pl.PlayerId),
@@ -1727,6 +1787,66 @@ namespace NoMadCity.AiSim
                     x.SampleCoverage,
                     TopDisabledReasons = x.DisabledReasons.OrderByDescending(kv => kv.Value).Take(3).ToDictionary(kv => kv.Key, kv => kv.Value)
                 }).ToList();
+
+            var builtByDefId = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var bf in stFinal.Map.Facilities)
+            {
+                if (bf == null || string.IsNullOrEmpty(bf.FacilityCardId)) continue;
+                string fDefId = bf.FacilityCardId;
+                var fItem = stFinal.ItemZones?.Items?.FirstOrDefault(it => it != null && it.ItemId == bf.FacilityCardId);
+                if (fItem != null && !string.IsNullOrEmpty(fItem.DefinitionId))
+                    fDefId = fItem.DefinitionId;
+                builtByDefId.TryGetValue(fDefId, out int bCnt);
+                builtByDefId[fDefId] = bCnt + 1;
+            }
+
+            var remainingSupplyByDefId = new Dictionary<string, int>(StringComparer.Ordinal);
+            int remainingDeckCount = 0;
+            if (stFinal.ItemZones?.Zones != null && stFinal.ItemZones.Items != null)
+            {
+                var supplyZoneIds = new HashSet<string>(
+                    stFinal.ItemZones.Zones
+                        .Where(z => z != null &&
+                                    (z.TemplateId == "core.zone.facility_supply" ||
+                                     (z.LocalZoneId ?? string.Empty).StartsWith("facility_supply", StringComparison.Ordinal)))
+                        .Select(z => z.ZoneId),
+                    StringComparer.Ordinal);
+                var deckZoneIds = new HashSet<string>(
+                    stFinal.ItemZones.Zones
+                        .Where(z => z != null &&
+                                    (z.TemplateId == "core.zone.facility_deck" ||
+                                     string.Equals(z.LocalZoneId, "facility_deck", StringComparison.Ordinal)))
+                        .Select(z => z.ZoneId),
+                    StringComparer.Ordinal);
+                foreach (var it in stFinal.ItemZones.Items)
+                {
+                    if (it == null) continue;
+                    if (supplyZoneIds.Contains(it.ZoneId))
+                    {
+                        string fDef = !string.IsNullOrEmpty(it.DefinitionId) ? it.DefinitionId : (it.ItemId ?? string.Empty);
+                        if (!string.IsNullOrEmpty(fDef))
+                        {
+                            remainingSupplyByDefId.TryGetValue(fDef, out int sCnt);
+                            remainingSupplyByDefId[fDef] = sCnt + 1;
+                        }
+                    }
+                    else if (deckZoneIds.Contains(it.ZoneId))
+                    {
+                        remainingDeckCount++;
+                    }
+                }
+            }
+            else
+            {
+                foreach (string fid in stFinal.Decks.FacilitySupply)
+                {
+                    if (string.IsNullOrEmpty(fid)) continue;
+                    string fDef = stFinal.ItemZones?.Items?.FirstOrDefault(it => it != null && it.ItemId == fid)?.DefinitionId ?? fid;
+                    remainingSupplyByDefId.TryGetValue(fDef, out int sCnt);
+                    remainingSupplyByDefId[fDef] = sCnt + 1;
+                }
+                remainingDeckCount = stFinal.Decks.FacilityDeck.Count;
+            }
 
             var report = new
             {
@@ -1780,6 +1900,12 @@ namespace NoMadCity.AiSim
                     UseModeByCard = charUseModeByCard.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
                     DeclineEffectBySource = declineBySource.OrderByDescending(kv => kv.Value.Declined).ThenByDescending(kv => kv.Value.Accepted)
                         .ToDictionary(kv => kv.Key, kv => new { kv.Value.Accepted, kv.Value.Declined })
+                },
+                FacilityUtilization = new
+                {
+                    BuiltByDefId = builtByDefId.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                    RemainingSupplyByDefId = remainingSupplyByDefId.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                    RemainingDeckCount = remainingDeckCount
                 },
                 AbilityActions = abilityRows
             };

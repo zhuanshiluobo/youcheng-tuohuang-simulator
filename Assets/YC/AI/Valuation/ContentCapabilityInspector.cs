@@ -196,14 +196,7 @@ namespace YC.AI.Valuation
                     double rawVal = sum != null && sum.CoverageLevel != ValuationCoverageLevel.Uncovered
                         ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, effVp, view, playerId, round, overflowActionValue)
                         : 0.0;
-                    if (isDeptReward && lv >= 3)
-                    {
-                        rawVal = Math.Max(rawVal, dispatchUnitValue);
-                    }
-                    double lvVal;
-                    if (isSpecial) lvVal = Math.Max(6.0 + lv * 4.5, rawVal + lv * 2.0);
-                    else if (isReward) lvVal = Math.Max(isDeptReward ? (8.0 + lv * 3.0) : (7.0 + lv * 3.0), Math.Max(rawVal, lv >= 5 ? 2.5 * scoreUnit : 0.0));
-                    else lvVal = rawVal;
+                    double lvVal = isSpecial ? (rawVal > 0.0 ? rawVal + lv * 2.0 : rawVal) : rawVal;
 
                     double w = dist == 1 ? 1.00 : dist == 2 ? 0.65 : dist == 3 ? 0.42 : dist == 4 ? 0.27 : 0.18;
                     if (dist > maxReachable) w *= 0.25;
@@ -321,8 +314,7 @@ namespace YC.AI.Valuation
             string cardInstanceId = "",
             bool checkCurrentAffordability = true)
         {
-            const double NeutralFaceBaseline = 14.0;
-            if (string.IsNullOrEmpty(cardDefId)) return NeutralFaceBaseline;
+            if (string.IsNullOrEmpty(cardDefId)) return 0.0;
 
             var effVp = vp ?? new ValueProfileService();
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
@@ -334,7 +326,7 @@ namespace YC.AI.Valuation
                 ? (def?.StrategyAbilityId ?? ("character." + cardDefId + ".strategy"))
                 : (def?.TacticAbilityId ?? ("character." + cardDefId + ".tactic"));
 
-            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 0.0;
             CandidateEffectSummary resolvedSum = null;
 
             // 1. 优先从冻结 EffectRegistry 实时预览该角色面编排的 EffectSpec（immediate + cleanup），官方与 DIY 通用
@@ -415,29 +407,10 @@ namespace YC.AI.Valuation
                 }
             }
 
-            // 2. 若未能实时预览 Spec（如纯静态测试未挂载完整 EffectRegistry），查 SHA-256 强绑定注册表
-            if (resolvedSum == null)
-            {
-                string[] luaKeys =
-                {
-                    cardDefId + "." + mode,
-                    abilityId,
-                    "operator." + cardDefId + "." + mode
-                };
-                foreach (string lk in luaKeys)
-                {
-                    if (!string.IsNullOrEmpty(lk) && EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(lk, out var luaSum))
-                    {
-                        resolvedSum = luaSum;
-                        break;
-                    }
-                }
-            }
-
             if (resolvedSum != null)
             {
                 if (checkCurrentAffordability && !EffectSpecValuationAnalyzer.CanAffordDelta(self?.Resources, resolvedSum.SelfDelta))
-                    return 2.0;
+                    return 0.0;
 
                 double val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(resolvedSum, effVp, view, playerId, round, overflowVal);
 
@@ -455,13 +428,9 @@ namespace YC.AI.Valuation
                     double staticSpec = resolvedSum.SelfDelta.EnterpriseSpecialCount * effVp.GetEffectValue("enterprise.special", round);
                     var allEntStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, playerId);
                     double realSpec = entFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
-                        previewState, view, playerId, allEntStates, effVp, strategicContext, out bool hasSpec,
+                        previewState, view, playerId, allEntStates, effVp, strategicContext, out _,
                         topCount: resolvedSum.SelfDelta.EnterpriseSpecialCount,
                         bonusLevelsBeforeSpecial: resolvedSum.SelfDelta.EnterpriseUpgradeCount);
-                    if (!hasSpec && resolvedSum.SelfDelta.EnterpriseUpgradeCount > 0)
-                    {
-                        realSpec = 12.0;
-                    }
                     val = val - staticSpec + realSpec;
                 }
 
@@ -489,41 +458,10 @@ namespace YC.AI.Valuation
                     val *= Math.Min(1.6, 1.0 + Math.Max(0, 8 - round) * 0.12);
                 }
 
-                return Math.Max(4.0, val);
+                return val;
             }
 
-            // 3. 基础内置角色枚举回退（仅当 EffectRegistry 与 LuaSummaryBindings 均未覆盖时）
-            if (def != null)
-            {
-                var kind = mode == CharacterEffectModes.Strategy ? def.StrategyEffect : def.TacticEffect;
-                switch (kind)
-                {
-                    case CharacterCardEffectKind.LiskarmSecurityProtocol: return 20.0;
-                    case CharacterCardEffectKind.LiskarmControlPosition: return 15.0;
-                    case CharacterCardEffectKind.ElysiumLogistics: return round <= 4 ? 14.0 : 9.0;
-                    case CharacterCardEffectKind.ElysiumNavigation: return 14.5;
-                    case CharacterCardEffectKind.TexasSpecialDelivery: return 15.0;
-                    case CharacterCardEffectKind.TexasRemoveAndDoubleMove: return 18.0;
-                    case CharacterCardEffectKind.TinManEstablishPrestige:
-                        if (!checkCurrentAffordability) return 22.0;
-                        int curG = self?.Resources?.GoldVoucher ?? 0;
-                        return curG >= 27 ? 28.0 : curG >= 12 ? 23.0 : 16.5;
-                    case CharacterCardEffectKind.TinManDeepPlanning:
-                    {
-                        int liveDiscard = strategicContext?.CardTracker?.OwnDiscardCount ?? 0;
-                        if (!checkCurrentAffordability)
-                        {
-                            int totalDeck = strategicContext?.CardTracker?.OwnTotalCharacterCount ?? 5;
-                            return totalDeck >= 6 ? 15.0 + (totalDeck - 5) * 3.5 : 15.0;
-                        }
-                        return liveDiscard <= 0 ? 5.0 : Math.Min(42.0, 4.0 + liveDiscard * 6.0);
-                    }
-                    case CharacterCardEffectKind.CannotTradeChannel: return round <= 4 ? 13.5 : 10.0;
-                    case CharacterCardEffectKind.CannotRequisition: return 13.0;
-                }
-            }
-
-            return NeutralFaceBaseline;
+            return 0.0;
         }
 
         public double EstimateCharacterDefinitionValue(
@@ -577,18 +515,6 @@ namespace YC.AI.Valuation
                         break;
                     }
                 }
-
-                string[] luaKeys = { cardDefId + "." + mode, abilityId, "operator." + cardDefId + "." + mode };
-                foreach (string lk in luaKeys)
-                {
-                    if (!string.IsNullOrEmpty(lk) && EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(lk, out var luaSum) &&
-                        luaSum?.SelfDelta != null && luaSum.SelfDelta.EnterpriseSpecialCount > 0)
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (found) break;
             }
 
             if (canCache)
@@ -662,17 +588,6 @@ namespace YC.AI.Valuation
                     sum = specAnalyzer.AnalyzeSpecs(merged, view, playerId, round, effVp, cacheKey: "char_cap:" + abId, sourceDefinitionId: abId,
                         effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
                 }
-                else
-                {
-                    foreach (string lk in new[] { cardDefId + "." + mode, abId, "operator." + cardDefId + "." + mode })
-                    {
-                        if (EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(lk, out var luaSum))
-                        {
-                            sum = luaSum;
-                            break;
-                        }
-                    }
-                }
 
                 if (sum != null)
                 {
@@ -713,7 +628,7 @@ namespace YC.AI.Valuation
                     if (!listensRemove) continue;
 
                     double placeRef = effVp.GetEffectReferenceValue("influence.place");
-                    double bonus = 4.5;
+                    double bonus = 0.0;
                     if (previewState != null && !string.IsNullOrEmpty(decl.HandlerRef) &&
                         effectRegistry.TryPreviewAbilitySourceHandlerSpecs(previewState, decl.AbilityId, playerId, string.Empty, decl.ActiveFaceId, out var handlerSpecs) &&
                         handlerSpecs != null && handlerSpecs.Count > 0)
@@ -721,9 +636,9 @@ namespace YC.AI.Valuation
                         var hSum = specAnalyzer.AnalyzeSpecs(handlerSpecs, view, playerId, round, effVp, cacheKey: "trig_rem:" + decl.AbilityId,
                             effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
                         double net = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(hSum, effVp, view, playerId, round);
-                        if (net > 1.0)
+                        if (net > 0.0)
                         {
-                            bonus = Math.Max(4.5, Math.Min(placeRef, net * 0.7));
+                            bonus = Math.Min(placeRef, net * 0.7);
                         }
                         else if (hSum.SelfDelta.PlaceInfluenceCount > 0)
                         {
@@ -1275,7 +1190,7 @@ namespace YC.AI.Valuation
                         }
                     }
                 }
-                // 结构化被动触发协同：例如观察移除影响力、终局计分倍率提升、资源支付替代
+                // 结构化被动触发协同：例如观察移除影响力、终局计分倍率提升、资源支付替代、免扣采/异地迁城与替身投放
                 if (d.ObservedEvents != null &&
                     (d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved) || d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceReplaced)))
                 {
@@ -1283,10 +1198,23 @@ namespace YC.AI.Valuation
                     analyzedSummary.MechanismScoreBonus += 11.0 * synScale;
                     anyQuantified = true;
                 }
-                if (d.QueryKinds != null && d.QueryKinds.Contains("scoringModifiers.v1"))
+                if (d.QueryKinds != null)
                 {
-                    analyzedSummary.MechanismScoreBonus += 10.0;
-                    anyQuantified = true;
+                    if (d.QueryKinds.Contains("scoringModifiers.v1"))
+                    {
+                        analyzedSummary.MechanismScoreBonus += 10.0;
+                        anyQuantified = true;
+                    }
+                    if (d.QueryKinds.Contains("collection_free_locations.v1"))
+                    {
+                        analyzedSummary.MechanismScoreBonus += 10.0;
+                        anyQuantified = true;
+                    }
+                    if (d.QueryKinds.Contains("city_destination.v1"))
+                    {
+                        analyzedSummary.MechanismScoreBonus += 8.0;
+                        anyQuantified = true;
+                    }
                 }
             }
             if (!anyQuantified && !string.IsNullOrEmpty(faceId) &&
@@ -1306,6 +1234,15 @@ namespace YC.AI.Valuation
                     ignoreCurrentAffordability: true);
                 EffectSpecValuationAnalyzer.MergeSummary(analyzedSummary, dps);
                 if (dps.CoverageLevel != ValuationCoverageLevel.Uncovered) anyQuantified = true;
+            }
+
+            if (!string.IsNullOrEmpty(faceDefId) &&
+                faceDefId.StartsWith("entrepreneur.round.P.", StringComparison.Ordinal) &&
+                analyzedSummary.SelfDelta.RemoveOwnInfluenceCount > 0)
+            {
+                // 保罗替身棋子离场后自动在城市补充普通棋子（抵消 P01/P02 自我移除的影响力净损）
+                analyzedSummary.MechanismScoreBonus += 9.5 * analyzedSummary.SelfDelta.RemoveOwnInfluenceCount;
+                anyQuantified = true;
             }
 
             if (anyQuantified)
@@ -1380,6 +1317,15 @@ namespace YC.AI.Valuation
                 {
                     if (d == null) continue;
                     if (d.ObservedEvents != null && d.ObservedEvents.Count > 0) total += 4.0;
+                    if (d.QueryKinds != null && d.QueryKinds.Contains("influence_place_attaching.v1"))
+                        total += 6.0;
+                    if (d.ObservedEvents != null &&
+                        d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved) &&
+                        d.ResponseKinds != null &&
+                        d.ResponseKinds.Count > 0)
+                    {
+                        total += 4.5;
+                    }
                     if (d.Actions != null && d.Actions.Count > 0)
                     {
                         total += d.Actions.Count * 4.5;
@@ -1458,7 +1404,7 @@ namespace YC.AI.Valuation
                         if (v > bestFace) bestFace = v;
                     }
                     double roundWeight = grp.RoundNumber <= 1 ? 0.45 : grp.RoundNumber <= 3 ? 0.35 : grp.RoundNumber <= 5 ? 0.25 : 0.18;
-                    total += Math.Min(35.0, Math.Max(4.0, bestFace)) * roundWeight;
+                    total += Math.Min(35.0, bestFace) * roundWeight;
                 }
             }
 

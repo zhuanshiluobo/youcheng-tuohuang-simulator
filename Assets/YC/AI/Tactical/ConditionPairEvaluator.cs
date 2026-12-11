@@ -101,43 +101,15 @@ namespace YC.AI.Tactical
                 leftCost = ExtractNodeAssetDelta(ownerNode);
             }
 
-            if (round >= 7 && !leftCost.IsZero())
-            {
-                var negCost = new AssetDelta
-                {
-                    Originium = -leftCost.Originium,
-                    OriginiumShard = -leftCost.OriginiumShard,
-                    Iron = -leftCost.Iron,
-                    PureOriginium = -leftCost.PureOriginium,
-                    GoldVoucher = -leftCost.GoldVoucher,
-                    Score = -leftCost.Score,
-                    PlaceInfluenceCount = -leftCost.PlaceInfluenceCount,
-                    RemoveInfluenceCount = -leftCost.RemoveInfluenceCount,
-                    RemoveOwnInfluenceCount = -leftCost.RemoveOwnInfluenceCount,
-                    DelayedRemoveOwnInfluenceCount = -leftCost.DelayedRemoveOwnInfluenceCount,
-                    ReplaceInfluenceCount = -leftCost.ReplaceInfluenceCount,
-                    MoveInfluenceCount = -leftCost.MoveInfluenceCount,
-                    MainActionCount = -leftCost.MainActionCount,
-                    EnterpriseUpgradeCount = -leftCost.EnterpriseUpgradeCount,
-                    EnterpriseSpecialCount = -leftCost.EnterpriseSpecialCount,
-                    CoverCharacterCount = -leftCost.CoverCharacterCount,
-                    BuildFacilityCount = -leftCost.BuildFacilityCount
-                };
-                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDeltaWithEndgame(
-                    observation.Self?.Resources, negCost, round, isExchange: false, includeActionBudget: false, useEndgameRounding: true).TotalValue);
-            }
-            else
-            {
-                result.LeftCostValue = Math.Abs(valueProfile.EvaluateDeltaWithEndgame(
-                    observation.Self?.Resources, leftCost, round, isExchange: false, includeActionBudget: false, useEndgameRounding: false).TotalValue);
-            }
+            result.LeftCostValue = Math.Abs(valueProfile.EvaluateDelta(
+                leftCost, round, isExchange: false, includeActionBudget: false).TotalValue);
 
             // 2. 若是玩家已主动选择的主行动/建设支付确认且可支付，不应在支付门口自我反悔
             if ((string.Equals(sourceKind, "main_action", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(authKind, "main_action", StringComparison.OrdinalIgnoreCase)) &&
                 conditionNode == null)
             {
-                result.RightRewardValue = result.LeftCostValue + 8.0;
+                result.RightRewardValue = result.LeftCostValue;
                 return result;
             }
 
@@ -159,7 +131,7 @@ namespace YC.AI.Tactical
                         result.RightSideEmptyOrUnachievable = true;
                         return result;
                     }
-                    result.RightRewardValue = valueProfile.GetEffectReferenceValue("influence.remove");
+                    result.RightRewardValue = valueProfile.GetEffectValue("influence.remove", round);
                 }
                 else if (rightType.Contains("place", StringComparison.OrdinalIgnoreCase))
                 {
@@ -168,35 +140,30 @@ namespace YC.AI.Tactical
                         result.RightSideEmptyOrUnachievable = true;
                         return result;
                     }
-                    result.RightRewardValue = valueProfile.GetEffectReferenceValue("influence.place");
+                    result.RightRewardValue = valueProfile.GetEffectValue("influence.place", round);
                 }
                 else if (conditionNode != null ||
                          string.Equals(sourceKind, "condition", StringComparison.OrdinalIgnoreCase) ||
                          (isDeclineGate && !leftCost.IsZero()))
                 {
-                    // 优先复用 SpecAnalyzer 已对候选总结出的右式结构化净值，严禁无视左式成本盲目假定 * 1.15 稳赚
+                    // 仅按 SpecAnalyzer 已解析出的真实结构化净值计算，未解析出收益绝不给 10/12 先验保底
                     var sum = candidate.EffectSummary;
-                    if (sum != null && sum.CoverageLevel == ValuationCoverageLevel.Full &&
-                        (!sum.SelfDelta.IsZero() || Math.Abs(sum.MechanismScoreBonus) > 1e-6))
+                    if (sum != null && (!sum.SelfDelta.IsZero() || Math.Abs(sum.MechanismScoreBonus) > 1e-6))
                     {
-                        double fullNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, valueProfile, view, observation.SeatPlayerId, round);
-                        result.RightRewardValue = fullNet + result.LeftCostValue;
-                    }
-                    else if (leftCost.PureOriginium > 0 || leftCost.Score > 0)
-                    {
-                        result.RightRewardValue = 10.0;
+                        double net = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, valueProfile, view, observation.SeatPlayerId, round);
+                        result.RightRewardValue = net + result.LeftCostValue;
                     }
                     else
                     {
-                        double prior = valueProfile.GetCategoryPrior(sum?.SourceCategory);
-                        result.RightRewardValue = prior > 0.0 ? prior : 12.0;
+                        result.RightRewardValue = 0.0;
                     }
                 }
                 else
                 {
-                    // 无成本的通用可选效果（如可选额外操作/奖励）：积极执行
-                    double prior = valueProfile.GetCategoryPrior(candidate.EffectSummary?.SourceCategory);
-                    result.RightRewardValue = Math.Max(prior, 8.0);
+                    var sum = candidate.EffectSummary;
+                    result.RightRewardValue = sum != null && (!sum.SelfDelta.IsZero() || Math.Abs(sum.MechanismScoreBonus) > 1e-6)
+                        ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, valueProfile, view, observation.SeatPlayerId, round)
+                        : 0.0;
                 }
             }
 

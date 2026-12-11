@@ -486,12 +486,21 @@ namespace YC.Infrastructure.Lua
             try
             {
                 var currentSources = registry.QuerySources(queryContext.State, queryContext.PlayerId);
-                var matchedSource = currentSources?.FirstOrDefault(s =>
-                    s != null &&
-                    ((!string.IsNullOrEmpty(queryContext.SourceItemId) && string.Equals(s.ItemId, queryContext.SourceItemId, StringComparison.Ordinal)) ||
-                     string.Equals(s.AbilityId, queryContext.TargetId, StringComparison.Ordinal) ||
-                     string.Equals(s.AbilityId, definition.AbilityId, StringComparison.Ordinal) ||
-                     (!string.IsNullOrEmpty(queryContext.ActiveFaceId) && string.Equals(s.ActiveFaceId, queryContext.ActiveFaceId, StringComparison.Ordinal))));
+                AbilitySourceRef matchedSource = null;
+                if (currentSources != null)
+                {
+                    matchedSource = currentSources.FirstOrDefault(s =>
+                        s != null &&
+                        (string.Equals(s.AbilityId, queryContext.TargetId, StringComparison.Ordinal) ||
+                         string.Equals(s.AbilityId, definition.AbilityId, StringComparison.Ordinal)) &&
+                        (string.IsNullOrEmpty(queryContext.SourceItemId) || string.Equals(s.ItemId, queryContext.SourceItemId, StringComparison.Ordinal)))
+                        ?? currentSources.FirstOrDefault(s =>
+                        s != null &&
+                        (string.Equals(s.AbilityId, queryContext.TargetId, StringComparison.Ordinal) ||
+                         string.Equals(s.AbilityId, definition.AbilityId, StringComparison.Ordinal) ||
+                         (!string.IsNullOrEmpty(queryContext.SourceItemId) && string.Equals(s.ItemId, queryContext.SourceItemId, StringComparison.Ordinal)) ||
+                         (!string.IsNullOrEmpty(queryContext.ActiveFaceId) && string.Equals(s.ActiveFaceId, queryContext.ActiveFaceId, StringComparison.Ordinal))));
+                }
                 if (matchedSource != null)
                 {
                     invocationContext.SourceFacts = SourceFactsLuaCatalog.Create(queryContext.State, registry, matchedSource, includeCallableActions: false);

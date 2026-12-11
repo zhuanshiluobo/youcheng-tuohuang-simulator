@@ -105,6 +105,7 @@ namespace YC.AI.Strategic
             // 3. 干员特派接受/放弃与退还（T4）：避免把基础角色无条件弃置，优先退还弱牌或基础回收牌
             if (req.Kind == "operator.dispatch.return" || req.Kind == ExpansionSetupFlow.BasicCharacterInteraction)
             {
+                double basicBonus = tactical.ResolveProfileForObservation(observation, strategicContext)?.Profile?.FormulaTuning?.DispatchReturnBasicCardBonus ?? 8.0;
                 var ranked = reqCandidates.Select(c =>
                 {
                     double score = tactical.ScoreCandidate(observation, c, strategicContext, ledger, null).FinalScore;
@@ -113,7 +114,7 @@ namespace YC.AI.Strategic
                         bool isBasic = observation.View.ItemZones?.Items?.Any(i =>
                             c.OptionIds.Contains(i.ItemId) &&
                             YC.Domain.Items.ItemTypeRegistry.CreateBuiltIn().IsAssignableTo(i.TypeId, "core.basic_character_card")) == true;
-                        if (isBasic) score += 8.0; // 基础牌可回收再利用，优先退还
+                        if (isBasic) score += basicBonus; // 基础牌可回收再利用，优先退还
                     }
                     return (Candidate: c, Score: score);
                 }).OrderByDescending(x => x.Score).FirstOrDefault();

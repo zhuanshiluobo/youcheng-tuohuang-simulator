@@ -120,7 +120,7 @@ namespace YC.AI.Config
                     opts.EnableLocalSpatialEval = true;
                     opts.EnableOneStepStyleEval = true;
                     opts.EnableConditionPairEval = true;
-                    opts.EnableEndgameRoundingEval = true;
+                    opts.EnableEndgameRoundingEval = false;
                     opts.EnableStrategicBonus = true;
                     opts.Temperature = 0.0;
                     break;

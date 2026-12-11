@@ -37,23 +37,31 @@ namespace YC.AI.Valuation
 
         public static int ClampRoundIndex(int round)
         {
-            if (round <= 1) return 0;
-            if (round >= 8) return 7;
-            return round - 1;
+            if (round < 0 || round > 8)
+            {
+                throw new ArgumentOutOfRangeException(nameof(round), round, $"回合数必须在 0..8 范围内（0 为开局准备，1..8 为正式回合），实际为 {round}。");
+            }
+            return round == 0 ? 0 : round - 1;
         }
 
         public double GetBaseUnitPrice(AssetValueKind kind)
         {
-            return Profile.ReferencePrices.TryGetValue(kind, out double b) ? b : 0.0;
+            if (Profile.ReferencePrices == null || !Profile.ReferencePrices.TryGetValue(kind, out double b))
+            {
+                throw new KeyNotFoundException($"ReferencePrices 中未配置资产类型 '{kind}'。");
+            }
+            return b;
         }
 
         public double GetConversionRatio(AssetValueKind kind, int round)
         {
-            if (Profile.RoundConversionCurves.TryGetValue(kind, out var curve) && curve != null && curve.Length == 8)
+            if (Profile.RoundConversionCurves == null ||
+                !Profile.RoundConversionCurves.TryGetValue(kind, out var curve) ||
+                curve == null || curve.Length != 8)
             {
-                return curve[ClampRoundIndex(round)];
+                throw new InvalidOperationException($"RoundConversionCurves 中未配置 '{kind}' 或曲线长度不为 8。");
             }
-            return 0.0;
+            return curve[ClampRoundIndex(round)];
         }
 
         public double GetUnitConversionValue(AssetValueKind kind, int round)
@@ -68,25 +76,36 @@ namespace YC.AI.Valuation
 
         public double GetEffectReferenceValue(string effectKey)
         {
-            if (!string.IsNullOrEmpty(effectKey) &&
-                Profile.EffectReferenceValues.TryGetValue(effectKey, out var entry))
+            if (string.IsNullOrWhiteSpace(effectKey) ||
+                Profile.EffectReferenceValues == null ||
+                !Profile.EffectReferenceValues.TryGetValue(effectKey, out var entry) ||
+                entry == null)
             {
-                return entry.DefaultValue;
+                throw new KeyNotFoundException($"EffectReferenceValues 中未注册效果键 '{effectKey}'。");
             }
-            return 0.0;
+            return entry.DefaultValue;
         }
 
         /// <summary>
-        /// 第三层效果回合修正比例 c_eff[effectKey, r]（默认 0.0，保持与第一层静态基准恒等）。
+        /// 第三层效果 8 回合修正比例 c_eff[effectKey, r]（无安全带夹紧；引用未注册效果键或曲线长度非 8 直接抛异常）。
         /// </summary>
         public double GetEffectConversionRatio(string effectKey, int round)
         {
-            if (!string.IsNullOrEmpty(effectKey) &&
-                Profile.EffectRoundCurves != null &&
-                Profile.EffectRoundCurves.TryGetValue(effectKey, out var curve) &&
-                curve != null && curve.Length == 8)
+            int idx = ClampRoundIndex(round);
+            if (string.IsNullOrWhiteSpace(effectKey) ||
+                Profile.EffectReferenceValues == null ||
+                !Profile.EffectReferenceValues.ContainsKey(effectKey))
             {
-                return Math.Max(-0.80, Math.Min(1.00, curve[ClampRoundIndex(round)]));
+                throw new KeyNotFoundException($"GetEffectConversionRatio 引用了未注册的效果键 '{effectKey}'。");
+            }
+            if (Profile.EffectRoundCurves != null &&
+                Profile.EffectRoundCurves.TryGetValue(effectKey, out var curve))
+            {
+                if (curve == null || curve.Length != 8)
+                {
+                    throw new InvalidOperationException($"EffectRoundCurves['{effectKey}'] 为 null 或长度不为 8。");
+                }
+                return curve[idx];
             }
             return 0.0;
         }
@@ -99,29 +118,31 @@ namespace YC.AI.Valuation
             return GetEffectReferenceValue(effectKey) * (1.0 + GetEffectConversionRatio(effectKey, round));
         }
 
-        public double GetSpecialMarkerValue(string markerDefinitionId, int round = 1)
+        public bool TryGetSpecialMarkerValue(string markerDefinitionId, int round, out double value)
         {
-            if (string.IsNullOrEmpty(markerDefinitionId) || Profile.SpecialMarkerValues == null)
-                return 0.0;
-            if (Profile.SpecialMarkerValues.TryGetValue(markerDefinitionId, out var def) &&
-                def?.RoundValues != null && def.RoundValues.Length == 8)
+            int idx = ClampRoundIndex(round);
+            if (!string.IsNullOrEmpty(markerDefinitionId) &&
+                Profile.SpecialMarkerValues != null &&
+                Profile.SpecialMarkerValues.TryGetValue(markerDefinitionId, out var def))
             {
-                return def.RoundValues[ClampRoundIndex(round)];
+                if (def?.RoundValues == null || def.RoundValues.Length != 8)
+                {
+                    throw new InvalidOperationException($"SpecialMarkerValues['{markerDefinitionId}'] 的 RoundValues 为 null 或长度不为 8。");
+                }
+                value = def.RoundValues[idx];
+                return true;
             }
-            return 0.0;
+            value = 0.0;
+            return false;
         }
 
-        public double GetCategoryPrior(string sourceCategory)
+        public double GetSpecialMarkerValue(string markerDefinitionId, int round = 1)
         {
-            if (!string.IsNullOrEmpty(sourceCategory))
+            if (!TryGetSpecialMarkerValue(markerDefinitionId, round, out double value))
             {
-                if (Profile.CategoryFallbackPriors.TryGetValue(sourceCategory, out double exact))
-                    return exact;
-                int colon = sourceCategory.IndexOf(':');
-                if (colon > 0 && Profile.CategoryFallbackPriors.TryGetValue(sourceCategory.Substring(0, colon), out double prefix))
-                    return prefix;
+                throw new KeyNotFoundException($"SpecialMarkerValues 中未注册特殊标记 '{markerDefinitionId}'。");
             }
-            return Profile.CategoryFallbackPriors.TryGetValue("unknown", out double fallback) ? fallback : 0.0;
+            return value;
         }
 
         /// <summary>
@@ -173,7 +194,8 @@ namespace YC.AI.Valuation
                     // 1) 先下子 + 收尾拔自己：等价于 1 次 move + 1 轮当回合采集/控区租期红利；
                     // 2) 拔自己 + 下子（立即）：严格等价于 1 次 move。
                     double moveRef = GetEffectValue("influence.move", round);
-                    double rentalBonus = round <= 6 ? 3.0 : 2.0;
+                    var ft = Profile.FormulaTuning ?? new TacticalFormulaParams();
+                    double rentalBonus = round <= 6 ? ft.DelayedRemoveRentalBonusEarly : ft.DelayedRemoveRentalBonusLate;
 
                     int pairDel = Math.Min(place, remOwnDel);
                     if (pairDel > 0)
@@ -201,7 +223,7 @@ namespace YC.AI.Valuation
                 if (leftoverRemOwn > 0)
                 {
                     double ownCost = GetEffectValue("influence.remove_own", round);
-                    result.BaseNetValue += leftoverRemOwn * (ownCost < 0.0 ? ownCost : -10.0);
+                    result.BaseNetValue += leftoverRemOwn * ownCost;
                 }
             }
 
@@ -264,7 +286,7 @@ namespace YC.AI.Valuation
         }
 
         /// <summary>
-        /// 统一资产与行为净值评估（含 R7–R8 终局资源阶跃取整与非资源行动项保留）。
+        /// 统一资产与行为净值评估（已关闭 R7–R8 终局阶跃取整覆盖，全程统一走 8 回合曲线计价）。
         /// </summary>
         public AssetValuationBreakdown EvaluateDeltaWithEndgame(
             ResourceSet currentInventory,
@@ -272,38 +294,10 @@ namespace YC.AI.Valuation
             int round,
             bool isExchange = false,
             bool includeActionBudget = false,
-            bool useEndgameRounding = true)
+            bool useEndgameRounding = false)
         {
             if (delta == null || delta.IsZero()) return new AssetValuationBreakdown();
-            int r = Math.Max(1, round);
-            if (useEndgameRounding && r >= 7)
-            {
-                var rounding = EvaluateEndgameRoundingDelta(currentInventory, delta);
-                var nonResourceDelta = new AssetDelta
-                {
-                    PlaceInfluenceCount = delta.PlaceInfluenceCount,
-                    RemoveInfluenceCount = delta.RemoveInfluenceCount,
-                    RemoveOwnInfluenceCount = delta.RemoveOwnInfluenceCount,
-                    DelayedRemoveOwnInfluenceCount = delta.DelayedRemoveOwnInfluenceCount,
-                    ReplaceInfluenceCount = delta.ReplaceInfluenceCount,
-                    MoveInfluenceCount = delta.MoveInfluenceCount,
-                    MainActionCount = delta.MainActionCount,
-                    EnterpriseUpgradeCount = delta.EnterpriseUpgradeCount,
-                    EnterpriseSpecialCount = delta.EnterpriseSpecialCount,
-                    CoverCharacterCount = delta.CoverCharacterCount,
-                    BuildFacilityCount = delta.BuildFacilityCount
-                };
-                var effVal = nonResourceDelta.IsZero()
-                    ? new AssetValuationBreakdown()
-                    : EvaluateDelta(nonResourceDelta, r, isExchange: false, includeActionBudget: includeActionBudget);
-                return new AssetValuationBreakdown
-                {
-                    BaseNetValue = rounding.BaseNetValue + effVal.BaseNetValue,
-                    ConversionDelta = effVal.ConversionDelta
-                };
-            }
-
-            return EvaluateDelta(delta, r, isExchange, includeActionBudget);
+            return EvaluateDelta(delta, round, isExchange, includeActionBudget);
         }
 
         /// <summary>

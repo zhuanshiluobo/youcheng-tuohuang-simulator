@@ -241,21 +241,46 @@ namespace YC.AI.Adapters
                 BotRouteCandidateBuilder.EnumerateExploreCandidates(ctx, clientState, output);
             }
 
-            // H. 调度影响力
+            // H. 调度影响力（过滤企业棋子，并按同物理类型共享合法目标或逐枚查询以兼容混合专属指示物）
             var ownInfluences = canDispatch
-                ? clientState.Map.Influences.Where(i => i.PlayerId == playerId).ToList()
+                ? clientState.Map.Influences.Where(i => i != null && i.PlayerId == playerId && i.OwnerSubject?.SubjectType != "company").ToList()
                 : new List<InfluencePlacement>();
             if (ownInfluences.Count > 0)
             {
                 bool legacyProjectionActive = ItemZoneLegacyProjection.IsActive(clientState);
-                IReadOnlyList<string> sharedMoveTargets = legacyProjectionActive
-                    ? ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, InfluenceIdentity.GetStableId(clientState, ownInfluences[0]))
+                var sharedMoveTargetsByType = legacyProjectionActive
+                    ? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
                     : null;
+                Dictionary<string, string> itemTypeById = null;
+                if (sharedMoveTargetsByType != null && clientState.ItemZones?.Items != null)
+                {
+                    itemTypeById = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var it in clientState.ItemZones.Items)
+                    {
+                        if (it != null && !string.IsNullOrEmpty(it.ItemId))
+                            itemTypeById[it.ItemId] = it.TypeId ?? string.Empty;
+                    }
+                }
 
                 foreach (var inf in ownInfluences)
                 {
                     string stableId = InfluenceIdentity.GetStableId(clientState, inf);
-                    var moveTargets = sharedMoveTargets ?? ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
+                    IReadOnlyList<string> moveTargets;
+                    if (sharedMoveTargetsByType != null)
+                    {
+                        string typeKey = itemTypeById != null && itemTypeById.TryGetValue(stableId, out string tId)
+                            ? tId
+                            : string.Empty;
+                        if (!sharedMoveTargetsByType.TryGetValue(typeKey, out moveTargets))
+                        {
+                            moveTargets = ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
+                            sharedMoveTargetsByType[typeKey] = moveTargets;
+                        }
+                    }
+                    else
+                    {
+                        moveTargets = ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
+                    }
                     foreach (string targetSlot in moveTargets)
                     {
                         if (string.Equals(targetSlot, inf.SlotId, StringComparison.Ordinal)) continue;
@@ -666,32 +691,29 @@ namespace YC.AI.Adapters
 
                         bool anyPayValid = validPayModes.Count > 0;
                         Dictionary<int, FacilityBuildSlotCandidate> observedSlots = null;
-                        CandidateEffectSummary parsedEntryBonus = null;
-                        bool entryFullyQuantified = false;
                         bool hasEntry = facilityDef != null && facilityDef.HasEntryEffect;
-                        if (anyPayValid)
+                        if (anyPayValid && useFormalBuildQueries && ctx.EffectRegistry.FacilityBuildQueries != null)
                         {
-                            if (useFormalBuildQueries && ctx.EffectRegistry.FacilityBuildQueries != null)
+                            try
                             {
-                                try
-                                {
-                                    observedSlots = q.GetLegalCityBoardSlots(facilityItemId)
-                                        .ToDictionary(s => s.SlotIndex, s => s);
-                                }
-                                catch
-                                {
-                                    observedSlots = null;
-                                }
+                                observedSlots = q.GetLegalCityBoardSlots(facilityItemId)
+                                    .ToDictionary(s => s.SlotIndex, s => s);
                             }
-
-                            if (hasEntry && ctx.EntFacValuation.TryEvaluateFacilityEntry(
-                                    previewState, ctx.View, ctx.PlayerId, ctx.Round, facilityDef.FacilityId, ctx.ValueProfile,
-                                    out var entrySum, out double entryVal) && entryVal >= 8.0)
+                            catch
                             {
-                                parsedEntryBonus = entrySum;
-                                entryFullyQuantified = true;
+                                observedSlots = null;
                             }
                         }
+                        if (observedSlots != null && observedSlots.Count == 0)
+                        {
+                            validPayModes.Clear();
+                        }
+
+                        double overflowVal = validPayModes.Count > 0
+                            ? (ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0)
+                            : 10.0;
+                        bool slotSensitiveEntry = validPayModes.Count > 0 && hasEntry && (facFeat.HasAdjacencySynergy ||
+                            string.Equals(facilityDef?.EffectId, FacilityCardEffectIds.CopyAdjacentEntryEffect, StringComparison.Ordinal));
 
                         foreach (string payMode in validPayModes)
                         {
@@ -708,6 +730,25 @@ namespace YC.AI.Adapters
                                     foreach (var kv in effectiveCost.Enumerate())
                                         costDelta.AddResource(kv.Key, kv.Value);
                                 }
+                            }
+                            var negCostDelta = CandidateEvaluationContext.NegateDelta(costDelta);
+
+                            CandidateEffectSummary payParsedEntryBonus = null;
+                            bool payEntryQuantified = false;
+                            if (hasEntry && !slotSensitiveEntry &&
+                                ctx.EntFacValuation.TryEvaluateFacilityEntry(
+                                    previewState, ctx.View, ctx.PlayerId, ctx.Round, facilityDef.FacilityId, ctx.ValueProfile,
+                                    out var baseEntrySum, out double baseEntryVal,
+                                    overflowActionValue: overflowVal,
+                                    sourceSlotIndex: null,
+                                    pendingCostDelta: negCostDelta,
+                                    extraOccupiedBoardSlots: 1,
+                                    excludeFacilityItemId: facilityItemId) &&
+                                baseEntrySum != null &&
+                                (baseEntrySum.CoverageLevel == ValuationCoverageLevel.Full || baseEntryVal >= 8.0))
+                            {
+                                payParsedEntryBonus = baseEntrySum;
+                                payEntryQuantified = true;
                             }
 
                             for (int slot = 0; slot < BuildFacilityService.CityBoardSlotCount; slot++)
@@ -761,10 +802,17 @@ namespace YC.AI.Adapters
                                     int reqCount = Math.Max(1, checked((int)(slotObs.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "requiredCount")?.Value?.IntegerValue ?? 1)));
                                     if (string.Equals(filter, "self", StringComparison.OrdinalIgnoreCase))
                                     {
+                                        int ownOnBoard = ctx.View?.Map?.Influences?.Count(i =>
+                                            i != null && i.PlayerId == ctx.PlayerId && i.OwnerSubject?.SubjectType != "company") ?? 0;
+                                        if (ownOnBoard < reqCount)
+                                            continue;
                                         selfDelta.RemoveOwnInfluenceCount += reqCount;
                                     }
                                     else if (string.Equals(filter, "any", StringComparison.OrdinalIgnoreCase))
                                     {
+                                        int totalOnBoard = ctx.View?.Map?.Influences?.Count(i => i != null && i.PlayerId > 0) ?? 0;
+                                        if (totalOnBoard < reqCount)
+                                            continue;
                                         int oppOnBoard = ctx.View?.Map?.Influences?.Count(i => i != null && i.PlayerId > 0 && i.PlayerId != ctx.PlayerId) ?? 0;
                                         if (oppOnBoard < reqCount)
                                             selfDelta.RemoveOwnInfluenceCount += (reqCount - oppOnBoard);
@@ -799,17 +847,40 @@ namespace YC.AI.Adapters
                                     bool isPrimaryReserved = boardPlanBuild.ReservedPrimarySlots != null &&
                                                              boardPlanBuild.ReservedPrimarySlots.Contains(slot);
                                     bool isDeclarableSlot = readyDeclarableSlots != null && readyDeclarableSlots.Contains(slot);
-                                    if (isDeclarableSlot || isPrimaryReserved)
+                                    if (isDeclarableSlot)
                                         buildStratBonus -= 12.0;
+                                    else if (isPrimaryReserved && ctx.Round <= 5)
+                                        buildStratBonus -= 6.0;
                                 }
                                 if (isOverlayBuild && ctx.StrategicContext?.EntrepreneurPlan != null)
                                 {
                                     var epM = ctx.StrategicContext.EntrepreneurPlan;
                                     int slotStackDepth = ctx.View?.Map?.Facilities?.Count(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex == slot) ?? 0;
+                                    int maxStackDepth = 0;
+                                    if (ctx.View?.Map?.Facilities != null)
+                                    {
+                                        maxStackDepth = ctx.View.Map.Facilities
+                                            .Where(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex >= 0)
+                                            .GroupBy(f => f.CityBoardSlotIndex)
+                                            .Select(g => g.Count())
+                                            .DefaultIfEmpty(0)
+                                            .Max();
+                                    }
                                     if (epM.PreferTallSingleStack && slotStackDepth > 0)
-                                        buildStratBonus += 4.5 * slotStackDepth;
+                                    {
+                                        if (slotStackDepth >= maxStackDepth)
+                                            buildStratBonus += 19.5 + Math.Min(3, slotStackDepth) * 2.5;
+                                        else
+                                            buildStratBonus += 4.0;
+                                    }
                                     else if (epM.PreferWideMultipleStacks && slotStackDepth > 0)
-                                        buildStratBonus += slotStackDepth == 1 ? 4.5 : -1.5;
+                                    {
+                                        buildStratBonus += slotStackDepth == 1 ? 14.5 : -2.0;
+                                    }
+                                    else if (epM.HasBlueprintStackPlan && slotStackDepth > 0 && ctx.Round >= 3 && slotStackDepth >= maxStackDepth)
+                                    {
+                                        buildStratBonus += 6.0;
+                                    }
                                 }
                                 if (boardPlanBuild?.HoldLowScoreUrbanizationForDualTowers == true &&
                                     facilityDef != null &&
@@ -835,6 +906,28 @@ namespace YC.AI.Adapters
                                         buildStratBonus -= 10.0;
                                 }
 
+                                CandidateEffectSummary slotEntryBonus = payParsedEntryBonus;
+                                bool slotEntryQuantified = payEntryQuantified;
+                                if (hasEntry && (slotSensitiveEntry || (isOverlayBuild && facFeat.HasExtraBuild)))
+                                {
+                                    slotEntryBonus = null;
+                                    slotEntryQuantified = false;
+                                    if (ctx.EntFacValuation.TryEvaluateFacilityEntry(
+                                            previewState, ctx.View, ctx.PlayerId, ctx.Round, facilityDef.FacilityId, ctx.ValueProfile,
+                                            out var sSum, out double sVal,
+                                            overflowActionValue: overflowVal,
+                                            sourceSlotIndex: slot,
+                                            pendingCostDelta: negCostDelta,
+                                            extraOccupiedBoardSlots: isOverlayBuild ? 0 : 1,
+                                            excludeFacilityItemId: facilityItemId) &&
+                                        sSum != null &&
+                                        (sSum.CoverageLevel == ValuationCoverageLevel.Full || sVal >= 8.0))
+                                    {
+                                        slotEntryBonus = sSum;
+                                        slotEntryQuantified = true;
+                                    }
+                                }
+
                                 var buildSummary = new CandidateEffectSummary
                                 {
                                     SourceCategory = hasEntry ? "facility.entry_effect" : "build_facility",
@@ -845,12 +938,12 @@ namespace YC.AI.Adapters
                                     SelfDelta = selfDelta,
                                     MechanismScoreBonus = buildStratBonus,
                                     ConsumesMainAction = true,
-                                    CoverageLevel = facilityDef == null || (hasEntry && !entryFullyQuantified) ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full,
-                                    CoverageGaps = hasEntry && !entryFullyQuantified ? new List<string> { "facility_entry:" + defId } : new List<string>()
+                                    CoverageLevel = facilityDef == null || (hasEntry && !slotEntryQuantified) ? ValuationCoverageLevel.Partial : ValuationCoverageLevel.Full,
+                                    CoverageGaps = hasEntry && !slotEntryQuantified ? new List<string> { "facility_entry:" + defId } : new List<string>()
                                 };
-                                if (parsedEntryBonus != null)
+                                if (slotEntryBonus != null)
                                 {
-                                    EffectSpecValuationAnalyzer.MergeSummary(buildSummary, parsedEntryBonus);
+                                    EffectSpecValuationAnalyzer.MergeSummary(buildSummary, slotEntryBonus);
                                 }
                                 output.Add(new BotCandidate
                                 {
@@ -1001,17 +1094,40 @@ namespace YC.AI.Adapters
 
                     double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
 
-                    // 1. 优先从冻结 EffectRegistry 实时预览 entryCost + body + entryAfterEffects 的 EffectSpec 树
-                    if (ctx.EffectRegistry != null && preview != null && ability.SourceRef != null && !string.IsNullOrEmpty(actionId) &&
+                    // 1. 优先消费动作级结构化估值预览（PreviewValuation / valuationPreviews），再从 EffectRegistry 实时预览 entryCost + body + entryAfterEffects 的 EffectSpec 树
+                    if (ctx.EffectRegistry != null && preview != null && !string.IsNullOrEmpty(actionId) &&
+                        ctx.EffectRegistry.TryPreviewStructuredValuation(
+                            preview, playerId, actionId, out var actionVpNode,
+                            sourceItemId: ability.SourceRef?.ItemId ?? string.Empty,
+                            activeFaceId: ability.SourceRef?.ActiveFaceId ?? string.Empty) &&
+                        actionVpNode != null)
+                    {
+                        var vpSum = ctx.SpecAnalyzer.AnalyzePreviewNode(
+                            actionVpNode, view, playerId, ctx.Round, ctx.ValueProfile,
+                            isCleanupContext: false, cacheKey: "ab_vp:" + ability.OptionId,
+                            sourceCategory: summary.SourceCategory, sourceDefinitionId: defId,
+                            effectRegistry: ctx.EffectRegistry, previewState: preview,
+                            overflowActionValue: overflowVal);
+                        if (vpSum != null && vpSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, vpSum);
+                            analyzed = true;
+                        }
+                    }
+
+                    if (!analyzed && ctx.EffectRegistry != null && preview != null && ability.SourceRef != null && !string.IsNullOrEmpty(actionId) &&
                         ctx.EffectRegistry.TryPreviewAbilityActionSpecs(preview, ability.SourceRef, actionId, null, out var costSpecs, out var bodySpecs, out var afterSpecs))
                     {
+                        var specStageSummary = new CandidateEffectSummary();
+                        var stageSpecs = new List<EffectSpec>();
+                        bool specStageHasCov = false;
                         if (costSpecs != null && costSpecs.Count > 0)
                         {
                             var costSum = ctx.SpecAnalyzer.AnalyzeSpecs(costSpecs, view, playerId, ctx.Round, ctx.ValueProfile, defaultAsCost: true, cacheKey: "ab_cost:" + ability.OptionId,
                                 effectRegistry: ctx.EffectRegistry, previewState: preview, overflowActionValue: overflowVal);
-                            EffectSpecValuationAnalyzer.MergeSummary(summary, costSum);
-                            combinedSpecs.AddRange(costSpecs);
-                            analyzed = true;
+                            EffectSpecValuationAnalyzer.MergeSummary(specStageSummary, costSum);
+                            stageSpecs.AddRange(costSpecs);
+                            specStageHasCov = true;
                         }
                         if (bodySpecs != null && bodySpecs.Count > 0)
                         {
@@ -1022,28 +1138,44 @@ namespace YC.AI.Adapters
                             var bodySum = ctx.SpecAnalyzer.AnalyzeSpecs(bodySpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_body:" + ability.OptionId,
                                 effectRegistry: ctx.EffectRegistry, previewState: preview, preserveDirectConditionNetValue: singleConditionBody, overflowActionValue: overflowVal,
                                 outerConsumesMainAction: isSpecial);
-                            EffectSpecValuationAnalyzer.MergeSummary(summary, bodySum);
-                            combinedSpecs.AddRange(bodySpecs);
-                            analyzed = bodySum.CoverageLevel != ValuationCoverageLevel.Uncovered || analyzed;
+                            EffectSpecValuationAnalyzer.MergeSummary(specStageSummary, bodySum);
+                            stageSpecs.AddRange(bodySpecs);
+                            specStageHasCov = bodySum.CoverageLevel != ValuationCoverageLevel.Uncovered || specStageHasCov;
                         }
                         if (afterSpecs != null && afterSpecs.Count > 0)
                         {
                             var afterSum = ctx.SpecAnalyzer.AnalyzeSpecs(afterSpecs, view, playerId, ctx.Round, ctx.ValueProfile, cacheKey: "ab_after:" + ability.OptionId,
                                 effectRegistry: ctx.EffectRegistry, previewState: preview, overflowActionValue: overflowVal);
-                            EffectSpecValuationAnalyzer.MergeSummary(summary, afterSum);
-                            combinedSpecs.AddRange(afterSpecs);
-                            analyzed = true;
+                            EffectSpecValuationAnalyzer.MergeSummary(specStageSummary, afterSum);
+                            stageSpecs.AddRange(afterSpecs);
+                            specStageHasCov = true;
                         }
-                    }
 
-                    // 2. 若未完整量化（或无 Registry），叠加 SHA-256 绑定注册表与 SpecialActionDefinition 结构化字段
-                    if (!analyzed &&
-                        ((!string.IsNullOrEmpty(abilityId) && EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(abilityId, out var luaSum)) ||
-                         (!string.IsNullOrEmpty(actionId) && EffectSpecValuationAnalyzer.TryGetBuiltinLuaSummary(actionId, out luaSum))))
-                    {
-                        if (EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, luaSum.SelfDelta))
+                        bool isPartialCostOnly = specStageHasCov && (bodySpecs == null || bodySpecs.Count == 0);
+                        if ((!specStageHasCov || isPartialCostOnly) && !string.IsNullOrEmpty(abilityId) &&
+                            ctx.EffectRegistry.TryPreviewStructuredValuation(
+                                preview, playerId, abilityId, out var abVpNode,
+                                sourceItemId: ability.SourceRef?.ItemId ?? string.Empty,
+                                activeFaceId: ability.SourceRef?.ActiveFaceId ?? string.Empty) &&
+                            abVpNode != null)
                         {
-                            EffectSpecValuationAnalyzer.MergeSummary(summary, luaSum);
+                            var abVpSum = ctx.SpecAnalyzer.AnalyzePreviewNode(
+                                abVpNode, view, playerId, ctx.Round, ctx.ValueProfile,
+                                isCleanupContext: false, cacheKey: "ab_vp_id:" + ability.OptionId,
+                                sourceCategory: summary.SourceCategory, sourceDefinitionId: defId,
+                                effectRegistry: ctx.EffectRegistry, previewState: preview,
+                                overflowActionValue: overflowVal);
+                            if (abVpSum != null && abVpSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                            {
+                                EffectSpecValuationAnalyzer.MergeSummary(summary, abVpSum);
+                                analyzed = true;
+                            }
+                        }
+
+                        if (!analyzed && specStageHasCov)
+                        {
+                            EffectSpecValuationAnalyzer.MergeSummary(summary, specStageSummary);
+                            combinedSpecs.AddRange(stageSpecs);
                             analyzed = true;
                         }
                     }
@@ -1099,7 +1231,7 @@ namespace YC.AI.Adapters
                             }
                             else if (view.Phase == GamePhase.ActionRound2)
                             {
-                                double lostCharVal = 10.0;
+                                double lostCharVal = 0.0;
                                 if (resolvedChar)
                                 {
                                     double sVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
@@ -1111,7 +1243,7 @@ namespace YC.AI.Adapters
                                         ? Math.Max(bestNow, sVal + tVal)
                                         : bestNow;
                                 }
-                                summary.MechanismScoreBonus -= Math.Max(10.0, lostCharVal);
+                                summary.MechanismScoreBonus -= lostCharVal;
                             }
                         }
                     }
@@ -1287,17 +1419,27 @@ namespace YC.AI.Adapters
             {
                 summary.MechanismScoreBonus -= 8.0;
             }
-            if (entPlan.HasGangRecycleLoop && touchesInfluenceMoveOrRemove)
+            if (entPlan.HasGangRecycleLoop)
             {
-                if (entPlan.DeployedGangCount > 0) summary.MechanismScoreBonus += 8.0;
-                else if (entPlan.NonGangAtCityCount >= 2) summary.MechanismScoreBonus += 5.5;
-
-                if (entPlan.HasGangHarvestAction &&
-                    entPlan.DeployedGangCount >= 2 &&
-                    entPlan.NonGangAtCityCount >= 2 &&
-                    (summary.SelfDelta.RemoveOwnInfluenceCount > 0 || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)))
+                if (entPlan.DeployedGangCount > 0 &&
+                    (summary.SelfDelta.RemoveOwnInfluenceCount > 0 || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)) &&
+                    (ctx.Self?.InfluenceSupply ?? 0) > 0)
                 {
-                    summary.MechanismScoreBonus += 3.5 * Math.Min(4, entPlan.DeployedGangCount);
+                    // 保罗帮派棋子离场后自动在城市补充普通影响力（抵消移除己方影响力的 -10 惩罚）
+                    summary.MechanismScoreBonus += 10.0;
+                }
+                if (touchesInfluenceMoveOrRemove)
+                {
+                    if (entPlan.DeployedGangCount > 0) summary.MechanismScoreBonus += 8.0;
+                    else if (entPlan.NonGangAtCityCount >= 2) summary.MechanismScoreBonus += 5.5;
+
+                    if (entPlan.HasGangHarvestAction &&
+                        entPlan.DeployedGangCount >= 2 &&
+                        entPlan.NonGangAtCityCount >= 2 &&
+                        (summary.SelfDelta.RemoveOwnInfluenceCount > 0 || HasSpecType(specs, InfluenceEffectTypeIds.RemoveInfluence)))
+                    {
+                        summary.MechanismScoreBonus += 3.5 * Math.Min(4, entPlan.DeployedGangCount);
+                    }
                 }
             }
         }
@@ -1432,10 +1574,10 @@ namespace YC.AI.Adapters
                 : bestNow + Math.Min(stratNow, tactNow) * 0.10;
 
             bool isAr1 = view != null && view.Phase == GamePhase.ActionRound1;
-            if (!isAr1) return Math.Max(4.0, charNowVal);
+            if (!isAr1) return charNowVal;
 
             double holdThreshold = ComputeAr1CharacterHoldThreshold(ctx, previewState, cardDefId, bestNow);
-            if (holdThreshold <= 1e-6) return Math.Max(4.0, charNowVal);
+            if (holdThreshold <= 1e-6) return charNowVal;
 
             return charNowVal < holdThreshold ? charNowVal - holdThreshold : charNowVal;
         }
