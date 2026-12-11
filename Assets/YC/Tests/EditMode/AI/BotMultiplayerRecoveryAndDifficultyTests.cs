@@ -1140,18 +1140,22 @@ namespace YC.Tests.EditMode.AI
 
             var enterpriseObs = BotObservationBuilder.Build(MakeModeView("standard", "core", "enterprise"), 1);
             var enterpriseProfile = hardAuto.ResolveProfileForObservation(enterpriseObs, new StrategicContext { SeatPlayerId = 1, RouteStance = StrategicRouteStance.RedZone }).Profile;
-            Assert.That(enterpriseProfile.FormulaTuning.RedZoneLocationHarvestMult, Is.EqualTo(1.4369).Within(1e-4));
-            Assert.That(enterpriseProfile.FormulaTuning.OuterZoneLocationHarvestMult, Is.EqualTo(0.7713).Within(1e-4));
+            Assert.That(enterpriseProfile.FormulaTuning.RedZoneLocationHarvestMult, Is.EqualTo(1.0018).Within(1e-4));
+            Assert.That(enterpriseProfile.FormulaTuning.OuterZoneLocationHarvestMult, Is.EqualTo(0.8636).Within(1e-4));
+            Assert.That(enterpriseProfile.FormulaTuning.T1InitialLevel1Weight, Is.EqualTo(1.5480).Within(1e-4));
+            Assert.That(enterpriseProfile.FormulaTuning.T1EarlyAcceleratorBonus, Is.EqualTo(8.1062).Within(1e-4));
 
             var hardRedZone = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
                 BotDifficultyId.Hard, BotRelationStyleId.Vindictive, BotRouteStrategyId.RedZone, mapQuery);
             Assert.That(hardRedZone.Options.FixedRouteStance, Is.EqualTo(StrategicRouteStance.RedZone));
             var infObs = BotObservationBuilder.Build(MakeModeView("standard", "core", "enterprise", "infected"), 1);
             var infRedProfile = hardRedZone.ResolveProfileForObservation(infObs, new StrategicContext { SeatPlayerId = 1 }).Profile;
-            Assert.That(infRedProfile.CityMoveBaseBonus, Is.EqualTo(0.9761).Within(1e-4));
-            Assert.That(infRedProfile.CityStyleGapScale, Is.EqualTo(0.6789).Within(1e-4));
-            Assert.That(infRedProfile.StrategicTuning.EnterpriseCoopBonusScale, Is.EqualTo(1.1200).Within(1e-4));
-            Assert.That(infRedProfile.FormulaTuning.RedZoneLocationHarvestMult, Is.EqualTo(1.3662).Within(1e-4));
+            Assert.That(infRedProfile.CityMoveBaseBonus, Is.EqualTo(0.8179).Within(1e-4));
+            Assert.That(infRedProfile.CityStyleGapScale, Is.EqualTo(0.2375).Within(1e-4));
+            Assert.That(infRedProfile.StrategicTuning.EnterpriseCoopBonusScale, Is.EqualTo(1.5858).Within(1e-4));
+            Assert.That(infRedProfile.FormulaTuning.RedZoneLocationHarvestMult, Is.EqualTo(1.3241).Within(1e-4));
+            Assert.That(infRedProfile.FormulaTuning.T1InitialLevel1Weight, Is.EqualTo(1.9001).Within(1e-4));
+            Assert.That(infRedProfile.FormulaTuning.T1SharedPoolPreference, Is.EqualTo(-3.7484).Within(1e-4));
 
             // 3. 简单难度保留玩家自定义 EffectValueOverrides，同时不泄露第三层回合转化曲线
             var easyCustom = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
