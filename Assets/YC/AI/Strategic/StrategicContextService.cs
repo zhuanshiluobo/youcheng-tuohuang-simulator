@@ -291,18 +291,58 @@ namespace YC.AI.Strategic
             return ctx;
         }
 
+        private static List<(string ItemId, string DefId)> CollectOwnEnterpriseCandidates(BotObservation obs)
+        {
+            var view = obs?.View;
+            var result = new List<(string ItemId, string DefId)>();
+            var seenDefs = new HashSet<string>(StringComparer.Ordinal);
+
+            void AddCandidate(string itemId, string defId)
+            {
+                if (string.IsNullOrEmpty(defId) || !seenDefs.Add(defId))
+                    return;
+                result.Add((itemId ?? string.Empty, defId));
+            }
+
+            var entChoiceReq = obs?.OpenRequests?.FirstOrDefault(r => r != null && r.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction);
+            if (entChoiceReq?.CandidateIds != null)
+            {
+                foreach (string cid in entChoiceReq.CandidateIds)
+                {
+                    if (string.IsNullOrEmpty(cid)) continue;
+                    string resolvedDef = BotCandidateAdapter.ResolveCandidateDefinitionId(view, entChoiceReq, cid);
+                    AddCandidate(cid, !string.IsNullOrEmpty(resolvedDef) ? resolvedDef : cid);
+                }
+            }
+
+            if (view?.Preparation?.OwnEnterpriseCandidates != null)
+            {
+                foreach (var c in view.Preparation.OwnEnterpriseCandidates)
+                {
+                    if (c != null) AddCandidate(c.ItemId, c.DefinitionId);
+                }
+            }
+
+            if (view?.Entrepreneurs?.OwnEnterpriseCandidates != null)
+            {
+                foreach (var c in view.Entrepreneurs.OwnEnterpriseCandidates)
+                {
+                    if (c != null) AddCandidate(c.ItemId, c.DefinitionId);
+                }
+            }
+
+            return result;
+        }
+
         private void EvaluateT0EntrepreneurCombos(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
             var view = obs.View;
             var entReq = obs.OpenRequests.FirstOrDefault(r => r.Kind == EntrepreneurFlow.ChooseInteraction);
             if (entReq == null) return;
 
-            var ownEnterpriseDefs = view.Entrepreneurs?.OwnEnterpriseCandidates?
-                .Select(c => c.DefinitionId)
-                .Where(d => !string.IsNullOrEmpty(d))
-                .Distinct(StringComparer.Ordinal)
-                .ToList() ?? new List<string>();
-            if (ownEnterpriseDefs.Count == 0) ownEnterpriseDefs.Add("enterprise.none");
+            var ownEnterpriseCandidates = CollectOwnEnterpriseCandidates(obs);
+            if (ownEnterpriseCandidates.Count == 0)
+                ownEnterpriseCandidates.Add((string.Empty, "enterprise.none"));
 
             var entrepreneurDefs = entReq.CandidateIds
                 .Select(id => BotCandidateAdapter.ResolveCandidateDefinitionId(view, entReq, id))
@@ -316,15 +356,9 @@ namespace YC.AI.Strategic
             if (seatOrderIdx < 0) seatOrderIdx = 0;
 
             double dispatchUnit = EstimateOperatorDispatchForRound(1);
-            var empFeatMap = new Dictionary<string, EnterpriseCapabilityFeatures>(StringComparer.Ordinal);
-            foreach (string empDef in ownEnterpriseDefs)
-            {
-                if (empDef == "enterprise.none") continue;
-                empFeatMap[empDef] = capabilityInspector.InspectEnterprise(
-                    previewState, view, obs.SeatPlayerId, 1, string.Empty, empDef, 0, ActiveProfile, dispatchUnit);
-            }
 
             ctx.EnterpriseComboScores.Clear();
+            ctx.EnterpriseOpeningScores.Clear();
             foreach (string entDef in entrepreneurDefs)
             {
                 var gapsEnt = new List<string>();
@@ -332,33 +366,27 @@ namespace YC.AI.Strategic
                     previewState, view, obs.SeatPlayerId, entDef, seatOrderIdx, ActiveProfile, gapsEnt);
                 var entFeat = capabilityInspector.InspectEntrepreneur(previewState, view, obs.SeatPlayerId, entDef, ActiveProfile);
 
-                foreach (string empDef in ownEnterpriseDefs)
+                foreach (var (empItemId, empDef) in ownEnterpriseCandidates)
                 {
                     var scenarioScores = new List<double>(scenarios.Count);
                     var gaps = new List<string>(gapsEnt);
 
-                    double empBase;
-                    double syn = 0.0;
+                    double empPlusSyn;
                     if (string.IsNullOrEmpty(empDef) || empDef == "enterprise.none")
                     {
                         gaps.Add("missing_enterprise_id");
-                        empBase = 0.0;
-                    }
-                    else if (empFeatMap.TryGetValue(empDef, out var empFeat))
-                    {
-                        double trackScale = ActiveProfile.Profile?.FormulaTuning?.T1EnterpriseTrackScoreScale ?? 0.55;
-                        empBase = empFeat.RemainingTrackScore > 0.0 ? empFeat.RemainingTrackScore * trackScale : 25.0;
-                        syn = capabilityInspector.ScoreEntrepreneurEnterpriseComboSynergy(entFeat, empFeat);
+                        empPlusSyn = 0.0;
                     }
                     else
                     {
-                        empBase = 25.0;
+                        empPlusSyn = capabilityInspector.ScoreEnterpriseT1OpeningValue(
+                            previewState, view, obs.SeatPlayerId, empItemId, empDef, ActiveProfile, dispatchUnit, entFeat, out _);
                     }
 
                     foreach (int sc in scenarios)
                     {
                         double competitionNoise = ((sc % 3) - 1) * 3.5 - opponentCount * 0.5;
-                        scenarioScores.Add(entBase + empBase + syn + competitionNoise);
+                        scenarioScores.Add(entBase + empPlusSyn + competitionNoise);
                     }
 
                     scenarioScores.Sort();
@@ -382,10 +410,18 @@ namespace YC.AI.Strategic
             if (best != null)
             {
                 ctx.SelectedEntrepreneurId = best.EntrepreneurDefinitionId;
-                ctx.PreferredEnterpriseIds = ctx.EnterpriseComboScores
+                var bestCombos = ctx.EnterpriseComboScores
                     .Where(c => c.EntrepreneurDefinitionId == best.EntrepreneurDefinitionId)
                     .OrderByDescending(c => c.ExpectedScore)
+                    .ToList();
+                foreach (var c in bestCombos)
+                {
+                    if (!string.IsNullOrEmpty(c.EnterpriseDefinitionId) && c.EnterpriseDefinitionId != "enterprise.none")
+                        ctx.EnterpriseOpeningScores[c.EnterpriseDefinitionId] = c.ExpectedScore;
+                }
+                ctx.PreferredEnterpriseIds = bestCombos
                     .Select(c => c.EnterpriseDefinitionId)
+                    .Where(d => !string.IsNullOrEmpty(d) && d != "enterprise.none")
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
             }
@@ -394,28 +430,27 @@ namespace YC.AI.Strategic
         private void EvaluateT1EnterpriseSelection(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
             var view = obs.View;
-            var ownEnterpriseDefs = view.Entrepreneurs?.OwnEnterpriseCandidates?
-                .Select(c => c.DefinitionId)
-                .Where(d => !string.IsNullOrEmpty(d))
-                .Distinct(StringComparer.Ordinal)
-                .ToList() ?? new List<string>();
-
-            if (ownEnterpriseDefs.Count == 0) return;
+            var ownEnterpriseCandidates = CollectOwnEnterpriseCandidates(obs);
+            if (ownEnterpriseCandidates.Count == 0) return;
 
             string currentEnt = view.Entrepreneurs?.Players?.FirstOrDefault(p => p.PlayerId == obs.SeatPlayerId)?.DefinitionId ?? ctx.SelectedEntrepreneurId;
-            var entFeat = capabilityInspector.InspectEntrepreneur(previewState, view, obs.SeatPlayerId, currentEnt, ActiveProfile);
+            var entFeat = !string.IsNullOrEmpty(currentEnt)
+                ? capabilityInspector.InspectEntrepreneur(previewState, view, obs.SeatPlayerId, currentEnt, ActiveProfile)
+                : null;
             double dispatchUnit = EstimateOperatorDispatchForRound(1);
 
-            ctx.PreferredEnterpriseIds = ownEnterpriseDefs
-                .OrderByDescending(e =>
-                {
-                    var empFeat = capabilityInspector.InspectEnterprise(
-                        previewState, view, obs.SeatPlayerId, 1, string.Empty, e, 0, ActiveProfile, dispatchUnit);
-                    double trackScale = ActiveProfile.Profile?.FormulaTuning?.T1EnterpriseTrackScoreScale ?? 0.55;
-                    double baseScore = empFeat.RemainingTrackScore > 0.0 ? empFeat.RemainingTrackScore * trackScale : 25.0;
-                    double syn = capabilityInspector.ScoreEntrepreneurEnterpriseComboSynergy(entFeat, empFeat);
-                    return baseScore + syn;
-                })
+            ctx.EnterpriseOpeningScores.Clear();
+            foreach (var (empItemId, empDef) in ownEnterpriseCandidates)
+            {
+                double score = capabilityInspector.ScoreEnterpriseT1OpeningValue(
+                    previewState, view, obs.SeatPlayerId, empItemId, empDef, ActiveProfile, dispatchUnit, entFeat, out _);
+                ctx.EnterpriseOpeningScores[empDef] = score;
+            }
+
+            ctx.PreferredEnterpriseIds = ownEnterpriseCandidates
+                .Select(c => c.DefId)
+                .OrderByDescending(defId => ctx.EnterpriseOpeningScores.TryGetValue(defId, out double sc) ? sc : double.NegativeInfinity)
+                .ThenBy(defId => defId, StringComparer.Ordinal)
                 .ToList();
         }
 

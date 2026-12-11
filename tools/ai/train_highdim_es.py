@@ -42,40 +42,40 @@ def _extract_curve8(vec: dict[str, float], prefix: str) -> list[float]:
 
 
 # ==============================================================================
-# 1. 全量高维可配置参数目录（core=264 维 | enterprise=295 维 | infected=318 维）
+# 1. 全量高维可配置参数目录（core=267 维 | enterprise=306 维 | infected/entrepreneur=329 维）
 # 格式: (key, neutral_init, lo, hi, scale_sigma, scope)
 # scope: "all" | "ent" (enterprise/infected/entrepreneur) | "inf" (infected/entrepreneur)
 # 所有 8 回合曲线的 neutral_init 严格为 0.0（纯 1.0x 第一层账面平线，零人工预设倾向）！
 # ==============================================================================
 HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     # --- A. 5 条资源 8 回合独立转化曲线 (40 维，宽范围 [-1.00, +2.50]，全 0 平线起步) ---
-    *_curve8_specs("gold",  0.0, -1.00, 2.50, 0.28, "all"),
-    *_curve8_specs("ori",   0.0, -1.00, 2.50, 0.26, "all"),
-    *_curve8_specs("shard", 0.0, -1.00, 2.50, 0.28, "all"),
-    *_curve8_specs("iron",  0.0, -1.00, 2.50, 0.26, "all"),
-    *_curve8_specs("pure",  0.0, -1.00, 2.50, 0.28, "all"),
+    *_curve8_specs("gold",  0.0, -1.00, 2.50, 0.34, "all"),
+    *_curve8_specs("ori",   0.0, -1.00, 2.50, 0.32, "all"),
+    *_curve8_specs("shard", 0.0, -1.00, 2.50, 0.34, "all"),
+    *_curve8_specs("iron",  0.0, -1.00, 2.50, 0.32, "all"),
+    *_curve8_specs("pure",  0.0, -1.00, 2.50, 0.34, "all"),
 
     # --- B. 全量 20 条原子效果 8 回合独立价值曲线 (160 维，宽范围 [-1.00, +2.50]，全 0 平线起步) ---
-    *_curve8_specs("eff_place",      0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_remove",     0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_replace",    0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_move_inf",   0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_rem_own",    0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_rem_marker", 0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_discard",    0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_main_act",   0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_cover",      0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_build",      0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_city_move",  0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_harvest",    0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_ev_green",   0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_ev_yellow",  0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_ev_red",     0.0, -1.00, 2.50, 0.24, "all"),
-    *_curve8_specs("eff_upg",        0.0, -1.00, 2.50, 0.25, "ent"),
-    *_curve8_specs("eff_spec",       0.0, -1.00, 2.50, 0.25, "ent"),
-    *_curve8_specs("eff_contract",   0.0, -1.00, 2.50, 0.24, "ent"),
-    *_curve8_specs("eff_disp",       0.0, -1.00, 2.50, 0.25, "inf"),
-    *_curve8_specs("eff_honor",      0.0, -1.00, 2.50, 0.24, "inf"),
+    *_curve8_specs("eff_place",      0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_remove",     0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_replace",    0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_move_inf",   0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_rem_own",    0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_rem_marker", 0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_discard",    0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_main_act",   0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_cover",      0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_build",      0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_city_move",  0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_harvest",    0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_ev_green",   0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_ev_yellow",  0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_ev_red",     0.0, -1.00, 2.50, 0.30, "all"),
+    *_curve8_specs("eff_upg",        0.0, -1.00, 2.50, 0.32, "ent"),
+    *_curve8_specs("eff_spec",       0.0, -1.00, 2.50, 0.32, "ent"),
+    *_curve8_specs("eff_contract",   0.0, -1.00, 2.50, 0.30, "ent"),
+    *_curve8_specs("eff_disp",       0.0, -1.00, 2.50, 0.32, "inf"),
+    *_curve8_specs("eff_honor",      0.0, -1.00, 2.50, 0.30, "inf"),
 
     # --- C. 第三层战略规划与留牌参数 (7 ~ 14 维) ---
     ("ar1_hold_scale",       0.75,   0.00,  3.00, 0.30, "all"),
@@ -198,7 +198,7 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("ft_rel_half",         30.00,   5.00, 80.00, 8.00, "all"),
     ("ft_rel_clamp",        12.00,   2.00, 28.00, 2.80, "all"),
 
-    # --- E7. 经济出售变现、资源折扣、企业前瞻与特派退牌 (13 维) ---
+    # --- E7. 经济出售变现、资源折扣、企业前瞻、开局选企与特派退牌 (25 维) ---
     ("ft_sale_out_rate",     0.28,   0.00,  0.80, 0.10, "all"),
     ("ft_sale_out_cap",     10.00,   1.00, 24.00, 2.50, "all"),
     ("ft_sale_no_rate",      0.16,   0.00,  0.60, 0.08, "all"),
@@ -213,7 +213,15 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("ft_ent_step3_d",       0.26,   0.05,  0.65, 0.08, "ent"),
     ("ft_ent_neu_mult",      1.15,   0.50,  2.00, 0.18, "ent"),
     ("ft_ent_prog_scale",    0.55,   0.10,  1.40, 0.16, "ent"),
-    ("ft_t1_track_scale",    0.55,   0.15,  1.20, 0.14, "ent"),
+    ("ft_t1_track_scale",    0.55,   0.10,  1.40, 0.16, "ent"),
+    ("ft_t1_lv1_w",          1.25,   0.10,  3.20, 0.35, "ent"),
+    ("ft_t1_accel_b",        4.00,  -8.00, 20.00, 2.80, "ent"),
+    ("ft_t1_act_spec_b",     4.50,  -8.00, 20.00, 2.80, "ent"),
+    ("ft_t1_reseco_b",       3.00,  -8.00, 18.00, 2.50, "ent"),
+    ("ft_t1_outlet_b",       3.50,  -8.00, 18.00, 2.50, "ent"),
+    ("ft_t1_definf_b",       2.50,  -8.00, 18.00, 2.50, "ent"),
+    ("ft_t1_shared_p",       1.50, -12.00, 16.00, 2.50, "ent"),
+    ("ft_t1_multikeep_b",    4.00,  -6.00, 18.00, 2.40, "ent"),
     ("ft_disp_ret_basic",    8.00,   0.00, 20.00, 2.20, "inf"),
 ]
 
@@ -413,6 +421,14 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
         "EnterpriseProgressionNeutralMult": round(vec.get("ft_ent_neu_mult", 1.15), 4),
         "EnterpriseProgressionDeltaScale": round(vec.get("ft_ent_prog_scale", 0.55), 4),
         "T1EnterpriseTrackScoreScale": round(vec.get("ft_t1_track_scale", 0.55), 4),
+        "T1InitialLevel1Weight": round(vec.get("ft_t1_lv1_w", 1.25), 4),
+        "T1EarlyAcceleratorBonus": round(vec.get("ft_t1_accel_b", 4.00), 4),
+        "T1BuildOrActionSpecialBonus": round(vec.get("ft_t1_act_spec_b", 4.50), 4),
+        "T1ResourceEconomyBonus": round(vec.get("ft_t1_reseco_b", 3.00), 4),
+        "T1ScoreOutletBonus": round(vec.get("ft_t1_outlet_b", 3.50), 4),
+        "T1DefenseOrInfluenceBonus": round(vec.get("ft_t1_definf_b", 2.50), 4),
+        "T1SharedPoolPreference": round(vec.get("ft_t1_shared_p", 1.50), 4),
+        "T1MultiKeepComplementaryBonus": round(vec.get("ft_t1_multikeep_b", 4.00), 4),
         "DispatchReturnBasicCardBonus": round(vec.get("ft_disp_ret_basic", 8.0), 4),
     }
     strat_tuning = {
@@ -784,6 +800,7 @@ def main() -> None:
     p.add_argument("--lr0", type=float, default=0.22, help="Adam 初始学习率")
     p.add_argument("--lr-end", type=float, default=0.08, help="Adam 末代学习率")
     p.add_argument("--weight-decay", type=float, default=0.012, help="AdamW 对不敏感维度的温和 L2 回归")
+    p.add_argument("--curve-smooth", type=float, default=0.035, help="8 回合独立曲线相邻回合温和离散拉普拉斯去噪正则（0 插值、不锁端点）")
     p.add_argument("--eval-every", type=int, default=4, help="每隔多少代跑一次无噪中心自对弈 + 基线对抗验收")
     p.add_argument("--ckpt-games", type=int, default=12, help="检查点自对弈与基线对抗各自的局数")
     p.add_argument("--blind-games", type=int, default=24, help="最终独立盲测 4 席自对弈局数")
@@ -802,7 +819,15 @@ def main() -> None:
     mode = "infected" if args.mode in ("standard", "enterprise_infected") else args.mode
     specs = active_specs_for_mode(mode)
     dim = len(specs)
-    curve_dims = sum(1 for k, *_ in specs if not k.startswith("ft_") and "_r" in k and k[-2] == "r" and k[-1].isdigit())
+    spec_idx_by_key = {k: idx for idx, (k, *_) in enumerate(specs)}
+    curve_groups: list[list[int]] = []
+    for idx, (k, *_) in enumerate(specs):
+        if not k.startswith("ft_") and k.endswith("_r1"):
+            prefix = k[:-3]
+            grp = [spec_idx_by_key[f"{prefix}_r{r}"] for r in range(1, 9) if f"{prefix}_r{r}" in spec_idx_by_key]
+            if len(grp) == 8:
+                curve_groups.append(grp)
+    curve_dims = sum(len(g) for g in curve_groups)
     non_curve_dims = dim - curve_dims
 
     if args.dry_run:
@@ -920,6 +945,15 @@ def main() -> None:
 
         bc1 = 1.0 - (beta1 ** gen)
         bc2 = 1.0 - (beta2 ** gen)
+        u_prev = list(u)
+        laplacian_reg = [0.0] * dim
+        if args.curve_smooth > 0.0:
+            for grp in curve_groups:
+                laplacian_reg[grp[0]] = 0.5 * (u_prev[grp[0]] - u_prev[grp[1]])
+                for r_i in range(1, 7):
+                    laplacian_reg[grp[r_i]] = u_prev[grp[r_i]] - 0.5 * (u_prev[grp[r_i - 1]] + u_prev[grp[r_i + 1]])
+                laplacian_reg[grp[7]] = 0.5 * (u_prev[grp[7]] - u_prev[grp[6]])
+
         step_norm_sq = 0.0
         for i in range(dim):
             m[i] = beta1 * m[i] + (1.0 - beta1) * grad[i]
@@ -927,7 +961,7 @@ def main() -> None:
             m_hat = m[i] / bc1
             v_hat = v[i] / bc2
             adam_step = m_hat / (math.sqrt(v_hat) + eps_adam)
-            delta_u = lr * (adam_step - args.weight_decay * u[i])
+            delta_u = lr * (adam_step - args.weight_decay * u_prev[i] - args.curve_smooth * laplacian_reg[i])
             u[i] += delta_u
             step_norm_sq += delta_u * delta_u
         u = clamp_u(u, specs)

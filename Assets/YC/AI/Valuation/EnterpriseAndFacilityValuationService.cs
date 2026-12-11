@@ -132,7 +132,7 @@ namespace YC.AI.Valuation
 
             if (string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase))
             {
-                string deptDefId = ResolveActiveDepartmentDefId(view, enterpriseItemId, entDef.RuntimeId);
+                string deptDefId = ResolveActiveDepartmentDefId(view, enterpriseItemId, entDef.DefinitionId);
                 if (!string.IsNullOrEmpty(deptDefId))
                 {
                     var dept = effectRegistry?.EnterpriseDefinitions?.FindDepartment(deptDefId);
@@ -144,20 +144,30 @@ namespace YC.AI.Valuation
             return string.Empty;
         }
 
-        private string ResolveActiveDepartmentDefId(GameStateView view, string enterpriseItemId, string runtimeId)
+        private string ResolveActiveDepartmentDefId(GameStateView view, string enterpriseItemId, string enterpriseDefId)
         {
-            if (view?.ItemZones?.Zones != null && view.ItemZones.Items != null && !string.IsNullOrEmpty(enterpriseItemId))
+            if (view?.ItemZones?.Zones != null && view.ItemZones.Items != null)
             {
-                var deptZone = view.ItemZones.Zones.FirstOrDefault(z =>
-                    z?.Zone != null &&
-                    z.Zone.ParentKind == ZoneParentKind.Item &&
-                    string.Equals(z.Zone.ParentId, enterpriseItemId, StringComparison.Ordinal) &&
-                    z.Zone.TemplateId == EnterpriseStateQuery.DepartmentSlotTemplate);
-                if (deptZone != null)
+                string effectiveItemId = enterpriseItemId;
+                if (string.IsNullOrEmpty(effectiveItemId) && !string.IsNullOrEmpty(enterpriseDefId))
                 {
-                    var deptItem = view.ItemZones.Items.FirstOrDefault(i => i != null && string.Equals(i.ZoneId, deptZone.Zone.ZoneId, StringComparison.Ordinal));
-                    if (deptItem != null && !string.IsNullOrEmpty(deptItem.DefinitionId))
-                        return deptItem.DefinitionId;
+                    effectiveItemId = view.ItemZones.Items
+                        .FirstOrDefault(i => i != null && string.Equals(i.DefinitionId, enterpriseDefId, StringComparison.Ordinal))
+                        ?.ItemId ?? string.Empty;
+                }
+                if (!string.IsNullOrEmpty(effectiveItemId))
+                {
+                    var deptZone = view.ItemZones.Zones.FirstOrDefault(z =>
+                        z?.Zone != null &&
+                        z.Zone.ParentKind == ZoneParentKind.Item &&
+                        string.Equals(z.Zone.ParentId, effectiveItemId, StringComparison.Ordinal) &&
+                        z.Zone.TemplateId == EnterpriseStateQuery.DepartmentSlotTemplate);
+                    if (deptZone != null)
+                    {
+                        var deptItem = view.ItemZones.Items.FirstOrDefault(i => i != null && string.Equals(i.ZoneId, deptZone.Zone.ZoneId, StringComparison.Ordinal));
+                        if (deptItem != null && !string.IsNullOrEmpty(deptItem.DefinitionId))
+                            return deptItem.DefinitionId;
+                    }
                 }
             }
 

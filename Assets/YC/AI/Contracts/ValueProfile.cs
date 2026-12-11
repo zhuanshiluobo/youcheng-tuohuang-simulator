@@ -256,7 +256,7 @@ namespace YC.AI.Contracts
         public double RelationHalfScale = 30.00;
         public double RelationClampLimit = 12.00;
 
-        // --- G. 经济出售变现、资源减免与企业升级/开局选企前瞻（11 维） ---
+        // --- G. 经济出售变现、资源减免与企业升级/开局选企前瞻（25 维） ---
         public double SaleLiqWithOutletRate = 0.28;
         public double SaleLiqWithOutletCap = 10.00;
         public double SaleLiqNoOutletRate = 0.16;
@@ -272,6 +272,14 @@ namespace YC.AI.Contracts
         public double EnterpriseProgressionNeutralMult = 1.15;
         public double EnterpriseProgressionDeltaScale = 0.55;
         public double T1EnterpriseTrackScoreScale = 0.55;
+        public double T1InitialLevel1Weight = 1.25;
+        public double T1EarlyAcceleratorBonus = 4.00;
+        public double T1BuildOrActionSpecialBonus = 4.50;
+        public double T1ResourceEconomyBonus = 3.00;
+        public double T1ScoreOutletBonus = 3.50;
+        public double T1DefenseOrInfluenceBonus = 2.50;
+        public double T1SharedPoolPreference = 1.50;
+        public double T1MultiKeepComplementaryBonus = 4.00;
         public double DispatchReturnBasicCardBonus = 8.00;
 
         public TacticalFormulaParams Clone() => (TacticalFormulaParams)MemberwiseClone();

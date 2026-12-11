@@ -931,6 +931,9 @@ namespace YC.AI.Adapters
                         return;
                     }
 
+                    var entFeaturesByCid = request.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction
+                        ? new Dictionary<string, EnterpriseCapabilityFeatures>(StringComparer.Ordinal)
+                        : null;
                     foreach (string itemCid in selectable)
                     {
                         string itemDef = CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, itemCid);
@@ -941,6 +944,11 @@ namespace YC.AI.Adapters
                             CoverageLevel = ValuationCoverageLevel.Partial
                         };
                         EnrichSingleChoiceSummary(ctx, request, itemCid, itemDef, tmp);
+                        if (entFeaturesByCid != null && !string.IsNullOrEmpty(itemDef))
+                        {
+                            entFeaturesByCid[itemCid] = ctx.CapabilityInspector.InspectEnterprise(
+                                ctx.PreviewStateOrNull, view, playerId, 1, itemCid, itemDef, 0, ctx.ValueProfile, 10.0);
+                        }
                         double itemVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(tmp, ctx.ValueProfile, view, playerId, ctx.Round);
                         itemSummaries[itemCid] = tmp;
                         itemScores[itemCid] = isDiscardChoice
@@ -950,6 +958,25 @@ namespace YC.AI.Adapters
 
                     // 弃牌（isDiscardChoice）的 itemScores 已为负损耗值，统一降序排列使损耗最小（最接近 0）的弱牌排在最前
                     var orderedPool = selectable.OrderByDescending(id => itemScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList();
+
+                    var requiredIds = new List<string>();
+                    if (request.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction)
+                    {
+                        var reqArr = request.PromptParameters?.Properties?.FirstOrDefault(p => p.Name == "requiredEnterpriseItemIds")?.Value;
+                        if (reqArr?.Kind == NormalizedValueKind.Array && reqArr.Items != null)
+                        {
+                            var reqSet = new HashSet<string>(StringComparer.Ordinal);
+                            foreach (var it in reqArr.Items)
+                            {
+                                string rid = it?.Kind == NormalizedValueKind.StableReference ? it.ReferenceId : it?.StringValue;
+                                if (!string.IsNullOrEmpty(rid) && selectable.Contains(rid) && reqSet.Add(rid))
+                                    requiredIds.Add(rid);
+                            }
+                        }
+                    }
+                    var optionalPool = requiredIds.Count > 0
+                        ? orderedPool.Where(id => !requiredIds.Contains(id)).ToList()
+                        : orderedPool;
 
                     var countsToExplore = new List<int>();
                     int cappedMax = Math.Min(orderedPool.Count, maxCount);
@@ -970,7 +997,31 @@ namespace YC.AI.Adapters
                     foreach (int k in countsToExplore)
                     {
                         if (emittedCombos >= 24) break;
-                        var combinations = BuildRepresentativeCombinations(orderedPool, k, maxCombinations: perCountBudget);
+                        List<List<string>> combinations;
+                        if (requiredIds.Count > 0)
+                        {
+                            if (k < requiredIds.Count) continue;
+                            int remK = k - requiredIds.Count;
+                            if (remK == 0)
+                            {
+                                combinations = new List<List<string>> { new List<string>(requiredIds) };
+                            }
+                            else
+                            {
+                                var subCombos = BuildRepresentativeCombinations(optionalPool, remK, maxCombinations: perCountBudget);
+                                combinations = subCombos.Select(sc =>
+                                {
+                                    var mergedCombo = new List<string>(requiredIds.Count + sc.Count);
+                                    mergedCombo.AddRange(requiredIds);
+                                    mergedCombo.AddRange(sc);
+                                    return mergedCombo;
+                                }).ToList();
+                            }
+                        }
+                        else
+                        {
+                            combinations = BuildRepresentativeCombinations(orderedPool, k, maxCombinations: perCountBudget);
+                        }
                         foreach (var combo in combinations)
                         {
                             if (emittedCombos >= 24) break;
@@ -1003,6 +1054,17 @@ namespace YC.AI.Adapters
                                     if (tmp.DirectPlayerImpacts != null && tmp.DirectPlayerImpacts.Count > 0)
                                         comboSummary.DirectPlayerImpacts.AddRange(tmp.DirectPlayerImpacts);
                                 }
+                            }
+                            if (entFeaturesByCid != null && combo.Count >= 2)
+                            {
+                                var selectedFeats = new List<EnterpriseCapabilityFeatures>(combo.Count);
+                                foreach (string itemCid in combo)
+                                {
+                                    if (entFeaturesByCid.TryGetValue(itemCid, out var ef) && ef != null)
+                                        selectedFeats.Add(ef);
+                                }
+                                totalBonus += ContentCapabilityInspector.ScoreEnterpriseMultiKeepSynergy(
+                                    selectedFeats, ctx.ValueProfile.Profile?.FormulaTuning);
                             }
                             comboSummary.MechanismScoreBonus = totalBonus;
                             if (allFull) comboSummary.CoverageLevel = ValuationCoverageLevel.Full;
@@ -1311,7 +1373,28 @@ namespace YC.AI.Adapters
                 }
             }
 
-            // 5. 企业升级选择与科室选择
+            // 5. 开局选企业、企业升级选择与科室选择
+            if (request.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction)
+            {
+                string entDefId = !string.IsNullOrEmpty(defId)
+                    ? defId
+                    : CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, cid);
+                if (!string.IsNullOrEmpty(entDefId))
+                {
+                    string currentEnt = view?.Entrepreneurs?.Players?.FirstOrDefault(p => p.PlayerId == playerId)?.DefinitionId
+                                        ?? ctx.StrategicContext?.SelectedEntrepreneurId;
+                    var entFeat = !string.IsNullOrEmpty(currentEnt)
+                        ? ctx.CapabilityInspector.InspectEntrepreneur(ctx.PreviewStateOrNull, view, playerId, currentEnt, vp)
+                        : null;
+                    double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+                    double dispRef = vp.GetEffectValue("operator.dispatch", 1);
+                    summary.MechanismScoreBonus += ctx.CapabilityInspector.ScoreEnterpriseT1OpeningValue(
+                        ctx.PreviewStateOrNull, view, playerId, cid, entDefId, vp, dispRef, entFeat, out _, overflowVal);
+                    summary.CoverageLevel = ValuationCoverageLevel.Full;
+                    summary.CoverageGaps.Clear();
+                    return;
+                }
+            }
             if (request.Kind == "enterprise.department" || request.Kind == "setup.department.choose")
             {
                 string deptDefId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
@@ -2860,11 +2943,66 @@ namespace YC.AI.Adapters
             if (ctx.EffectRegistry == null || ctx.PreviewStateOrNull == null)
                 return 0.0;
 
+            var preview = ctx.PreviewStateOrNull;
+            var deptDef = ctx.EffectRegistry.EnterpriseDefinitions?.FindDepartment(deptDefId);
+            if (deptDef?.Rewards != null && deptDef.Rewards.Count > 0)
+            {
+                int curLevel = 0;
+                string parentEntItemId = string.Empty;
+                foreach (var st in ctx.GetPlayerEnterpriseStates())
+                {
+                    var ed = ctx.EffectRegistry.EnterpriseDefinitions?.FindEnterprise(st.DefId);
+                    if (ed != null && string.Equals(ed.RuntimeId, deptDef.EnterpriseRuntimeId, StringComparison.Ordinal))
+                    {
+                        curLevel = Math.Max(0, st.Level);
+                        parentEntItemId = st.ItemId ?? string.Empty;
+                        break;
+                    }
+                }
+
+                double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+                double totalRewardScore = 0.0;
+                foreach (var rew in deptDef.Rewards)
+                {
+                    if (rew == null || string.IsNullOrEmpty(rew.AbilityId)) continue;
+                    if (ctx.EffectRegistry.TryPreviewEnterpriseAbilitySpecs(preview, ctx.PlayerId, parentEntItemId, rew.AbilityId, out var rSpecs) &&
+                        rSpecs != null && rSpecs.Count > 0)
+                    {
+                        var rSum = ctx.SpecAnalyzer.AnalyzeSpecs(
+                            rSpecs, ctx.View, ctx.PlayerId, ctx.Round, ctx.ValueProfile,
+                            cacheKey: "dept_rew:" + rew.AbilityId + ":" + ctx.Round,
+                            sourceCategory: "enterprise.department",
+                            sourceDefinitionId: rew.AbilityId,
+                            effectRegistry: ctx.EffectRegistry,
+                            previewState: preview,
+                            ignoreCurrentAffordability: true,
+                            overflowActionValue: overflowVal);
+                        if (rSum != null && rSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            double rv = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                                rSum, ctx.ValueProfile, ctx.View, ctx.PlayerId, ctx.Round, overflowVal);
+                            double w;
+                            if (rew.Level <= curLevel)
+                            {
+                                // 已越过的科室奖励等级在后续本人升级中不再重复触发，仅保留极低参考权重
+                                w = 0.05;
+                            }
+                            else
+                            {
+                                int dist = rew.Level - curLevel;
+                                w = dist == 1 ? 1.00 : dist == 2 ? 0.68 : dist == 3 ? 0.45 : 0.30;
+                            }
+                            totalRewardScore += rv * w;
+                        }
+                    }
+                }
+                return totalRewardScore;
+            }
+
             var decls = ctx.EffectRegistry.GetAbilityDeclarationsForDefinition(deptDefId);
             if (decls == null || decls.Count == 0)
                 return 0.0;
 
-            var preview = ctx.PreviewStateOrNull;
             var allSpecs = new List<EffectSpec>();
             foreach (var d in decls)
             {

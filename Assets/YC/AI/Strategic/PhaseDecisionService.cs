@@ -73,31 +73,40 @@ namespace YC.AI.Strategic
             }
 
             // 2. 初始企业选择（T1）
-            if (req.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction && strategicContext?.PreferredEnterpriseIds?.Count > 0)
+            if (req.Kind == ExpansionSetupFlow.EnterpriseChoiceInteraction)
             {
-                var scored = new List<(BotCandidate Candidate, double Score)>();
+                var prefIds = strategicContext?.PreferredEnterpriseIds;
+                int prefCount = prefIds?.Count ?? 0;
+                var scored = new List<(BotCandidate Candidate, ScoreBreakdown Breakdown, double Score)>();
                 foreach (var c in reqCandidates)
                 {
-                    double score = 0.0;
-                    foreach (string optId in c.OptionIds)
+                    var bd = tactical.ScoreCandidate(observation, c, strategicContext, ledger, null);
+                    double score = bd.FinalScore;
+                    if (prefCount > 0 && c.OptionIds != null)
                     {
-                        string defId = BotCandidateAdapter.ResolveCandidateDefinitionId(observation.View, req, optId);
-                        int rank = strategicContext.PreferredEnterpriseIds.IndexOf(defId);
-                        score += rank >= 0 ? Math.Max(1.0, 20.0 - rank * 5.0) : 1.0;
+                        foreach (string optId in c.OptionIds)
+                        {
+                            string defId = BotCandidateAdapter.ResolveCandidateDefinitionId(observation.View, req, optId);
+                            int rank = prefIds.IndexOf(defId);
+                            if (rank >= 0)
+                            {
+                                score += (prefCount - rank) * 0.001;
+                            }
+                        }
                     }
-                    scored.Add((c, score));
+                    scored.Add((c, bd, score));
                 }
-                var top = scored.OrderByDescending(x => x.Score).FirstOrDefault();
+                var top = scored
+                    .OrderByDescending(x => x.Score)
+                    .ThenBy(x => x.Candidate.CandidateId, StringComparer.Ordinal)
+                    .FirstOrDefault();
                 if (top.Candidate != null)
                 {
                     chosen = top.Candidate;
-                    breakdown = new ScoreBreakdown
-                    {
-                        StrategicBonus = top.Score,
-                        FinalScore = top.Score,
-                        CoverageRatio = 1.0,
-                        Sources = { "phase:T1_enterprise_preference" }
-                    };
+                    breakdown = top.Breakdown ?? new ScoreBreakdown { FinalScore = top.Score, CoverageRatio = 1.0 };
+                    breakdown.FinalScore = top.Score;
+                    if (!breakdown.Sources.Contains("phase:T1_enterprise_preference"))
+                        breakdown.Sources.Add("phase:T1_enterprise_preference");
                     return true;
                 }
             }

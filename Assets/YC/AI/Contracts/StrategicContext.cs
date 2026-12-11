@@ -268,6 +268,7 @@ namespace YC.AI.Contracts
         public string RouteReason = string.Empty;
         public string SelectedEntrepreneurId = string.Empty;
         public List<string> PreferredEnterpriseIds = new List<string>();
+        public Dictionary<string, double> EnterpriseOpeningScores = new Dictionary<string, double>(StringComparer.Ordinal);
         public EnterpriseFocusPlan EnterpriseFocus;
         public ConsumptionExpectation Consumption;
         public EntrepreneurStrategicPlan EntrepreneurPlan;

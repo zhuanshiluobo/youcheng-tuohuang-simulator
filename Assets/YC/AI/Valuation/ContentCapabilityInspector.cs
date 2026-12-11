@@ -27,6 +27,8 @@ namespace YC.AI.Valuation
         public int ReservedOriginium;
         public int ReservedShard;
         public int ReservedIron;
+        public double InitialLevel1Value;
+        public double UpperTrackScore;
         public double RemainingTrackScore;
         public bool HasDefenseOrInfluenceSynergy;
         public bool HasResourceEconomySynergy;
@@ -121,6 +123,8 @@ namespace YC.AI.Valuation
             new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly Dictionary<string, (bool EarlyEco, bool HighGold, int GoldTarget, bool SelfRemove, double RemoveBonus)> charDeckCapCache =
             new Dictionary<string, (bool, bool, int, bool, double)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<DepartmentDefinition>> deptDefsByRuntimeCache =
+            new Dictionary<string, List<DepartmentDefinition>>(StringComparer.Ordinal);
 
         public ContentCapabilityInspector(
             GameContentDefinitions definitions = null,
@@ -155,6 +159,9 @@ namespace YC.AI.Valuation
             int maxReachable = round <= 4 ? 5 : (round == 5 ? 4 : (round == 6 ? 3 : (round == 7 ? 2 : 1)));
 
             double trackTotal = Math.Max(0, currentLevel) * 6.5;
+            double upperTrack = 0.0;
+            DepartmentDefinition fallbackDept = null;
+            bool fallbackDeptResolved = false;
 
             for (int lv = 1; lv <= 5; lv++)
             {
@@ -168,6 +175,16 @@ namespace YC.AI.Valuation
                 IList<EffectSpec> rawSpecs = null;
                 CandidateEffectSummary sum = null;
                 string abId = entFacValuation.ResolveEnterpriseLevelAbilityId(view, entItemId, entDef, lv);
+                if (isDeptReward && string.IsNullOrEmpty(abId) && entDef != null)
+                {
+                    if (!fallbackDeptResolved)
+                    {
+                        fallbackDeptResolved = true;
+                        fallbackDept = ResolveBestCandidateDepartmentForEnterprise(
+                            previewState, view, playerId, round, entItemId, entDef, effVp, overflowActionValue);
+                    }
+                    abId = fallbackDept?.Rewards?.FirstOrDefault(r => r != null && r.Level == lv)?.AbilityId ?? string.Empty;
+                }
                 if (effectRegistry != null && previewState != null && !string.IsNullOrEmpty(abId) &&
                     effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, abId, out rawSpecs) &&
                     rawSpecs != null && rawSpecs.Count > 0)
@@ -189,23 +206,189 @@ namespace YC.AI.Valuation
                     InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
                 }
 
+                double rawVal = sum != null && sum.CoverageLevel != ValuationCoverageLevel.Uncovered
+                    ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, effVp, view, playerId, round, overflowActionValue)
+                    : 0.0;
+                double lvVal = isSpecial ? (rawVal > 0.0 ? rawVal + lv * 2.0 : rawVal) : rawVal;
+                if (lv == 1)
+                {
+                    feat.InitialLevel1Value = lvVal;
+                }
+
                 // 剩余整轨里程碑折现分
                 if (lv > currentLevel)
                 {
                     int dist = lv - currentLevel;
-                    double rawVal = sum != null && sum.CoverageLevel != ValuationCoverageLevel.Uncovered
-                        ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, effVp, view, playerId, round, overflowActionValue)
-                        : 0.0;
-                    double lvVal = isSpecial ? (rawVal > 0.0 ? rawVal + lv * 2.0 : rawVal) : rawVal;
-
                     double w = dist == 1 ? 1.00 : dist == 2 ? 0.65 : dist == 3 ? 0.42 : dist == 4 ? 0.27 : 0.18;
                     if (dist > maxReachable) w *= 0.25;
                     trackTotal += lvVal * w;
+                    if (lv >= 2)
+                    {
+                        upperTrack += lvVal * w;
+                    }
                 }
             }
 
+            feat.UpperTrackScore = upperTrack;
             feat.RemainingTrackScore = trackTotal;
             return feat;
+        }
+
+        private DepartmentDefinition ResolveBestCandidateDepartmentForEnterprise(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            int round,
+            string entItemId,
+            EnterpriseDefinition entDef,
+            ValueProfileService effVp,
+            double overflowActionValue)
+        {
+            if (effectRegistry?.EnterpriseDefinitions == null || entDef == null || string.IsNullOrEmpty(entDef.RuntimeId))
+                return null;
+
+            List<DepartmentDefinition> matchingDepts;
+            lock (staticCacheLock)
+            {
+                if (!deptDefsByRuntimeCache.TryGetValue(entDef.RuntimeId, out matchingDepts))
+                {
+                    var candidateDefIds = new HashSet<string>(StringComparer.Ordinal);
+                    if (previewState?.SetupRecipe?.Entries != null)
+                    {
+                        foreach (var entry in previewState.SetupRecipe.Entries)
+                        {
+                            if (entry != null && !string.IsNullOrEmpty(entry.DefinitionId))
+                                candidateDefIds.Add(entry.DefinitionId);
+                        }
+                    }
+                    if (previewState?.ItemZones?.Items != null)
+                    {
+                        foreach (var item in previewState.ItemZones.Items)
+                        {
+                            if (item != null && !string.IsNullOrEmpty(item.DefinitionId))
+                                candidateDefIds.Add(item.DefinitionId);
+                        }
+                    }
+                    matchingDepts = new List<DepartmentDefinition>();
+                    foreach (string defId in candidateDefIds.OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        var dept = effectRegistry.EnterpriseDefinitions.FindDepartment(defId);
+                        if (dept != null && string.Equals(dept.EnterpriseRuntimeId, entDef.RuntimeId, StringComparison.Ordinal) && dept.Rewards != null)
+                            matchingDepts.Add(dept);
+                    }
+                    if (candidateDefIds.Count > 0)
+                        deptDefsByRuntimeCache[entDef.RuntimeId] = matchingDepts;
+                }
+            }
+            if (matchingDepts == null || matchingDepts.Count == 0)
+                return null;
+
+            DepartmentDefinition bestDept = null;
+            double bestScore = double.NegativeInfinity;
+            foreach (var dept in matchingDepts)
+            {
+                double deptScore = 0.0;
+                foreach (var rew in dept.Rewards)
+                {
+                    if (rew == null || string.IsNullOrEmpty(rew.AbilityId)) continue;
+                    if (previewState != null &&
+                        effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, rew.AbilityId, out var rSpecs) &&
+                        rSpecs != null && rSpecs.Count > 0)
+                    {
+                        var rSum = specAnalyzer.AnalyzeSpecs(
+                            rSpecs, view, playerId, round, effVp,
+                            cacheKey: "ent_dept_cand:" + rew.AbilityId,
+                            sourceCategory: "enterprise.department",
+                            sourceDefinitionId: rew.AbilityId,
+                            effectRegistry: effectRegistry,
+                            previewState: previewState,
+                            ignoreCurrentAffordability: true,
+                            overflowActionValue: overflowActionValue);
+                        if (rSum != null && rSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            double rv = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(rSum, effVp, view, playerId, round, overflowActionValue);
+                            double w = rew.Level == 2 ? 0.65 : rew.Level == 3 ? 0.42 : rew.Level == 4 ? 0.27 : 0.18;
+                            deptScore += rv * w;
+                        }
+                    }
+                }
+                if (deptScore > bestScore)
+                {
+                    bestScore = deptScore;
+                    bestDept = dept;
+                }
+            }
+            return bestDept;
+        }
+
+        public double ScoreEnterpriseT1OpeningValue(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            string entItemId,
+            string entDefId,
+            ValueProfileService vp,
+            double dispatchUnitValue,
+            EntrepreneurCapabilityFeatures entFeat,
+            out EnterpriseCapabilityFeatures inspectedFeat,
+            double overflowActionValue = 10.0)
+        {
+            var effVp = vp ?? new ValueProfileService();
+            var ft = effVp.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+            inspectedFeat = InspectEnterprise(
+                previewState, view, playerId, 1, entItemId, entDefId, 0, effVp, dispatchUnitValue, overflowActionValue);
+            if (string.IsNullOrEmpty(entDefId))
+                return 0.0;
+
+            double score =
+                inspectedFeat.InitialLevel1Value * ft.T1InitialLevel1Weight +
+                inspectedFeat.UpperTrackScore * ft.T1EnterpriseTrackScoreScale +
+                (inspectedFeat.IsEarlyUpgradeAccelerator ? ft.T1EarlyAcceleratorBonus : 0.0) +
+                ((inspectedFeat.HasBuildSpecial || inspectedFeat.HasExtraActionSpecial) ? ft.T1BuildOrActionSpecialBonus : 0.0) +
+                (inspectedFeat.HasResourceEconomySynergy ? ft.T1ResourceEconomyBonus : 0.0) +
+                ((inspectedFeat.HasGoldToScoreOutlet || inspectedFeat.HasBasicToScoreOutlet) ? ft.T1ScoreOutletBonus : 0.0) +
+                (inspectedFeat.HasDefenseOrInfluenceSynergy ? ft.T1DefenseOrInfluenceBonus : 0.0) +
+                (inspectedFeat.IsSharedMarkerPool ? ft.T1SharedPoolPreference : 0.0);
+
+            if (entFeat != null && !string.IsNullOrEmpty(entFeat.DefinitionId))
+            {
+                score += ScoreEntrepreneurEnterpriseComboSynergy(entFeat, inspectedFeat);
+            }
+            return score;
+        }
+
+        public static double ScoreEnterpriseMultiKeepSynergy(
+            IReadOnlyList<EnterpriseCapabilityFeatures> selectedFeats,
+            TacticalFormulaParams formulaTuning)
+        {
+            if (selectedFeats == null || selectedFeats.Count < 2)
+                return 0.0;
+            var ft = formulaTuning ?? new TacticalFormulaParams();
+            bool anyEngine = false;
+            bool anyPayoff = false;
+            bool anyAccel = false;
+            bool anyAction = false;
+            bool anyResEco = false;
+            bool anyOutlet = false;
+            bool anyDefInf = false;
+            for (int i = 0; i < selectedFeats.Count; i++)
+            {
+                var f = selectedFeats[i];
+                if (f == null) continue;
+                if (f.IsEarlyUpgradeAccelerator || f.HasResourceEconomySynergy) anyEngine = true;
+                if (f.HasBuildSpecial || f.HasExtraActionSpecial || f.HasGoldToScoreOutlet || f.HasBasicToScoreOutlet) anyPayoff = true;
+                if (f.IsEarlyUpgradeAccelerator) anyAccel = true;
+                if (f.HasBuildSpecial || f.HasExtraActionSpecial) anyAction = true;
+                if (f.HasResourceEconomySynergy) anyResEco = true;
+                if (f.HasGoldToScoreOutlet || f.HasBasicToScoreOutlet) anyOutlet = true;
+                if (f.HasDefenseOrInfluenceSynergy) anyDefInf = true;
+            }
+            int distinctRoles = (anyAccel ? 1 : 0) + (anyAction ? 1 : 0) + (anyResEco ? 1 : 0) + (anyOutlet ? 1 : 0) + (anyDefInf ? 1 : 0);
+            if (anyEngine && anyPayoff)
+            {
+                return ft.T1MultiKeepComplementaryBonus * (1.0 + 0.15 * Math.Max(0, distinctRoles - 2));
+            }
+            return distinctRoles >= 2 ? ft.T1MultiKeepComplementaryBonus * 0.40 : 0.0;
         }
 
         private static void InspectEnterpriseLevelSpecs(
