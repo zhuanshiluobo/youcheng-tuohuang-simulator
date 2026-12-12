@@ -53,6 +53,7 @@ namespace YC.Domain.Cards
                     state.Phase != YC.Domain.Rules.GamePhase.ActionRound1 && state.Phase != YC.Domain.Rules.GamePhase.ActionRound2 ? "wrong_phase" :
                     state.CurrentPlayerId != viewerPlayerId ? "not_current_player" : state.FindPlayer(viewerPlayerId).CharacterCardLockedThisTurn ? "character_action_round_locked" :
                     use.DoubleUseGranted || use.SourceConsumed ? "character_double_use_already_granted" :
+                    CharacterLifecycleService.IsDoubleUseDisabled(owner) ? "character_double_use_disabled" :
                     use.CardInstanceId == item.ItemId ? "character_double_use_source_invalid" : "";
                 result.Add(new CharacterSettlementOption { OptionId = optionId, InteractionId = request?.GetStableInteractionId() ?? "", OwnerEffectId = owner.EffectId,
                     SourceItemId = item.ItemId, TargetUseId = use.UseId, CandidateId = item.ItemId, AnsweringPlayerId = viewerPlayerId,

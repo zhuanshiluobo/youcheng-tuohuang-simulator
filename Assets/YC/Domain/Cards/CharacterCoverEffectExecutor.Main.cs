@@ -27,7 +27,7 @@ namespace YC.Domain.Cards
                     MainNodeId=Text(c.Node.NormalizedArguments,"mainNodeId"),ArgumentsDigest=ItemTransferService.MovementV4Digest(c.Node.NormalizedArguments),
                     HandZoneId=FindZone(c.State,"hand",c.Node.PlayerId).ZoneId,DiscardZoneId=FindZone(c.State,"discard",c.Node.PlayerId).ZoneId,
                     CoveredZoneId=FindZone(c.State,"covered",c.Node.PlayerId).ZoneId};
-                flow.ExistingItemId=c.State.ItemZones.Items.Where(i=>i.ZoneId==flow.CoveredZoneId).OrderBy(i=>i.ItemId,StringComparer.Ordinal).Select(i=>i.ItemId).FirstOrDefault()??"";
+                flow.ExistingItemId=CharacterLifecycleService.FindOccupiedPrimaryCoverItemId(c.State,c.Node.PlayerId,flow.CoveredZoneId);
                 if(flow.ExistingItemId.Length>0)
                 {
                     flow.NoChangeReceipt=new TransferReceiptV4{OwnerEffectId=c.Node.EffectId,ExecutingPlayerId=c.Node.PlayerId,ArgumentsDigest=flow.ArgumentsDigest,

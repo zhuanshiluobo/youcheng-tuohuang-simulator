@@ -931,6 +931,23 @@ namespace YC.Domain.Cards
             }, EffectHandlerRole.Observer, definitionVersion: version, contentHash: contentHash, abilityId: abilityId)
             { AttachmentKind = responseAttachment, DescribeDeferredResponse = describeDeferredResponse });
         }
+        internal static bool IsPrimaryCoverSlot(CoverSlotState slot) =>
+            slot != null && !slot.Reusable &&
+            slot.SourceEffectId.StartsWith("main-cover:", StringComparison.Ordinal);
+
+        internal static string FindOccupiedPrimaryCoverItemId(GameState state, int playerId, string coveredZoneId) =>
+            state.ItemZones.Items
+                .Where(item => item.ZoneId == coveredZoneId &&
+                    state.CharacterCoverSlots.Any(slot => slot.PlayerId == playerId &&
+                        slot.CardInstanceId == item.ItemId && slot.SlotId == item.SlotId &&
+                        IsPrimaryCoverSlot(slot)))
+                .OrderBy(item => item.ItemId, StringComparer.Ordinal)
+                .Select(item => item.ItemId)
+                .FirstOrDefault() ?? "";
+
+        public static bool IsDoubleUseDisabled(EffectNodeRuntimeState owner) =>
+            owner != null && Value(owner.ContinuationData, "doubleUseOverride")?.BooleanValue == false;
+
         public static EffectStepResult Cover(EffectExecutionContext context, string cardId, bool additional, int blockedSequence = 0, string acceptedTypeId = "core.character_card", bool reusable = false)
         {
             var state = context.State; var item = state.ItemZones.Items.Find(value => value.ItemId == cardId);
@@ -940,7 +957,7 @@ namespace YC.Domain.Cards
             if (item.ControllerSubject.PlayerId != context.Node.PlayerId || source.OwnerPlayerId != context.Node.PlayerId ||
                 source.LocalZoneId != "hand" && (!additional || source.LocalZoneId != "discard")) return EffectStepResult.Failed("character_cover_source_invalid");
             var target = FindZone(state, "covered", context.Node.PlayerId);
-            if (!additional && state.ItemZones.Items.Any(value => value.ZoneId == target.ZoneId)) return EffectStepResult.Failed("character_primary_slot_occupied");
+            if (!additional && FindOccupiedPrimaryCoverItemId(state, context.Node.PlayerId, target.ZoneId).Length > 0) return EffectStepResult.Failed("character_primary_slot_occupied");
             string sourceId = context.Node.SourceId.Length > 0 ? context.Node.SourceId : context.Node.EffectId;
             var slot = reusable ? state.CharacterCoverSlots.Find(value => value.PlayerId == context.Node.PlayerId && value.SourceEffectId == sourceId && value.Reusable && value.CardInstanceId.Length == 0) : null;
             if (slot != null && slot.AcceptedTypeId != acceptedTypeId) return EffectStepResult.Failed("character_slot_type_changed");
@@ -1060,6 +1077,7 @@ namespace YC.Domain.Cards
             if (use == null || use.Finished || use.ExecutingPlayerId != context.Node.PlayerId || use.ModeOrder.Count != 0) return EffectStepResult.Failed("character_double_use_target_invalid");
             var owner = context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == use.OwnerEffectId);
             bool granted = Value(args, "enabled")?.BooleanValue ?? true;
+            if (granted && IsDoubleUseDisabled(owner)) return EffectStepResult.Failed("character_double_use_disabled");
             Set(owner, "doubleUseOverride", NormalizedValue.CreateBoolean(granted));
             if (use.SelectionProtocolVersion >= 2)
             {

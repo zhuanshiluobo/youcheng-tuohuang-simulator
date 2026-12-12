@@ -35,6 +35,8 @@ namespace YC.Domain.Cards
             if(node.FlowStage.Length==0)
             {
                 if(!SameUse(node,use)||use.Finished||use.ModeOrder.Count!=0||use.CompletedModes.Count!=0)return EffectStepResult.Failed("character_double_use_target_invalid");
+                var owner=context.State.EffectRuntime.EffectNodes.Find(n=>n.EffectId==use.OwnerEffectId);
+                if(CharacterLifecycleService.IsDoubleUseDisabled(owner))return EffectStepResult.Failed("character_double_use_disabled");
                 if(use.SourceConsumed)return EffectStepResult.Completed().WithFlowStage(Already);
                 var source=context.State.ItemZones.Items.Find(i=>i.ItemId==use.DoubleUseSourceItemId);
                 if(source==null||source.ControllerSubject.PlayerId!=node.PlayerId||source.ZoneId!=FindZone(context.State,"persistent",node.PlayerId).ZoneId)

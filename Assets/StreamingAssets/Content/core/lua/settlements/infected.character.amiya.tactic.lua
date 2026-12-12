@@ -14,7 +14,7 @@ local function eligible(ctx, source)
     local use = ctx.facts.currentUse
     return ctx.window.kind == 'character_use_before_mode' and source ~= nil and source.persistentActive == true and
         use ~= nil and source.itemId ~= use.cardInstanceId and
-        use.modeStarted == false and use.sourceConsumed == false and use.doubleUseGranted == false and use.hasTwoUsableModes == true
+        use.modeStarted == false and use.sourceConsumed == false and use.doubleUseGranted == false and use.doubleUseDisabled ~= true and use.hasTwoUsableModes == true
 end
 function rule.availability(ctx)
     local enabled = eligible(ctx, ctx.facts.source)

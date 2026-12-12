@@ -110,13 +110,15 @@ namespace YC.Infrastructure.Lua
                 facts.Properties.Add(new NormalizedValueEntry { Name = "binding", Value = Object("active", NormalizedValue.CreateBoolean(binding != null),
                     "goldVoucherCost", NormalizedValue.CreateInteger(baseCost)) });
             }
+            var owner = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == window.OwnerEffectId);
             var use = state.CharacterUses.Find(u => u.UseId == window.TargetUseId && u.ExecutingPlayerId == window.PlayerId);
+            bool doubleUseDisabled = CharacterLifecycleService.IsDoubleUseDisabled(owner);
             if (use != null) facts.Properties.Add(new NormalizedValueEntry { Name = "currentUse", Value = Object(
                 "cardInstanceId", NormalizedValue.CreateString(use.CardInstanceId), "modeStarted", NormalizedValue.CreateBoolean(use.ModeOrder.Count > 0 || use.CompletedModes.Count > 0),
                 "sourceConsumed", NormalizedValue.CreateBoolean(use.SourceConsumed), "doubleUseGranted", NormalizedValue.CreateBoolean(use.DoubleUseGranted),
-                "hasTwoUsableModes", NormalizedValue.CreateBoolean(!use.Finished && use.Modes.Select(m => m.Mode).Distinct().Count() == 2 &&
+                "doubleUseDisabled", NormalizedValue.CreateBoolean(doubleUseDisabled),
+                "hasTwoUsableModes", NormalizedValue.CreateBoolean(!use.Finished && !doubleUseDisabled && use.Modes.Select(m => m.Mode).Distinct().Count() == 2 &&
                     state.CurrentPlayerId == window.PlayerId && !player.CharacterCardLockedThisTurn)) });
-            var owner = state.EffectRuntime.EffectNodes.Find(n => n.EffectId == window.OwnerEffectId);
             if (owner?.Payment?.PaymentProtocolVersion == 2)
                 facts.Properties.Add(new NormalizedValueEntry { Name = "paymentSourceQuery", Value = ResourcePaymentDraftHost.SourceQuery(state, registry, owner) });
             var markers = state.ItemZones.Zones.Select(z => ResourcePaymentSubstitutionEffectExecutor.FindEligibleZone(state, window.PlayerId, z.ZoneId))

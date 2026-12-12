@@ -593,5 +593,37 @@ namespace YC.Tests.EditMode.ExpansionRules
             registry.Register("test.company_carrier_exit", context => { string error = CharacterLifecycleService.MoveCard(context, card, FindZone(context.State, "retired").ZoneId); return error.Length == 0 ? EffectStepResult.Completed() : EffectStepResult.Failed(error); });
             Run(state, registry, EffectSpec.Create("test.company_carrier_exit", playerId: 1)); Assert.That(Ids(state, "company_markers").Count, Is.EqualTo(2)); Assert.That(Ids(state, "company_markers"), Does.Contain(marker)); Assert.That(Ids(state, "supply", 1).Count, Is.EqualTo(6)); Assert.That(state.ItemZones.Items.Single(item => item.ItemId == marker).OwnerSubject.CompanyId, Is.EqualTo("stonehoove_security"));
         }
+        [Test] public void DisabledDoubleUseCannotBeOverriddenBySettlementInsertionOrRuleGrant()
+        {
+            var registry = Registry(tacticType: "persistent", settlementSource: true);
+            registry.RegisterEventHandler(new EffectEventHandlerRegistration("test.disable_double_use", CharacterLifecycleService.UseStartingEvent,
+                "", "test.disable_double_use", ctx => new[]
+                {
+                    EffectSpec.Create(LuaDomainEffectTypeIds.SetCharacterDoubleUseRule, Object(
+                        "apiVersion", NormalizedValue.CreateInteger(1),
+                        "player", NormalizedValue.CreateString("1"),
+                        "scope", NormalizedValue.CreateString("current_use"),
+                        "enabled", NormalizedValue.CreateBoolean(false)), 1)
+                }));
+            var state = State(); var cards = Ids(state, "hand", 1);
+            Cover(state, registry, cards[0]); Use(state, registry, cards[0], "tactic");
+            Cover(state, registry, cards[1]); Use(state, registry, cards[1], "");
+            var current = state.CharacterUses.Last();
+            Assert.That(Open(state).CandidateIds, Does.Not.Contain("both"));
+            Assert.That(current.DoubleUseGranted, Is.False);
+            var option = CharacterSettlementOptionQuery.GetOptions(state, 1, current.UseId).Single();
+            Assert.That(option.IsEnabled, Is.False);
+            Assert.That(option.DisabledReasonCode, Is.EqualTo("character_double_use_disabled"));
+            var grantNode = Run(state, registry, EffectSpec.Create(LuaDomainEffectTypeIds.SetCharacterDoubleUseRule, Object(
+                "apiVersion", NormalizedValue.CreateInteger(1),
+                "player", NormalizedValue.CreateString("1"),
+                "scope", NormalizedValue.CreateString("current_use"),
+                "useId", NormalizedValue.CreateString(current.UseId),
+                "enabled", NormalizedValue.CreateBoolean(true)), 1));
+            Assert.That(grantNode.Status, Is.EqualTo(EffectNodeStatus.Failed));
+            Assert.That(grantNode.FailureReason, Is.EqualTo("character_double_use_disabled"));
+            Assert.That(current.DoubleUseGranted, Is.False);
+            Assert.That(Ids(state, "persistent", 1), Does.Contain(cards[0]));
+        }
     }
 }

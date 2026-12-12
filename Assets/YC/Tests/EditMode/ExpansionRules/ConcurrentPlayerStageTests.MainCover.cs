@@ -88,6 +88,43 @@ namespace YC.Tests.EditMode.ExpansionRules
             fixture.Restore();
         }
 
+        [Test]
+        public void MainCover_DirectCoveredCardDoesNotSkipNormalMainCover()
+        {
+            var fixture = Create();
+            var handZone = ItemTransferEffectExecutor.FindZone(fixture.State, "hand", 1);
+            var coveredZone = ItemTransferEffectExecutor.FindZone(fixture.State, "covered", 1);
+            var handCards = fixture.State.ItemZones.Items
+                .Where(item => item.ZoneId == handZone.ZoneId)
+                .OrderBy(item => item.ItemId, StringComparer.Ordinal)
+                .Select(item => item.ItemId)
+                .ToList();
+            Assert.That(handCards.Count, Is.GreaterThanOrEqualTo(2));
+            string directCard = handCards[0];
+            var executor = new EffectTreeExecutor(fixture.State, fixture.Registry);
+            executor.CreateRoot(ItemMovementV4.TransferSpec(1, new[] { directCard }, handZone.ZoneId, coveredZone.ZoneId,
+                "unordered", 1, ItemMovementV4.DirectTransferProfile));
+            Assert.That(executor.RunUntilQuiescent().Faulted, Is.False);
+            Assert.That(fixture.State.ItemZones.Items.Where(i => i.ZoneId == coveredZone.ZoneId).Select(i => i.ItemId),
+                Is.EquivalentTo(new[] { directCard }));
+
+            StartCover(fixture);
+            var request = fixture.Request(CharacterCoverEffectExecutor.InteractionTypeId, 1);
+            Assert.That(request, Is.Not.Null);
+            Assert.That(request.CandidateIds, Does.Not.Contain(directCard));
+            string normalCard = request.CandidateIds[0];
+            fixture.Submit(request, new[] { normalCard });
+
+            var coveredAfter = fixture.State.ItemZones.Items
+                .Where(i => i.ZoneId == coveredZone.ZoneId)
+                .Select(i => i.ItemId)
+                .ToList();
+            Assert.That(coveredAfter, Is.EquivalentTo(new[] { directCard, normalCard }));
+            Assert.That(fixture.State.CharacterCoverSlots.Count(s => s.PlayerId == 1 && s.CardInstanceId == normalCard && s.SourceEffectId.StartsWith("main-cover:", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(fixture.State.CharacterCoverSlots.Count(s => s.PlayerId == 1 && s.CardInstanceId == directCard && !s.SourceEffectId.StartsWith("main-cover:", StringComparison.Ordinal)), Is.EqualTo(1));
+            fixture.Restore();
+        }
+
         [TestCase(false)][TestCase(true)]
         public void MainCover_ExistingCoveredCardCompletesWithZeroReceiptWithoutDuplicateEvent(bool journal)
         {
