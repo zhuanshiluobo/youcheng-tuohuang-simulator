@@ -9,8 +9,9 @@ using YC.Domain.Rules;
 using UnityEngine;
 namespace YC.Infrastructure.Multiplayer
 {
-    public sealed class SteamRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost, IRoomBotControl
+    public sealed class SteamRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost, IRoomBotControl, IRoomConnectionProgress
     {
+        private const int LobbyOperationTimeoutMs = 20_000;
         public bool SupportsFriendInvites => true;
         private IRoomContentCapabilityProvider content;
         private RoomConfigurationService configurationService;
@@ -41,6 +42,9 @@ namespace YC.Infrastructure.Multiplayer
         private ResumeRoomOptions pendingResume;
         private bool resumeClientStarted;
         private readonly Dictionary<int, MirrorServerConnectionInfo> pendingSteamConnections = new Dictionary<int, MirrorServerConnectionInfo>();
+        private readonly Dictionary<int, float> pendingSteamMembershipDeadlines = new Dictionary<int, float>();
+        private const float SteamMembershipWaitSeconds = 6f;
+        private const float SteamMembershipRetrySeconds = 0.25f;
         // 仅Steam SDK边界可在检查中注入；房间、认证和重连方法仍是实际生产对象。
         private Func<bool> steamReadyProbe;
         private Func<ulong> steamAccountProbe;
@@ -55,6 +59,7 @@ namespace YC.Infrastructure.Multiplayer
         public event Action<RoomState> GameStarted;
         public event Action RoomDisbanded;
         public event Action<string> ErrorOccurred;
+        public event Action<string> ConnectionProgressChanged;
         public event Action<string> LobbyJoinRequested
         {
             add => lobbyJoinRequests.LobbyJoinRequested += value;
@@ -119,6 +124,8 @@ namespace YC.Infrastructure.Multiplayer
             requestedPlayerCount = playerCount;
             isHost = true;
             pendingCreate = new TaskCompletionSource<RoomState>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ConnectionProgressChanged?.Invoke("正在创建 Steam 大厅…");
+            WatchPendingTimeout(pendingCreate, isCreate: true);
             SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypePublic, 4);
             return pendingCreate.Task;
         }
@@ -131,8 +138,17 @@ namespace YC.Infrastructure.Multiplayer
             isHost = false;
             pendingJoinLobbyId = new CSteamID(parsed);
             pendingJoin = new TaskCompletionSource<RoomState>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ConnectionProgressChanged?.Invoke("正在加入 Steam 大厅…");
+            WatchPendingTimeout(pendingJoin, isCreate: false);
             SteamMatchmaking.JoinLobby(pendingJoinLobbyId);
             return pendingJoin.Task;
+        }
+        private async void WatchPendingTimeout(TaskCompletionSource<RoomState> target, bool isCreate)
+        {
+            if (await Task.WhenAny(target.Task, Task.Delay(LobbyOperationTimeoutMs)) == target.Task) return;
+            if (disposed) return;
+            if (isCreate && ReferenceEquals(pendingCreate, target) || !isCreate && ReferenceEquals(pendingJoin, target))
+                FailPending(new TimeoutException(isCreate ? "创建 Steam 大厅超时，请检查 Steam 网络连接。" : "加入 Steam 房间超时，请核对房间号并检查 Steam 网络。"));
         }
         public async Task StartGameAsync()
         {
@@ -440,8 +456,12 @@ namespace YC.Infrastructure.Multiplayer
         {
             currentRoom = room;
             if (!isHost && !room.HasStarted && room.LocalPlayerId > 0 && subscribedRuntime != null && !resumeClientStarted)
-            { resumeClientStarted = true; subscribedRuntime.StartClient(originalHostSteamId); }
-            if (!isHost && room.Resume != null && room.LocalPlayerId == 0 && pendingJoin != null)
+            {
+                resumeClientStarted = true;
+                ConnectionProgressChanged?.Invoke("已加入 Steam 大厅，正在连接房主…");
+                subscribedRuntime.StartClient(originalHostSteamId);
+            }
+            if (!isHost && pendingJoin != null && (room.LocalPlayerId > 0 || room.Resume != null))
             { pendingJoin.TrySetResult(room.Clone()); pendingJoin = null; pendingJoinLobbyId = CSteamID.Nil; }
             ConfigureStartedClientReconnect(room);
             if (room.HasStarted && !gameStartedRaised)
@@ -605,6 +625,7 @@ namespace YC.Infrastructure.Multiplayer
             acceptNetworkEvents = false;
             pendingResume = null; resumeClientStarted = false;
             pendingSteamConnections.Clear();
+            pendingSteamMembershipDeadlines.Clear();
             waitingRoomAuthority.Shutdown();
             if (subscribedRuntime != null)
             {
@@ -740,7 +761,21 @@ namespace YC.Infrastructure.Multiplayer
             int membership = ReadLobbyMembership(steamId);
             if (membership == 0 && !connection.IsLocal)
             { pendingSteamConnections[connection.ConnectionId] = connection; subscribedRuntime?.RequestServerIdentityRetry(); return false; }
+            if (membership < 0 && !connection.IsLocal)
+            {
+                // 房主本人恒在大厅，故早于成员缓存同步到达的 FizzySteamworks 连接会读到 -1；给出短暂复核窗口再拒绝。
+                float now = Time.unscaledTime;
+                if (!pendingSteamMembershipDeadlines.TryGetValue(connection.ConnectionId, out float deadline))
+                    pendingSteamMembershipDeadlines[connection.ConnectionId] = deadline = now + SteamMembershipWaitSeconds;
+                if (now < deadline)
+                {
+                    pendingSteamConnections[connection.ConnectionId] = connection;
+                    subscribedRuntime?.RequestServerIdentityRetry(SteamMembershipRetrySeconds);
+                    return false;
+                }
+            }
             pendingSteamConnections.Remove(connection.ConnectionId);
+            pendingSteamMembershipDeadlines.Remove(connection.ConnectionId);
             if (membership < 0) { RejectServerConnection(connection.ConnectionId, "拒绝已离开原Lobby的Steam身份。"); return false; }
             if (!waitingRoomAuthority.TryVerifyIdentity(
                     connection.ConnectionId,
@@ -757,18 +792,24 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (disposed || !acceptNetworkEvents || !isHost || pendingSteamConnections.Count == 0) return;
             try { RefreshRoom(); }
-            finally { if (pendingSteamConnections.Count != 0) subscribedRuntime?.RequestServerIdentityRetry(); }
+            finally
+            {
+                if (pendingSteamConnections.Count != 0)
+                    subscribedRuntime?.RequestServerIdentityRetry(pendingSteamMembershipDeadlines.Count != 0 ? SteamMembershipRetrySeconds : 3f);
+            }
         }
         private void OnServerClientDisconnected(int connectionId)
         {
             if (disposed || !acceptNetworkEvents || !isHost) return;
             pendingSteamConnections.Remove(connectionId);
+            pendingSteamMembershipDeadlines.Remove(connectionId);
             if (waitingRoomAuthority.Disconnect(connectionId, out _)) RefreshRoom();
         }
         private void RejectServerConnection(int connectionId, string reason)
         {
             waitingRoomAuthority.Disconnect(connectionId, out _);
             pendingSteamConnections.Remove(connectionId);
+            pendingSteamMembershipDeadlines.Remove(connectionId);
             Debug.LogWarning(reason);
             subscribedRuntime?.RequestServerDisconnect(connectionId);
             RefreshRoom();

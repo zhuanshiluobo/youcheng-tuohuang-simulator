@@ -122,6 +122,48 @@ namespace YC.Infrastructure.Multiplayer
             return Reply(SimulationCheckpointReceiveStatus.Installed, string.Empty);
         }
 
+        // 异步路径：仅在主线程拼接分片，末片完整字节交由后台 Task.Run 解压校验，再回主线程调用 CompleteDecodedInstall。
+        public SimulationCheckpointChannelResult ReceivePartRaw(string verifiedConnectionToken, SimulationCheckpointEnvelope envelope, int offset, byte[] payload,
+            out SimulationCheckpointEnvelope completedEnvelope, out byte[] completedEncodedBytes)
+        {
+            completedEnvelope = null; completedEncodedBytes = null;
+            if (stopped) return Reply(SimulationCheckpointReceiveStatus.Stopped, "checkpoint_channel_stopped");
+            if (installer == null || clientToken == null || verifiedConnectionToken != clientToken)
+                return Reply(SimulationCheckpointReceiveStatus.Rejected, "checkpoint_host_binding_mismatch");
+            if (installedEnvelope != null && !SimulationCheckpointEnvelope.SamePayload(installedEnvelope, envelope))
+            { assembler.Reset(); return Reply(SimulationCheckpointReceiveStatus.Rejected, "checkpoint_installed_conflict"); }
+            if (installedEnvelope != null)
+            {
+                if (payload == null || payload.Length == 0 || payload.Length > SimulationCheckpointTransfer.ChunkBytes || offset < 0 ||
+                    offset > installedEnvelope.EncodedByteCount - payload.Length || offset % SimulationCheckpointTransfer.ChunkBytes != 0 ||
+                    payload.Length != Math.Min(SimulationCheckpointTransfer.ChunkBytes, installedEnvelope.EncodedByteCount - offset))
+                    return Reply(SimulationCheckpointReceiveStatus.Rejected, "checkpoint_chunk_invalid");
+                return Reply(SimulationCheckpointReceiveStatus.AlreadyInstalled, string.Empty);
+            }
+            if (!assembler.TryAppendReliableRaw(envelope, offset, payload, out completedEnvelope, out completedEncodedBytes, out var fault))
+                return Reply(SimulationCheckpointReceiveStatus.Rejected, fault);
+            return Reply(SimulationCheckpointReceiveStatus.Buffered, string.Empty);
+        }
+
+        public SimulationCheckpointChannelResult CompleteDecodedInstall(string verifiedConnectionToken, SimulationCheckpointEnvelope envelope, string json)
+        {
+            if (stopped) return Reply(SimulationCheckpointReceiveStatus.Stopped, "checkpoint_channel_stopped");
+            if (installer == null || clientToken == null || verifiedConnectionToken != clientToken)
+                return Reply(SimulationCheckpointReceiveStatus.Rejected, "checkpoint_host_binding_mismatch");
+            if (installedEnvelope != null)
+                return SimulationCheckpointEnvelope.SamePayload(installedEnvelope, envelope)
+                    ? Reply(SimulationCheckpointReceiveStatus.AlreadyInstalled, string.Empty)
+                    : Reply(SimulationCheckpointReceiveStatus.Rejected, "checkpoint_installed_conflict");
+            if (!installer.TryInstall(envelope.CheckpointId, json, out var result))
+            {
+                Stop();
+                var rejection = Reply(SimulationCheckpointReceiveStatus.Rejected, result.FaultCode); rejection.InstallResult = result; return rejection;
+            }
+            if (result.ArchiveDigest != envelope.ArchiveDigest) throw new InvalidOperationException("checkpoint_installer_digest_mismatch");
+            installedEnvelope = envelope.Snapshot(); installResult = result;
+            return Reply(SimulationCheckpointReceiveStatus.Installed, string.Empty);
+        }
+
         public bool TryConfirmInstalled(int verifiedPlayerId, string connectionToken, SimulationCheckpointEnvelope envelope,
             out bool alreadyConfirmed, out string faultCode)
         {

@@ -64,6 +64,14 @@ namespace YC.Infrastructure.Multiplayer
         internal EosMirrorTransport EosTransport => eosTransport;
         internal void SelectEosTransport() => ActiveTransport = eosTransport;
 #endif
+        public void WarmupEosSession()
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            if (IsLocalTestMode || !OnlineRoomServiceProvider.UseEos) return;
+            try { OpenEosSession().Warmup(); }
+            catch (Exception ex) { Debug.LogWarning("[EOS] 预热初始化失败（进房时将重试）：" + ex.Message); }
+#endif
+        }
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
         [SerializeField] private CrossplayHostTransport dual;
         internal void SelectSteamClient() => ActiveTransport = steamTransport;
@@ -440,10 +448,15 @@ namespace YC.Infrastructure.Multiplayer
             steamReconnectLobbyId = steamReconnectHostId = steamReconnectLocalId = 0; steamReconnectGameId = null;
         }
 
-        public void RequestServerIdentityRetry()
+        public void RequestServerIdentityRetry() => RequestServerIdentityRetry(3f);
+
+        public void RequestServerIdentityRetry(float delaySeconds)
         {
-            if (networkShutdownRequested || !NetworkServer.active || serverIdentityRetryPending) return;
-            serverIdentityRetryPending = true; nextServerIdentityRetryTime = Time.unscaledTime + 3f;
+            if (networkShutdownRequested || !NetworkServer.active) return;
+            float targetTime = Time.unscaledTime + Math.Max(0.05f, delaySeconds);
+            if (serverIdentityRetryPending && nextServerIdentityRetryTime <= targetTime) return;
+            serverIdentityRetryPending = true;
+            nextServerIdentityRetryTime = targetTime;
         }
 
 #if !UNITY_ANDROID || UNITY_EDITOR

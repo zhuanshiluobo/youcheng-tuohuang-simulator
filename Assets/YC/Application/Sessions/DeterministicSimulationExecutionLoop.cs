@@ -210,7 +210,7 @@ namespace YC.Application.Sessions
                     if (!IsStopping && owner.CanPumpBackground())
                     {
                         activeWorkId = unchecked(-++pumpOrdinal);
-                        using (BeginLoopStage("loop.worker.pump", activeWorkId)) owner.Pump(1);
+                        using (BeginLoopStage("loop.worker.pump", activeWorkId)) owner.Pump(owner.BackgroundPumpBatchSize);
                         Publish(activeWorkId); activeWorkId = 0; worked = true;
                     }
                     if (!worked && !IsStopping) available.WaitOne();
@@ -230,11 +230,13 @@ namespace YC.Application.Sessions
         }
         private void Publish(long observationWorkId = 0)
         {
-            long version = ++publicationVersion;
             var point = session.ReadLatestBackgroundRecoveryPoint();
             var previous = Latest;
             bool changed = previous == null || previous.CommitVersion != session.BackgroundCommitVersion ||
                 !ReferenceEquals(previous.Point.CapturedState, point.CapturedState);
+            // 若规则状态、通知队列及所有控制面元数据均未变化，则跳过冗余快照构建与主线程唤醒。
+            if (!changed && notifications.Count == 0 && !owner.HasBackgroundControlChanges(previous)) return;
+            long version = ++publicationVersion;
             // 投影可调用目录查询。把本席独立的展示副本作为查询输入，已提交图不跨入回调或界面。
             var uiState = changed && session.IsOwnedBackgroundPoint(point)
                 ? CreateObservedUiState(point, observationWorkId, version) : null;
@@ -333,6 +335,14 @@ namespace YC.Application.Sessions
         private SimulationProtocolFaultDto backgroundMainFault;
         private readonly SortedDictionary<long, OrderedOperationCommandDto> backgroundKnown = new SortedDictionary<long, OrderedOperationCommandDto>();
         private readonly Dictionary<long, SimulationBoundaryDto> backgroundFrozenBoundaries = new Dictionary<long, SimulationBoundaryDto>();
+        private IReadOnlyDictionary<long, SimulationBoundaryDto> cachedFrozenBoundariesSnapshot = new Dictionary<long, SimulationBoundaryDto>();
+        private HashSet<long> cachedPermittedFencesSnapshot = new HashSet<long>();
+        private IReadOnlyList<SimulationWindowPermissionDto> cachedPermissionsSnapshot = Array.Empty<SimulationWindowPermissionDto>();
+        private IReadOnlyDictionary<string, RequestAuthorityStamp> cachedRequestAuthoritiesSnapshot = new Dictionary<string, RequestAuthorityStamp>(StringComparer.Ordinal);
+        private long windowPermissionVersion, cachedPermissionsVersion = -1;
+        private bool cachedPermissionsStopped, cachedPermissionsFrozen;
+        private string cachedPermissionsGrantId;
+        private bool cachedPermissionsBlocksSubmission;
         private readonly Dictionary<string, RequestAuthorityStamp> backgroundRequestAuthorities = new Dictionary<string, RequestAuthorityStamp>(StringComparer.Ordinal);
         private SimulationPublishedCheckpoint backgroundConfirmedCheckpoint;
         private GameSessionRecoveryPoint backgroundCheckpointPoint;
@@ -507,7 +517,28 @@ namespace YC.Application.Sessions
             session.ConfigureOrderedRequestContractValidation(requestContractVersion);
             session.EnableConfirmedRecoveryCapture();
         }
+        internal int BackgroundPumpBatchSize => Math.Max(1, options.PumpCommandsPerFrame);
         internal bool CanPumpBackground() => begun && !stopped && (!recoveryFrozen || options.IsHost) && queue.ContainsKey(replica.LastAppliedSequence + 1);
+        internal bool HasBackgroundControlChanges(SimulationPublishedSnapshot previous)
+        {
+            if (previous == null) return true;
+            if (previous.LastAppliedSequence != replica.LastAppliedSequence ||
+                previous.LastSequencedSequence != (sequencer?.LastSequencedSequence ?? replica.LastAppliedSequence) ||
+                previous.ValidatedThroughSequence != validatedThrough ||
+                previous.IsStopped != stopped || previous.RequiresRecovery != requiresRecovery ||
+                previous.IsRecoveringConfirmedPrefix != recoveryFrozen) return true;
+            if (boundaries.Count != cachedFrozenBoundariesSnapshot.Count || permits.Count != cachedPermittedFencesSnapshot.Count) return true;
+            var frame = ReadWindowExecutionFrame();
+            var prevFrame = previous.WindowExecution;
+            if ((frame == null) != (prevFrame == null)) return true;
+            if (frame != null && (frame.GrantId != prevFrame.GrantId || frame.OwnerPlayerId != prevFrame.OwnerPlayerId ||
+                frame.AwaitingGrant != prevFrame.AwaitingGrant || frame.BoundaryPending != prevFrame.BoundaryPending)) return true;
+            if (windowPermissionVersion != cachedPermissionsVersion || cachedPermissionsStopped != stopped ||
+                cachedPermissionsFrozen != recoveryFrozen) return true;
+            if (previous.NeedsWindowReplicationRetry != ComputeNeedsWindowReplicationRetry()) return true;
+            if (queue.Count > 0) return true;
+            return false;
+        }
         internal void BackgroundWorkerFault(Exception exception) => Fault("background_execution_exception", exception.Message);
 
         internal SimulationPublishedSnapshot CreateBackgroundSnapshot(long version, long generation, GameSessionRecoveryPoint point,
@@ -518,9 +549,17 @@ namespace YC.Application.Sessions
             var publishedHistory = replica.CapturePublishedHistory(options.IsHost ? validatedThrough : replica.LastAppliedSequence,
                 checkpointStateRevision);
             SimulationPublishedCheckpoint checkpoint = null;
+            bool boundariesGrew = false;
             foreach (var pair in boundaries)
                 if (!backgroundFrozenBoundaries.ContainsKey(pair.Key))
+                {
                     backgroundFrozenBoundaries.Add(pair.Key, OperationCommandCanonicalizer.SnapshotBoundary(pair.Value));
+                    boundariesGrew = true;
+                }
+            if (boundariesGrew || cachedFrozenBoundariesSnapshot.Count != backgroundFrozenBoundaries.Count)
+                cachedFrozenBoundariesSnapshot = new Dictionary<long, SimulationBoundaryDto>(backgroundFrozenBoundaries);
+            if (cachedPermittedFencesSnapshot.Count != permits.Count)
+                cachedPermittedFencesSnapshot = new HashSet<long>(permits.Keys);
             // 协议事实失败时实际Applied可能已越过确认前缀；恢复仍持原确认点，不能取当前State。
             if (options.IsHost && confirmedPoint != null && confirmedWindows != null)
             {
@@ -551,12 +590,30 @@ namespace YC.Application.Sessions
                     }
                 backgroundRequestAuthorities.Clear();
                 foreach (var pair in openAuthorities) backgroundRequestAuthorities.Add(pair.Key, pair.Value);
+                cachedRequestAuthoritiesSnapshot = openAuthorities;
+            }
+            var frame = ReadWindowExecutionFrame();
+            string frameGrantId = frame?.GrantId;
+            bool frameBlocks = frame?.BlocksSubmission == true;
+            if (cachedPermissionsVersion != windowPermissionVersion || cachedPermissionsStopped != stopped ||
+                cachedPermissionsFrozen != recoveryFrozen || cachedPermissionsGrantId != frameGrantId ||
+                cachedPermissionsBlocksSubmission != frameBlocks)
+            {
+                var list = new List<SimulationWindowPermissionDto>(windows.Count);
+                foreach (var record in windows.Values) list.Add(Permission(record));
+                cachedPermissionsSnapshot = list;
+                cachedPermissionsVersion = windowPermissionVersion;
+                cachedPermissionsStopped = stopped;
+                cachedPermissionsFrozen = recoveryFrozen;
+                cachedPermissionsGrantId = frameGrantId;
+                cachedPermissionsBlocksSubmission = frameBlocks;
             }
             return new SimulationPublishedSnapshot(point, view, options, version, generation, replica.LastAppliedSequence,
                 sequencer?.LastSequencedSequence ?? replica.LastAppliedSequence, validatedThrough, stopped, requiresRecovery, recoveryFrozen,
-                windows.Values.Select(Permission), backgroundFrozenBoundaries, permits.Keys, publishedHistory,
+                cachedPermissionsSnapshot, cachedFrozenBoundariesSnapshot, cachedPermittedFencesSnapshot, publishedHistory,
                 lastFault, queue.Values.Concat(ReadUnconfirmedWindowTail()), checkpoint, session.BackgroundCommitVersion,
-                backgroundRequestAuthorities, ReadWindowExecutionFrame(), unchangedState, latestPermittedSaveCheckpoint);
+                cachedRequestAuthoritiesSnapshot, frame, unchangedState, latestPermittedSaveCheckpoint,
+                ComputeNeedsWindowReplicationRetry());
         }
 
         private bool TryCreateBackgroundProposalCore(GameCommand command, bool isHostBot, out OperationCommandProposalDto proposal, out ValidationResult validation)

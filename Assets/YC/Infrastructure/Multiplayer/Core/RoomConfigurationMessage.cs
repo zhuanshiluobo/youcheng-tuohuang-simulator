@@ -15,12 +15,18 @@ namespace YC.Infrastructure.Multiplayer
         public string ContentPackHash = string.Empty;
         public string RuleContractVersion = GameRuleConfiguration.CurrentRuleContractVersion;
 
-        public static RoomConfigurationMessage Create(RoomConfigurationRequest request, IRoomContentCapabilityProvider content, GameRuleConfiguration configuration) =>
-            new RoomConfigurationMessage
+        // 本机无法生成当前配置的内容哈希（缺 DIY 包、构建不同等）时上报的显式不兼容标记。
+        public const string UnavailableContentPackHash = "content-unavailable";
+
+        public static RoomConfigurationMessage Create(RoomConfigurationRequest request, IRoomContentCapabilityProvider content, GameRuleConfiguration configuration)
+        {
+            var hash = content?.GetContentPackHash(configuration) ?? string.Empty;
+            return new RoomConfigurationMessage
             {
                 Kind = request.GetType().Name, RequestJson = JsonConvert.SerializeObject(request),
-                ContentPackHash = content?.GetContentPackHash(configuration) ?? string.Empty
+                ContentPackHash = content != null && string.IsNullOrEmpty(hash) ? UnavailableContentPackHash : hash
             };
+        }
 
         public static bool TryDeserialize(string json, out RoomConfigurationMessage message)
         {
@@ -113,13 +119,18 @@ namespace YC.Infrastructure.Multiplayer
                 case SetRoomReadyRequest readyRequest:
                     var player = RoomConfigurationService.FindSlot(room, authenticatedPlayerId).Occupant;
                     var oldHash = player.ContentPackHash; var oldVersion = player.RuleContractVersion;
-                    if (readyRequest.IsUserReady && !room.HasStarted &&
+                    bool canRecord = !room.HasStarted &&
                         request.ExpectedConfigurationRevision == room.Configuration.ConfigurationRevision &&
-                        player.IsReady && player.TransportConnected && player.IdentityVerified)
+                        player.IsReady && player.TransportConnected && player.IdentityVerified;
+                    // 准备与取消准备均携带客人本机内容哈希；取消准备也用于进房/改配置后的轻量版本上报。
+                    if (canRecord && (readyRequest.IsUserReady ||
+                        authenticatedPlayerId != room.HostPlayerId && !player.IsBot && !string.IsNullOrEmpty(ContentPackHash)))
                     { player.ContentPackHash = ContentPackHash; player.RuleContractVersion = RuleContractVersion; }
                     var result = service.SetReady(room, readyRequest);
                     if (!result.Success)
                     { player.ContentPackHash = oldHash; player.RuleContractVersion = oldVersion; result.Snapshot = room.Clone(); }
+                    else if (!readyRequest.IsUserReady && (oldHash != player.ContentPackHash || oldVersion != player.RuleContractVersion))
+                    { room.StateRevision++; result.Snapshot = room.Clone(); }
                     return result;
                 case SetRoomSeatStatusRequest status: return service.SetSeatStatus(room, status);
                 case RequestRoomSeatSwapRequest swap: return service.RequestSeatSwap(room, swap);

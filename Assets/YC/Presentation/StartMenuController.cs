@@ -37,12 +37,14 @@ namespace YC.Presentation
         private readonly object networkEventLock = new object();
         private bool roomRequestPending;
         private int roomNetworkingRequestVersion;
+        private int joinAttemptVersion;
         private GameObject roomPanel;
         private InputField joinRoomInput;
         private Text roomStatusText;
         [NonSerialized] private RoomState pendingRoomUpdate;
         [NonSerialized] private RoomState pendingGameStart;
         private string pendingNetworkError;
+        private string pendingConnectionProgress;
         private bool pendingRoomDisbanded;
         private bool pendingLobbyJoinRequested;
         private int selectedRoomPlayerCount = 4;
@@ -143,15 +145,26 @@ namespace YC.Presentation
             }
             if (data.LocalTestNetwork != LocalMirrorTestMode.IsEnabled) throw new InvalidOperationException("此存档的联机后端与当前模式不一致。");
             joiningRoom = true;
+            int attempt = ++joinAttemptVersion;
+            // 联机续局建房同样需要可见进度与取消入口，避免网络慢时无法退出。
+            ShowRoomProgressPanel("续局建房", "正在创建续局联机房间…", allowCancel: true);
             try
             {
                 if (!(roomService is IResumableOnlineRoomService resumable)) throw new InvalidOperationException("当前房间服务不支持续局。");
                 var options = validation == null ? ResumeRoomOptions.FromSave(data) : ResumeRoomOptions.FromSaveWithValidation(data, validation);
                 var room = await resumable.CreateResumeRoomAsync(options);
                 if (this == null) { roomService.Shutdown(); return; }
+                if (attempt != joinAttemptVersion) { roomService.Shutdown(); return; }
                 resumeArchive = data; ShowRoomPanel(room, true);
             }
-            catch { resumeArchive = null; roomService.Shutdown(); throw; }
+            catch (Exception) when (this != null && attempt != joinAttemptVersion) { resumeArchive = null; }
+            catch
+            {
+                resumeArchive = null;
+                if (this != null && roomPanel == view.MessagePanel.gameObject) HideRoomPanel();
+                else roomService.Shutdown();
+                throw;
+            }
             finally { joiningRoom = false; }
         }
         private bool joiningRoom;
@@ -189,6 +202,10 @@ namespace YC.Presentation
             {
                 return;
             }
+            if (!LocalMirrorTestMode.IsEnabled && OnlineRoomServiceProvider.UseEos)
+            {
+                MirrorNetworkRuntime.Instance?.WarmupEosSession();
+            }
             if (TryStartDevLocalMirrorFromCommandLine())
             {
                 return;
@@ -212,6 +229,7 @@ namespace YC.Presentation
             roomService.RoomDisbanded += QueueRoomDisbanded;
             roomService.ErrorOccurred += QueueNetworkError;
             roomService.LobbyJoinRequested += QueueLobbyJoinRequested;
+            if (roomService is IRoomConnectionProgress progress) progress.ConnectionProgressChanged += QueueConnectionProgress;
             roomEventsSubscribed = true;
         }
 
@@ -224,6 +242,7 @@ namespace YC.Presentation
                 roomService.RoomDisbanded -= QueueRoomDisbanded;
                 roomService.ErrorOccurred -= QueueNetworkError;
                 roomService.LobbyJoinRequested -= QueueLobbyJoinRequested;
+                if (roomService is IRoomConnectionProgress progress) progress.ConnectionProgressChanged -= QueueConnectionProgress;
             }
             roomEventsSubscribed = false;
         }
@@ -378,6 +397,7 @@ namespace YC.Presentation
             RoomState roomUpdate = null;
             RoomState gameStart = null;
             string networkError = null;
+            string connectionProgress = null;
             var roomDisbanded = false;
             var lobbyJoinRequested = false;
 
@@ -386,19 +406,27 @@ namespace YC.Presentation
                 roomUpdate = pendingRoomUpdate;
                 gameStart = pendingGameStart;
                 networkError = pendingNetworkError;
+                connectionProgress = pendingConnectionProgress;
                 roomDisbanded = pendingRoomDisbanded;
                 lobbyJoinRequested = pendingLobbyJoinRequested;
                 pendingRoomUpdate = null;
                 pendingGameStart = null;
                 pendingNetworkError = null;
+                pendingConnectionProgress = null;
                 pendingRoomDisbanded = false;
                 pendingLobbyJoinRequested = false;
+            }
+
+            if (!string.IsNullOrEmpty(connectionProgress) && (joiningRoom || roomRequestPending) && roomStatusText != null)
+            {
+                SetRoomStatus(connectionProgress);
             }
 
             if (roomUpdate != null)
             {
                 joiningRoom = false;
                 ShowRoomPanel(roomUpdate, roomUpdate.LocalPlayerId == roomUpdate.HostPlayerId);
+                ReportLocalContentVersion(roomUpdate);
             }
 
             if (!string.IsNullOrEmpty(networkError))
@@ -875,11 +903,14 @@ namespace YC.Presentation
             view.HideRoomPanels();
             var panel = view.JoinPanel;
             panel.gameObject.SetActive(true);
+            panel.JoinButton.interactable = true;
             roomPanel = panel.gameObject;
             joinRoomInput = panel.RoomCodeInput;
             roomStatusText = panel.StatusText;
             roomStatusText.text = string.Empty;
             panel.ShowConnectionType(LocalMirrorTestMode.IsEnabled, OnlineRoomServiceProvider.UseEos);
+            if (!LocalMirrorTestMode.IsEnabled && OnlineRoomServiceProvider.UseEos)
+                MirrorNetworkRuntime.Instance?.WarmupEosSession();
         }
 
         private async void ConnectToRoom()
@@ -896,7 +927,9 @@ namespace YC.Presentation
             }
 
             var roomCode = joinRoomInput.text.Trim();
+            var attempt = ++joinAttemptVersion;
             joiningRoom = true;
+            view.JoinPanel.JoinButton.interactable = false;
             SetRoomStatus(view.JoinPanel.ConnectingMessage(LocalMirrorTestMode.IsEnabled, OnlineRoomServiceProvider.UseEos));
 
             try
@@ -904,14 +937,24 @@ namespace YC.Presentation
                 var room = await roomService.JoinRoomAsync(
                     roomCode,
                     LocalMirrorTestMode.IsEnabled ? LocalMirrorTestMode.PlayerName : YC.Domain.Presentation.PlayerDisplayNameResolver.FormatDefault(2));
-                if (this == null) return;
+                if (this == null || attempt != joinAttemptVersion) return;
                 joiningRoom = false;
+                view.JoinPanel.JoinButton.interactable = true;
                 ShowRoomPanel(room, false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (this == null) return;
+                if (attempt != joinAttemptVersion) return;
+                joiningRoom = false;
+                view.JoinPanel.JoinButton.interactable = true;
+                SetRoomStatus("已取消加入房间。");
             }
             catch (Exception ex)
             {
-                if (this == null) return;
+                if (this == null || attempt != joinAttemptVersion) return;
                 joiningRoom = false;
+                view.JoinPanel.JoinButton.interactable = true;
                 SetRoomStatus(YC.Domain.Presentation.LocalizedErrorCatalog.FormatExceptionForPlayer("加入房间失败", ex));
                 Debug.LogWarning("[StartMenu] 加入房间失败：" + ex);
             }
@@ -933,10 +976,11 @@ namespace YC.Presentation
                 return;
             }
 
+            var attempt = ++joinAttemptVersion;
             joiningRoom = true;
-            ShowRoomProgressPanel("加入受邀房间", "正在通过 Steam Lobby / P2P 加入受邀房间...");
+            ShowRoomProgressPanel("加入受邀房间", "正在通过 Steam Lobby / P2P 加入受邀房间...", allowCancel: true);
             var result = await lobbyJoinRequestFlow.ProcessPendingAsync(false, "Player 2");
-            if (this == null) return;
+            if (this == null || attempt != joinAttemptVersion) return;
             joiningRoom = false;
 
             switch (result.Status)
@@ -1116,6 +1160,32 @@ namespace YC.Presentation
             }
         }
 
+        [NonSerialized] private string reportedContentVersionKey;
+
+        // 联机客人进房或房主改配置后，自动用“取消准备”请求向房主上报一次本机内容哈希（无法生成时上报不兼容标记）。
+        // 使双端在客人点准备前就能区分“未准备”与“内容版本不一致”，不影响热座房间。
+        private async void ReportLocalContentVersion(RoomState room)
+        {
+            if (roomService == null || room?.Configuration == null || room.HasStarted || room.LocalPlayerId <= 0 ||
+                room.LocalPlayerId == room.HostPlayerId || string.IsNullOrEmpty(room.Configuration.ContentPackHash)) return;
+            var slot = RoomConfigurationService.FindSlot(room, room.LocalPlayerId);
+            var seat = slot?.Occupant;
+            if (seat == null || seat.IsBot || slot.IsUserReady || !seat.IsReady || !seat.TransportConnected || !seat.IdentityVerified) return;
+            string key = room.RoomId + ":" + room.Configuration.ConfigurationRevision;
+            if (key == reportedContentVersionKey) return;
+            if (!string.IsNullOrEmpty(seat.ContentPackHash) && seat.RuleContractVersion == GameRuleConfiguration.CurrentRuleContractVersion &&
+                seat.ContentPackHash == OnlineRoomServiceProvider.ContentCapabilities.GetContentPackHash(room.Configuration))
+            { reportedContentVersionKey = key; return; }
+            reportedContentVersionKey = key;
+            var request = new SetRoomReadyRequest
+            {
+                CommandId = Guid.NewGuid().ToString("N"), RoomId = room.RoomId, RequestingPlayerId = room.LocalPlayerId,
+                ExpectedConfigurationRevision = room.Configuration.ConfigurationRevision, IsUserReady = false
+            };
+            try { await roomService.SetReadyAsync(request); }
+            catch (Exception error) { Debug.LogWarning("[房间] 自动上报本机内容版本失败：" + error.Message); }
+        }
+
         private void TryAutoStartLocalMirrorGame()
         {
             if (!autoStartLocalMirrorGame || !string.IsNullOrEmpty(pendingSavedGameplayError) && pendingSavedGameplayRoomId == view.RoomPanel.DisplayedRoom?.RoomId ||
@@ -1190,7 +1260,7 @@ namespace YC.Presentation
             if (!string.IsNullOrEmpty(error)) SetRoomStatus(view.RoomPanel.ResolveReason(error));
         }
 
-        private void ShowRoomProgressPanel(string title, string message)
+        private void ShowRoomProgressPanel(string title, string message, bool allowCancel = false)
         {
             view.HideRoomPanels();
             var panel = view.MessagePanel;
@@ -1200,7 +1270,12 @@ namespace YC.Presentation
             roomStatusText = panel.MessageText;
             panel.TitleText.text = title;
             panel.MessageText.text = message;
-            panel.ActionButton.gameObject.SetActive(false);
+            panel.ActionButton.gameObject.SetActive(allowCancel);
+            if (allowCancel)
+            {
+                panel.ActionButtonText.text = panel.OperationErrorActionLabel;
+                BindButton(panel.ActionButton, HideRoomPanel);
+            }
         }
 
         private void StartRoomGame(RoomState room)
@@ -1302,10 +1377,12 @@ namespace YC.Presentation
         {
             if (managingDiy) { managingDiy = false; view.MapSelectionPanel.SetDiyMode(false); }
             resumeArchive = null;
+            joinAttemptVersion++;
             roomNetworkingRequestVersion++;
             roomRequestPending = false;
             view.RoomPanel.SetRequestPending(false);
-            lock (networkEventLock) { pendingRoomUpdate = null; pendingGameStart = null; }
+            view.JoinPanel.JoinButton.interactable = true;
+            lock (networkEventLock) { pendingRoomUpdate = null; pendingGameStart = null; pendingConnectionProgress = null; }
             view.HideRoomPanels();
             roomPanel = null;
             joinRoomInput = null;
@@ -1439,6 +1516,14 @@ namespace YC.Presentation
             lock (networkEventLock)
             {
                 pendingNetworkError = message;
+            }
+        }
+
+        private void QueueConnectionProgress(string message)
+        {
+            lock (networkEventLock)
+            {
+                pendingConnectionProgress = message;
             }
         }
 

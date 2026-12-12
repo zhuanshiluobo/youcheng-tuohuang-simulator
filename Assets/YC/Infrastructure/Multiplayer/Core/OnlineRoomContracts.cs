@@ -31,6 +31,12 @@ namespace YC.Infrastructure.Multiplayer
         Task<RoomState> CreateRoomFromSnapshotAsync(RoomState localRoom);
     }
 
+    // 可选进房阶段进度上报；不强制改变旧 IOnlineRoomService 实现签名。
+    public interface IRoomConnectionProgress
+    {
+        event Action<string> ConnectionProgressChanged;
+    }
+
     public interface IOnlineRoomService : IDisposable
     {
         bool SupportsFriendInvites { get; }

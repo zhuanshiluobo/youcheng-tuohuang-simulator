@@ -70,12 +70,12 @@ namespace YC.Tests.EditMode
             }
 
             for (int peer = 0; peer < 3; peer++) Fill(peer);
-            Assert.That(queues[2].Count, Is.EqualTo(4));
+            Assert.That(queues[2].Count, Is.EqualTo(SimulationCheckpointSendWindow.MaximumInFlightChunks));
             for (int steps = 0; restored[0] == null || restored[1] == null; steps++)
             {
                 Assert.That(steps, Is.LessThan(1000));
                 for (int peer = 0; peer < 2; peer++) if (restored[peer] == null) Consume(peer);
-                Assert.That(queues[2].Count, Is.EqualTo(4), "慢玩家没有确认时不能继续排入发送队列。");
+                Assert.That(queues[2].Count, Is.EqualTo(SimulationCheckpointSendWindow.MaximumInFlightChunks), "慢玩家没有确认时不能继续排入发送队列。");
                 Assert.That(senders[2].TryTake(out _), Is.False);
             }
             while (restored[2] == null) Consume(2);
@@ -93,7 +93,7 @@ namespace YC.Tests.EditMode
             var receiver = new SimulationCheckpointTransfer.Assembler(identity);
             var first = new List<SimulationCheckpointPart>();
             while (sender.TryTake(out var part)) first.Add(part);
-            Assert.That(first.Count, Is.EqualTo(4));
+            Assert.That(first.Count, Is.EqualTo(SimulationCheckpointSendWindow.MaximumInFlightChunks));
             Assert.That(receiver.TryAppendReliable(first[1].Envelope, first[1].Offset, first[1].Payload, out var value, out var fault), Is.True, fault);
             Assert.That(value, Is.Null); Assert.That(receiver.BufferedBytes, Is.Zero);
             Assert.That(sender.TryAcknowledge(0), Is.True);
@@ -140,6 +140,33 @@ namespace YC.Tests.EditMode
             Assert.That(reconnected.AcknowledgedBytes, Is.Zero);
             Assert.That(reconnected.TryTake(out var first), Is.True);
             Assert.That(first.Offset, Is.Zero);
+        }
+
+        [Test]
+        public void SplitRawAssemblyAndBackgroundDecodeMatchesStrictTransferAndRejectsCorruption()
+        {
+            var identity = InitialIdentity;
+            var archive = LargeTransportFixture();
+            var transfer = SimulationCheckpointTransfer.Encode(identity, archive);
+            var assembler = new SimulationCheckpointTransfer.Assembler(identity);
+            SimulationCheckpointEnvelope completedEnvelope = null;
+            byte[] completedEncoded = null;
+            foreach (var part in transfer.Split())
+            {
+                Assert.That(assembler.TryAppendReliableRaw(part.Envelope, part.Offset, part.Payload,
+                    out completedEnvelope, out completedEncoded, out var fault), Is.True, fault);
+            }
+            Assert.That(completedEnvelope, Is.Not.Null);
+            Assert.That(completedEncoded, Is.Not.Null);
+            Assert.That(SimulationCheckpointTransfer.Assembler.TryDecodeCompleted(completedEnvelope, completedEncoded,
+                out var restored, out var decodeFault), Is.True, decodeFault);
+            Assert.That(restored, Is.EqualTo(archive));
+
+            var corrupted = (byte[])completedEncoded.Clone();
+            corrupted[corrupted.Length / 2] ^= 0xFF;
+            Assert.That(SimulationCheckpointTransfer.Assembler.TryDecodeCompleted(completedEnvelope, corrupted,
+                out _, out var corruptFault), Is.False);
+            Assert.That(corruptFault, Is.EqualTo("checkpoint_encoded_digest_mismatch"));
         }
 
         [Test]

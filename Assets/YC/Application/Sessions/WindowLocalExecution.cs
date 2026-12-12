@@ -47,6 +47,9 @@ namespace YC.Application.Sessions
     {
         public WindowExecutionSeal Seal;
         public List<string> ReadyReplicaIds = new List<string>();
+        // 单屏障直通可选字段：非空时由同一次 stream-confirmed 直接完成边界许可与下个独占窗口授权。
+        public SimulationWindowPermitDto ConfirmedPermit;
+        public WindowExecutionGrant NextGrant;
     }
 
     public sealed class WindowExecutionResult
@@ -59,23 +62,99 @@ namespace YC.Application.Sessions
     /// <summary>协议规范编码；沿用原命令摘要，不改v1存档或原请求合同。</summary>
     public static class WindowExecutionCodec
     {
-        public static T Copy<T>(T value) where T : class => GameStateCloneService.DeepClone(value);
+        private static readonly UTF8Encoding Utf8Strict = new UTF8Encoding(false, true);
+        private static readonly char[] HexChars = "0123456789abcdef".ToCharArray();
+        [ThreadStatic] private static SHA256 threadSha256;
+        [ThreadStatic] private static MemoryStream threadHashBuffer;
+
+        public static T Copy<T>(T value) where T : class
+        {
+            if (value == null) return null;
+            if (value is WindowExecutionSeal seal) return (T)(object)CopySeal(seal);
+            if (value is WindowExecutionRecord record) return (T)(object)CopyRecord(record);
+            if (value is WindowExecutionReadyMessage ready) return (T)(object)CopyReady(ready);
+            if (value is WindowExecutionConfirmation confirmation) return (T)(object)CopyConfirmation(confirmation);
+            if (value is WindowExecutionGrant grant) return (T)(object)CopyGrant(grant);
+            return GameStateCloneService.DeepClone(value);
+        }
+
+        internal static WindowExecutionSeal CopySeal(WindowExecutionSeal s) => s == null ? null : new WindowExecutionSeal
+        {
+            GrantId = s.GrantId, PrefixDigest = s.PrefixDigest, RuleDigest = s.RuleDigest,
+            WindowProgressDigest = s.WindowProgressDigest, Reason = s.Reason, SealDigest = s.SealDigest,
+            OperationCount = s.OperationCount, GlobalSequence = s.GlobalSequence
+        };
+
+        internal static WindowExecutionRecord CopyRecord(WindowExecutionRecord r) => r == null ? null : new WindowExecutionRecord
+        {
+            GrantId = r.GrantId, PreviousRecordDigest = r.PreviousRecordDigest, RecordDigest = r.RecordDigest,
+            OperationSequence = r.OperationSequence,
+            Ordered = r.Ordered == null ? null : OperationCommandCanonicalizer.SnapshotOrdered(r.Ordered),
+            ResultRevision = r.ResultRevision, BoundaryReason = r.BoundaryReason
+        };
+
+        internal static WindowExecutionReadyMessage CopyReady(WindowExecutionReadyMessage m) => m == null ? null : new WindowExecutionReadyMessage
+        {
+            PlayerId = m.PlayerId,
+            Seal = CopySeal(m.Seal)
+        };
+
+        internal static WindowExecutionGrant CopyGrant(WindowExecutionGrant g) => g == null ? null : new WindowExecutionGrant
+        {
+            ProtocolVersion = g.ProtocolVersion, GameId = g.GameId, ContentPackHash = g.ContentPackHash,
+            RootWindowId = g.RootWindowId, GrantId = g.GrantId, SimulationEpoch = g.SimulationEpoch,
+            GrantSerial = g.GrantSerial, BaseGlobalSequence = g.BaseGlobalSequence,
+            NextClientSubmission = g.NextClientSubmission, MembershipVersion = g.MembershipVersion,
+            OwnerPlayerId = g.OwnerPlayerId, RootGeneration = g.RootGeneration,
+            BasePrefixDigest = g.BasePrefixDigest, BaseRuleDigest = g.BaseRuleDigest,
+            RequiredReplicaIds = g.RequiredReplicaIds == null ? null : new List<string>(g.RequiredReplicaIds),
+            FrozenPlayerIds = g.FrozenPlayerIds == null ? null : new List<int>(g.FrozenPlayerIds),
+            BaseWindows = g.BaseWindows == null ? null : g.BaseWindows.Select(OperationCommandCanonicalizer.SnapshotRecoveryWindow).ToList()
+        };
+
+        internal static WindowExecutionConfirmation CopyConfirmation(WindowExecutionConfirmation c) => c == null ? null : new WindowExecutionConfirmation
+        {
+            Seal = CopySeal(c.Seal),
+            ReadyReplicaIds = c.ReadyReplicaIds == null ? null : new List<string>(c.ReadyReplicaIds),
+            ConfirmedPermit = c.ConfirmedPermit == null ? null : new SimulationWindowPermitDto
+            {
+                ProtocolVersion = c.ConfirmedPermit.ProtocolVersion, GameId = c.ConfirmedPermit.GameId,
+                SimulationEpoch = c.ConfirmedPermit.SimulationEpoch, MembershipVersion = c.ConfirmedPermit.MembershipVersion,
+                Boundary = c.ConfirmedPermit.Boundary == null ? null : OperationCommandCanonicalizer.SnapshotBoundary(c.ConfirmedPermit.Boundary),
+                HostValidatedThroughSequence = c.ConfirmedPermit.HostValidatedThroughSequence,
+                HostValidationPrefixDigest = c.ConfirmedPermit.HostValidationPrefixDigest,
+                ReadyReplicaIds = c.ConfirmedPermit.ReadyReplicaIds == null ? null : new List<string>(c.ConfirmedPermit.ReadyReplicaIds)
+            },
+            NextGrant = CopyGrant(c.NextGrant)
+        };
+
         public static string Hash(params string[] fields)
         {
-            using (var bytes = new MemoryStream())
-            using (var writer = new BinaryWriter(bytes, new UTF8Encoding(false, true), true))
+            var bytes = threadHashBuffer ?? (threadHashBuffer = new MemoryStream(512));
+            bytes.SetLength(0);
+            using (var writer = new BinaryWriter(bytes, Utf8Strict, true))
             {
                 foreach (string field in fields)
                 {
                     if (field == null) throw new ArgumentException("window_stream_null_field");
-                    var data = new UTF8Encoding(false, true).GetBytes(field);
+                    var data = Utf8Strict.GetBytes(field);
                     if (data.Length > 1024 * 1024 || bytes.Length + data.Length > 8 * 1024 * 1024)
                         throw new ArgumentException("window_stream_payload_capacity");
                     writer.Write(data.Length); writer.Write(data);
                 }
                 writer.Flush();
-                using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "").ToLowerInvariant();
             }
+            var sha = threadSha256 ?? (threadSha256 = SHA256.Create());
+            var digest = sha.ComputeHash(bytes.GetBuffer(), 0, (int)bytes.Length);
+            if (bytes.Capacity > 64 * 1024) threadHashBuffer = null;
+            var hex = new char[digest.Length * 2];
+            for (int i = 0; i < digest.Length; i++)
+            {
+                byte b = digest[i];
+                hex[i * 2] = HexChars[b >> 4];
+                hex[i * 2 + 1] = HexChars[b & 0x0F];
+            }
+            return new string(hex);
         }
         public static string Number(long n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
         public static string GrantDigest(WindowExecutionGrant g) => Hash("yc.window-execution.grant.v2", Number(g.ProtocolVersion), g.GameId, g.ContentPackHash,
@@ -479,6 +558,17 @@ namespace YC.Application.Sessions
             if (ConfirmedGlobalSequence == value.Seal.GlobalSequence) return true;
             if (retainStandaloneCheckpoint) confirmedState = GameStateCloneService.DeepClone(session.RuleState);
             ConfirmedGlobalSequence = value.Seal.GlobalSequence; confirmedIds.Clear(); return true;
+        }
+
+        // 协调器托管模式在全员确认后释放历史命令载荷，仅保留 confirmedSeal 供迟到重复封口校验，防止尾盘内存线性膨胀。
+        internal void CompactAfterConfirmation()
+        {
+            if (confirmedSeal == null || retainStandaloneCheckpoint) return;
+            records.Clear();
+            pending.Clear();
+            seenWindows.Clear();
+            ready.Clear();
+            attemptedCommand = null;
         }
         // 历史已确认流只核保留原件，不能读取已被后继合法操作改变的共享会话摘要。
         public WindowExecutionResult ReceiveConfirmedSeal(WindowExecutionSeal value)

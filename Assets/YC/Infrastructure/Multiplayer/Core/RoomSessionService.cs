@@ -7,7 +7,7 @@ using YC.Domain.Maps;
 namespace YC.Infrastructure.Multiplayer
 {
     /// <summary>先创建本地房间；显式打开联机后才创建网络服务，关闭时保留房主配置。</summary>
-    public sealed class RoomSessionService : IOnlineRoomService, IRoomNetworkingControl, ILocalRoomPlayerControl, IRoomBotControl, IResumableOnlineRoomService
+    public sealed class RoomSessionService : IOnlineRoomService, IRoomNetworkingControl, ILocalRoomPlayerControl, IRoomBotControl, IResumableOnlineRoomService, IRoomConnectionProgress
     {
         private readonly IRoomContentCapabilityProvider content;
         private readonly RoomConfigurationService authority;
@@ -29,6 +29,7 @@ namespace YC.Infrastructure.Multiplayer
         public event Action RoomDisbanded;
         public event Action<string> ErrorOccurred;
         public event Action<string> LobbyJoinRequested;
+        public event Action<string> ConnectionProgressChanged;
 
         public RoomSessionService(IRoomContentCapabilityProvider content, Func<IOnlineRoomService> createNetworkService, LobbyJoinRequestInbox invites = null)
         {
@@ -160,6 +161,7 @@ namespace YC.Infrastructure.Multiplayer
             service.RoomDisbanded += ForwardDisbanded;
             service.ErrorOccurred += ForwardError;
             service.LobbyJoinRequested += ForwardLobbyJoin;
+            if (service is IRoomConnectionProgress progress) progress.ConnectionProgressChanged += ForwardConnectionProgress;
             return service;
         }
         private void ForwardRoom(RoomState room) { if (IsOnline && !IsChangingNetworking) RoomUpdated?.Invoke(room); }
@@ -172,6 +174,11 @@ namespace YC.Infrastructure.Multiplayer
         private void ForwardDisbanded() { if (IsOnline && !IsChangingNetworking) RoomDisbanded?.Invoke(); }
         private void ForwardError(string error) { if (!IsChangingNetworking) ErrorOccurred?.Invoke(error); }
         private void ForwardLobbyJoin(string id) => LobbyJoinRequested?.Invoke(id);
+        private void ForwardConnectionProgress(string status)
+        {
+            if (!disposed && network != null && !string.IsNullOrEmpty(status))
+                ConnectionProgressChanged?.Invoke(status);
+        }
 
         private Task<RoomConfigurationResult> Send(RoomConfigurationRequest request,
             Func<RoomConfigurationResult> local, Func<IOnlineRoomService, Task<RoomConfigurationResult>> remote)
@@ -260,6 +267,7 @@ namespace YC.Infrastructure.Multiplayer
             previous.RoomDisbanded -= ForwardDisbanded;
             previous.ErrorOccurred -= ForwardError;
             previous.LobbyJoinRequested -= ForwardLobbyJoin;
+            if (previous is IRoomConnectionProgress progress) progress.ConnectionProgressChanged -= ForwardConnectionProgress;
             previous.Dispose();
         }
         public void Dispose()

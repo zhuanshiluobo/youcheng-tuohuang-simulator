@@ -256,6 +256,41 @@ namespace YC.Tests.EditMode
                 Assert.That(Assert.Throws<InvalidOperationException>(() => verify("room", "room", other)).Message, Does.Contain("版本"));
             Assert.That(Assert.Throws<InvalidOperationException>(() => verify("room", "other", bucket)).Message, Does.Contain("房间号"));
         }
+
+        [Test]
+        public void EosJoinPhaseTimeoutsAreStrictlyShorterThanSessionConnectionTimeout()
+        {
+            int connectionTimeout = (int)Transport.GetField("ConnectionTimeoutMs", Static).GetValue(null);
+            int lobbyOpenTimeout = (int)Transport.GetField("LobbyOpenTimeoutMs", Static).GetValue(null);
+            int seatAdmissionTimeout = (int)Transport.GetField("SeatAdmissionTimeoutMs", Static).GetValue(null);
+            long relayUpgradeDelay = (long)Transport.GetField("RelayUpgradeDelayMs", Static).GetValue(null);
+
+            Assert.That(lobbyOpenTimeout, Is.GreaterThan(0).And.LessThan(connectionTimeout));
+            Assert.That(seatAdmissionTimeout, Is.GreaterThan(0).And.LessThan(connectionTimeout));
+            Assert.That(relayUpgradeDelay, Is.GreaterThan(0).And.LessThan(seatAdmissionTimeout));
+        }
+
+        [Test]
+        public void WindowExecutionCodecHashReuseAndLightCopiesPreserveDigests()
+        {
+            string h1 = YC.Application.Sessions.WindowExecutionCodec.Hash("a", "b", "123");
+            string h2 = YC.Application.Sessions.WindowExecutionCodec.Hash("a", "b", "123");
+            string h3 = YC.Application.Sessions.WindowExecutionCodec.Hash("a", "b", "124");
+            Assert.That(h1, Is.EqualTo(h2));
+            Assert.That(h1.Length, Is.EqualTo(64));
+            Assert.That(h1, Is.Not.EqualTo(h3));
+
+            var seal = new YC.Application.Sessions.WindowExecutionSeal
+            {
+                GrantId = "g1", OperationCount = 3, GlobalSequence = 10,
+                PrefixDigest = h1, RuleDigest = h2, WindowProgressDigest = h3, Reason = "window_end"
+            };
+            seal.SealDigest = YC.Application.Sessions.WindowExecutionCodec.SealDigest(seal);
+            var copy = YC.Application.Sessions.WindowExecutionCodec.Copy(seal);
+            Assert.That(copy, Is.Not.SameAs(seal));
+            Assert.That(copy.SealDigest, Is.EqualTo(seal.SealDigest));
+            Assert.That(YC.Application.Sessions.WindowExecutionCodec.SealDigest(copy), Is.EqualTo(seal.SealDigest));
+        }
     }
 }
 #endif

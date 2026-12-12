@@ -27,6 +27,11 @@ namespace YC.Infrastructure.Multiplayer
         private bool membershipEnded;
         private bool closing;
         private readonly bool host;
+        // 关闭房间时立即结束所有挂起等待，点“返回”无需等满登录/建房/查房超时。
+        private readonly TaskCompletionSource<bool> closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Windows 房主的 Steam 大厅号；移动端或未开启 Steam 的房主写 none，供客人竞速发现时 0ms 短路 Steam 盲搜。
+        internal const string HostSteamLobbyKey = "nmc_host_steam";
+        internal const string NoSteamLobby = "none";
 
         internal EosLobby(EosGuestSession session, bool host)
         {
@@ -35,10 +40,14 @@ namespace YC.Infrastructure.Multiplayer
             api = session.Platform.GetLobbyInterface();
         }
 
-        internal async Task OpenAsync(string roomId)
+        internal async Task OpenAsync(string roomId, Action<string> progress = null)
         {
-            var user = await Session.LoginAsync();
+            progress?.Invoke("正在登录 EOS 联机服务…");
+            var login = Session.LoginAsync();
+            if (await Task.WhenAny(login, closed.Task) != login) throw new OperationCanceledException();
+            var user = await login;
             if (closing) throw new OperationCanceledException();
+            progress?.Invoke(host ? "正在创建 EOS 房间…" : "正在查找并加入 EOS 房间…");
             var opened = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (host)
             {
@@ -51,26 +60,110 @@ namespace YC.Infrastructure.Multiplayer
             {
                 FindAndJoin(roomId, user, opened);
             }
-            if (await Task.WhenAny(opened.Task, Task.Delay(EosMirrorTransport.ConnectionTimeoutMs)) != opened.Task)
+            if (await Task.WhenAny(opened.Task, Task.Delay(EosMirrorTransport.LobbyOpenTimeoutMs), closed.Task) != opened.Task)
             {
+                if (closing) throw new OperationCanceledException();
                 Close();
-                throw new TimeoutException("EOS 房间请求超时。");
+                throw new TimeoutException(host ? "创建 EOS 房间超时，请检查网络后重试。" : "查找或加入 EOS 房间超时，请核对房间号并检查网络。");
             }
             await opened.Task;
             if (closing) throw new OperationCanceledException();
             var notify = new AddNotifyLobbyMemberStatusReceivedOptions();
             membershipNotification = api.AddNotifyLobbyMemberStatusReceived(ref notify, null, OnMemberChanged);
             if (membershipNotification == 0) throw new InvalidOperationException("无法订阅 EOS 房间成员变化。");
+            progress?.Invoke("正在同步 EOS 房间成员…");
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
                 if (closing) throw new OperationCanceledException();
                 if (membershipEnded) throw new InvalidOperationException("已离开 EOS 房间。");
                 if (TryReadRoster()) break;
-                if (elapsed.ElapsedMilliseconds >= EosMirrorTransport.ConnectionTimeoutMs)
+                if (elapsed.ElapsedMilliseconds >= EosMirrorTransport.LobbyOpenTimeoutMs)
                     throw new TimeoutException("等待 EOS 确认大厅成员超时。");
-                await Task.Delay(500);
+                await Task.WhenAny(Task.Delay(150), closed.Task);
             }
+        }
+
+        internal void PublishHostSteamLobby(ulong steamLobby)
+        {
+            if (!host || closing || Id == null || Session.Platform == null) return;
+            string value = steamLobby == 0 ? NoSteamLobby : steamLobby.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var options = new UpdateLobbyModificationOptions { LobbyId = Id, LocalUserId = Session.LocalUserId };
+            var result = api.UpdateLobbyModification(ref options, out var modification);
+            if (result != Result.Success || modification == null)
+            {
+                Debug.LogWarning("[EOS] 无法发布房主 Steam 入口属性：" + result);
+                return;
+            }
+            try
+            {
+                var attribute = new LobbyModificationAddAttributeOptions
+                {
+                    Attribute = new AttributeData { Key = HostSteamLobbyKey, Value = value },
+                    Visibility = LobbyAttributeVisibility.Public
+                };
+                result = modification.AddAttribute(ref attribute);
+                if (result != Result.Success)
+                {
+                    Debug.LogWarning("[EOS] 无法写入房主 Steam 入口属性：" + result);
+                    return;
+                }
+                var update = new UpdateLobbyOptions { LobbyModificationHandle = modification };
+                api.UpdateLobby(ref update, null, (ref UpdateLobbyCallbackInfo info) =>
+                {
+                    if (info.ResultCode != Result.Success) Debug.LogWarning("[EOS] 房主 Steam 入口属性未生效：" + info.ResultCode);
+                });
+            }
+            finally { modification.Release(); }
+        }
+
+        // 只查询不加入：读取房主公开的 Steam 入口属性。属性缺失（旧版房主或尚未写入）与任何失败均返回 null（未知）。
+        internal static async Task<string> ProbeHostSteamLobbyAsync(EosGuestSession session, string roomId)
+        {
+            try
+            {
+                if (session?.Platform == null || string.IsNullOrWhiteSpace(roomId)) return null;
+                var user = await session.LoginAsync();
+                if (session.Platform == null || user == null) return null;
+                var api = session.Platform.GetLobbyInterface();
+                var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var create = new CreateLobbySearchOptions { MaxResults = 1 };
+                if (api.CreateLobbySearch(ref create, out var search) != Result.Success || search == null) return null;
+                var byId = new LobbySearchSetLobbyIdOptions { LobbyId = roomId };
+                if (search.SetLobbyId(ref byId) != Result.Success) { search.Release(); return null; }
+                var find = new LobbySearchFindOptions { LocalUserId = user };
+                search.Find(ref find, null, (ref LobbySearchFindCallbackInfo found) =>
+                {
+                    try { done.TrySetResult(found.ResultCode == Result.Success ? ReadHostSteamLobby(search, roomId) : null); }
+                    catch (Exception) { done.TrySetResult(null); }
+                    finally { search.Release(); }
+                });
+                return await done.Task;
+            }
+            catch (Exception error)
+            {
+                Debug.Log("[EOS] 房主 Steam 入口探测未完成：" + error.Message);
+                return null;
+            }
+        }
+
+        private static string ReadHostSteamLobby(LobbySearch search, string roomId)
+        {
+            var first = new LobbySearchCopySearchResultByIndexOptions { LobbyIndex = 0 };
+            if (search.CopySearchResultByIndex(ref first, out var details) != Result.Success || details == null) return null;
+            try
+            {
+                var read = new LobbyDetailsCopyInfoOptions();
+                if (details.CopyInfo(ref read, out var info) != Result.Success || info == null ||
+                    (string)info.Value.LobbyId != roomId || (string)info.Value.BucketId != Bucket) return null;
+                var key = new LobbyDetailsCopyAttributeByKeyOptions { AttrKey = HostSteamLobbyKey };
+                if (details.CopyAttributeByKey(ref key, out var attribute) != Result.Success || attribute == null ||
+                    attribute.Value.Data == null) return null;
+                var utf8 = attribute.Value.Data.Value.Value.AsUtf8;
+                string value = ReferenceEquals(utf8, null) ? null : (string)utf8;
+                return string.IsNullOrEmpty(value) ? null : value;
+            }
+            finally { details.Release(); }
         }
 
         internal static void VerifyRoom(string expectedId, string actualId, string bucket)
@@ -186,6 +279,7 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (closing) return;
             closing = true;
+            closed.TrySetResult(true);
             if (membershipNotification != 0) api.RemoveNotifyLobbyMemberStatusReceived(membershipNotification);
             if (Id != null) Release(Id);
             Id = null;

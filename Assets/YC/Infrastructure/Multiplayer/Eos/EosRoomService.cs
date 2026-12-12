@@ -8,7 +8,7 @@ using YC.Application.Sessions;
 
 namespace YC.Infrastructure.Multiplayer
 {
-    internal sealed class EosRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost, IRoomBotControl
+    internal sealed class EosRoomService : IResumableOnlineRoomService, IPreconfiguredRoomHost, IRoomBotControl, IRoomConnectionProgress
     {
         private readonly IRoomContentCapabilityProvider content;
         private readonly RoomConfigurationService rules;
@@ -24,10 +24,16 @@ namespace YC.Infrastructure.Multiplayer
         private bool subscribedToAvatars;
         private readonly Dictionary<int, ProductUserId> eosConnections = new Dictionary<int, ProductUserId>();
         private readonly Dictionary<int, RoomMember> waitingConnections = new Dictionary<int, RoomMember>();
-        private readonly Dictionary<string, (int id, int slot)> previousSteamSeats = new Dictionary<string, (int, int)>();
+        private readonly Dictionary<string, (int id, int slot)> previousSeats = new Dictionary<string, (int, int)>();
         private object operation;
         private string expectedRoomId, localIdentity;
+        private string lastProgress = string.Empty;
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        private const int SteamSeatWaitTimeoutMs = 5_000;
+        private const float SteamMembershipWaitSeconds = 6f;
+        private const float SteamFallbackWaitSeconds = 4f;
+        private readonly Dictionary<int, (ulong steamId, float deadline)> pendingSteamPeers = new Dictionary<int, (ulong, float)>();
+        private readonly Dictionary<ProductUserId, float> pendingFallbackVerification = new Dictionary<ProductUserId, float>();
         private string sentName, sentAvatar;
         private SteamCrossplayLobby steam;
         private bool tryingSteam;
@@ -52,6 +58,13 @@ namespace YC.Infrastructure.Multiplayer
         public event Action RoomDisbanded;
         public event Action<string> ErrorOccurred;
         public event Action<string> LobbyJoinRequested { add {} remove {} }
+        public event Action<string> ConnectionProgressChanged;
+        private void ReportProgress(string status)
+        {
+            if (string.IsNullOrEmpty(status) || status == lastProgress) return;
+            lastProgress = status;
+            ConnectionProgressChanged?.Invoke(status);
+        }
         public void Initialize() { if (disposed) throw new ObjectDisposedException(nameof(EosRoomService)); }
         public void InviteFriends()
         {
@@ -70,7 +83,31 @@ namespace YC.Infrastructure.Multiplayer
         }
 
         public Task<RoomState> CreateRoomFromSnapshotAsync(RoomState source) => Open(true, null, source, null);
-        public Task<RoomState> JoinRoomAsync(string id, string name) => Open(false, id?.Trim(), null, null);
+        // 单次进房总预算：各阶段独立超时累加最坏可达 80~100s，超出预算立即收束并报告最后阶段。
+        internal const int JoinBudgetMs = 50_000;
+        public async Task<RoomState> JoinRoomAsync(string id, string name)
+        {
+            var join = Open(false, NormalizeRoomInput(id), null, null);
+            if (await Task.WhenAny(join, Task.Delay(JoinBudgetMs)) == join) return await join;
+            string stage = lastProgress;
+            _ = join.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            Shutdown();
+            throw new TimeoutException(string.IsNullOrEmpty(stage)
+                ? $"进房超过 {JoinBudgetMs / 1000} 秒仍未完成，请检查网络后重试。"
+                : $"进房超过 {JoinBudgetMs / 1000} 秒仍未完成（最后阶段：{stage}）。");
+        }
+
+        // 兼容粘贴时夹带的“房间号：”等中文前缀、空格与换行；优先提取 32 位 EOS 房间号，其次 Steam 大厅号。
+        internal static string NormalizeRoomInput(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return input?.Trim();
+            string trimmed = input.Trim();
+            var eos = System.Text.RegularExpressions.Regex.Match(trimmed, @"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])");
+            if (eos.Success) return eos.Value;
+            var steamLobby = System.Text.RegularExpressions.Regex.Match(trimmed, @"(?<!\d)\d{17,20}(?!\d)");
+            if (steamLobby.Success) return steamLobby.Value;
+            return System.Text.RegularExpressions.Regex.Replace(trimmed, @"\s+", string.Empty);
+        }
         public Task<RoomState> CreateResumeRoomAsync(ResumeRoomOptions resume)
         {
             resume.Validate();
@@ -88,8 +125,11 @@ namespace YC.Infrastructure.Multiplayer
             {
                 runtime = MirrorNetworkRuntime.Ensure();
                 transport = runtime.EosTransport;
+                lastProgress = string.Empty;
                 runtime.ServerClientConnected += OnConnected;
                 runtime.ServerClientDisconnected += OnDisconnected;
+                runtime.ServerIdentityRetryRequested += OnPendingSteamRetry;
+                runtime.LocalClientConnected += OnLocalClientConnected;
                 runtime.LocalClientDisconnected += OnClientTransportDisconnected;
                 runtime.ClientDisconnected += OnTerminalDisconnect;
                 runtime.WaitingRoomStateReceived += OnSnapshot;
@@ -108,18 +148,33 @@ namespace YC.Infrastructure.Multiplayer
                     steam = new SteamCrossplayLobby();
                     if (!hosting)
                     {
+                        // 尝试 Steam 通道的同时后台预热 EOS 登录，回退时免去重复认证耗时。
+                        runtime.WarmupEosSession();
                         try
                         {
-                            await steam.JoinAsync(id);
+                            ReportProgress("正在查找房间的 Steam 入口…");
+                            var steamJoin = steam.JoinAsync(id);
+                            if (!SteamCrossplayLobby.IsInvite(id, out _))
+                            {
+                                // 并行竞速：EOS 先确认房主未开 Steam 入口（移动端房主）时立即放弃 Steam 列表搜索。
+                                var probe = EosLobby.ProbeHostSteamLobbyAsync(runtime.OpenEosSession(), id);
+                                if (await Task.WhenAny(steamJoin, probe) == probe && probe.Result == EosLobby.NoSteamLobby)
+                                {
+                                    _ = steamJoin.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                                    throw new SteamEntryAbsentException();
+                                }
+                            }
+                            await steamJoin;
                             CheckCurrent();
                             SteamBootstrap.Instance.CrossplayLobbyId = steam.LobbyId;
                             expectedRoomId = steam.RoomId;
                             localIdentity = "steam:" + steam.Local;
                             tryingSteam = true;
                             joined = NewJoin();
+                            ReportProgress("正在通过 Steam 连接房主…");
                             runtime.SelectSteamClient();
                             runtime.StartClient(steam.Owner);
-                            var connected = await WaitForSeat(joined.Task, 12000);
+                            var connected = await WaitForSeat(joined.Task, SteamSeatWaitTimeoutMs, "等待 Steam 房主席位确认超时。");
                             bool returnViaEos = await HasSavedEosSeat(connected);
                             CheckCurrent();
                             if (!returnViaEos)
@@ -142,19 +197,21 @@ namespace YC.Infrastructure.Multiplayer
                             if (SteamCrossplayLobby.IsInvite(id, out _))
                                 id = steam.RoomId ?? throw new InvalidOperationException("无法读取 Steam 邀请中的 EOS 房间号，请输入房主显示的房间号。");
                             if (!steam.Joined) { steam.Dispose(); steam = null; }
+                            ReportProgress(ex is SteamEntryAbsentException ? "房主未开启 Steam 入口，正在直接使用 EOS 通道…" : "Steam 未接通，正在切换 EOS 通道…");
                         }
                     }
                 }
 #endif
                 runtime.SelectEosTransport();
                 var active = lobby = new EosLobby(runtime.OpenEosSession(), host);
-                await active.OpenAsync(id);
+                await active.OpenAsync(id, ReportProgress);
                 CheckCurrent();
                 expectedRoomId = active.Id;
                 localIdentity = "eos:" + active.Session.LocalUserId;
                 transport.Configure(active);
                 transport.CheckSeat = CheckSeat;
                 transport.SeatRejected += OnSeatRejected;
+                transport.HandshakeProgress += ReportProgress;
                 active.Changed += OnMembership;
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
                 if (host && steam != null)
@@ -165,21 +222,26 @@ namespace YC.Infrastructure.Multiplayer
                         CheckCurrent();
                         SteamBootstrap.Instance.CrossplayLobbyId = steam.LobbyId;
                         runtime.SelectCrossplayHost();
+                        active.PublishHostSteamLobby(steam.LobbyId);
                         UnityEngine.Debug.Log("[跨端房间] 房主已开启 Steam 和 EOS，Steam 大厅 " + steam.LobbyId);
                     }
                     catch (Exception ex)
                     {
                         CheckCurrent();
                         steam.Dispose(); steam = null;
+                        active.PublishHostSteamLobby(0);
                         UnityEngine.Debug.LogWarning("[跨端房间] Steam 邀请入口未开启，房间可通过 EOS 加入：" + ex.Message);
                     }
                 }
+                else if (host) active.PublishHostSteamLobby(0);
                 else if (steam?.OwnerPresent == true)
                 {
                     steam.PublishEosIdentity(active.Session.LocalUserId.ToString());
                     transport.LocalFallbackSteamAccount = steam.Local;
                     localIdentity = "steam:" + steam.Local;
                 }
+#else
+                if (host) active.PublishHostSteamLobby(0);
 #endif
                 if (host)
                 {
@@ -209,8 +271,10 @@ namespace YC.Infrastructure.Multiplayer
                 }
                 joined = NewJoin();
                 var pending = joined.Task;
+                ReportProgress("正在建立 EOS P2P / 中继连接…");
                 runtime.StartEosClient(active.Owner.ToString());
-                return await WaitForSeat(pending, EosMirrorTransport.ConnectionTimeoutMs);
+                return await WaitForSeat(pending, EosMirrorTransport.SeatAdmissionTimeoutMs,
+                    string.IsNullOrEmpty(lastProgress) ? "等待房主席位确认超时。" : $"连接超时（最后阶段：{lastProgress}）。");
             }
             catch (Exception error)
             {
@@ -223,9 +287,13 @@ namespace YC.Infrastructure.Multiplayer
         }
         private static TaskCompletionSource<RoomState> NewJoin() =>
             new TaskCompletionSource<RoomState>(TaskCreationOptions.RunContinuationsAsynchronously);
-        private static async Task<RoomState> WaitForSeat(Task<RoomState> pending, int timeout)
+        private sealed class SteamEntryAbsentException : Exception
         {
-            if (await Task.WhenAny(pending, Task.Delay(timeout)) != pending) throw new TimeoutException("等待房主席位确认超时。");
+            internal SteamEntryAbsentException() : base("房主未开启 Steam 入口（移动端房主），直接使用 EOS 通道。") { }
+        }
+        private static async Task<RoomState> WaitForSeat(Task<RoomState> pending, int timeout, string timeoutMessage = "等待房主席位确认超时。")
+        {
+            if (await Task.WhenAny(pending, Task.Delay(timeout)) != pending) throw new TimeoutException(timeoutMessage);
             return await pending;
         }
 
@@ -274,9 +342,28 @@ namespace YC.Infrastructure.Multiplayer
             ulong account = transport.FallbackAccount(user);
             if (account == 0) return "eos:" + user;
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-            if (steam?.MatchesEos(account, user.ToString()) == true) return EosSeatAdmission.ResumePeerIdentity(room, "steam:" + account, "eos:" + user);
-#endif
+            if (steam == null) return "eos:" + user;
+            if (steam.MatchesEos(account, user.ToString()))
+            {
+                pendingFallbackVerification.Remove(user);
+                return EosSeatAdmission.ResumePeerIdentity(room, "steam:" + account, "eos:" + user);
+            }
+            float now = UnityEngine.Time.unscaledTime;
+            if (!pendingFallbackVerification.TryGetValue(user, out float started))
+            {
+                pendingFallbackVerification[user] = now;
+                return null;
+            }
+            if (now - started >= SteamFallbackWaitSeconds)
+            {
+                pendingFallbackVerification.Remove(user);
+                UnityEngine.Debug.LogWarning($"[跨端房间] Steam 回退成员数据同步超时，降级为 EOS 身份入座：{user}");
+                return "eos:" + user;
+            }
             return null;
+#else
+            return "eos:" + user;
+#endif
         }
         private bool Confirmed(int connectionId)
         {
@@ -309,7 +396,22 @@ namespace YC.Infrastructure.Multiplayer
             {
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
                 if (runtime.SteamPeer(connection.ConnectionId))
-                    identity = SteamIdentityAddress.TryParse(connection.Address, out ulong id) && steam?.Contains(id) == true ? "steam:" + id : null;
+                {
+                    if (!SteamIdentityAddress.TryParse(connection.Address, out ulong id) || steam == null)
+                    {
+                        runtime.RequestServerDisconnect(connection.ConnectionId);
+                        return;
+                    }
+                    if (!steam.Contains(id))
+                    {
+                        // FizzySteamworks 可能早于 Steam 大厅成员缓存同步完成；短暂缓冲复查，避免误踢合法玩家。
+                        pendingSteamPeers[connection.ConnectionId] = (id, UnityEngine.Time.unscaledTime + SteamMembershipWaitSeconds);
+                        runtime.RequestServerIdentityRetry(0.25f);
+                        UnityEngine.Debug.Log("[跨端房间] Steam 连接等待大厅成员同步，连接=" + connection.ConnectionId);
+                        return;
+                    }
+                    identity = "steam:" + id;
+                }
                 else
 #endif
                 {
@@ -319,6 +421,41 @@ namespace YC.Infrastructure.Multiplayer
             }
             if (identity == null) { runtime.RequestServerDisconnect(connection.ConnectionId); return; }
             AcceptVerifiedConnection(connection.ConnectionId, identity, eosPeer);
+        }
+
+        private void OnPendingSteamRetry()
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (!host || room == null || runtime == null || pendingSteamPeers.Count == 0) return;
+            float now = UnityEngine.Time.unscaledTime;
+            foreach (var entry in pendingSteamPeers.ToArray())
+            {
+                int connectionId = entry.Key;
+                if (!runtime.IsServerClientActive(connectionId))
+                {
+                    pendingSteamPeers.Remove(connectionId);
+                    continue;
+                }
+                if (steam != null && steam.Contains(entry.Value.steamId))
+                {
+                    pendingSteamPeers.Remove(connectionId);
+                    AcceptVerifiedConnection(connectionId, "steam:" + entry.Value.steamId, null);
+                }
+                else if (now >= entry.Value.deadline)
+                {
+                    pendingSteamPeers.Remove(connectionId);
+                    UnityEngine.Debug.LogWarning("[跨端房间] Steam 连接未通过大厅成员复核，已断开连接=" + connectionId);
+                    runtime.RequestServerDisconnect(connectionId);
+                }
+            }
+            if (pendingSteamPeers.Count > 0) runtime.RequestServerIdentityRetry(0.3f);
+#endif
+        }
+
+        private void OnLocalClientConnected()
+        {
+            if (host || room != null) return;
+            ReportProgress("已连接房主，正在获取房间信息…");
         }
 
         private void AcceptVerifiedConnection(int connectionId, string identity, ProductUserId eosPeer)
@@ -343,7 +480,7 @@ namespace YC.Infrastructure.Multiplayer
                     {
                         if (EosSeatAdmission.Availability(room, identity, Confirmed) != EosSeatSignal.Granted)
                         { runtime.RequestServerDisconnect(connectionId); return; }
-                        member = new RoomMember { MemberId = identity, PlayerName = identity };
+                        member = new RoomMember { MemberId = identity, PlayerName = WaitingMemberName(identity) };
                         room.WaitingMembers.Add(member);
                     }
                     waitingConnections.Add(connectionId, member);
@@ -353,7 +490,7 @@ namespace YC.Infrastructure.Multiplayer
                     Publish();
                     return;
                 }
-                bool returning = previousSteamSeats.TryGetValue(identity, out var previous);
+                bool returning = previousSeats.TryGetValue(identity, out var previous);
                 while (!returning && RoomConfigurationService.FindSlot(room, nextPlayerId) != null) ++nextPlayerId;
                 int player = returning ? previous.id : nextPlayerId;
                 var candidate = NewSeat(player, identity, "玩家 " + player);
@@ -375,6 +512,9 @@ namespace YC.Infrastructure.Multiplayer
             ConnectSeat(seat, connectionId);
         }
 
+        // 续局替补先显示可读的默认名，收到对方资料后再替换，避免把 36 位平台身份串直接展示给玩家。
+        private string WaitingMemberName(string identity) => "替补玩家 " + ((room?.WaitingMembers.Count ?? 0) + 1);
+
         private void ConnectSeat(PlayerSeat seat, int connectionId)
         {
             seat.LobbyMemberPresent = seat.TransportConnected = seat.IdentityVerified = seat.IsReady = true;
@@ -388,6 +528,9 @@ namespace YC.Infrastructure.Multiplayer
 
         private void OnDisconnected(int connectionId)
         {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            pendingSteamPeers.Remove(connectionId);
+#endif
             eosConnections.Remove(connectionId);
             receivedProfiles.Remove(connectionId);
             avatarSubscribers.Remove(connectionId);
@@ -405,8 +548,8 @@ namespace YC.Infrastructure.Multiplayer
             if (room.HasStarted || room.Resume != null) ResumeRoomOptions.SetAbsent(room, seat.PlayerId);
             else
             {
-                if (seat.OperatorId.StartsWith("steam:", StringComparison.Ordinal))
-                    previousSteamSeats[seat.OperatorId] = (seat.PlayerId, RoomConfigurationService.FindSlot(room, seat.PlayerId).SeatIndex);
+                // Steam 与 EOS（含手机）玩家重进等待房时均回到原座位并保持原 PlayerId。
+                previousSeats[seat.OperatorId] = (seat.PlayerId, RoomConfigurationService.FindSlot(room, seat.PlayerId).SeatIndex);
                 rules.VacateSeat(room, seat.PlayerId);
             }
             Publish();
@@ -431,6 +574,13 @@ namespace YC.Infrastructure.Multiplayer
 
         private void OnClientTransportDisconnected()
         {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (!host && tryingSteam)
+            {
+                joined?.TrySetException(new InvalidOperationException("Steam 传输连接已断开。"));
+                return;
+            }
+#endif
             if (!host && launched && room?.HasStarted == true && runtime != null &&
                 MirrorCommandTransport.Instance != null && !MirrorCommandTransport.Instance.HasCompletedSettlement)
                 runtime.TryBeginClientReconnect();
@@ -475,7 +625,13 @@ namespace YC.Infrastructure.Multiplayer
             if (host || snapshot == null || snapshot.RoomId != expectedRoomId || snapshot.StateRevision < (room?.StateRevision ?? -1)) return;
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
             if (lobby != null && transport.LocalFallbackSteamAccount != 0)
-                localIdentity = EosSeatAdmission.ResumePeerIdentity(snapshot, "steam:" + transport.LocalFallbackSteamAccount, "eos:" + lobby.Session.LocalUserId);
+            {
+                string eosId = "eos:" + lobby.Session.LocalUserId;
+                string preferred = EosSeatAdmission.ResumePeerIdentity(snapshot, "steam:" + transport.LocalFallbackSteamAccount, eosId);
+                bool hasPreferred = snapshot.Seats.Exists(s => s.OperatorId == preferred) || snapshot.WaitingMembers.Exists(m => m.MemberId == preferred);
+                bool hasEos = snapshot.Seats.Exists(s => s.OperatorId == eosId) || snapshot.WaitingMembers.Exists(m => m.MemberId == eosId);
+                localIdentity = !hasPreferred && hasEos ? eosId : preferred;
+            }
 #endif
             var seat = snapshot.Seats.SingleOrDefault(s => s.OperatorId == localIdentity);
             if (seat == null && (snapshot.Resume == null || snapshot.HasStarted ||
@@ -678,9 +834,12 @@ namespace YC.Infrastructure.Multiplayer
             SteamAvatarCache.Changed -= OnAvatarChanged;
             sentName = sentAvatar = null;
             tryingSteam = false;
+            pendingSteamPeers.Clear();
+            pendingFallbackVerification.Clear();
 #endif
+            lastProgress = string.Empty;
             receivedProfiles.Clear();
-            previousSteamSeats.Clear();
+            previousSeats.Clear();
             eosConnections.Clear();
             waitingConnections.Clear();
             avatarSubscribers.Clear();
@@ -688,6 +847,7 @@ namespace YC.Infrastructure.Multiplayer
             if (transport != null)
             {
                 transport.SeatRejected -= OnSeatRejected;
+                transport.HandshakeProgress -= ReportProgress;
                 transport.CheckSeat = null;
                 transport = null;
             }
@@ -695,6 +855,8 @@ namespace YC.Infrastructure.Multiplayer
             {
                 runtime.ServerClientConnected -= OnConnected;
                 runtime.ServerClientDisconnected -= OnDisconnected;
+                runtime.ServerIdentityRetryRequested -= OnPendingSteamRetry;
+                runtime.LocalClientConnected -= OnLocalClientConnected;
                 runtime.LocalClientDisconnected -= OnClientTransportDisconnected;
                 runtime.ClientDisconnected -= OnTerminalDisconnect;
                 runtime.WaitingRoomStateReceived -= OnSnapshot;

@@ -21,6 +21,10 @@ namespace YC.Infrastructure.Multiplayer
         private const int SendWindow = 256;
         private const byte Channel = 18;
         internal const int ConnectionTimeoutMs = 300_000;
+        internal const int LobbyOpenTimeoutMs = 20_000;
+        internal const int SeatAdmissionTimeoutMs = 35_000;
+        internal const long RelayUpgradeDelayMs = 6_000;
+        internal const long QuietPeerWarningIntervalMs = 15_000;
         private readonly KcpConfig config = new KcpConfig(Mtu: Mtu, ReceiveWindowSize: 256, SendWindowSize: SendWindow,
             FastResend: 2, Timeout: ConnectionTimeoutMs, MaxRetransmits: 64);
         private readonly Dictionary<ProductUserId, Peer> peers = new Dictionary<ProductUserId, Peer>();
@@ -39,6 +43,7 @@ namespace YC.Infrastructure.Multiplayer
         private float nextAcceptRetry = float.PositiveInfinity;
         internal Func<ProductUserId, EosSeatSignal> CheckSeat;
         internal event Action<EosSeatSignal> SeatRejected;
+        internal event Action<string> HandshakeProgress;
 
         internal void Configure(EosLobby value)
         {
@@ -73,9 +78,10 @@ namespace YC.Infrastructure.Multiplayer
                     nextAcceptRetry = Time.unscaledTime + 1f;
                 }
             }
-            foreach (var user in accepted.Where(user => !lobby.Members.Contains(user)).ToArray())
+            foreach (var user in accepted.Where(user => !lobby.Members.Contains(user) && !IsPreAccepted(user)).ToArray())
             {
                 accepted.Remove(user);
+                preAccepted.Remove(user);
                 if (peers.TryGetValue(user, out var peer)) peer.Disconnect();
                 if (lobby == null) return;
                 var close = new CloseConnectionOptions { LocalUserId = lobby.Session.LocalUserId, RemoteUserId = user, SocketId = socket };
@@ -95,6 +101,23 @@ namespace YC.Infrastructure.Multiplayer
             internal bool LocalSeatReceived;
             internal bool Legacy;
             internal bool SentLegacySnapshot;
+            // 旧客户端在大厅成员通知到达前先发来的 Mirror 可靠消息；入座后按原序交付。
+            private List<byte[]> legacyBacklog;
+            internal bool QueueLegacy(ArraySegment<byte> bytes)
+            {
+                legacyBacklog ??= new List<byte[]>();
+                if (legacyBacklog.Count >= 32) return false;
+                var copy = new byte[bytes.Count];
+                Buffer.BlockCopy(bytes.Array, bytes.Offset, copy, 0, bytes.Count);
+                legacyBacklog.Add(copy);
+                return true;
+            }
+            internal List<byte[]> TakeLegacyBacklog()
+            {
+                var backlog = legacyBacklog;
+                legacyBacklog = null;
+                return backlog;
+            }
             private readonly EosMirrorTransport link;
             private readonly string logContext;
             private readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
@@ -102,11 +125,18 @@ namespace YC.Infrastructure.Multiplayer
             private uint? helloSequence;
             private int helloSends;
             private bool receivedPacket;
+            private long lastReceiveMs;
+            private long nextQuietWarningMs = QuietPeerWarningIntervalMs;
             private long closedDeadline = long.MaxValue;
             private readonly RetryDelivery retryDelivery;
+            private byte[] lastHelloPacket;
+            private bool p2pEstablished;
             private int reliableRetries;
             internal bool AdmissionExpired => elapsed.ElapsedMilliseconds >= ConnectionTimeoutMs;
             internal bool ClosedWithoutRecovery => elapsed.ElapsedMilliseconds >= closedDeadline;
+            internal long ElapsedMs => elapsed.ElapsedMilliseconds;
+            internal bool HasReceivedPacket => receivedPacket;
+            internal bool P2pEstablished => p2pEstablished;
             internal ulong SteamClaim;
 
             internal void Signal(EosSeatSignal signal) =>
@@ -134,12 +164,25 @@ namespace YC.Infrastructure.Multiplayer
             {
                 // Pump 已核对房间、用户和本次 KCP 握手号。给关闭回调前在途的数据留足三个心跳。
                 if (closedDeadline != long.MaxValue) WaitForRecoveryAfterClose();
+                long now = elapsed.ElapsedMilliseconds;
+                lastReceiveMs = now;
+                nextQuietWarningMs = now + QuietPeerWarningIntervalMs;
                 if (!receivedPacket)
                 {
                     receivedPacket = true;
-                    Debug.Log($"[EOS KCP] 首次收到对端数据 {logContext} 耗时={elapsed.ElapsedMilliseconds}ms");
+                    Debug.Log($"[EOS KCP] 首次收到对端数据 {logContext} 耗时={now}ms");
                 }
                 RawInput(packet);
+            }
+
+            internal void CheckQuietLink()
+            {
+                if (!Published) return;
+                long now = elapsed.ElapsedMilliseconds;
+                if (now < nextQuietWarningMs) return;
+                long silentSec = Math.Max(1, (now - lastReceiveMs) / 1000);
+                nextQuietWarningMs = now + QuietPeerWarningIntervalMs;
+                Debug.LogWarning($"[EOS KCP] 弱网预警：已连续 {silentSec}s 未收到对端数据 {logContext}");
             }
 
             internal void WaitForRecoveryAfterClose()
@@ -147,15 +190,37 @@ namespace YC.Infrastructure.Multiplayer
                 if (Published) closedDeadline = elapsed.ElapsedMilliseconds + 3 * KcpPeer.PING_INTERVAL;
             }
 
-            internal void ConnectionEstablished() => closedDeadline = long.MaxValue;
+            internal void ConnectionEstablished()
+            {
+                closedDeadline = long.MaxValue;
+                p2pEstablished = true;
+                // EOS 打洞/中继刚建链时，KCP RTO 可能已被退避到 2~4s；尚未入座发布前（含房主回发的 Hello）立即用可靠投递补发。
+                // 房主侧 OnAuthenticated 先置 Ready 再发 Hello，故这里必须以 Published 而非 Ready 判断。
+                if (!Published && lastHelloPacket != null)
+                {
+                    var result = link.SendDatagram(User, new ArraySegment<byte>(lastHelloPacket), true);
+                    Debug.Log($"[EOS KCP] 链路就绪立即补发握手 {logContext} 耗时={elapsed.ElapsedMilliseconds}ms EOS={result}");
+                }
+            }
+
+            internal void ReplayOpeningHelloForRelay()
+            {
+                if (Published || lastHelloPacket == null) return;
+                var result = link.SendDatagram(User, new ArraySegment<byte>(lastHelloPacket), true);
+                Debug.Log($"[EOS KCP] 切换中继后立即补发握手 {logContext} 耗时={elapsed.ElapsedMilliseconds}ms EOS={result}");
+            }
 
             protected override void RawSend(ArraySegment<byte> data)
             {
-                bool retry = retryDelivery != null && retryDelivery.Observe(data);
+                // 入座发布前只有 KCP 握手与 1~9B 席位信号等少量小包，全程交给 EOS 可靠投递，避免建链切换瞬间丢包后等 KCP 退避。
+                bool observed = retryDelivery != null && retryDelivery.Observe(data);
+                bool retry = observed || !Published;
                 var result = link.SendDatagram(User, data, retry);
-                if (retry && (++reliableRetries & (reliableRetries - 1)) == 0)
+                if (observed && (++reliableRetries & (reliableRetries - 1)) == 0)
                     Debug.Log($"[EOS KCP] 重传数据报提交可靠投递 {logContext} 次数={reliableRetries} 字节={data.Count} EOS={result}");
                 if (!traceHandshake || !TryFindHello(data, helloSequence, out var sequence)) return;
+                lastHelloPacket = new byte[data.Count];
+                Buffer.BlockCopy(data.Array, data.Offset, lastHelloPacket, 0, data.Count);
                 helloSequence = sequence;
                 ++helloSends;
                 var action = helloSends == 1 ? "首次发送握手" : $"握手重发 #{helloSends - 1}";
@@ -179,6 +244,7 @@ namespace YC.Infrastructure.Multiplayer
                 }
                 else if (link.lobby.UsesSeatAdmission)
                 {
+                    link.HandshakeProgress?.Invoke("已建立连接，正在等待房主确认席位…");
                     if (link.LocalFallbackSteamAccount == 0) Signal(EosSeatSignal.Request);
                     else
                     {
@@ -312,10 +378,19 @@ namespace YC.Infrastructure.Multiplayer
             if (server && !peer.Published)
             {
                 // R968 客户端收到房主 Hello 后才发送 Mirror 的 Ready；单向 Hello 不能占席。
-                if (channel != KcpChannel.Reliable || !peer.Admission.Connecting) return;
-                peer.Legacy = true;
-                peer.Admission.LegacyReady();
-                if (!Admit(peer)) { peer.Disconnect(); return; }
+                if (channel != KcpChannel.Reliable) return;
+                if (peer.Admission.Connecting)
+                {
+                    peer.Legacy = true;
+                    peer.Admission.LegacyReady();
+                }
+                else if (!peer.Legacy || !peer.Admission.Pending) return;
+                if (!Admit(peer))
+                {
+                    // 预接纳后大厅成员通知可能晚到：待定时暂存消息，入座后按序交付；明确拒绝才断开。
+                    if (!peer.Admission.Pending || !peer.QueueLegacy(bytes)) peer.Disconnect();
+                    return;
+                }
             }
             if (!peer.Published) return;
             var mirrorChannel = channel == KcpChannel.Reliable ? Channels.Reliable : Channels.Unreliable;
@@ -331,6 +406,13 @@ namespace YC.Infrastructure.Multiplayer
             if (decision != EosSeatSignal.Granted) return false;
             peer.Published = true;
             OnServerConnectedWithAddress?.Invoke(peer.Id, peer.User.ToString());
+            var backlog = peer.TakeLegacyBacklog();
+            if (backlog != null)
+                foreach (var message in backlog)
+                {
+                    if (!connections.ContainsKey(peer.Id)) break;
+                    OnServerDataReceived?.Invoke(peer.Id, new ArraySegment<byte>(message), Channels.Reliable);
+                }
             return true;
         }
 
@@ -370,6 +452,8 @@ namespace YC.Infrastructure.Multiplayer
             if (lobby == null) return;
             CheckPendingMembers();
             if (lobby == null) return;
+            ExpirePreAccepted();
+            if (lobby == null) return;
             if (Time.unscaledTime >= nextAcceptRetry) RefreshMembers();
             if (lobby == null) return;
             var receive = new ReceivePacketOptions { LocalUserId = lobby.Session.LocalUserId, MaxDataSizeBytes = (uint)buffer.Length, RequestedChannel = Channel };
@@ -396,6 +480,8 @@ namespace YC.Infrastructure.Multiplayer
                 else if (ReadAttempt(data) != peer.Attempt) continue;
                 if (accepted.Contains(sender)) peer.Receive(data);
             }
+            if (!server && client != null && !client.HasReceivedPacket && !client.P2pEstablished && client.ElapsedMs >= RelayUpgradeDelayMs)
+                TryUpgradeToForceRelays();
             ticking.Clear();
             ticking.AddRange(peers.Values);
             foreach (var peer in ticking)
@@ -403,6 +489,7 @@ namespace YC.Infrastructure.Multiplayer
                 peer.TickIncoming();
                 if (lobby == null || !peers.ContainsKey(peer.User)) continue;
                 if (peer.ClosedWithoutRecovery) { peer.Disconnect(); continue; }
+                peer.CheckQuietLink();
                 if (server && !peer.Admission.Confirmed && peer.AdmissionExpired) { peer.Disconnect(); continue; }
                 if (server && peer.Admission.Pending) Admit(peer);
                 if (server && peer.SentLegacySnapshot && peer.SendQueueCount == 0 && peer.SendBufferCount == 0)

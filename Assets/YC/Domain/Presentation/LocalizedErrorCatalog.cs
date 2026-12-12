@@ -173,7 +173,9 @@ namespace YC.Domain.Presentation
 
             if (exception is TimeoutException)
             {
-                return prefix + "操作超时，请检查网络后重试。";
+                // 联机各阶段已构造干净的中文超时诊断（如“连接超时（最后阶段：…）”），原样透传以便玩家与排障定位。
+                var timeoutMessage = exception.Message?.Trim() ?? string.Empty;
+                return prefix + (IsCleanPlayerMessage(timeoutMessage) ? timeoutMessage : "操作超时，请检查网络后重试。");
             }
 
             var message = exception.Message?.Trim() ?? string.Empty;
@@ -189,9 +191,30 @@ namespace YC.Domain.Presentation
                     return prefix + domainMapped;
                 }
 
-                if (message.IndexOf("Room is full", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (message.IndexOf("Room is full", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    message.IndexOf("EnterResponseFull", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    message.IndexOf("LobbyTooManyPlayers", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     return prefix + "房间人数已满。";
+                }
+
+                if (message.IndexOf("EnterResponseDoesntExist", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return prefix + "房间不存在或已关闭，请核对房间号。";
+                }
+
+                if (message.IndexOf("EnterResponseBanned", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    message.IndexOf("EnterResponseNotAllowed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    message.IndexOf("EnterResponseLimited", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return prefix + "无权加入该房间。";
+                }
+
+                if (message.IndexOf("InvalidParameters", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return prefix + (message.IndexOf("房间", StringComparison.Ordinal) >= 0
+                        ? "房间号格式无效，请核对后重试。"
+                        : "请求参数无效，请重试。");
                 }
 
                 if (message.IndexOf("NotFound", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -206,7 +229,7 @@ namespace YC.Domain.Presentation
                     return prefix + "连接超时，请检查网络后重试。";
                 }
 
-                if (CjkCharRegex.IsMatch(message) && !SdkEnumLeakRegex.IsMatch(message) && message.IndexOf("Exception", StringComparison.Ordinal) < 0)
+                if (IsCleanPlayerMessage(message))
                 {
                     return prefix + message;
                 }
@@ -219,6 +242,12 @@ namespace YC.Domain.Presentation
 
             return prefix + "服务异常或连接中断，请查看日志或稍后重试。";
         }
+
+        private static bool IsCleanPlayerMessage(string message) =>
+            !string.IsNullOrEmpty(message) && CjkCharRegex.IsMatch(message) && !SdkEnumLeakRegex.IsMatch(message) &&
+            message.IndexOf("Exception", StringComparison.Ordinal) < 0 &&
+            message.IndexOf("InvalidParameters", StringComparison.OrdinalIgnoreCase) < 0 &&
+            message.IndexOf(" at ", StringComparison.Ordinal) < 0;
 
         private static string SanitizePlayerMessage(string message, string fallback)
         {

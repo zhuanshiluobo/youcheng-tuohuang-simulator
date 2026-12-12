@@ -44,7 +44,8 @@ namespace YC.Infrastructure.Multiplayer
     /// <summary>每个连接独立限制未确认数据，只有接收端确认后才释放发送窗口。</summary>
     public sealed class SimulationCheckpointSendWindow : IDisposable
     {
-        public const int MaximumInFlightBytes = 4 * SimulationCheckpointTransfer.ChunkBytes;
+        public const int MaximumInFlightChunks = 8;
+        public const int MaximumInFlightBytes = MaximumInFlightChunks * SimulationCheckpointTransfer.ChunkBytes;
         private readonly SimulationCheckpointEncodedTransfer transfer;
         private readonly int total;
         public int SentBytes { get; private set; }
@@ -129,6 +130,96 @@ namespace YC.Infrastructure.Multiplayer
             public int BufferedBytes => received;
             public int ExpectedBytes => buffer?.Length ?? 0;
             public void Reset() { buffer = null; envelope = null; received = 0; }
+
+            // 将最后一片的字节接收与 CPU 密集型解压校验拆分，允许客户端在后台线程完成 GZip/CRC32/SHA-256。
+            public bool TryAppendReliableRaw(SimulationCheckpointEnvelope incoming, int offset, byte[] payload,
+                out SimulationCheckpointEnvelope completedEnvelope, out byte[] completedEncodedBytes, out string faultCode)
+            {
+                completedEnvelope = null; completedEncodedBytes = null; faultCode = string.Empty;
+                if (buffer == null && offset > 0)
+                {
+                    if (incoming == null || !incoming.HasValidPayload() || !SimulationCheckpointEnvelope.SameIdentity(expected, incoming) ||
+                        !string.IsNullOrEmpty(expected.ArchiveDigest) && expected.ArchiveDigest != incoming.ArchiveDigest ||
+                        payload == null || payload.Length == 0 || payload.Length > ChunkBytes ||
+                        offset > incoming.EncodedByteCount - payload.Length || offset % ChunkBytes != 0 ||
+                        payload.Length != Math.Min(ChunkBytes, incoming.EncodedByteCount - offset))
+                        return Reject("checkpoint_chunk_conflict", out faultCode);
+                    return true;
+                }
+                if (buffer == null || offset == received)
+                {
+                    if (incoming == null || !incoming.HasValidPayload()) return Reject("checkpoint_envelope_invalid", out faultCode);
+                    if (!SimulationCheckpointEnvelope.SameIdentity(expected, incoming) ||
+                        !string.IsNullOrEmpty(expected.ArchiveDigest) && expected.ArchiveDigest != incoming.ArchiveDigest)
+                        return Reject("checkpoint_identity_mismatch", out faultCode);
+                    if (payload == null || payload.Length == 0 || payload.Length > ChunkBytes || offset < 0 ||
+                        offset > incoming.EncodedByteCount - payload.Length)
+                        return Reject("checkpoint_chunk_invalid", out faultCode);
+                    if (buffer == null)
+                    {
+                        if (offset != 0) return Reject("checkpoint_chunk_gap", out faultCode);
+                        envelope = incoming.Snapshot(); buffer = new byte[envelope.EncodedByteCount];
+                    }
+                    if (!SimulationCheckpointEnvelope.SamePayload(envelope, incoming) || offset != received)
+                        return Reject("checkpoint_chunk_conflict", out faultCode);
+                    Buffer.BlockCopy(payload, 0, buffer, received, payload.Length); received += payload.Length;
+                    if (received < buffer.Length) return true;
+                    completedEnvelope = envelope.Snapshot();
+                    completedEncodedBytes = buffer;
+                    Reset();
+                    return true;
+                }
+                if (incoming == null || !incoming.HasValidPayload() || !SimulationCheckpointEnvelope.SamePayload(envelope, incoming) ||
+                    payload == null || payload.Length == 0 || payload.Length > ChunkBytes || offset < 0 ||
+                    offset > incoming.EncodedByteCount - payload.Length || offset % ChunkBytes != 0 ||
+                    payload.Length != Math.Min(ChunkBytes, incoming.EncodedByteCount - offset))
+                    return Reject("checkpoint_chunk_conflict", out faultCode);
+                if (offset > received) return true;
+                if (offset + payload.Length > received) return Reject("checkpoint_chunk_conflict", out faultCode);
+                for (int i = 0; i < payload.Length; i++)
+                    if (buffer[offset + i] != payload[i]) return Reject("checkpoint_chunk_conflict", out faultCode);
+                return true;
+            }
+
+            public static bool TryDecodeCompleted(SimulationCheckpointEnvelope completedEnvelope, byte[] encodedBytes,
+                out string archiveJson, out string faultCode)
+            {
+                archiveJson = null; faultCode = string.Empty;
+                if (completedEnvelope == null || encodedBytes == null || encodedBytes.Length != completedEnvelope.EncodedByteCount)
+                { faultCode = "checkpoint_envelope_invalid"; return false; }
+                try
+                {
+                    if (Hash(encodedBytes) != completedEnvelope.EncodedDigest) { faultCode = "checkpoint_encoded_digest_mismatch"; return false; }
+                    if (encodedBytes.Length < 10 || encodedBytes[0] != 0x1f || encodedBytes[1] != 0x8b || encodedBytes[2] != 8 || encodedBytes[3] != 0)
+                    { faultCode = "checkpoint_gzip_invalid"; return false; }
+                    byte[] raw;
+                    int rawLength;
+                    using (var input = new MemoryStream(encodedBytes, false))
+                    using (var gzip = new GZipStream(input, CompressionMode.Decompress))
+                    using (var output = new MemoryStream())
+                    {
+                        var block = new byte[32 * 1024]; int read;
+                        while ((read = gzip.Read(block, 0, block.Length)) != 0)
+                        {
+                            if (output.Length + read > MaximumDecodedBytes) { faultCode = "checkpoint_decoded_limit"; return false; }
+                            if (output.Length + read > completedEnvelope.DecodedByteCount) { faultCode = "checkpoint_decoded_length_mismatch"; return false; }
+                            output.Write(block, 0, read);
+                        }
+                        rawLength = (int)output.Length;
+                        raw = output.GetBuffer();
+                    }
+                    if (rawLength != completedEnvelope.DecodedByteCount) { faultCode = "checkpoint_decoded_length_mismatch"; return false; }
+                    if (ReadUInt32(encodedBytes, encodedBytes.Length - 8) != Crc32(raw, rawLength) ||
+                        ReadUInt32(encodedBytes, encodedBytes.Length - 4) != (uint)rawLength)
+                    { faultCode = "checkpoint_gzip_truncated_or_invalid"; return false; }
+                    if (Hash(raw, rawLength) != completedEnvelope.ArchiveDigest) { faultCode = "checkpoint_archive_digest_mismatch"; return false; }
+                    archiveJson = Utf8.GetString(raw, 0, rawLength);
+                    return true;
+                }
+                catch (InvalidDataException) { faultCode = "checkpoint_gzip_invalid"; return false; }
+                catch (IOException) { faultCode = "checkpoint_gzip_invalid"; return false; }
+                catch (DecoderFallbackException) { faultCode = "checkpoint_utf8_invalid"; return false; }
+            }
 
             // 运输重试允许已核验分片重复，也允许暂时跳过后续分片；不放宽原严格组装入口。
             public bool TryAppendReliable(SimulationCheckpointEnvelope incoming, int offset, byte[] payload, out string archiveJson, out string faultCode)

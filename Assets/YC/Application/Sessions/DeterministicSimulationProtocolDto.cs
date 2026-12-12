@@ -112,6 +112,9 @@ namespace YC.Application.Sessions
         public int PlayerId;
         public string ReplicaId = string.Empty;
         public SimulationBoundaryDto Boundary;
+        // 瘦身网络载荷可选字段：传输层可仅发 GlobalFenceSequence + BoundaryFactDigest，省略重复的整棵 Boundary。
+        public long GlobalFenceSequence;
+        public string BoundaryFactDigest = string.Empty;
     }
 
     [Serializable]
@@ -127,7 +130,7 @@ namespace YC.Application.Sessions
     public sealed class SimulationMissingRangeRequestDto : SimulationIdentityDto
     {
         public long FromSequence;
-        public int MaximumCount = 4;
+        public int MaximumCount = 32;
     }
 
     public sealed class SimulationCommandAppliedDto : SimulationIdentityDto
@@ -195,6 +198,8 @@ namespace YC.Application.Sessions
         public bool ResumeAllowed;
         public int CheckpointFlowVersion;
         public int CheckpointReceivedBytes;
+        public string ConfirmedPrefixDigest = string.Empty;
+        public bool SkipPackageTransfer;
         public string ErrorCode = string.Empty;
         public string Reason = string.Empty;
     }

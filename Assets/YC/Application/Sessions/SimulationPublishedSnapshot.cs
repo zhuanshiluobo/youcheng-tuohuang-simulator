@@ -20,15 +20,15 @@ namespace YC.Application.Sessions
     {
         private readonly GameSessionRecoveryPoint point;
         private readonly GameStateView view;
-        private readonly List<SimulationWindowPermissionDto> permissions;
-        private readonly Dictionary<long, SimulationBoundaryDto> boundaries;
+        private readonly IReadOnlyList<SimulationWindowPermissionDto> permissions;
+        private readonly IReadOnlyDictionary<long, SimulationBoundaryDto> boundaries;
         private readonly HashSet<long> permittedFences;
         private readonly DeterministicCommandReplica.PublishedHistory history;
         private readonly SimulationProtocolFaultDto fault;
         private readonly List<OrderedOperationCommandDto> tail;
         private readonly SimulationPublishedCheckpoint checkpoint;
         private readonly SimulationPublishedCheckpoint latestPermittedCheckpoint;
-        private readonly Dictionary<string, RequestAuthorityStamp> requestAuthorities;
+        private readonly IReadOnlyDictionary<string, RequestAuthorityStamp> requestAuthorities;
 
         public long Version { get; }
         public long Generation { get; }
@@ -52,6 +52,7 @@ namespace YC.Application.Sessions
         public bool IsRecoveringConfirmedPrefix { get; }
         public bool HasPendingLocalApplication { get; }
         public WindowExecutionFrame WindowExecution { get; }
+        public bool NeedsWindowReplicationRetry { get; }
         public bool HasUnconfirmedWindowProgress => WindowExecution?.IsActive == true && LastAppliedSequence > ValidatedThroughSequence;
         public bool IsCurrentBoundaryConfirmed => !IsStopped && permittedFences.Contains(ValidatedThroughSequence) && LastAppliedSequence == ValidatedThroughSequence;
         public bool CanCreateSaveCheckpoint => checkpoint != null && IsHost && !IsStopped && !IsRecoveringConfirmedPrefix &&
@@ -64,15 +65,17 @@ namespace YC.Application.Sessions
         internal SimulationPublishedSnapshot(GameSessionRecoveryPoint point, GameStateView ownedView,
             DeterministicSimulationSessionOptions options, long version, long generation, long applied, long sequenced,
             long validated, bool stopped, bool requiresRecovery, bool recovering,
-            IEnumerable<SimulationWindowPermissionDto> permissions, IDictionary<long, SimulationBoundaryDto> boundaries,
-            IEnumerable<long> permittedFences,
+            IReadOnlyList<SimulationWindowPermissionDto> ownedPermissions, IReadOnlyDictionary<long, SimulationBoundaryDto> ownedBoundaries,
+            HashSet<long> ownedPermittedFences,
             DeterministicCommandReplica.PublishedHistory history, SimulationProtocolFaultDto fault,
             IEnumerable<OrderedOperationCommandDto> tail, SimulationPublishedCheckpoint checkpoint, long commitVersion,
-            IDictionary<string, RequestAuthorityStamp> requestAuthorities, WindowExecutionFrame windowExecution = null,
-            SimulationPublishedSnapshot unchangedState = null, SimulationPublishedCheckpoint latestPermittedCheckpoint = null)
+            IReadOnlyDictionary<string, RequestAuthorityStamp> ownedRequestAuthorities, WindowExecutionFrame windowExecution = null,
+            SimulationPublishedSnapshot unchangedState = null, SimulationPublishedCheckpoint latestPermittedCheckpoint = null,
+            bool needsWindowReplicationRetry = false)
         {
             this.point = point ?? throw new ArgumentNullException(nameof(point));
             WindowExecution = windowExecution;
+            NeedsWindowReplicationRetry = needsWindowReplicationRetry;
             // 唯一生产者转交ProjectFor刚生成、尚未向外发布的独立投影。
             // 同一固定状态复用私有视图；公开读取和展示端仍各自取得防御副本。
             if (unchangedState != null && unchangedState.Generation == generation && unchangedState.CommitVersion == commitVersion &&
@@ -80,15 +83,15 @@ namespace YC.Application.Sessions
                 this.view = unchangedState.view;
             else
                 this.view = ownedView ?? throw new ArgumentNullException(nameof(ownedView));
-            this.permissions = permissions.Select(CopyPermission).ToList();
-            // Coordinator中的边界只追加且不再修改；公开读取仍复制所有嵌套字段。
-            this.boundaries = new Dictionary<long, SimulationBoundaryDto>(boundaries);
-            this.permittedFences = new HashSet<long>(permittedFences);
+            // 下列集合均由后台单生产者按写时复制（CoW）冻结后传入，不再修改；对外读取接口仍各自做防御复制。
+            this.permissions = ownedPermissions;
+            this.boundaries = ownedBoundaries;
+            this.permittedFences = ownedPermittedFences;
             this.history = history;
             this.fault = CopyFault(fault);
             this.tail = tail.Select(OperationCommandCanonicalizer.SnapshotOrdered).ToList();
             this.checkpoint = checkpoint; this.latestPermittedCheckpoint = latestPermittedCheckpoint; CommitVersion = commitVersion;
-            this.requestAuthorities = new Dictionary<string, RequestAuthorityStamp>(requestAuthorities, StringComparer.Ordinal);
+            this.requestAuthorities = ownedRequestAuthorities;
             Version = version; Generation = generation; GameId = options.GameId; ContentHash = options.ContentPackHash;
             SimulationEpoch = options.SimulationEpoch; MembershipVersion = options.MembershipVersion;
             LocalPlayerId = options.LocalPlayerId; IsHost = options.IsHost;
@@ -106,6 +109,7 @@ namespace YC.Application.Sessions
             latestPermittedCheckpoint = source.latestPermittedCheckpoint;
             requestAuthorities = source.requestAuthorities;
             WindowExecution = source.WindowExecution;
+            NeedsWindowReplicationRetry = source.NeedsWindowReplicationRetry;
             Version = source.Version; Generation = source.Generation; GameId = source.GameId; ContentHash = source.ContentHash;
             SimulationEpoch = source.SimulationEpoch; MembershipVersion = source.MembershipVersion; LocalPlayerId = source.LocalPlayerId; IsHost = source.IsHost;
             LastAppliedSequence = source.LastAppliedSequence; LastSequencedSequence = sequenced; ValidatedThroughSequence = source.ValidatedThroughSequence;
@@ -155,7 +159,11 @@ namespace YC.Application.Sessions
         }
         internal bool TryReadWindow(string id, out SimulationWindowPermissionDto permission)
         {
-            var value = permissions.Find(p => p.Window.OperationWindowId == id);
+            SimulationWindowPermissionDto value = null;
+            for (int i = 0; i < permissions.Count; i++)
+            {
+                if (permissions[i].Window.OperationWindowId == id) { value = permissions[i]; break; }
+            }
             permission = value == null ? null : CopyPermission(value); return permission != null;
         }
 

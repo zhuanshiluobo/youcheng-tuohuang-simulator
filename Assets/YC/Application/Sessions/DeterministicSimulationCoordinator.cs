@@ -270,7 +270,7 @@ namespace YC.Application.Sessions
         private readonly Dictionary<string, WindowRecord> windows = new Dictionary<string, WindowRecord>(StringComparer.Ordinal);
         private readonly SortedDictionary<long, SimulationBoundaryDto> boundaries = new SortedDictionary<long, SimulationBoundaryDto>();
         private readonly SortedDictionary<long, SimulationBoundaryDto> announcements = new SortedDictionary<long, SimulationBoundaryDto>();
-        private readonly Dictionary<long, Dictionary<string, SimulationBoundaryDto>> ready = new Dictionary<long, Dictionary<string, SimulationBoundaryDto>>();
+        private readonly Dictionary<long, Dictionary<string, string>> ready = new Dictionary<long, Dictionary<string, string>>();
         private readonly Dictionary<long, SimulationWindowPermitDto> permits = new Dictionary<long, SimulationWindowPermitDto>();
         private readonly SortedDictionary<long, CommandValidationPrefixDto> validations = new SortedDictionary<long, CommandValidationPrefixDto>();
         private OperationCommandProposalDto pendingLocal;
@@ -714,16 +714,8 @@ namespace YC.Application.Sessions
             return boundary || terminal;
         }
 
-        private void CaptureBoundary(WindowExecutionSeal locallyVerifiedSeal = null, OrderedOperationCommandDto observedCommand = null)
+        private SimulationBoundaryDto BuildLocalBoundary(long fence, string prefix, string ruleDigest)
         {
-            long fence = LastAppliedSequence;
-            if (boundaries.ContainsKey(fence)) return;
-            if (boundaries.Count >= options.MaximumBoundaryFacts) throw new InvalidOperationException("boundary_capacity");
-            replica.TryReadAppliedPrefix(fence, out var prefix);
-            // 只在副本刚从同一个 GameSession 校验完整封口、且没有回调或后继行动的调用栈内复用。
-            // 其他入口及不同前缀仍按当前状态计算，跨消息不保存这项证明。
-            string ruleDigest = locallyVerifiedSeal != null && locallyVerifiedSeal.GlobalSequence == fence &&
-                locallyVerifiedSeal.PrefixDigest == prefix ? locallyVerifiedSeal.RuleDigest : ComputeBoundaryRuleDigest(observedCommand);
             var boundary = new SimulationBoundaryDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
                 GlobalFenceSequence = fence, CommandPrefixDigest = prefix, RuleStateDigestVersion = RuleStateDigestService.DigestVersion, RuleStateDigest = ruleDigest };
             foreach (var record in windows.Values.Where(record => record.Open || !record.ClosureCaptured))
@@ -736,12 +728,27 @@ namespace YC.Application.Sessions
                 if (!record.Open) record.ClosureCaptured = true;
             }
             boundary.FactDigest = OperationCommandCanonicalizer.CanonicalBoundaryDigest(boundary);
-            boundary = OperationCommandCanonicalizer.SnapshotBoundary(boundary); boundaries.Add(fence, boundary);
+            return OperationCommandCanonicalizer.SnapshotBoundary(boundary);
+        }
+
+        private void CaptureBoundary(WindowExecutionSeal locallyVerifiedSeal = null, OrderedOperationCommandDto observedCommand = null)
+        {
+            long fence = LastAppliedSequence;
+            if (boundaries.ContainsKey(fence)) return;
+            if (boundaries.Count >= options.MaximumBoundaryFacts) throw new InvalidOperationException("boundary_capacity");
+            replica.TryReadAppliedPrefix(fence, out var prefix);
+            // 只在副本刚从同一个 GameSession 校验完整封口、且没有回调或后继行动的调用栈内复用。
+            // 其他入口及不同前缀仍按当前状态计算，跨消息不保存这项证明。
+            string ruleDigest = locallyVerifiedSeal != null && locallyVerifiedSeal.GlobalSequence == fence &&
+                locallyVerifiedSeal.PrefixDigest == prefix ? locallyVerifiedSeal.RuleDigest : ComputeBoundaryRuleDigest(observedCommand);
+            var boundary = BuildLocalBoundary(fence, prefix, ruleDigest);
+            boundaries.Add(fence, boundary);
             CaptureBoundarySaveCheckpoint(fence);
             if (announcements.TryGetValue(fence, out var announced) && announced.FactDigest != boundary.FactDigest) { Fault("boundary_mismatch", "同前缀窗口或规则摘要不一致。"); return; }
             if (options.IsHost) { var notice = ReadBoundary(fence); Emit(() => Deliver(BoundaryProduced, notice)); }
             var localReady = new SimulationWindowReadyDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
-                PlayerId = options.LocalPlayerId, ReplicaId = DeterministicSimulationSessionOptions.ReplicaIdForPlayer(options.LocalPlayerId), Boundary = ReadBoundary(fence) };
+                PlayerId = options.LocalPlayerId, ReplicaId = DeterministicSimulationSessionOptions.ReplicaIdForPlayer(options.LocalPlayerId),
+                Boundary = ReadBoundary(fence), GlobalFenceSequence = fence, BoundaryFactDigest = boundary.FactDigest };
             if (options.IsHost) { ReceiveWindowReady(options.LocalPlayerId, localReady); TryPermit(fence); }
             else Emit(() => Deliver(WindowReadyProduced, localReady));
             if (permits.TryGetValue(fence, out var permit)) ApplyPermit(permit);
@@ -766,7 +773,8 @@ namespace YC.Application.Sessions
                 { if (fence != LastAppliedSequence) { Fault("boundary_history_missing", "已越过边界但无原前缀快照，禁止改用当前状态。"); return false; } CaptureBoundary(); }
                 if (boundaries[fence].FactDigest != owned.FactDigest) { Fault("boundary_mismatch", "同前缀窗口或规则摘要不一致。"); return false; }
                 var readyNotice = new SimulationWindowReadyDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
-                    PlayerId = options.LocalPlayerId, ReplicaId = DeterministicSimulationSessionOptions.ReplicaIdForPlayer(options.LocalPlayerId), Boundary = ReadBoundary(fence) };
+                    PlayerId = options.LocalPlayerId, ReplicaId = DeterministicSimulationSessionOptions.ReplicaIdForPlayer(options.LocalPlayerId),
+                    Boundary = ReadBoundary(fence), GlobalFenceSequence = fence, BoundaryFactDigest = boundaries[fence].FactDigest };
                 Emit(() => Deliver(WindowReadyProduced, readyNotice)); return true;
             }
             catch (Exception exception) { Fault("boundary_invalid", exception.Message); return false; }
@@ -777,19 +785,47 @@ namespace YC.Application.Sessions
             if (OnBackgroundMainThread)
             {
                 if (value == null || !Identity(value.GameId, value.SimulationEpoch, value.MembershipVersion)) return false;
-                try { var owned = GameStateCloneService.DeepClone(value); PostBackground(() => ReceiveWindowReady(verifiedSourcePlayerId, owned)); return !IsStopped; }
+                try
+                {
+                    var owned = new SimulationWindowReadyDto
+                    {
+                        ProtocolVersion = value.ProtocolVersion, GameId = value.GameId, SimulationEpoch = value.SimulationEpoch,
+                        MembershipVersion = value.MembershipVersion, PlayerId = value.PlayerId, ReplicaId = value.ReplicaId,
+                        Boundary = value.Boundary == null ? null : OperationCommandCanonicalizer.SnapshotBoundary(value.Boundary),
+                        GlobalFenceSequence = value.GlobalFenceSequence, BoundaryFactDigest = value.BoundaryFactDigest
+                    };
+                    PostBackground(() => ReceiveWindowReady(verifiedSourcePlayerId, owned)); return !IsStopped;
+                }
                 catch (Exception exception) { BackgroundMainFault("ready_invalid", exception.Message); return false; }
             }
             if (!begun || stopped || !options.IsHost || value == null || value.ProtocolVersion != OperationCommandProtocol.Version || !Identity(value.GameId, value.SimulationEpoch, value.MembershipVersion) ||
                 verifiedSourcePlayerId != value.PlayerId || !options.FrozenPlayerIds.Contains(value.PlayerId) || value.ReplicaId != DeterministicSimulationSessionOptions.ReplicaIdForPlayer(value.PlayerId)) return false;
             try
             {
-                var fact = OperationCommandCanonicalizer.SnapshotBoundary(value.Boundary);
-                if (!Identity(fact.GameId, fact.SimulationEpoch, fact.MembershipVersion) || fact.GlobalFenceSequence > LastSequencedSequence) return false;
-                if (!ready.TryGetValue(fact.GlobalFenceSequence, out var group))
-                { if (ready.Count >= options.MaximumBoundaryFacts) throw new InvalidOperationException("ready_capacity"); group = new Dictionary<string, SimulationBoundaryDto>(StringComparer.Ordinal); ready.Add(fact.GlobalFenceSequence, group); }
-                if (group.TryGetValue(value.ReplicaId, out var previous) && previous.FactDigest != fact.FactDigest) { Fault("ready_conflict", "同副本同前缀就绪载荷冲突。"); return false; }
-                group[value.ReplicaId] = fact; TryPermit(fact.GlobalFenceSequence); return !stopped;
+                long fence;
+                string factDigest;
+                if (value.Boundary != null)
+                {
+                    var fact = OperationCommandCanonicalizer.SnapshotBoundary(value.Boundary);
+                    if (!Identity(fact.GameId, fact.SimulationEpoch, fact.MembershipVersion) || fact.GlobalFenceSequence > LastSequencedSequence) return false;
+                    fence = fact.GlobalFenceSequence;
+                    factDigest = fact.FactDigest;
+                }
+                else
+                {
+                    if (string.IsNullOrEmpty(value.BoundaryFactDigest) || value.GlobalFenceSequence < options.CheckpointGlobalSequence || value.GlobalFenceSequence > LastSequencedSequence) return false;
+                    fence = value.GlobalFenceSequence;
+                    factDigest = OperationCommandCanonicalizer.NormalizeDigest(value.BoundaryFactDigest);
+                }
+                if (permits.TryGetValue(fence, out var existingPermit))
+                {
+                    if (existingPermit.Boundary.FactDigest != factDigest) { Fault("ready_rule_mismatch", "规定副本的准确前缀规则摘要或窗口尾号不一致。"); return false; }
+                    return true;
+                }
+                if (!ready.TryGetValue(fence, out var group))
+                { if (ready.Count >= options.MaximumBoundaryFacts) throw new InvalidOperationException("ready_capacity"); group = new Dictionary<string, string>(StringComparer.Ordinal); ready.Add(fence, group); }
+                if (group.TryGetValue(value.ReplicaId, out var previous) && previous != factDigest) { Fault("ready_conflict", "同副本同前缀就绪载荷冲突。"); return false; }
+                group[value.ReplicaId] = factDigest; TryPermit(fence); return !stopped;
             }
             catch (Exception exception) { Fault("ready_invalid", exception.Message); return false; }
         }
@@ -797,7 +833,7 @@ namespace YC.Application.Sessions
         private void TryPermit(long fence)
         {
             if (!options.IsHost || stopped || recoveryFrozen || permits.ContainsKey(fence) || LastAppliedSequence < fence || !boundaries.TryGetValue(fence, out var boundary) || !ready.TryGetValue(fence, out var group)) return;
-            foreach (var pair in group) if (pair.Value.FactDigest != boundary.FactDigest) { Fault("ready_rule_mismatch", "规定副本的准确前缀规则摘要或窗口尾号不一致。"); return; }
+            foreach (var pair in group) if (pair.Value != boundary.FactDigest) { Fault("ready_rule_mismatch", "规定副本的准确前缀规则摘要或窗口尾号不一致。"); return; }
             if (!options.RequiredReplicaIds.All(group.ContainsKey)) return;
             if (validatedThrough < fence || !replica.TryReadAppliedPrefix(fence, out var hostPrefix) || hostPrefix != boundary.CommandPrefixDigest) return;
             foreach (var fact in boundary.Windows.Where(fact => fact.IsClosed))
@@ -809,7 +845,7 @@ namespace YC.Application.Sessions
             var permit = new SimulationWindowPermitDto { GameId = options.GameId, SimulationEpoch = options.SimulationEpoch, MembershipVersion = options.MembershipVersion,
                 Boundary = ReadBoundary(fence), HostValidatedThroughSequence = fence, HostValidationPrefixDigest = hostPrefix,
                 ReadyReplicaIds = options.RequiredReplicaIds.OrderBy(id => id, StringComparer.Ordinal).ToList() };
-            permits.Add(fence, permit); AdvancePermittedSaveCheckpoint(fence); PublishWindowSavePoints(); ApplyPermit(permit); var notice = ClonePermit(permit); Emit(() => Deliver(WindowPermitProduced, notice));
+            permits.Add(fence, permit); ready.Remove(fence); AdvancePermittedSaveCheckpoint(fence); PublishWindowSavePoints(); ApplyPermit(permit); var notice = ClonePermit(permit); Emit(() => Deliver(WindowPermitProduced, notice));
             TryGrantWindowExecution(permit);
         }
 
@@ -894,8 +930,8 @@ namespace YC.Application.Sessions
                     command.Command.CommandId != outcome.CommandId || command.Command.PlayerId != outcome.PlayerId || command.OperationWindowId != outcome.OperationWindowId ||
                     command.WindowCommandSequence != outcome.WindowCommandSequence || outcome.Succeeded != result.Succeeded || outcome.ErrorCode != result.Validation.ErrorCode || outcome.Reason != result.Validation.Reason)
                 { Fault("validation_outcome_mismatch", "Host核验结果没有对应本地原提交结果。"); return false; }
-                var local = replica.CreateValidationPrefix(outcome.GlobalCommandSequence - 1).Outcomes.First();
-                if (local.StateRevision != outcome.StateRevision) { Fault("validation_revision_mismatch", "核验结果版本不一致。"); return false; }
+                if (!replica.TryReadAppliedStateRevision(outcome.GlobalCommandSequence, out int localRevision) || localRevision != outcome.StateRevision)
+                { Fault("validation_revision_mismatch", "核验结果版本不一致。"); return false; }
                 previous = outcome.GlobalCommandSequence;
             }
             if (advance && value.ValidatedThroughSequence > validatedThrough) { validatedThrough = value.ValidatedThroughSequence; Emit(() => Deliver(CommandValidationPrefixAdvanced, value)); }
@@ -1059,7 +1095,7 @@ namespace YC.Application.Sessions
             AvailablePlayerIds = new List<int>(record.Available), IsOpen = record.Open, IsPermitted = record.Permitted && !stopped && !recoveryFrozen,
             CanSubmitForLocalPlayer = record.Open && record.Permitted && !stopped && !recoveryFrozen &&
                 ReadWindowExecutionFrame()?.BlocksSubmission != true && record.Available.Contains(options.LocalPlayerId), GlobalFenceSequence = record.PermissionFence };
-        private void PublishPermission(WindowRecord record) { var notice = Permission(record); Emit(() => Deliver(OperationWindowPermissionChanged, notice)); }
+        private void PublishPermission(WindowRecord record) { windowPermissionVersion++; var notice = Permission(record); Emit(() => Deliver(OperationWindowPermissionChanged, notice)); }
         private void Emit(Action notification)
         { if (deferNotifications) deferredNotifications.Add(notification); else if (background != null && background.IsWorkerThread) background.AddNotification(notification); else notification(); }
         private void FlushNotifications()

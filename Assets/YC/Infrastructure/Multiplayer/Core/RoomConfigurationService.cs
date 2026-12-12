@@ -235,6 +235,19 @@ namespace YC.Infrastructure.Multiplayer
             foreach (var slot in room.SeatSlots)
             {
                 if (slot.Occupant == null) continue;
+                bool onlineGuest = !localPlayers && !slot.Occupant.IsBot && slot.Occupant.PlayerId != room.HostPlayerId;
+                if (onlineGuest)
+                {
+                    // 客人刚入座尚未上报本机内容哈希时只是“未准备”；已上报且不一致才是版本不一致，避免进房即误报又不至于让房主盲等。
+                    bool readyNow = slot.IsUserReady && slot.ReadyConfigurationRevision == room.Configuration.ConfigurationRevision;
+                    if (!VersionsMatch(room.Configuration, slot.Occupant))
+                    {
+                        reasonCode = readyNow || !string.IsNullOrEmpty(slot.Occupant.ContentPackHash) ? "content_version_mismatch" : "player_not_ready";
+                        return false;
+                    }
+                    if (!readyNow) { reasonCode = "player_not_ready"; return false; }
+                    continue;
+                }
                 if (!VersionsMatch(room.Configuration, slot.Occupant)) { reasonCode = "content_version_mismatch"; return false; }
                 if (slot.Occupant.IsBot)
                 {
@@ -408,6 +421,11 @@ namespace YC.Infrastructure.Multiplayer
                     {
                         player.ContentPackHash = room.Configuration.ContentPackHash;
                         player.RuleContractVersion = room.Configuration.RuleContractVersion;
+                    }
+                    else if (player.ContentPackHash != room.Configuration.ContentPackHash)
+                    {
+                        // 联机客人的内容哈希只代表其对旧配置的核验结果；配置变化后作废，等待客人重新上报。
+                        player.ContentPackHash = string.Empty;
                     }
             }
             room.Configuration.ConfigurationRevision++;

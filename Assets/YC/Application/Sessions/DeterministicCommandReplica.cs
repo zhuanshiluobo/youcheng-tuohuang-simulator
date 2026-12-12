@@ -446,6 +446,20 @@ namespace YC.Application.Sessions
         public OrderedOperationCommandDto GetAppliedCommand(long globalSequence)
         { lock (gate) return applied.TryGetValue(globalSequence, out var record) ? OperationCommandCanonicalizer.SnapshotOrdered(record.Command) : null; }
 
+        public bool TryReadAppliedStateRevision(long globalSequence, out int stateRevision)
+        {
+            lock (gate)
+            {
+                if (applied.TryGetValue(globalSequence, out var record))
+                {
+                    stateRevision = record.Outcome.StateRevision;
+                    return true;
+                }
+                stateRevision = 0;
+                return false;
+            }
+        }
+
         public bool TryReadAppliedPrefix(long globalSequence, out string digest)
         {
             lock (gate)

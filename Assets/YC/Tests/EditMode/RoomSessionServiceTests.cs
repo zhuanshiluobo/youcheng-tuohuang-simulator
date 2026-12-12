@@ -305,20 +305,53 @@ namespace YC.Tests.EditMode
             }
         }
 
-        private sealed class TestNetwork : IOnlineRoomService, IPreconfiguredRoomHost
+        [UnityTest]
+        public IEnumerator JoiningForwardsConnectionProgressAndCleanlyCancelsOnShutdown()
+        {
+            var network = new TestNetwork(new Content()) { DelayJoin = true };
+            using (var service = new RoomSessionService(new Content(), () => network))
+            {
+                var stages = new List<string>();
+                var disbanded = 0;
+                service.ConnectionProgressChanged += stages.Add;
+                service.RoomDisbanded += () => disbanded++;
+
+                var joining = service.JoinRoomAsync("ROOM-CANCEL", "成员");
+                Assert.That(service.IsChangingNetworking, Is.True);
+                network.EmitProgress("正在查找并加入 EOS 房间…");
+                network.EmitProgress("正在建立 EOS P2P / 中继连接…");
+                Assert.That(stages, Is.EqualTo(new[] { "正在查找并加入 EOS 房间…", "正在建立 EOS P2P / 中继连接…" }));
+
+                service.Shutdown();
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!joining.IsCompleted && DateTime.UtcNow < deadline) yield return null;
+
+                Assert.That(joining.IsCompleted, Is.True, "取消进房后挂起的 JoinRoomAsync 应立即结束");
+                Assert.Throws<OperationCanceledException>(() => joining.GetAwaiter().GetResult());
+                Assert.That(network.Disposed, Is.True);
+                Assert.That(service.IsOnline, Is.False);
+                Assert.That(service.IsChangingNetworking, Is.False);
+                Assert.That(disbanded, Is.Zero, "取消尚未完成的进房不应误报房间解散");
+            }
+        }
+
+        private sealed class TestNetwork : IOnlineRoomService, IPreconfiguredRoomHost, IRoomConnectionProgress
         {
             private readonly IRoomContentCapabilityProvider content;
             private readonly RoomConfigurationService authority;
             public RoomState State;
-            public bool Disposed, DelayCreate;
+            public bool Disposed, DelayCreate, DelayJoin;
             public bool StartDuringJoin, StartAfterFirstSnapshot;
             public readonly TaskCompletionSource<RoomState> Completion = new TaskCompletionSource<RoomState>();
+            public readonly TaskCompletionSource<RoomState> JoinCompletion = new TaskCompletionSource<RoomState>();
             public TestNetwork(IRoomContentCapabilityProvider content) { this.content = content; authority = new RoomConfigurationService(content); }
             public bool SupportsFriendInvites => true;
             public bool HasPendingLobbyJoinRequest => false;
             public event Action<RoomState> RoomUpdated;
             public event Action RoomDisbanded;
             public event Action<RoomState> GameStarted;
+            public event Action<string> ConnectionProgressChanged;
+            public void EmitProgress(string status) => ConnectionProgressChanged?.Invoke(status);
             public void RepeatStart() => GameStarted?.Invoke(State.Clone());
             public event Action<string> ErrorOccurred { add { } remove { } }
             public event Action<string> LobbyJoinRequested { add { } remove { } }
@@ -332,6 +365,7 @@ namespace YC.Tests.EditMode
             public Task<RoomState> CreateRoomAsync(string name, int count) => throw new NotSupportedException();
             public Task<RoomState> JoinRoomAsync(string id, string name)
             {
+                if (DelayJoin) return JoinCompletion.Task;
                 State = new RoomState { RoomId = id, HostPlayerId = 1, LocalPlayerId = 2 };
                 authority.TryOccupySeat(State, new PlayerSeat { PlayerId = 1, PlayerName = "房主", LobbyMemberPresent = true }, out _);
                 AddGuest();
@@ -348,7 +382,7 @@ namespace YC.Tests.EditMode
             public void AddGuest()
             { authority.TryOccupySeat(State, new PlayerSeat { PlayerId = 2, PlayerName = "成员", LobbyMemberPresent = true }, out _); RoomUpdated?.Invoke(State.Clone()); }
             public RoomState GetCurrentRoom() => State?.Clone();
-            public void Shutdown() { State = null; RoomDisbanded?.Invoke(); }
+            public void Shutdown() { State = null; JoinCompletion.TrySetCanceled(); RoomDisbanded?.Invoke(); }
             public void Dispose() { Disposed = true; Shutdown(); }
             public void InviteFriends() { }
             public bool TryConsumePendingLobbyJoinRequest(out string id) { id = null; return false; }

@@ -19,12 +19,15 @@ namespace YC.Infrastructure.Multiplayer
         public PlatformInterface Platform { get; private set; }
         public ProductUserId LocalUserId { get; private set; }
         private Task<ProductUserId> login;
-        private TaskCompletionSource<ProductUserId> result;
+        // 每次认证使用独立的局部完成源，防止预热登录与过期续期并发时互相覆盖；这里只登记以便释放时统一取消。
+        private readonly System.Collections.Generic.HashSet<TaskCompletionSource<ProductUserId>> pendingResults =
+            new System.Collections.Generic.HashSet<TaskCompletionSource<ProductUserId>>();
         private ulong authenticatedSteamId;
         internal ulong ProfileSteamId { get; private set; }
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
         private EosSteamTicket steamTicket;
 #endif
+        private const int LoginTimeoutMs = 20_000;
         private ulong expirationNotification;
         private bool initialized;
 #if UNITY_EDITOR_WIN
@@ -68,6 +71,20 @@ namespace YC.Infrastructure.Multiplayer
             catch { Dispose(); throw; }
         }
 
+        public void Warmup()
+        {
+            if (Platform == null) return;
+            if (login != null && !login.IsCompleted) return;
+            if (LocalUserId != null && Platform.GetConnectInterface().GetLoginStatus(LocalUserId) == LoginStatus.LoggedIn) return;
+            ObserveWarmup(LoginAsync());
+        }
+
+        private async void ObserveWarmup(Task<ProductUserId> task)
+        {
+            try { await task; }
+            catch (Exception ex) { if (Platform != null) Debug.LogWarning("[EOS] 预热登录未完成（进房时将重试）：" + ex.Message); }
+        }
+
         public Task<ProductUserId> LoginAsync()
         {
             if (Platform == null) throw new ObjectDisposedException(nameof(EosGuestSession));
@@ -87,7 +104,8 @@ namespace YC.Infrastructure.Multiplayer
 
         private async Task<ProductUserId> AuthenticateAsync(ulong account, ProductUserId renewing)
         {
-            result = new TaskCompletionSource<ProductUserId>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var result = new TaskCompletionSource<ProductUserId>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pendingResults.Add(result);
             try
             {
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
@@ -114,6 +132,8 @@ namespace YC.Infrastructure.Multiplayer
                         else result.TrySetException(Error(info.ResultCode, "准备游客设备身份"));
                     });
                 }
+                if (await Task.WhenAny(result.Task, Task.Delay(LoginTimeoutMs)) != result.Task)
+                    throw new TimeoutException("EOS 登录超时，请检查网络连接后重试。");
                 var user = await result.Task;
                 if (Platform == null) throw new OperationCanceledException();
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
@@ -129,6 +149,7 @@ namespace YC.Infrastructure.Multiplayer
             }
             finally
             {
+                pendingResults.Remove(result);
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
                 steamTicket?.Dispose();
                 steamTicket = null;
@@ -192,7 +213,9 @@ namespace YC.Infrastructure.Multiplayer
         {
             var platform = Platform;
             Platform = null;
-            result?.TrySetCanceled();
+            foreach (var pending in new System.Collections.Generic.List<TaskCompletionSource<ProductUserId>>(pendingResults))
+                pending.TrySetCanceled();
+            pendingResults.Clear();
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
             steamTicket?.Dispose();
             steamTicket = null;
