@@ -167,7 +167,7 @@ namespace YC.Tests.EditMode.ExpansionRules
             var probe = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == ResourceEffectTypeIds.GainScore);
             Assert.That(probe.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(Number(probe.NormalizedResult, "amount"), Is.EqualTo(1));
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2)); Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
-            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes, Is.EquivalentTo(new[] { "build", "explore", "move_city" }));
+            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes, Is.EquivalentTo(new[] { "deploy", "dispatch", "explore", "move_city", "build" }));
             var action = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction);
             Assert.That(Text(action.NormalizedResult, "outcome"), Is.EqualTo("completed")); Assert.That(Value(action.NormalizedResult, "executed").BooleanValue, Is.False);
             state = Recover(state, "商业区额度已授予");

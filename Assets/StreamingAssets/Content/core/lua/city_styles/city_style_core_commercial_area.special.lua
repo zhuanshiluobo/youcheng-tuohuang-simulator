@@ -5,5 +5,5 @@ return function(ctx)
         { id = 'Iron', effects = { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'Iron', amount = 1 }) } },
         { id = 'OriginiumShard', effects = { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'OriginiumShard', amount = 1 }) } }
     } }), { interaction = { prompt = Text.Ref('core:interaction.reward.choose'), options = { { candidateId = 'GoldVoucher', label = Text.Ref('core:interaction.reward.four_gold') }, { candidateId = 'Originium', label = Text.Ref('core:interaction.reward.one_originium') }, { candidateId = 'Iron', label = Text.Ref('core:interaction.reward.one_iron') }, { candidateId = 'OriginiumShard', label = Text.Ref('core:interaction.reward.one_shard') } } } }), Effect.ExecuteMainAction({ player = ctx.playerId, executionMode = 'immediate',
-        allowedActionTypes = { 'build', 'explore', 'move_city' } }) }
+        allowedActionTypes = { 'deploy', 'dispatch', 'explore', 'move_city', 'build' } }) }
 end

@@ -11,7 +11,7 @@ namespace YC.Domain.Rules
         public const int DefaultMainActionsPerTurn = 1;
         public const string Deploy = "deploy", Dispatch = "dispatch", Explore = "explore", MoveCity = "move_city", Build = "build", Special = "special";
         private static readonly string[] SupportedTypes = { Deploy, Dispatch, Explore, MoveCity, Build, Special };
-        private static readonly string[] LegacyRestrictedTypes = { Build, Explore, MoveCity };
+        private static readonly string[] LegacyRestrictedTypes = { Deploy, Dispatch, Explore, MoveCity, Build };
 
         public static bool IsSupportedActionType(string actionType) => SupportedTypes.Contains(actionType, StringComparer.Ordinal);
 

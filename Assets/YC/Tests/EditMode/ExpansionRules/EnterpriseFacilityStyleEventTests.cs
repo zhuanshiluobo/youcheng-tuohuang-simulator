@@ -320,7 +320,8 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(budget.ValidateCanSpend(state, 1, "build").IsValid, Is.True);
             Assert.That(budget.ValidateCanSpend(state, 1, "explore").IsValid, Is.True);
             Assert.That(budget.ValidateCanSpend(state, 1, "move_city").IsValid, Is.True);
-            Assert.That(budget.ValidateCanSpend(state, 1, "deploy").IsValid, Is.False);
+            Assert.That(budget.ValidateCanSpend(state, 1, "deploy").IsValid, Is.True);
+            Assert.That(budget.ValidateCanSpend(state, 1, "dispatch").IsValid, Is.True);
             Assert.That(budget.ValidateCanSpendSpecial(state, 1).IsValid, Is.False);
         }
         [Test]
@@ -407,7 +408,10 @@ namespace YC.Tests.EditMode.ExpansionRules
         {
             var state = State(out var registry); var marker = Declare(state, registry, StyleIds[5]); Activate(state, registry, marker);
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1)); Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(1));
-            Assert.That(new MainActionBudgetService().ValidateCanSpendSpecial(state, 1).IsValid, Is.False);
+            var budget = new MainActionBudgetService();
+            Assert.That(budget.ValidateCanSpend(state, 1, "deploy").IsValid, Is.True);
+            Assert.That(budget.ValidateCanSpend(state, 1, "dispatch").IsValid, Is.True);
+            Assert.That(budget.ValidateCanSpendSpecial(state, 1).IsValid, Is.False);
             Assert.That(state.CharacterActionRoundPermissions.Single().ExpiresActionRoundSequence, Is.EqualTo(1));
             state = Restore(state, registry); Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(1));
             var view = GameStateViewProjector.ProjectForPlayer(state, 1); Assert.That(view.Players.Single(player => player.PlayerId == 1).RestrictedMainActionsThisTurn, Is.EqualTo(1));

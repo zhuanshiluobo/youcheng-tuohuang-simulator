@@ -32,11 +32,11 @@
     },
     "core:city_style.city_style_core_commercial_area.effect": {
       "parameters": {},
-      "template": "选择获得4[icon:core:resource.gold_voucher]/1[icon:core:resource.orirock]/1[icon:core:resource.iron]/1[icon:core:resource.originium_shard]，立即执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]。"
+      "template": "选择获得4[icon:core:resource.gold_voucher]/1[icon:core:resource.orirock]/1[icon:core:resource.iron]/1[icon:core:resource.originium_shard]，立即执行1次[b]非特殊行动[/b]的主要行动。"
     },
     "core:city_style.city_style_core_commercial_area.description": {
       "parameters": {},
-      "template": "同一横排相邻布局：蓝色设施+蓝色设施+红色设施。选择获得4[icon:core:resource.gold_voucher]/1[icon:core:resource.orirock]/1[icon:core:resource.iron]/1[icon:core:resource.originium_shard]，立即执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]。"
+      "template": "同一横排相邻布局：蓝色设施+蓝色设施+红色设施。选择获得4[icon:core:resource.gold_voucher]/1[icon:core:resource.orirock]/1[icon:core:resource.iron]/1[icon:core:resource.originium_shard]，立即执行1次[b]非特殊行动[/b]的主要行动。"
     },
     "core:city_style.city_style_efficient_mobile_management_system.layout": {
       "parameters": {},
@@ -104,11 +104,11 @@
     },
     "core:city_style.city_style_pioneer_command_hub.effect": {
       "parameters": {},
-      "template": "本行动轮额外执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]；使用角色牌时可按所选顺序执行策略和计谋。"
+      "template": "本行动轮额外执行1次[b]非特殊行动[/b]的主要行动；使用角色牌时可按所选顺序执行策略和计谋。"
     },
     "core:city_style.city_style_pioneer_command_hub.description": {
       "parameters": {},
-      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。本行动轮额外执行1次[icon:core:rule.build]、探索或[icon:core:rule.city_move]；使用角色牌时可按所选顺序执行策略和计谋。"
+      "template": "[lit]3[/lit]行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。本行动轮额外执行1次[b]非特殊行动[/b]的主要行动；使用角色牌时可按所选顺序执行策略和计谋。"
     },
     "core:city_style.city_style_pioneer_outpost.layout": {
       "parameters": {},

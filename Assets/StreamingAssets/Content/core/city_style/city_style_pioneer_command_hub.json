@@ -27,7 +27,7 @@
     "name": "拓荒指挥中枢",
     "level": 2,
     "score": 7,
-    "description": "本行动轮额外执行1次建设、探索或移动城市；使用角色牌时可按所选顺序执行策略和计谋。",
+    "description": "本行动轮额外执行1次非特殊行动的主要行动；使用角色牌时可按所选顺序执行策略和计谋。",
     "maxDeclarationsPerPlayer": 2147483647,
     "specialActionId": "special_action.city_style.pioneer_command_hub",
     "declarationReward": {
@@ -88,7 +88,7 @@
       "specialActionId": "special_action.city_style.pioneer_command_hub",
       "cityStyleId": "city_style_pioneer_command_hub",
       "name": "拓荒指挥中枢",
-      "description": "本行动轮额外执行1次建设、探索或移动城市；使用角色牌时可按所选顺序执行策略和计谋。",
+      "description": "本行动轮额外执行1次非特殊行动的主要行动；使用角色牌时可按所选顺序执行策略和计谋。",
       "level": 2,
       "effectKind": 3,
       "fixedCost": {
@@ -110,7 +110,7 @@
     "luaVersion": "1.0.0",
     "effectScript": "lua/city_styles/city_style_pioneer_command_hub.special.lua",
     "layoutDescription": "3行阶梯布局：上方黄色；中间红色+黄色；下方蓝色+蓝色+红色。",
-    "effectDescription": "本行动轮额外执行1次建设、探索或移动城市；使用角色牌时可按所选顺序执行策略和计谋。",
+    "effectDescription": "本行动轮额外执行1次非特殊行动的主要行动；使用角色牌时可按所选顺序执行策略和计谋。",
     "layoutDescriptionRef": {
       "key": "core:city_style.city_style_pioneer_command_hub.layout",
       "arguments": []
