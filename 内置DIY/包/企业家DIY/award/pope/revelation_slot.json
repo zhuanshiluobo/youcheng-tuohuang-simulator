@@ -1,0 +1,86 @@
+{
+  "definitionId": "diy.entrepreneur.pope.revelation_slot",
+  "contentType": "award",
+  "version": "1.0.0",
+  "displayName": "启示",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "artwork": "artwork/pope/entrepreneurs/E00.png",
+  "tags": [
+    "entrepreneur"
+  ],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.award_card",
+  "cardZones": [
+    {
+      "localZoneId": "revelations",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [],
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": []
+    }
+  ],
+  "abilities": [],
+  "data": {
+    "instanceTypeId": "core.award_card",
+    "acquisitionRole": "reward_pool",
+    "lifecycle": "held",
+    "titleKey": "启示",
+    "descriptionKey": "企业家牌上的启示与启示箴言规则说明",
+    "randomAwardPool": false,
+    "acquisitionPolicy": "content_granted",
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.pope.revelation_slot.identity",
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [
+          "revelations"
+        ],
+        "includeCoverSlots": false,
+        "displayName": "启示",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.revelation_slot.detail"
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.revelation_slot.identity",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.pope.revelation_slot.identity",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "holder",
+      "effectiveZones": [
+        "core.zone.player_rewards"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.revelation_slot.identity",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.pope.revelation_slot.identity",
+      "script": "lua/pope_stateless.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ]
+}

@@ -653,6 +653,8 @@ namespace YC.Infrastructure.Lua
                 ReadSnapshotBoolean(context.FacadeSnapshot.GlobalMap, args, "roads", "Global.Map.IsRoad", guard), "Global.Map.IsRoad"));
             map.Set("FindInfluences", DynValue.NewCallback((_, args) =>
                 ReadSnapshotCollection(script, context.FacadeSnapshot.GlobalMap, args, "influences", "Global.Map.FindInfluences", guard), "Global.Map.FindInfluences"));
+            map.Set("GetShortestDistances", DynValue.NewCallback((_, args) =>
+                QueryShortestDistances(script, context.FacadeSnapshot.GlobalMap, args, guard), "Global.Map.GetShortestDistances"));
 
             Table content = new Table(script);
             content.Set("GetDefinition", DynValue.NewCallback((_, args) =>
@@ -1151,6 +1153,9 @@ namespace YC.Infrastructure.Lua
                 { "Collect", ResourceCollectionEffectExecutor.TypeId },
                 { "ScheduleCleanupObligation", CleanupObligation.ScheduleType },
                 { "ProtectFromEntranceDiscard", ExpansionSetupFlow.ProtectFromDiscardTypeId },
+                { "SkipEventCardChoice", EventCardEffectTypeIds.SkipChoice },
+                { "ReleaseUnselectedEnterprises", ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId },
+                { "ActivateEnterpriseBoard", ExpansionSetupFlow.ActivateExtraEnterpriseTypeId },
                 { "MoveItem", ItemTransferEffectExecutor.TypeId },
                 { "ShuffleDeck", DeckShuffleEffectExecutor.TypeId },
                 { "ShuffleFacilityDeck", LuaDomainEffectTypeIds.ShuffleFacilityDeck },
@@ -1344,6 +1349,10 @@ namespace YC.Infrastructure.Lua
         private static HashSet<string> CreateBaseAllowedFields(string effectTypeId)
         {
             if (effectTypeId == ExpansionSetupFlow.ProtectFromDiscardTypeId) return new HashSet<string> { "itemIds" };
+            if (effectTypeId == EventCardEffectTypeIds.SkipChoice || effectTypeId == ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId)
+                return new HashSet<string>(new[] { "apiVersion", "player" }, StringComparer.Ordinal);
+            if (effectTypeId == ExpansionSetupFlow.ActivateExtraEnterpriseTypeId)
+                return new HashSet<string>(new[] { "apiVersion", "player", "enterpriseItemId" }, StringComparer.Ordinal);
             if (effectTypeId == CarrierTokenPairReturnChoice.TypeId) return new HashSet<string>(new[] { "apiVersion", "player", "carrierItemId", "localZoneId", "operationProfileId" }, StringComparer.Ordinal);
             if (effectTypeId == TransferCountChoiceFlow.TypeId) return new HashSet<string>(new[] { "apiVersion", "player", "itemIds", "sourceZoneId", "destinationZoneId", "operationProfileId", "maximumCount", "unitCost", "allowDecline" }, StringComparer.Ordinal);
             if(effectTypeId==CityStyleMarkerReturnChoice.TypeId)return new HashSet<string>(new[]{"apiVersion","player"},StringComparer.Ordinal);
@@ -1395,7 +1404,7 @@ namespace YC.Infrastructure.Lua
             if (effectTypeId == ContentPrimitiveEffectExecutor.ActivateFacilityEntry)
                 return new HashSet<string>(StringComparer.Ordinal) { "player", "instanceId" };
             if (effectTypeId == ContentPrimitiveEffectExecutor.ChooseResources)
-                return new HashSet<string>(StringComparer.Ordinal) { "player", "amount" };
+                return new HashSet<string>(StringComparer.Ordinal) { "player", "targetPlayer", "amount" };
             if (effectTypeId == LuaDomainEffectTypeIds.ResourceSell)
                 return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "targetPlayer", "resourceType", "saleMode", "unitPrice", "pricePolicy", "interactionType", "promptKey" };
             if (effectTypeId == LuaDomainEffectTypeIds.MoveFacilityCard || effectTypeId == LuaDomainEffectTypeIds.MoveCharacterCard)
@@ -2578,6 +2587,9 @@ namespace YC.Infrastructure.Lua
         private static bool IsGenericEffectType(string effectTypeId)
         {
             if (effectTypeId == ExpansionSetupFlow.ProtectFromDiscardTypeId) return true;
+            if (effectTypeId == EventCardEffectTypeIds.SkipChoice ||
+                effectTypeId == ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId ||
+                effectTypeId == ExpansionSetupFlow.ActivateExtraEnterpriseTypeId) return true;
             if (effectTypeId == FacilitySelectionEffectExecutor.PanelTypeId) return true;
             if (effectTypeId == AbilityActionExecutor.DirectTypeId) return true;
             if (ContentTransactionEffectExecutor.IsType(effectTypeId)) return true;
@@ -2844,10 +2856,27 @@ namespace YC.Infrastructure.Lua
                 if (transactionError.Length > 0 || ParsePlayerKey(ReadString(table, "player", "")) != ParsePlayerKey(context.PlayerId))
                 { code = LuaFailureCode.InvalidEffectSpec; diagnostic = transactionError.Length > 0 ? transactionError : "invalid_player"; return false; }
             }
-            if (CharacterContentEffectExecutor.IsPublic(effectTypeId) || effectTypeId == LuaDomainEffectTypeIds.RollDice)
+            if (effectTypeId == ContentPrimitiveEffectExecutor.ChooseResources && ItemTransferEffectExecutor.Value(raw, "targetPlayer") != null)
+            {
+                NormalizeContractPlayerFields(raw, "targetPlayer");
+                var targetVal = ItemTransferEffectExecutor.Value(raw, "targetPlayer");
+                if (targetVal?.Kind != NormalizedValueKind.String || !IsKnownPlayerOrCurrent(context, "p" + targetVal.StringValue))
+                { code = LuaFailureCode.InvalidTarget; diagnostic = "玩家引用不存在。"; return false; }
+            }
+            if (CharacterContentEffectExecutor.IsPublic(effectTypeId) || effectTypeId == LuaDomainEffectTypeIds.RollDice ||
+                effectTypeId == EventCardEffectTypeIds.SkipChoice || effectTypeId == ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId ||
+                effectTypeId == ExpansionSetupFlow.ActivateExtraEnterpriseTypeId)
             {
                 NormalizeContractPlayerFields(raw, "player");
-                string characterContentError = effectTypeId == LuaDomainEffectTypeIds.RollDice ? DiceRollEffectExecutor.ValidateArguments(raw) : CharacterContentEffectExecutor.ValidateArguments(effectTypeId, raw);
+                string characterContentError = effectTypeId == LuaDomainEffectTypeIds.RollDice
+                    ? DiceRollEffectExecutor.ValidateArguments(raw)
+                    : effectTypeId == EventCardEffectTypeIds.SkipChoice
+                        ? EventCardEffectExecutor.ValidateSkipChoiceArguments(raw)
+                        : effectTypeId == ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId
+                            ? ExpansionSetupFlow.ValidateReleaseUnselectedArguments(raw)
+                            : effectTypeId == ExpansionSetupFlow.ActivateExtraEnterpriseTypeId
+                                ? ExpansionSetupFlow.ValidateActivateExtraEnterpriseArguments(raw)
+                                : CharacterContentEffectExecutor.ValidateArguments(effectTypeId, raw);
                 if (characterContentError.Length > 0 || ParsePlayerKey(ReadString(table, "player", "")) != ParsePlayerKey(context.PlayerId))
                 { code = LuaFailureCode.InvalidEffectSpec; diagnostic = characterContentError.Length > 0 ? characterContentError : "invalid_player"; return false; }
             }

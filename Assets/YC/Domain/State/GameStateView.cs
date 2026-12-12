@@ -141,6 +141,7 @@ namespace YC.Domain.State
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public PreparationStateView Preparation;
         public bool HasAbilityActionCatalog;
+        public bool RequiresAuthoritativeMainBuild;
         public List<YC.Domain.Effects.AbilityActionOption> AbilityActions = new List<YC.Domain.Effects.AbilityActionOption>();
         public List<YC.Domain.Cards.CoverSlotState> CharacterCoverSlots = new List<YC.Domain.Cards.CoverSlotState>();
         public List<YC.Domain.Cards.FacilityCharacterBindingState> FacilityCharacterBindings = new List<YC.Domain.Cards.FacilityCharacterBindingState>();
@@ -601,6 +602,10 @@ namespace YC.Domain.State
                     view.CharacterSettlementOptions.AddRange(settlementOptions.Where(o => o != null && o.VisibleToViewer && o.AnsweringPlayerId == viewer.PlayerId).Select(GameStateCloneService.DeepClone));
             }
             view.HasAbilityActionCatalog = abilityActions != null || state.ContentDefinitions?.AbilitySources.Count > 0;
+            view.RequiresAuthoritativeMainBuild = viewer.Role == GameStateViewerRole.Player &&
+                ItemZoneLegacyProjection.IsActive(state) &&
+                YC.Domain.Effects.AbilitySourceService.QuerySources(state, state.ContentDefinitions?.AbilitySources,
+                    viewer.PlayerId, "event", YC.Domain.Effects.FacilitySelectionEffectExecutor.StartingEvent).Count > 0;
             if (abilityActions != null && viewer.Role == GameStateViewerRole.Player)
                 view.AbilityActions = abilityActions.Where(a => a.SourceRef.AuthorizedPlayerId == viewer.PlayerId && view.ItemZones.Items.Any(i => i.ItemId == a.SourceRef.ItemId)).Select(GameStateCloneService.DeepClone).ToList();
             if (view.HasAbilityActionCatalog) view.CharacterSettlementOptions.RemoveAll(o => string.IsNullOrEmpty(o.EntryKind) && string.IsNullOrEmpty(o.TargetUseId));
@@ -648,16 +653,16 @@ namespace YC.Domain.State
                     view.CompanyControl.Add(new CompanyControlView { RegionId = regionId, RegionName = RegionName(regionId),
                         PlayerId = player.PlayerId, CompanyMarkerCount = count, Contribution = rules.GetControlContribution(state, regionId, player.PlayerId), Remainder = count % 2 });
             }
-            foreach (var item in view.ItemZones.Items.Where(item => item.TypeId == "infected.gavial_token" || item.TypeId == "infected.influence_lock_token"))
+            foreach (var item in view.ItemZones.Items.Where(item => item.PhysicalKind == ItemPhysicalKind.Token))
             {
-                string location = YC.Domain.Movement.TokenMovementProfileRegistry.GetLocationId(state, item.ItemId);
+                string location = YC.Domain.Movement.TokenMovementProfileRegistry.LocationForZone(state, item.ZoneId);
                 if (string.IsNullOrEmpty(location)) continue;
                 string region = InfluenceSubjectQuery.GetRegionId(state, item.ItemId);
                 var influenceLock = state.InfluenceLocks.SingleOrDefault(value => value.Active && value.SourceItemId == item.ItemId);
                 view.MapTokens.Add(new MapTokenView { ItemId = item.ItemId, DefinitionId = item.DefinitionId, TypeId = item.TypeId,
                     LocationId = location, RegionId = region, RegionName = RegionName(region),
                     ExpiresBeforeActionRoundSequence = influenceLock?.ExpiresBeforeActionRoundSequence ?? -1,
-                    IsPermanent = item.TypeId == "infected.gavial_token" });
+                    IsPermanent = item.TypeId != "infected.influence_lock_token" && influenceLock == null });
             }
             foreach (var item in view.ItemZones.Items.Where(item => item.OwnerSubject.Kind == ItemSubjectKind.Company && query.IsInfluence(state, item.ItemId)))
             {

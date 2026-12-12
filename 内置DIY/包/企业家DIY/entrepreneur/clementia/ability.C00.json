@@ -1,0 +1,267 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.clementia.ability.C00",
+  "contentType": "entrepreneur_ability",
+  "version": "1.0.0",
+  "displayName": "克莱门莎",
+  "artwork": "artwork/clementia/entrepreneurs/C00.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.ability_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1",
+    "item_transfer.v1",
+    "item_transfer_batch.v2",
+    "final_scoring.v2",
+    "usage_tracks.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C00.beacons",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C00.beacons",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "RoundStarted",
+        "CharacterCoverStarted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C00.beacons",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C00.city_move",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C00.city_move",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "CityMoveCompleted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C00.city_move",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.clementia.C00.beacons",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.clementia.C00.beacons.completed"
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C00.city_move",
+      "script": "lua/clementia.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.clementia.C00.city_move.completed"
+    }
+  ],
+  "cardZones": [],
+  "data": {
+    "sourceId": "C00",
+    "entrepreneur": {
+      "definitionId": "diy.entrepreneur.clementia.ability.C00",
+      "version": "1.0.0",
+      "sourceId": "C00",
+      "displayName": "克莱门莎",
+      "artwork": "artwork/clementia/entrepreneurs/C00.png",
+      "setupHandlerRefs": [],
+      "roundGroups": [
+        {
+          "groupId": "diy.entrepreneur.clementia.group.1",
+          "roundNumber": 1,
+          "previewCandidateId": "diy.entrepreneur.clementia.candidate.C1A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C1A",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.1",
+              "faceId": "C1A",
+              "sourceId": "C1A",
+              "artwork": "artwork/clementia/entrepreneurs/C1A.png",
+              "artworkSha256": "9e68dabcf409e9a6670407b02479b869d3abea157c54bb1798d2983eb0fff870",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C1A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C1B",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.1",
+              "faceId": "C1B",
+              "sourceId": "C1B",
+              "artwork": "artwork/clementia/entrepreneurs/C1B.png",
+              "artworkSha256": "1d2c6558d8169f5ead095a81d6861af87a5131cdf3da6ba8a1017cad759c79f8",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C1B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.clementia.group.3",
+          "roundNumber": 3,
+          "previewCandidateId": "diy.entrepreneur.clementia.candidate.C3A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C3A",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.3",
+              "faceId": "C3A",
+              "sourceId": "C3A",
+              "artwork": "artwork/clementia/entrepreneurs/C3A.png",
+              "artworkSha256": "3e99da5cc5df0bc989a165b761c37cde9cf03f53f6890948c5a2128035190a5c",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C3A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C3B",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.3",
+              "faceId": "C3B",
+              "sourceId": "C3B",
+              "artwork": "artwork/clementia/entrepreneurs/C3B.png",
+              "artworkSha256": "bada6bd9ece97e01f493cd003ae5c4d8590988c7c6cefc7994ffda790bc9c179",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C3B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.clementia.group.5",
+          "roundNumber": 5,
+          "previewCandidateId": "diy.entrepreneur.clementia.candidate.C5A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C5A",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.5",
+              "faceId": "C5A",
+              "sourceId": "C5A",
+              "artwork": "artwork/clementia/entrepreneurs/C5A.png",
+              "artworkSha256": "0ac55475b34430ea8b7a435a702065572281b070c9e0a3afd5a286b04f04c0f9",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C5A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C5B",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.5",
+              "faceId": "C5B",
+              "sourceId": "C5B",
+              "artwork": "artwork/clementia/entrepreneurs/C5B.png",
+              "artworkSha256": "f645775672fa6d6f8a79d2d41f40cc3c5598c4359e3156593ac17b203b24a88d",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C5B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.clementia.group.7",
+          "roundNumber": 7,
+          "previewCandidateId": "diy.entrepreneur.clementia.candidate.C7A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C7A",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.7",
+              "faceId": "C7A",
+              "sourceId": "C7A",
+              "artwork": "artwork/clementia/entrepreneurs/C7A.png",
+              "artworkSha256": "19b83d9e2091bc7a11e789076f0b040457faf1934b6ef67a86756d4c059505a9",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C7A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.clementia.candidate.C7B",
+              "entityDefinitionId": "diy.entrepreneur.clementia.round.C.7",
+              "faceId": "C7B",
+              "sourceId": "C7B",
+              "artwork": "artwork/clementia/entrepreneurs/C7B.png",
+              "artworkSha256": "8105ac8fa06b829320f7201c29e639586f76b385c522ae019f76218555a42c88",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.clementia.face.C7B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        }
+      ],
+      "components": [
+        {
+          "entryId": "diy.entrepreneur.clementia.entry.beacons",
+          "definitionId": "diy.entrepreneur.clementia.beacon_token",
+          "typeId": "core.token",
+          "quantity": 3,
+          "destinationRole": "reserve",
+          "carrierLocalZoneId": "",
+          "sourceRole": "reserve"
+        }
+      ]
+    },
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.clementia.C00.beacons",
+        "displayName": "克莱门莎·信标与驱离",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C00.beacon.detail"
+        },
+        "displayCategory": "Public",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C00.city_move",
+        "displayName": "克莱门莎·驱离航道",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C00.city_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

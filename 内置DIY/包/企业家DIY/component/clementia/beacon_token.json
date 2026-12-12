@@ -1,0 +1,24 @@
+{
+  "definitionId": "diy.entrepreneur.clementia.beacon_token",
+  "contentType": "component",
+  "version": "1.0.0",
+  "displayName": "信标",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "artwork": "artwork/clementia/tokens/beacon.png",
+  "artworkSpriteId": "",
+  "tags": [
+    "entrepreneur"
+  ],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.token",
+  "cardZones": [],
+  "abilities": [],
+  "data": {
+    "instanceTypeId": "core.token",
+    "quantityPolicy": "finite"
+  }
+}

@@ -15,6 +15,8 @@ namespace YC.Domain.Effects
     public static class FacilitySelectionEffectExecutor
     {
         public const string PanelTypeId = "effect.facility.select_panel";
+        public const string StartingEvent = "FacilityBuildStarting";
+        public const string EndedEvent = "FacilityBuildEnded";
         public const string PanelValidationVersion = "1.0.1";
         internal const string PanelCandidatesChanged = "facility_panel_candidates_changed";
         public static EffectSpec PanelSpec(int player, bool allowDecline, string operationProfile, bool emptyIsFailure,
@@ -141,35 +143,39 @@ namespace YC.Domain.Effects
             bool includeStored = Value(selection.NormalizedArguments, "includeStoredFacilities") == null || Flag(selection.NormalizedArguments, "includeStoredFacilities");
             if (source == "authorized")
             {
-                if (requireCurrentSource)
-                {
-                    // 只读归档身份使用下方真实已存候选证明；实际选中、受理、激活仍必须有Registry即时查询。
-                    if(registry==null) return false;
-                    try
-                    {
-                        if (registry.FacilityBuildQueries.AuthorizeSource(state, selection.PlayerId, targetItemId, source,
-                            selection.EffectId, Text(selection.NormalizedArguments, "sourceKey")).SourceZoneId != sourceZoneId) return false;
-                    }
-                    catch (InvalidOperationException e) when (e.Message == "invalid_build_source") { return false; }
-                }
-                else
-                {
-                    var proof = state.EffectRuntime.InteractionRequests.Where(r => r.OwnerEffectId == selection.EffectId &&
-                        r.InteractionTypeId == NormalBuildInteractionType).SelectMany(r => state.EffectRuntime.CandidateResolutions
-                            .Where(record => record.CandidateSetId == r.CandidateResolutionId && record.SourceEffectId == selection.EffectId)
-                            .SelectMany(record => record.FacilitySourceProofs))
-                        .LastOrDefault(v => v.ItemId == targetItemId && v.SourceZoneId == sourceZoneId &&
-                            v.SourceKey == Text(selection.NormalizedArguments, "sourceKey") && v.ContentHash == state.ContentPackHash);
-                    if (proof == null) return false;
-                }
+                if (!HasAuthorizedSourceProof(state, selection, targetItemId, sourceZoneId, source, Text(selection.NormalizedArguments, "sourceKey"), requireCurrentSource, registry))
+                    return false;
             }
             else if (source == "deck" ? zone.LocalZoneId != "facility_deck" : zone.TemplateId != FacilityLayerQuery.SupplyTemplate &&
                 !(includeStored && zone.TemplateId == "core.zone.card_facility_storage" &&
-                  (!requireCurrentSource || IsActiveStoredFacility(state, zone, selection.PlayerId))) ||
+                  (!requireCurrentSource || IsActiveStoredFacility(state, zone, selection.PlayerId))) &&
+                !(source == "supply" && HasAuthorizedSourceProof(state, selection, targetItemId, sourceZoneId, source, "", requireCurrentSource, registry)) ||
                 source == "supply" && zone.TemplateId == FacilityLayerQuery.SupplyTemplate && requireCurrentSource && !FacilityLayerQuery.IsSupplyTop(state, targetItemId)) return false;
             string effect = Text(selection.NormalizedArguments, "effectId"); var bound = Value(selection.NormalizedArguments, "maxGoldVoucherCost");
             return (effect.Length == 0 || definition.EffectId == effect) && (!Flag(selection.NormalizedArguments, "excludeRainbow") || definition.Color != "rainbow") &&
                 (bound == null || bound.Kind == NormalizedValueKind.Integer && bound.IntegerValue >= 0 && definition.GoldVoucherCost <= bound.IntegerValue);
+        }
+
+        private static bool HasAuthorizedSourceProof(GameState state, EffectNodeRuntimeState selection, string targetItemId,
+            string sourceZoneId, string source, string sourceKey, bool requireCurrentSource, EffectRegistry registry)
+        {
+            if (requireCurrentSource)
+            {
+                if (registry == null) return false;
+                try
+                {
+                    return registry.FacilityBuildQueries.AuthorizeSource(state, selection.PlayerId, targetItemId, source,
+                        selection.EffectId, sourceKey).SourceZoneId == sourceZoneId;
+                }
+                catch (InvalidOperationException e) when (e.Message == "invalid_build_source") { return false; }
+            }
+            var proof = state.EffectRuntime.InteractionRequests.Where(r => r.OwnerEffectId == selection.EffectId &&
+                r.InteractionTypeId == NormalBuildInteractionType).SelectMany(r => state.EffectRuntime.CandidateResolutions
+                    .Where(record => record.CandidateSetId == r.CandidateResolutionId && record.SourceEffectId == selection.EffectId)
+                    .SelectMany(record => record.FacilitySourceProofs))
+                .LastOrDefault(v => v.ItemId == targetItemId && v.SourceZoneId == sourceZoneId &&
+                    (sourceKey.Length == 0 ? v.SourceKey.Length > 0 : v.SourceKey == sourceKey) && v.ContentHash == state.ContentPackHash);
+            return proof != null;
         }
         private static bool SelectionAllowsDecline(EffectNodeRuntimeState node) => Flag(node.NormalizedArguments, "allowDecline");
         private static void RecordSourceProofs(FacilityBuildCandidateSnapshot snapshot, CandidateResolutionRecord record)
@@ -196,11 +202,34 @@ namespace YC.Domain.Effects
             return v?.Kind == NormalizedValueKind.StableReference ? v.ReferenceId : v?.StringValue ?? "";
         }
 
+        private static EffectStepResult CompleteWithoutBuilt(EffectExecutionContext c, string outcome)
+        {
+            var step = EffectStepResult.Completed(NormalizedValue.CreateString(outcome));
+            if (Flag(c.Node.ContinuationData, "buildStartingEmitted") && c.Registry != null && c.Registry.HasEventSubscribers(EndedEvent))
+            {
+                step.AddEvent(new EffectEventRequest
+                {
+                    EventId = StableIdFactory.Create("event", c.Node.EffectId, EndedEvent),
+                    EventType = EndedEvent,
+                    SourceEffectId = c.Node.EffectId,
+                    OwnerNodeId = c.Node.EffectId,
+                    PlayerId = c.Node.PlayerId,
+                    Visibility = GameStateVisibilityPolicy.Public,
+                    ResponseKind = RuleEventResponseKind.Effects,
+                    Payload = Object(
+                        "outcome", NormalizedValue.CreateString(outcome),
+                        "playerId", NormalizedValue.CreateInteger(c.Node.PlayerId),
+                        "sourceKind", NormalizedValue.CreateString(FacilityBuildContract.SourceKind(c.Node)))
+                });
+            }
+            return step;
+        }
+
         private static EffectStepResult WaitEntityCards(EffectExecutionContext c, FacilityBuildCandidateSnapshot snapshot, bool allowSkip)
         {
             var record = snapshot.Resolution;
             RecordSourceProofs(snapshot, record);
-            if (record.FinalCandidateIds.Count == 0) return EffectStepResult.Completed(NormalizedValue.CreateString("no_legal_target"));
+            if (record.FinalCandidateIds.Count == 0) return CompleteWithoutBuilt(c, "no_legal_target");
             var request = new EffectInteractionSpec { InteractionTypeId = "facility.entry.choice", PromptKey = "facility.entry.choose_additional_build",
                 AnsweringPlayerId = c.Node.PlayerId, Visibility = "owner", AnswerSchema = "candidate_id", MinSelections = 1, MaxSelections = 1, AllowDecline = allowSkip,
                 CandidateSetId = record.CandidateSetId, CandidateResolutionId = record.CandidateSetId, CandidateSetVersion = record.Version,
@@ -264,6 +293,30 @@ namespace YC.Domain.Effects
             if (source != "supply" && source != "deck" && source != "reserve" && source != "authorized") return EffectStepResult.Failed("unsupported_build_source");
             if (source == "authorized" && Text(c.Node.NormalizedArguments, "sourceKey").Length == 0) return EffectStepResult.Failed("facility_source_authorization_required");
             if(c.Node.FlowStage.Length==0 && Flag(c.Node.NormalizedArguments,"consumeMainAction") && !new YC.Domain.Rules.MainActionBudgetService().ValidateCanSpend(c.State,c.Node.PlayerId,YC.Domain.Rules.MainActionBudgetService.Build).IsValid) return EffectStepResult.Failed("main_action_budget_unavailable");
+            if (c.Node.FlowStage.Length == 0 && !FacilityBuildContract.IsExplicitAuto(c.Node.NormalizedArguments) &&
+                !Flag(c.Node.ContinuationData, "buildStartingEmitted") && c.Registry.HasEventSubscribers(StartingEvent))
+            {
+                Set(c.Node, "buildStartingEmitted", NormalizedValue.CreateBoolean(true));
+                return EffectStepResult.Continue("build_starting").AddEvent(new EffectEventRequest
+                {
+                    EventId = StableIdFactory.Create("event", c.Node.EffectId, StartingEvent),
+                    EventType = StartingEvent,
+                    SourceEffectId = c.Node.EffectId,
+                    OwnerNodeId = c.Node.EffectId,
+                    PlayerId = c.Node.PlayerId,
+                    Visibility = GameStateVisibilityPolicy.Public,
+                    ResponseKind = RuleEventResponseKind.Effects,
+                    Payload = Object(
+                        "consumeMainAction", NormalizedValue.CreateBoolean(Flag(c.Node.NormalizedArguments, "consumeMainAction")),
+                        "paymentMode", NormalizedValue.CreateString(Text(c.Node.NormalizedArguments, "paymentMode", "auto")),
+                        "playerId", NormalizedValue.CreateInteger(c.Node.PlayerId),
+                        "sourceKind", NormalizedValue.CreateString(source))
+                });
+            }
+            if (c.Node.FlowStage == "build_starting" &&
+                c.ChildNodes.Any(child => child.Status != EffectNodeStatus.Completed &&
+                    child.Status != EffectNodeStatus.Failed && child.Status != EffectNodeStatus.Faulted))
+                return EffectStepResult.NoProgress("等待建设开始前置响应完成。");
             c.Registry.FacilityBuildCandidates.UseQueries(c.Registry.FacilityBuildQueries);
             bool free = source == "reserve" || Text(c.Node.NormalizedArguments, "paymentMode") == "free";
             if (c.Node.FlowStage == "built")
@@ -277,15 +330,15 @@ namespace YC.Domain.Effects
             }
             if (IsNormalBuildSelection(c.Node))
             {
-                if (c.Node.FlowStage == "deck_declined") return EffectStepResult.Completed(NormalizedValue.CreateString("player_declined"));
+                if (c.Node.FlowStage == "deck_declined") return CompleteWithoutBuilt(c, "player_declined");
                 if (c.Node.FlowStage == "deck_select")
                 {
                     var previous = c.GetLatestInteractionAnswer();
                     if (previous?.Kind == NormalizedValueKind.Boolean && !previous.BooleanValue && Flag(c.Node.NormalizedArguments, "allowDecline"))
-                        return EffectStepResult.Completed(NormalizedValue.CreateString("player_declined"));
+                        return CompleteWithoutBuilt(c, "player_declined");
                     if (previous != null && previous.Kind != NormalizedValueKind.Null) return EffectStepResult.Failed("effect_build_requires_preparation");
                 }
-                if (c.Node.FlowStage.Length != 0 && c.Node.FlowStage != "deck_select") return EffectStepResult.Failed("effect_build_stage_invalid");
+                if (c.Node.FlowStage.Length != 0 && c.Node.FlowStage != "build_starting" && c.Node.FlowStage != "deck_select") return EffectStepResult.Failed("effect_build_stage_invalid");
                 FacilityBuildCandidateSnapshot scope;
                 if (FacilityBuildContract.IsExplicitAuto(c.Node.NormalizedArguments))
                 {
@@ -299,7 +352,11 @@ namespace YC.Domain.Effects
                     c.Node.EffectId, c.State.EffectRuntime.StateRevision + 1);
                 var record = scope.Resolution;
                 RecordSourceProofs(scope, record);
-                if (record.FinalCandidateIds.Count == 0) return EffectStepResult.Completed(NormalizedValue.CreateString("no_legal_target"));
+                if (record.FinalCandidateIds.Count == 0) return CompleteWithoutBuilt(c, "no_legal_target");
+                if (Flag(c.Node.NormalizedArguments, "consumeMainAction") && !Flag(c.Node.NormalizedArguments, "allowDecline") &&
+                    !scope.Candidates.Any(candidate => c.Registry.FacilityBuildQueries.IsBuildable(c.State, c.Node.PlayerId, candidate.ItemId,
+                        source, Text(c.Node.NormalizedArguments, "paymentMode", "auto"), c.Node.EffectId, Text(c.Node.NormalizedArguments, "sourceKey"))))
+                    return CompleteWithoutBuilt(c, "no_legal_target");
                 var request = new EffectInteractionSpec { InteractionTypeId = NormalBuildInteractionType, PromptKey = "facility.entry.choose_additional_build",
                     AnsweringPlayerId = c.Node.PlayerId, Visibility = "owner", AnswerSchema = "candidate_id", MinSelections = 1, MaxSelections = 1,
                     AllowDecline = Flag(c.Node.NormalizedArguments, "allowDecline"), CandidateSetId = record.CandidateSetId,
@@ -312,7 +369,7 @@ namespace YC.Domain.Effects
                 request.CandidateIds.AddRange(record.FinalCandidateIds); c.State.EffectRuntime.CandidateResolutions.Add(record);
                 return EffectStepResult.Continue("deck_select").AddInteraction(FacilityBuildContract.Decorate(c.Node, request));
             }
-            if (c.Node.FlowStage.Length == 0)
+            if (c.Node.FlowStage.Length == 0 || c.Node.FlowStage == "build_starting")
             {
                 var snapshot = c.Registry.FacilityBuildCandidates.Resolve(c.State, c.Node.PlayerId,
                     new FacilityBuildCandidateOptions { SourceZone = source, SourceKey = Text(c.Node.NormalizedArguments, "sourceKey"), ExpectedSourceZoneId=Text(c.Node.NormalizedArguments,"expectedSourceZoneId"), IncludeStoredFacilities = includeStored == null || Flag(c.Node.NormalizedArguments, "includeStoredFacilities"),
@@ -326,7 +383,7 @@ namespace YC.Domain.Effects
             {
                 var answer = c.GetLatestInteractionAnswer();
                 if (answer?.Kind == NormalizedValueKind.Boolean && !answer.BooleanValue && SelectionAllowsDecline(c.Node))
-                    return EffectStepResult.Completed(NormalizedValue.CreateString("player_declined"));
+                    return CompleteWithoutBuilt(c, "player_declined");
                 string selected = Answer(c);
                 if (selected == "choice.skip") return EffectStepResult.Failed("build_selection_answer_invalid");
                 var item = new ItemZoneQuery().FindItem(c.State, selected);

@@ -3397,6 +3397,11 @@ namespace YC.Presentation.Validation
                 attemptedBuildPreparations.Add(buildWindow + chosen.FacilityId);
                 lastBuildItem = chosen.FacilityId; lastBuildDefinition = chosen.DefinitionId; lastBuildRecorded = false;
                 yield return Press(hud.ActionPanelView.BuildButton, "正常建设入口");
+                if (TryCurrentEffectBuild(out _) || Request != null)
+                {
+                    RecordVisiblePaymentSummary();
+                    yield break;
+                }
                 preparedMainAction = new PreparedMainActionContinuation { GameId = State.GameId, Kind = "build", TargetId = chosen.FacilityId,
                     PlayerId = actor, Round = State.Round, ActionRound = State.ActionRound };
                 int before = commands.Count;

@@ -1,0 +1,214 @@
+{
+  "format": "nomadcity.diy",
+  "schemaVersion": 1,
+  "packId": "diy.entrepreneur",
+  "version": "0.1.0",
+  "displayName": "企业家DIY",
+  "author": "锦鱼本鱼、天箫殒没、nicol",
+  "description": "收录4位DIY企业家：伊万杰利斯塔十一世、薇恩塔·麦哲伦、克莱门莎、艾玛·霍普金斯。需要企业家模式与感染者扩展。",
+  "contentApiVersion": 1,
+  "requiredCapabilities": [
+    "diy.pack.v1",
+    "diy.rule_bindings.cleanup.v1",
+    "diy.rule_bindings.events.v1",
+    "diy.rule_bindings.completed.v1",
+    "diy.rule_bindings.candidate.v1",
+    "diy.rule_bindings.dispatch.v1"
+  ],
+  "dependencies": [
+    {
+      "packId": "core",
+      "versionRange": ">=2.2.0 <3.0.0"
+    }
+  ],
+  "expansions": [
+    {
+      "expansionId": "diy.entrepreneur.collection",
+      "displayName": "企业家DIY",
+      "description": "加入4位DIY企业家：伊万杰利斯塔十一世、薇恩塔·麦哲伦、克莱门莎、艾玛·霍普金斯。",
+      "details": "收录4位DIY企业家（需开启企业家模式与感染者扩展）：\n• 伊万杰利斯塔十一世（作者：锦鱼本鱼）：拥有7个启示标记，通过企业家牌上的启示与共享快速行动「启示箴言」同其他玩家协作博弈。\n• 薇恩塔·麦哲伦（作者：天箫殒没）：初始拥有5个腾龙（冷钢银灰方块），作为影响力部署在地图上时称为无人机（默认上限3个，5B可提升至4个）。\n• 克莱门莎（作者：天箫殒没）：拥有3个信标地图指示物，你的城市移动移除影响力时改为将经过航道与目的地上的所有影响力依次驱离。\n• 艾玛·霍普金斯（作者：nicol）：决定初始企业后从剩余合作企业板中选择1张作为专属合作企业并放置0级标记，可向玩家发放企业合作标记协同升级与特效。",
+      "applicableModes": [
+        "entrepreneur"
+      ],
+      "requires": [
+        "infected"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.cleanup.v1",
+        "diy.rule_bindings.events.v1",
+        "diy.rule_bindings.completed.v1",
+        "diy.rule_bindings.candidate.v1",
+        "diy.rule_bindings.dispatch.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.use_starting",
+          "eventType": "CharacterUseStarting",
+          "script": "lua/pope.lua",
+          "version": "1.0.0",
+          "completion": {
+            "handlerId": "diy.entrepreneur.pope.binding.use_starting.completed",
+            "script": "lua/pope.lua",
+            "version": "1.0.0"
+          }
+        },
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.use_finished",
+          "eventType": "CharacterUseFinished",
+          "script": "lua/pope.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.cleanup",
+          "eventType": "PlayerCleanupStarted",
+          "script": "lua/pope_stateless.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.special_completed",
+          "eventType": "EffectCompleted",
+          "completedEffectTypes": [
+            "effect.ability.action.invoke",
+            "effect.ability.action.authorized",
+            "effect.city_style.special_action.activate"
+          ],
+          "completionPolicy": "succeeded",
+          "script": "lua/pope.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.place_slot",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.place.slot",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.move_dest",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.destination",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.remove_target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.remove.target",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.move_source",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.source",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.replace_target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.replace.target",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.operator_dispatch",
+          "eventType": "OperatorDispatchStarting",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.cleanup",
+          "eventType": "PlayerCleanupStarted",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0",
+          "completion": {
+            "handlerId": "diy.entrepreneur.magallan.binding.cleanup.completed",
+            "script": "lua/magallan_rules.lua",
+            "version": "1.0.0"
+          }
+        },
+        {
+          "bindingId": "diy.entrepreneur.clementia.binding.remove_target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.remove.target",
+          "script": "lua/clementia_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.clementia.binding.move_source",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.source",
+          "script": "lua/clementia_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.clementia.binding.place_slot",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.place.slot",
+          "script": "lua/clementia_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.emma.binding.special_candidates",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "enterprise.special",
+          "script": "lua/emma_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.emma.binding.cleanup",
+          "eventType": "PlayerCleanupStarted",
+          "script": "lua/emma_rules.lua",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ],
+  "definitions": [
+    "component/pope/revelation_marker.json",
+    "award/pope/revelation_slot.json",
+    "award/pope/proverb.json",
+    "award/pope/light_witness.json",
+    "entrepreneur/pope/round.E.1.json",
+    "entrepreneur/pope/round.E.3.json",
+    "entrepreneur/pope/round.E.5.json",
+    "entrepreneur/pope/round.E.7.json",
+    "entrepreneur/pope/ability.E00.json",
+    "component/magallan/tenglong_marker.json",
+    "entrepreneur/magallan/round.V.1.json",
+    "entrepreneur/magallan/round.V.3.json",
+    "entrepreneur/magallan/round.V.5.json",
+    "entrepreneur/magallan/round.V.7.json",
+    "entrepreneur/magallan/ability.V00.json",
+    "component/clementia/beacon_token.json",
+    "entrepreneur/clementia/round.C.1.json",
+    "entrepreneur/clementia/round.C.3.json",
+    "entrepreneur/clementia/round.C.5.json",
+    "entrepreneur/clementia/round.C.7.json",
+    "entrepreneur/clementia/ability.C00.json",
+    "award/emma/cooperation_token.json",
+    "entrepreneur/emma/round.E.1.json",
+    "entrepreneur/emma/round.E.3.json",
+    "entrepreneur/emma/round.E.5.json",
+    "entrepreneur/emma/round.E.7.json",
+    "entrepreneur/emma/ability.E00.json"
+  ],
+  "setupRecipes": [
+    "recipes/pope.json",
+    "recipes/magallan.json",
+    "recipes/clementia.json",
+    "recipes/emma.json"
+  ],
+  "presentation": {
+    "schemaVersion": 1,
+    "texts": [
+      "presentation/pope.zh-CN.json",
+      "presentation/magallan.zh-CN.json",
+      "presentation/clementia.zh-CN.json",
+      "presentation/emma.zh-CN.json"
+    ],
+    "icons": "presentation/icons.json",
+    "defaults": "presentation/defaults.json"
+  }
+}

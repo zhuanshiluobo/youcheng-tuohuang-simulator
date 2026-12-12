@@ -531,6 +531,32 @@ namespace YC.Presentation
                     Debug.LogWarning("[StartMenu] 加载新局玩法偏好失败：" + error);
                     preferenceError = YC.Domain.Presentation.LocalizedErrorCatalog.FormatExceptionForPlayer(null, error);
                 }
+                if (preference?.EnabledExpansionIds != null)
+                {
+                    var options = ExternalContentRuntime.GetGameplayOptions();
+                    if (options != null && options.Expansions.Any(e => e.Id == "diy.entrepreneur.collection"))
+                    {
+                        string[] legacyIds =
+                        {
+                            "diy.entrepreneur.pope.evangelista",
+                            "diy.entrepreneur.magallan.vienta",
+                            "diy.entrepreneur.clementia.agar",
+                            "diy.entrepreneur.emma.hopkins"
+                        };
+                        bool hadLegacy = false;
+                        for (int i = preference.EnabledExpansionIds.Count - 1; i >= 0; i--)
+                        {
+                            string expId = preference.EnabledExpansionIds[i];
+                            if (Array.IndexOf(legacyIds, expId) >= 0 && !options.Expansions.Any(e => e.Id == expId))
+                            {
+                                preference.EnabledExpansionIds.RemoveAt(i);
+                                hadLegacy = true;
+                            }
+                        }
+                        if (hadLegacy && !preference.EnabledExpansionIds.Contains("diy.entrepreneur.collection"))
+                            preference.EnabledExpansionIds.Add("diy.entrepreneur.collection");
+                    }
+                }
                 if (preference != null && selectedRoomPlayerCount == 4 && preference.MapId != YC.Domain.Maps.StaticMapDefinitions.FourPlayerMapId)
                 { preferenceError = savedGameplayFourPlayerMapReason; preference = null; }
                 var configured = await roomService.ChangeConfigurationAsync(new ChangeRoomConfigurationRequest
@@ -1035,6 +1061,7 @@ namespace YC.Presentation
                 if (enabled && !selected.Contains(expansionId)) selected.Add(expansionId);
                 else if (!enabled) selected.Remove(expansionId);
             }
+            bool hadBots = room.Seats.Exists(s => s != null && s.IsBot);
             SendRoomRequest(new ChangeRoomConfigurationRequest
             {
                 MapId = mapId ?? room.Configuration.MapId,
@@ -1050,7 +1077,9 @@ namespace YC.Presentation
                 try { LocalDiyConfiguration().SaveNewGamePreference(view.RoomPanel.DisplayedRoom.Configuration); }
                 catch (Exception error) when (error is InvalidDataException || error is IOException || error is UnauthorizedAccessException)
                 { SetRoomStatus(string.Format(savedGameplayWriteFailedFormat, error.Message)); return; }
-                if (removedCaption != null) SetRoomStatus(removedCaption);
+                bool botsCleared = hadBots && view.RoomPanel.DisplayedRoom != null && !view.RoomPanel.DisplayedRoom.Seats.Exists(s => s != null && s.IsBot);
+                if (botsCleared) SetRoomStatus("企业家模式不支持人机，已自动移除人机座位。");
+                else if (removedCaption != null) SetRoomStatus(removedCaption);
                 else if (!string.IsNullOrEmpty(selectedModeDescription)) SetRoomStatus(selectedModeDescription);
             });
         }

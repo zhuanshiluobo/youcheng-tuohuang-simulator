@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "recipeId": "diy.entrepreneur.emma.recipe",
+  "expansionId": "diy.entrepreneur.collection",
+  "applicableModes": [
+    "entrepreneur"
+  ],
+  "entries": [
+    {
+      "entryId": "diy.entrepreneur.emma.entry.round.1",
+      "definitionId": "diy.entrepreneur.emma.round.E.1",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.emma.entry.round.3",
+      "definitionId": "diy.entrepreneur.emma.round.E.3",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.emma.entry.round.5",
+      "definitionId": "diy.entrepreneur.emma.round.E.5",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.emma.entry.round.7",
+      "definitionId": "diy.entrepreneur.emma.round.E.7",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.emma.entry.ability",
+      "definitionId": "diy.entrepreneur.emma.ability.E00",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    }
+  ]
+}

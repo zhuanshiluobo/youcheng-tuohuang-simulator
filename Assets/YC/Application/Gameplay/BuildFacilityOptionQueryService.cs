@@ -71,7 +71,7 @@ namespace YC.Application.Gameplay
                 var carriers = VisibleState.ItemZones.Items.Where(value => value != null && value.ItemId == zone.ParentId &&
                     value.ControllerSubject?.Kind == ItemSubjectKind.Player && value.ControllerSubject.PlayerId == PlayerId).Take(2).ToArray();
                 stored = carriers.Length == 1 && VisibleState.ItemZones.Zones.Any(value => value?.Zone?.ZoneId == carriers[0].ZoneId &&
-                    (value.Zone.TemplateId == "core.zone.character_persistent" || SourceZone == "authorized" && value.Zone.TemplateId == "core.zone.entrepreneur_active"));
+                    (value.Zone.TemplateId == "core.zone.character_persistent" || (SourceZone == "supply" || SourceZone == "authorized") && value.Zone.TemplateId == "core.zone.entrepreneur_active"));
             }
             if (!supply && !stored) return false;
             sourceZoneId = zone.ZoneId;

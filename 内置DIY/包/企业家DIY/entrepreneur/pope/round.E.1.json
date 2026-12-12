@@ -1,0 +1,134 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.pope.round.E.1",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "伊万杰利斯塔十一世·第1回合",
+  "artwork": "artwork/pope/entrepreneurs/E1A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E1A.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.pope.E1A.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E1A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.E1A.immediate.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E1B.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.pope.E1B.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E1B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.E1B.immediate.1",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.pope.E1A.immediate.1",
+      "script": "lua/pope.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.pope.E1A.immediate.1.completed"
+    },
+    {
+      "handlerId": "diy.entrepreneur.pope.E1B.immediate.1",
+      "script": "lua/pope.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.pope.E1B.immediate.1.completed"
+    }
+  ],
+  "cardZones": [],
+  "usageTracks": [],
+  "data": {
+    "sourceIds": [
+      "E1A",
+      "E1B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.pope.candidate.E1A",
+        "entityDefinitionId": "diy.entrepreneur.pope.round.E.1",
+        "faceId": "E1A",
+        "sourceId": "E1A",
+        "artwork": "artwork/pope/entrepreneurs/E1A.png",
+        "artworkSha256": "24897ea0aba1849b7d5bf902dab7075e23b88523cf826d4d6f2d85a8fbfab289",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.pope.face.E1A"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.pope.E1A.immediate.1"
+        ]
+      },
+      {
+        "candidateId": "diy.entrepreneur.pope.candidate.E1B",
+        "entityDefinitionId": "diy.entrepreneur.pope.round.E.1",
+        "faceId": "E1B",
+        "sourceId": "E1B",
+        "artwork": "artwork/pope/entrepreneurs/E1B.png",
+        "artworkSha256": "1e7e81c45b9ec6f619e660fdf2ffb9bb61ba7ed431580af291e346c2c164c58a",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.pope.face.E1B"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.pope.E1B.immediate.1"
+        ]
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.pope.E1A.immediate.1",
+        "displayName": "1A·第一日，赐以【真实】",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E1A.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.pope.E1B.immediate.1",
+        "displayName": "1B·第二日，赐以【历法】",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E1B.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

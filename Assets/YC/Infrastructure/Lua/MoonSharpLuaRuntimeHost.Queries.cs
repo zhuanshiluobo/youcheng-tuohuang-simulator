@@ -32,6 +32,225 @@ namespace YC.Infrastructure.Lua
             return SnapshotToDynValue(script, result.Kind == LuaSnapshotValueKind.Null ? LuaSnapshotValue.Array(null) : result, guard, "nmc_read_only_snapshot");
         }
 
+        private static DynValue QueryShortestDistances(Script script, LuaSnapshotValue root, CallbackArguments args, ExecutionGuard guard)
+        {
+            const string api = "Global.Map.GetShortestDistances";
+            guard.ThrowIfTimeExceeded();
+            if (args.Count != 1 || args[0].Type != DataType.Table)
+                throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api);
+
+            var optionsTable = SnapshotValues(args[0].Table);
+            List<string> rawTargets = null;
+            string graphMode = "node";
+            bool roadShortcut = false;
+            string fromNode = string.Empty;
+
+            foreach (var pair in optionsTable.Pairs)
+            {
+                guard.ThrowIfTimeExceeded();
+                if (pair.Key.Type != DataType.String)
+                    throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api);
+                string key = pair.Key.String;
+                var val = pair.Value;
+                if (key == "targets")
+                {
+                    if (val.Type != DataType.Table)
+                        throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":targets");
+                    var tbl = SnapshotValues(val.Table);
+                    rawTargets = new List<string>();
+                    int pairCount = 0;
+                    foreach (var item in tbl.Pairs)
+                    {
+                        pairCount++;
+                        if (item.Key.Type != DataType.Number || item.Key.Number != Math.Floor(item.Key.Number) ||
+                            item.Key.Number < 1 || item.Key.Number > tbl.Length ||
+                            item.Value.Type != DataType.String || string.IsNullOrEmpty(item.Value.String) ||
+                            item.Value.String.Length > LuaQueryLimits.MaximumStringLength)
+                            throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":targets");
+                        if (pairCount > LuaQueryLimits.MaximumFilterValues)
+                            throw new ScriptRuntimeException("nmc_query_filter_limit:" + api + ":targets");
+                    }
+                    if (pairCount != tbl.Length || tbl.Length == 0)
+                        throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":targets");
+                    for (int i = 1; i <= tbl.Length; i++) rawTargets.Add(tbl.Get(i).String);
+                }
+                else if (key == "graphMode")
+                {
+                    if (val.Type != DataType.String || (val.String != "node" && val.String != "location"))
+                        throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":graphMode");
+                    graphMode = val.String;
+                }
+                else if (key == "roadShortcut")
+                {
+                    if (val.Type != DataType.Boolean)
+                        throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":roadShortcut");
+                    roadShortcut = val.Boolean;
+                }
+                else if (key == "fromNode")
+                {
+                    if (val.Type != DataType.String || val.String.Length > LuaQueryLimits.MaximumStringLength)
+                        throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":fromNode");
+                    fromNode = val.String;
+                }
+                else
+                {
+                    throw new ScriptRuntimeException("nmc_query_unknown_filter:" + api + ":" + key);
+                }
+            }
+            if (rawTargets == null || rawTargets.Count == 0)
+                throw new ScriptRuntimeException("nmc_query_invalid_arguments:" + api + ":targets");
+
+            var locations = QueryCollection(root, "locations", api).Items;
+            var routes = QueryCollection(root, "routes", api).Items;
+            var openIds = new HashSet<string>(StringComparer.Ordinal);
+            var openSnap = root.Get("openLocationIds");
+            if (openSnap.Kind == LuaSnapshotValueKind.Array)
+                foreach (var x in openSnap.Items) if (!string.IsNullOrEmpty(x.StringValue)) openIds.Add(x.StringValue);
+            var redIds = new HashSet<string>(StringComparer.Ordinal);
+            var redSnap = root.Get("redZoneLocationIds");
+            if (redSnap.Kind == LuaSnapshotValueKind.Array)
+                foreach (var x in redSnap.Items) if (!string.IsNullOrEmpty(x.StringValue)) redIds.Add(x.StringValue);
+
+            var openLocs = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var loc in locations)
+            {
+                string lid = loc.Get("locationId").StringValue;
+                if (!string.IsNullOrEmpty(lid) && (!redIds.Contains(lid) || openIds.Contains(lid)))
+                    openLocs.Add(lid);
+            }
+
+            var adj = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            void AddEdge(string a, string b)
+            {
+                if (a == b) return;
+                if (!adj.TryGetValue(a, out var list)) { list = new List<string>(); adj[a] = list; }
+                if (!list.Contains(b)) list.Add(b);
+            }
+
+            var validNodes = new HashSet<string>(StringComparer.Ordinal);
+            bool locationOnly = graphMode == "location";
+            foreach (string lid in openLocs)
+                validNodes.Add(locationOnly ? lid : "loc:" + lid);
+
+            foreach (var route in routes)
+            {
+                string rid = route.Get("routeId").StringValue;
+                if (string.IsNullOrEmpty(rid)) continue;
+                bool hasRoad = route.Get("hasRoad").Kind == LuaSnapshotValueKind.Boolean && route.Get("hasRoad").BooleanValue;
+                var covSnap = route.Get("coveredLocationIds");
+                var openCov = new List<string>();
+                if (covSnap.Kind == LuaSnapshotValueKind.Array && covSnap.Items.Count > 0)
+                {
+                    foreach (var item in covSnap.Items)
+                    {
+                        string lid = item.StringValue;
+                        if (!string.IsNullOrEmpty(lid) && openLocs.Contains(lid) && !openCov.Contains(lid))
+                            openCov.Add(lid);
+                    }
+                }
+                else
+                {
+                    foreach (string lid in new[] { route.Get("fromLocationId").StringValue, route.Get("toLocationId").StringValue })
+                        if (!string.IsNullOrEmpty(lid) && openLocs.Contains(lid) && !openCov.Contains(lid))
+                            openCov.Add(lid);
+                }
+
+                if (locationOnly)
+                {
+                    for (int a = 0; a < openCov.Count; a++)
+                        for (int b = 0; b < openCov.Count; b++)
+                            if (a != b) AddEdge(openCov[a], openCov[b]);
+                }
+                else if (roadShortcut && hasRoad)
+                {
+                    for (int a = 0; a < openCov.Count; a++)
+                        for (int b = 0; b < openCov.Count; b++)
+                            if (a != b) AddEdge("loc:" + openCov[a], "loc:" + openCov[b]);
+                }
+                else if (openCov.Count > 0)
+                {
+                    string rk = "route:" + rid;
+                    validNodes.Add(rk);
+                    for (int a = 0; a < openCov.Count; a++)
+                    {
+                        string lk = "loc:" + openCov[a];
+                        AddEdge(lk, rk);
+                        AddEdge(rk, lk);
+                    }
+                }
+            }
+
+            string NormalizeKey(string raw)
+            {
+                if (string.IsNullOrEmpty(raw)) return string.Empty;
+                if (locationOnly)
+                    return raw.StartsWith("loc:", StringComparison.Ordinal) ? raw.Substring(4) : raw;
+                if (raw.StartsWith("loc:", StringComparison.Ordinal) || raw.StartsWith("route:", StringComparison.Ordinal))
+                    return raw;
+                return openLocs.Contains(raw) ? "loc:" + raw : raw;
+            }
+
+            var dist = new Dictionary<string, int>(StringComparer.Ordinal);
+            var queue = new Queue<string>();
+            foreach (string rawTarget in rawTargets)
+            {
+                string nk = NormalizeKey(rawTarget);
+                if (validNodes.Contains(nk) && !dist.ContainsKey(nk))
+                {
+                    dist[nk] = 0;
+                    queue.Enqueue(nk);
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                string u = queue.Dequeue();
+                int nd = dist[u] + 1;
+                if (adj.TryGetValue(u, out var neighbors))
+                {
+                    for (int i = 0; i < neighbors.Count; i++)
+                    {
+                        string v = neighbors[i];
+                        if (!dist.ContainsKey(v))
+                        {
+                            dist[v] = nd;
+                            queue.Enqueue(v);
+                        }
+                    }
+                }
+            }
+
+            var distEntries = dist
+                .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => new LuaSnapshotEntry(kv.Key, LuaSnapshotValue.Integer(kv.Value)))
+                .ToList();
+
+            var nextNodeItems = new List<LuaSnapshotValue>();
+            LuaSnapshotValue fromDistance = LuaSnapshotValue.Null;
+            if (!string.IsNullOrEmpty(fromNode))
+            {
+                string fn = NormalizeKey(fromNode);
+                if (dist.TryGetValue(fn, out int dFrom))
+                {
+                    fromDistance = LuaSnapshotValue.Integer(dFrom);
+                    if (dFrom > 0 && adj.TryGetValue(fn, out var neighbors))
+                    {
+                        foreach (string nb in neighbors.Where(v => dist.TryGetValue(v, out int dv) && dv == dFrom - 1).OrderBy(v => v, StringComparer.Ordinal))
+                            nextNodeItems.Add(LuaSnapshotValue.String(nb));
+                    }
+                }
+            }
+
+            var entries = new List<LuaSnapshotEntry>
+            {
+                new LuaSnapshotEntry("distances", LuaSnapshotValue.Object(distEntries)),
+                new LuaSnapshotEntry("nextNodes", LuaSnapshotValue.Array(nextNodeItems))
+            };
+            if (fromDistance.Kind != LuaSnapshotValueKind.Null)
+                entries.Add(new LuaSnapshotEntry("distance", fromDistance));
+            return SnapshotToDynValue(script, LuaSnapshotValue.Object(entries), guard, "nmc_read_only_snapshot");
+        }
+
         private static DynValue QueryFilteredCollection(Script script, LuaSnapshotValue root, CallbackArguments args,
             string name, string api, ExecutionGuard guard)
         {

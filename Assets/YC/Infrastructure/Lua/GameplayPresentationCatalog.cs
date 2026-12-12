@@ -20,7 +20,20 @@ namespace YC.Infrastructure.Lua
         private readonly Dictionary<string, GameplayInteractionPresentation> interactions = new Dictionary<string, GameplayInteractionPresentation>(StringComparer.Ordinal);
         private readonly Dictionary<string, GameplayTextRef> outcomes = new Dictionary<string, GameplayTextRef>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> assetPaths = new Dictionary<string, string>(StringComparer.Ordinal);
-        public string ContentHash { get; private set; } = string.Empty;
+        private string contentHash = string.Empty;
+        private Func<string> deferredContentHash;
+        public string ContentHash
+        {
+            get
+            {
+                if (deferredContentHash != null)
+                {
+                    contentHash = deferredContentHash() ?? string.Empty;
+                    deferredContentHash = null;
+                }
+                return contentHash;
+            }
+        }
         public string Locale { get; private set; } = "zh-CN";
         public int SchemaVersion { get; private set; }
         public IReadOnlyList<GameplayTextTemplateDefinition> Texts => texts.Values.OrderBy(t => t.Key, StringComparer.Ordinal).Select(GameplayPresentationNormalizer.Clone).ToList().AsReadOnly();
@@ -40,10 +53,11 @@ namespace YC.Infrastructure.Lua
             if (value == null && typeId != null) effects.TryGetValue(typeId, out value);
             ValidateReferences(value); return GameplayPresentationNormalizer.Clone(value);
         }
-        internal void BindContentHash(string hash) { ContentHash = hash ?? string.Empty; }
+        internal void BindContentHash(string hash) { deferredContentHash = null; contentHash = hash ?? string.Empty; }
+        internal void BindDeferredContentHash(Func<string> hashProvider) { contentHash = string.Empty; deferredContentHash = hashProvider; }
         internal GameplayPresentationCatalog WithContentHash(string hash)
         {
-            var copy = new GameplayPresentationCatalog { ContentHash = hash ?? string.Empty, Locale = Locale, SchemaVersion = SchemaVersion };
+            var copy = new GameplayPresentationCatalog { contentHash = hash ?? string.Empty, Locale = Locale, SchemaVersion = SchemaVersion };
             foreach (var pair in texts) copy.texts.Add(pair.Key, pair.Value);
             foreach (var pair in icons) copy.icons.Add(pair.Key, pair.Value);
             foreach (var pair in effects) copy.effects.Add(pair.Key, pair.Value);

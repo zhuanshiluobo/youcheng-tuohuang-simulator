@@ -121,6 +121,12 @@ namespace YC.Infrastructure.Lua
 
     public static class ActiveContentCatalogBuilder
     {
+        private static readonly System.Text.RegularExpressions.Regex ConstructorCallRegex =
+            new System.Text.RegularExpressions.Regex(@"\b(Effect|Flow)\s*\.\s*([A-Za-z_]\w*)\s*\(", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        private static readonly System.Text.RegularExpressions.Regex AnyEffectOrFlowCallRegex =
+            new System.Text.RegularExpressions.Regex(@"\b(Effect|Flow)\s*\.\s*\w+\s*\(", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        private static readonly System.Text.RegularExpressions.Regex EmptyPersistentFunctionRegex =
+            new System.Text.RegularExpressions.Regex(@"\A\s*return\s+function\s*\(\s*\w*\s*\)\s*return\s*\{\s*\}\s*end\s*\z", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         public static readonly IReadOnlyList<string> ImplementedCapabilities = RuleModeReadiness.ImplementedCapabilities;
         // 静态名单必须对应此内容组合中实际可分发的企业定义；动态结果仍由执行时校验。
         private static void ValidatePreparationEnterpriseReferences(GameSetupRecipe recipe, IReadOnlyList<ExternalContentDefinition> definitions)
@@ -154,7 +160,7 @@ namespace YC.Infrastructure.Lua
                 if (!configuration.TryValidate(GameplayOptionsCatalog.CoreOnly(installedPack), out string reason)) throw new InvalidOperationException(reason);
             }
             var enabled = configuration.EnabledExpansionIds;
-            var installedDefinitions = installedPack.Definitions;
+            var installedDefinitions = installedPack.InternalDefinitions;
             var manifest = installedPack.Manifest;
             var required = (manifest["requiredCapabilities"] as JArray)?.Values<string>().ToList() ?? new List<string>();
             foreach (string expansion in enabled.Where(id => id != "core"))
@@ -190,8 +196,8 @@ namespace YC.Infrastructure.Lua
             var selectedDefinitions = applicable;
             if (selectedDefinitions.Where(d => d.Replaces != null).GroupBy(d => d.Replaces.DefinitionId).Any(g => g.Count() > 1)) throw new InvalidOperationException("replacement_conflict");
             var pack = installedPack.CreateActiveSnapshotForModes(enabled, "", configuration.ActiveRuleModeIds, mechanisms);
-            // 属性返回隔离副本；同次构建只读取一次，避免逐配方条目重复复制整个目录。
-            var activeDefinitions = pack.ActiveDefinitions;
+            // 内部只读校验直接读取活动定义快照，不向外部暴露私有实例，也避免同次装配反复深克隆整份目录。
+            var activeDefinitions = pack.InternalActiveDefinitions;
             PlayerDetailDisplayCatalog.Read(activeDefinitions, pack.Presentation);
             foreach (var definition in activeDefinitions.Where(d => d.ContentType == "event" && d.Replaces != null))
             {
@@ -233,7 +239,7 @@ namespace YC.Infrastructure.Lua
                 entry.TypeId = definition.SetupItemType;
             }
             recipe.CardZoneDeclarations = activeDefinitions.Where(d => d.CardZones.Count > 0).Select(d => new ItemCardZoneDeclaration { DefinitionId = d.DefinitionId, CardZones = GameStateCloneService.DeepClone(d.CardZones) }).ToList();
-            if (infected) ValidateInfectedRecipe(pack, recipe, ActiveId);
+            if (infected) ValidateInfectedRecipe(pack, activeDefinitions, recipe, ActiveId);
             if (installedPack.DiyComposition != null)
             {
                 var additions = installedPack.DiyAppendEntries;
@@ -307,7 +313,7 @@ namespace YC.Infrastructure.Lua
                         scripts[path] = pack.GetScript(path).Replace("\r\n", "\n");
             foreach (string source in scripts.Values)
             {
-                foreach (System.Text.RegularExpressions.Match call in System.Text.RegularExpressions.Regex.Matches(source, @"\b(Effect|Flow)\s*\.\s*([A-Za-z_]\w*)\s*\("))
+                foreach (System.Text.RegularExpressions.Match call in ConstructorCallRegex.Matches(source))
                     if (!(call.Groups[1].Value == "Effect" ? MoonSharpLuaRuntimeHost.SupportedEffectConstructors : MoonSharpLuaRuntimeHost.SupportedFlowConstructors).Contains(call.Groups[2].Value)) throw new InvalidOperationException("content_not_ready");
             }
             var fingerprint = new StringBuilder(GameProtocolVersions.ContentIdentity + "|" + configuration.RuleModeId + "|" + configuration.RuleContractVersion + "|" + manifest["version"] + "|" + string.Join(",", enabled.OrderBy(id => id, StringComparer.Ordinal)));
@@ -385,14 +391,20 @@ namespace YC.Infrastructure.Lua
             var artworkHashes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var definition in activeDefinitions.OrderBy(d => d.RuntimeId, StringComparer.Ordinal))
             {
-                fingerprint.Append('\n').Append(definition.RuntimeId).Append(':').Append(Canonicalize(JToken.FromObject(definition)).ToString(Formatting.None));
+                var box = definition.InternalCanonicalCache;
+                string canonicalJson = box?.Value;
+                if (canonicalJson == null)
+                {
+                    canonicalJson = Canonicalize(JToken.FromObject(definition)).ToString(Formatting.None);
+                    if (box != null) box.Value = canonicalJson;
+                }
+                fingerprint.Append('\n').Append(definition.RuntimeId).Append(':').Append(canonicalJson);
                 if (definition.ArtworkSlice != null) fingerprint.Append(Canonicalize(JToken.FromObject(definition.ArtworkSlice)).ToString(Formatting.None));
                 if (!string.IsNullOrEmpty(definition.Artwork))
                 {
                     if (!artworkHashes.TryGetValue(definition.Artwork, out string artworkHash))
                     {
-                        using (var sha = System.Security.Cryptography.SHA256.Create())
-                            artworkHash = Convert.ToBase64String(sha.ComputeHash(pack.GetArtworkBytes(definition.Artwork)));
+                        artworkHash = Convert.ToBase64String(pack.BorrowFileSha256(definition.Artwork));
                         artworkHashes.Add(definition.Artwork, artworkHash);
                     }
                     fingerprint.Append(artworkHash);
@@ -426,7 +438,7 @@ namespace YC.Infrastructure.Lua
                 if (missing.Length > 0) throw new InvalidOperationException("diy_pack_capability_missing:" + locked.PackId + ":" + missing);
             }
         }
-        private static void ValidateInfectedRecipe(ExternalContentPack pack, GameSetupRecipe recipe, Func<string, string> activeId)
+        private static void ValidateInfectedRecipe(ExternalContentPack pack, IReadOnlyList<ExternalContentDefinition> activeDefinitions, GameSetupRecipe recipe, Func<string, string> activeId)
         {
             bool Has(string slot, string type, string role, int quantity, bool perPlayer = false)
             {
@@ -442,8 +454,8 @@ namespace YC.Infrastructure.Lua
                 recipe.Entries.Where(e => e.TypeId == "core.operator_card" && e.InitialZoneRole == "operator_deck" && !e.PerPlayer && e.Condition.Kind == "always").Sum(e => e.Quantity) != 16 ||
                 recipe.Entries.Where(e => e.TypeId == "core.generated_character_card" && e.InitialZoneRole == "flowing_shapes" && !e.PerPlayer && e.Condition.Kind == "always").Sum(e => e.Quantity) != 3 ||
                 recipe.Entries.Where(e => e.TypeId == "core.award_card" && e.InitialZoneRole == "awards" && !e.PerPlayer).Sum(e => e.Quantity) != 4 ||
-                !pack.ActiveDefinitions.Any(d => d.DefinitionId == activeId("infected.enterprise.rhodes_island") && d.RuntimeId == "enterprise.rhodes_island") ||
-                pack.ActiveDefinitions.Any(d => d.DefinitionId == "enterprise.rhodes_island")) throw new InvalidOperationException("content_not_ready");
+                !activeDefinitions.Any(d => d.DefinitionId == activeId("infected.enterprise.rhodes_island") && d.RuntimeId == "enterprise.rhodes_island") ||
+                activeDefinitions.Any(d => d.DefinitionId == "enterprise.rhodes_island")) throw new InvalidOperationException("content_not_ready");
             foreach (string color in new[] { "red", "blue", "yellow" })
                 if (!Has("infected.facility.rhodes_office_" + color, "core.facility_card", "facility_deck", 1)) throw new InvalidOperationException("content_not_ready");
             foreach (var entry in recipe.Entries.Where(e => new[] { "core.operator_card", "core.generated_character_card", "core.award_card" }.Contains(e.TypeId)))
@@ -452,7 +464,7 @@ namespace YC.Infrastructure.Lua
             foreach (var entry in recipe.Entries.Where(e => e.TypeId == "infected.company_marker" || e.TypeId == ItemTypeRegistry.ContractTokenTypeId))
                 if (entry.Condition.Kind != "enterprise_selected" || entry.Condition.RuntimeId != "infected.enterprise.stonehoove_security") throw new InvalidOperationException("content_not_ready");
             // 缺模式/空脚本不能作为感染者已齐备的证据；实际逐卡生命周期最终由正式集成验收。
-            foreach (var definition in pack.ActiveDefinitions.Where(d => d.ExpansionId == "infected" && (d.ContentType == "character" || d.ContentType == "award")))
+            foreach (var definition in activeDefinitions.Where(d => d.ExpansionId == "infected" && (d.ContentType == "character" || d.ContentType == "award")))
             {
                 if (definition.ContentType == "award" && definition.Abilities.Count == 0 && definition.AbilitySources.Count > 0 &&
                     definition.AbilitySources.All(s => s.Kind == "ruleQuery" && s.Actions.Count == 0 && s.ObservedEvents.Count == 0 &&
@@ -460,9 +472,8 @@ namespace YC.Infrastructure.Lua
                 if (definition.Abilities.Count == 0 || definition.ContentType == "character" &&
                     (!definition.Abilities.Any(a => a.Mode == "strategy") || !definition.Abilities.Any(a => a.Mode == "tactic")) ||
                     definition.Abilities.Any(a => string.IsNullOrWhiteSpace(a.Script) ||
-                        !System.Text.RegularExpressions.Regex.IsMatch(pack.GetScript(a.Script), @"\b(Effect|Flow)\s*\.\s*\w+\s*\(") &&
-                        !(a.SkillType == "persistent" && System.Text.RegularExpressions.Regex.IsMatch(pack.GetScript(a.Script),
-                            @"\A\s*return\s+function\s*\(\s*\w*\s*\)\s*return\s*\{\s*\}\s*end\s*\z"))))
+                        !AnyEffectOrFlowCallRegex.IsMatch(pack.GetScript(a.Script)) &&
+                        !(a.SkillType == "persistent" && EmptyPersistentFunctionRegex.IsMatch(pack.GetScript(a.Script)))))
                     throw new InvalidOperationException("content_not_ready");
             }
         }

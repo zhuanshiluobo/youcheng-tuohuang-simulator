@@ -203,7 +203,7 @@ end";
                     source,
                     LuaContentHasher.ComputeSha256(source)),
                 EffectHandlerRole.Observer,
-                0,
+                10,
                 "city-move",
                 "city_move.completed_event_card"));
         }

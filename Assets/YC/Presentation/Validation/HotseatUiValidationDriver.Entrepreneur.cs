@@ -55,6 +55,18 @@ namespace YC.Presentation.Validation
             if (!mode.Selection.gameObject.activeSelf)
                 yield return EntrepreneurRoomControl(room, mode.Button, "房间原按钮选择企业家模式",
                     () => room.DisplayedRoom.Configuration.RuleModeId == "entrepreneur");
+            var extraExpansions = (Argument("--yc-campaign-expansions=") ?? "enterprise,infected")
+                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(id => id != "core" && id != "enterprise" && id != "infected")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            foreach (var id in extraExpansions)
+            {
+                var option = ((StartMenuRoomPanelView.ContentOption[])Read(room, "expansions")).Single(v => v.Id == id);
+                if (!option.Selection.gameObject.activeSelf)
+                    yield return EntrepreneurRoomControl(room, option.Button, "房间启用DIY企业家扩展" + id,
+                        () => room.DisplayedRoom.Configuration.EnabledExpansionIds.Contains(id));
+            }
             var map = ((StartMenuRoomPanelView.ContentOption[])Read(room, "maps")).Single(v => v.Id == mapId);
             if (!map.Selection.gameObject.activeSelf)
                 yield return EntrepreneurRoomControl(room, map.Button, "房间原按钮选择对应人数地图",
@@ -62,7 +74,7 @@ namespace YC.Presentation.Validation
             var actual = room.DisplayedRoom;
             Require((NetworkMode ? actual.PlayerCount >= 1 && actual.PlayerCount <= 4 : actual.PlayerCount == ExpectedLocalPlayerCount) && actual.Configuration.RuleModeId == "entrepreneur" &&
                 actual.Configuration.MapId == mapId &&
-                new[] { "core", "enterprise", "infected" }.All(actual.Configuration.EnabledExpansionIds.Contains),
+                new[] { "core", "enterprise", "infected" }.Concat(extraExpansions).All(actual.Configuration.EnabledExpansionIds.Contains),
                 "原房间配置未形成对应人数、地图及全扩展企业家");
             Write("企业家实际房间配置.json", actual);
             yield return Capture(ExpectedLocalPlayerCount + "人全扩展企业家房间");
@@ -139,9 +151,14 @@ namespace YC.Presentation.Validation
                 var ids = cards.Select(v => v.Id.Substring("selection.card.".Length)).ToArray();
                 CheckContent(ids.Length == request.CandidateIds.Count && ids.All(request.CandidateIds.Contains),
                     "企业家选择控件与正式候选集合不一致");
-                // 启用训练人机时按当前本人可见投影的 AI 评估择优；否则按原正式顺序选首个尚可选项。
+                // 启用训练人机时按当前本人可见投影的 AI 评估择优；若指定了 DIY 企业家扩展验收则优先覆盖 DIY 企业家候选。
                 selected = null;
-                if (TryTrainedAiRequestOptions(request, out var aiEntrepreneurOptions, out _))
+                if (request.InteractionTypeId == EntrepreneurFlow.ChooseInteraction &&
+                    (Argument("--yc-campaign-expansions=") ?? "").IndexOf("diy.", StringComparison.Ordinal) >= 0)
+                {
+                    selected = request.CandidateIds.FirstOrDefault(id => id.StartsWith("diy.", StringComparison.Ordinal) && ids.Contains(id));
+                }
+                if (selected == null && TryTrainedAiRequestOptions(request, out var aiEntrepreneurOptions, out _))
                     selected = aiEntrepreneurOptions.FirstOrDefault(id => ids.Contains(id) && request.CandidateIds.Contains(id));
                 if (selected == null)
                     selected = request.CandidateIds.FirstOrDefault(ids.Contains);

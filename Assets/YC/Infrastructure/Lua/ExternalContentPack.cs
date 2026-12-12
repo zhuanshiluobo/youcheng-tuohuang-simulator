@@ -169,7 +169,13 @@ namespace YC.Infrastructure.Lua
         public List<ExternalValuationPreviewDefinition> ValuationPreviews = new List<ExternalValuationPreviewDefinition>();
         public string DataTemplate = "";
         [JsonIgnore] public string RuntimeId = "";
+        [JsonIgnore] internal CanonicalJsonBox InternalCanonicalCache;
         public JObject Data = new JObject();
+    }
+
+    internal sealed class CanonicalJsonBox
+    {
+        public string Value;
     }
 
     /// <summary>只读取外部内容与脚本；不依赖 Unity，不执行对局规则，不持有 GameState。</summary>
@@ -177,8 +183,13 @@ namespace YC.Infrastructure.Lua
     {
         private static ExternalContentPack current;
         private IReadOnlyDictionary<string, byte[]> snapshotInput;
+        private IReadOnlyDictionary<string, byte[]> snapshotInputHashes;
+        private readonly Dictionary<string, byte[]> fileSha256Cache = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        private int manifestDefinitionCount;
         private readonly List<ExternalContentDefinition> definitions = new List<ExternalContentDefinition>();
         private readonly List<ExternalContentDefinition> activeDefinitions = new List<ExternalContentDefinition>();
+        internal IReadOnlyList<ExternalContentDefinition> InternalDefinitions => definitions;
+        internal IReadOnlyList<ExternalContentDefinition> InternalActiveDefinitions => activeDefinitions;
         private readonly Dictionary<string, string> runtimeIds = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> scripts = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
@@ -197,7 +208,25 @@ namespace YC.Infrastructure.Lua
         private readonly Dictionary<string, ExternalArtworkSlice> artworkSlices = new Dictionary<string, ExternalArtworkSlice>(StringComparer.Ordinal);
         public IReadOnlyList<ExternalArtworkSlice> ArtworkSlices => artworkSlices.Values.Select(CloneSlice).ToList().AsReadOnly();
         public string RootPath { get; private set; }
-        public string ContentHash { get; private set; }
+        private string contentHash;
+        private Func<string> deferredContentHash;
+        public string ContentHash
+        {
+            get
+            {
+                if (deferredContentHash != null)
+                {
+                    contentHash = deferredContentHash();
+                    deferredContentHash = null;
+                }
+                return contentHash;
+            }
+            private set
+            {
+                deferredContentHash = null;
+                contentHash = value;
+            }
+        }
         public string ContentPackHash => ContentHash;
         public int SchemaVersion { get; private set; }
         private JObject manifestSnapshot;
@@ -241,12 +270,78 @@ namespace YC.Infrastructure.Lua
             return !string.IsNullOrEmpty(artwork);
         }
 
-        private static ExternalContentDefinition Clone(ExternalContentDefinition value)
+        private static ExternalAbilityHandler CloneHandler(ExternalAbilityHandler value) => value == null ? null :
+            new ExternalAbilityHandler { HandlerId = value.HandlerId, Script = value.Script, Version = value.Version, CompletionHandlerId = value.CompletionHandlerId };
+
+        private static ExternalValuationPreviewBranchDefinition ClonePreviewBranch(ExternalValuationPreviewBranchDefinition value) => value == null ? null :
+            new ExternalValuationPreviewBranchDefinition
+            {
+                Id = value.Id, Mode = value.Mode, Weight = value.Weight, Rolls = value.Rolls, Optional = value.Optional,
+                Summary = value.Summary?.Clone(), Branches = value.Branches?.Select(ClonePreviewBranch).ToList()
+            };
+
+        private static ExternalValuationPreviewDefinition CloneValuationPreview(ExternalValuationPreviewDefinition value) => value == null ? null :
+            new ExternalValuationPreviewDefinition
+            {
+                ProtocolVersion = value.ProtocolVersion, TargetId = value.TargetId, Script = value.Script, EntryPoint = value.EntryPoint,
+                Mode = value.Mode, Weight = value.Weight, Rolls = value.Rolls, Optional = value.Optional,
+                Summary = value.Summary?.Clone(), Branches = value.Branches?.Select(ClonePreviewBranch).ToList()
+            };
+
+        private static ExternalSettlementDefinition CloneSettlement(ExternalSettlementDefinition value) => value == null ? null :
+            new ExternalSettlementDefinition
+            {
+                EntryKind = value.EntryKind, LocalId = value.LocalId, OfferHandlerId = value.OfferHandlerId,
+                AvailabilityHandlerId = value.AvailabilityHandlerId, WholeEffectPolicy = value.WholeEffectPolicy,
+                Presentation = value.Presentation == null ? null : YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(value.Presentation)
+            };
+
+        private static ExternalAbilityDefinition CloneAbility(ExternalAbilityDefinition value) => value == null ? null :
+            new ExternalAbilityDefinition
+            {
+                Settlement = CloneSettlement(value.Settlement),
+                Presentation = value.Presentation == null ? null : YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(value.Presentation),
+                AbilityId = value.AbilityId, Mode = value.Mode, SkillType = value.SkillType, HasSpecialZone = value.HasSpecialZone,
+                SpecialZoneId = value.SpecialZoneId, SubscriptionId = value.SubscriptionId, Script = value.Script, Version = value.Version,
+                CompletionHandlerId = value.CompletionHandlerId, CleanupScript = value.CleanupScript, SettlementActionId = value.SettlementActionId,
+                TitleKey = value.TitleKey, DescriptionKey = value.DescriptionKey,
+                ObservedEvents = (string[])value.ObservedEvents?.Clone(),
+                EventResponseAttachments = value.EventResponseAttachments == null ? null : new Dictionary<string, EventResponseAttachmentKind>(value.EventResponseAttachments, StringComparer.Ordinal),
+                ObserverSubjectPolicy = value.ObserverSubjectPolicy, CandidateKindFilter = value.CandidateKindFilter
+            };
+
+        private static ExternalReplacementReference CloneReplacement(ExternalReplacementReference value) => value == null ? null :
+            new ExternalReplacementReference { ExpansionId = value.ExpansionId, ContentType = value.ContentType, DefinitionId = value.DefinitionId };
+
+        private static ExternalContentDefinition Clone(ExternalContentDefinition value) => CloneInternal(value, shareCanonicalCache: false);
+
+        private static ExternalContentDefinition CloneForInternalSnapshot(ExternalContentDefinition value) => CloneInternal(value, shareCanonicalCache: true);
+
+        private static ExternalContentDefinition CloneInternal(ExternalContentDefinition value, bool shareCanonicalCache)
         {
-            var result = JsonConvert.DeserializeObject<ExternalContentDefinition>(JsonConvert.SerializeObject(value));
-            result.RuntimeId = value.RuntimeId;
-            result.ArtworkSlice = CloneSlice(value.ArtworkSlice);
-            return result;
+            if (value == null) return null;
+            return new ExternalContentDefinition
+            {
+                Presentation = value.Presentation == null ? null : YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(value.Presentation),
+                Enabled = value.Enabled, ExpansionId = value.ExpansionId, Replaces = CloneReplacement(value.Replaces),
+                DefinitionId = value.DefinitionId, ContentType = value.ContentType, Version = value.Version,
+                DisplayName = value.DisplayName, Artwork = value.Artwork, ArtworkSpriteId = value.ArtworkSpriteId,
+                ArtworkSlice = CloneSlice(value.ArtworkSlice), Tags = (string[])value.Tags?.Clone(),
+                ApplicableModes = value.ApplicableModes == null ? null : new List<string>(value.ApplicableModes),
+                RequiredCapabilities = value.RequiredCapabilities == null ? null : new List<string>(value.RequiredCapabilities),
+                RequiredMechanisms = value.RequiredMechanisms == null ? null : new List<string>(value.RequiredMechanisms),
+                PlayerMarkerZones = (JArray)value.PlayerMarkerZones?.DeepClone(), ItemTypeId = value.ItemTypeId,
+                CubeAppearance = value.CubeAppearance == null ? null : YC.Domain.State.GameStateCloneService.DeepClone(value.CubeAppearance),
+                UsageTracks = value.UsageTracks?.Select(YC.Domain.State.GameStateCloneService.DeepClone).ToList(),
+                CardZones = value.CardZones?.Select(YC.Domain.State.GameStateCloneService.DeepClone).ToList(),
+                Abilities = value.Abilities?.Select(CloneAbility).ToList(),
+                AbilitySources = value.AbilitySources?.Select(YC.Domain.State.GameStateCloneService.DeepClone).ToList(),
+                AbilityHandlers = value.AbilityHandlers?.Select(CloneHandler).ToList(),
+                ValuationPreviews = value.ValuationPreviews?.Select(CloneValuationPreview).ToList(),
+                DataTemplate = value.DataTemplate, RuntimeId = value.RuntimeId,
+                InternalCanonicalCache = shareCanonicalCache ? (value.InternalCanonicalCache ?? (value.InternalCanonicalCache = new CanonicalJsonBox())) : null,
+                Data = (JObject)value.Data?.DeepClone()
+            };
         }
 
         public static ExternalContentPack Load(string root) => Load(root, Array.Empty<string>());
@@ -310,9 +405,15 @@ namespace YC.Infrastructure.Lua
         }
 
         private static ExternalContentPack LoadCombined(string root, IEnumerable<string> presentationRoots, string registrationIdentity,
-            IReadOnlyDictionary<string, byte[]> snapshotInput = null, ExternalContentPack presentationSeed = null)
+            IReadOnlyDictionary<string, byte[]> snapshotInput = null, ExternalContentPack presentationSeed = null,
+            IReadOnlyDictionary<string, byte[]> snapshotInputHashes = null)
         {
-            var pack = new ExternalContentPack { RootPath = Path.GetFullPath(root), snapshotInput = snapshotInput };
+            var pack = new ExternalContentPack
+            {
+                RootPath = Path.GetFullPath(root),
+                snapshotInput = snapshotInput,
+                snapshotInputHashes = snapshotInputHashes
+            };
             JObject manifest = pack.ReadJson("pack.json");
             if (!new[] { 2, 3 }.Contains((int?)manifest["schemaVersion"] ?? 0) || string.IsNullOrWhiteSpace((string)manifest["packId"]) ||
                 string.IsNullOrWhiteSpace((string)manifest["version"]) || !(manifest["definitions"] is JArray))
@@ -370,7 +471,36 @@ namespace YC.Infrastructure.Lua
                 foreach (var item in declaredModes.OfType<JObject>())
                     if (item["modeId"]?.Type == JTokenType.String && !knownModes.Add((string)item["modeId"]) && pack.SchemaVersion == 3)
                         throw new InvalidDataException("rule_mode_duplicate:" + (string)item["modeId"]);
-            foreach (var document in pack.ReadDefinitionDocuments(manifest))
+            var rawManifestDefinitions = ((JArray)manifest["definitions"]).Values<string>().ToArray();
+            pack.manifestDefinitionCount = rawManifestDefinitions.Length;
+            IEnumerable<KeyValuePair<string, JObject>> documentsToLoad;
+            int seedPrefixCount = 0;
+            if (presentationSeed != null && presentationSeed.DiyComposition == null)
+            {
+                foreach (var filePair in presentationSeed.files)
+                    if (!pack.files.ContainsKey(filePair.Key)) pack.files.Add(filePair.Key, filePair.Value);
+                lock (presentationSeed.fileSha256Cache)
+                {
+                    foreach (var hashPair in presentationSeed.fileSha256Cache)
+                        if (pack.files.TryGetValue(hashPair.Key, out var currentBytes) &&
+                            presentationSeed.files.TryGetValue(hashPair.Key, out var seedBytes) &&
+                            ReferenceEquals(currentBytes, seedBytes))
+                            pack.fileSha256Cache[hashPair.Key] = hashPair.Value;
+                }
+                foreach (var scriptPair in presentationSeed.scripts)
+                    if (!pack.scripts.ContainsKey(scriptPair.Key)) pack.scripts.Add(scriptPair.Key, scriptPair.Value);
+                pack.assembledModuleTargets.UnionWith(presentationSeed.assembledModuleTargets);
+                seedPrefixCount = presentationSeed.manifestDefinitionCount;
+                for (int i = 0; i < seedPrefixCount; i++)
+                    AddSeededCoreDefinition(pack, presentationSeed.definitions[i], ids, abilityIds, subscriptionIds);
+                documentsToLoad = rawManifestDefinitions.Skip(seedPrefixCount)
+                    .Select(path => new KeyValuePair<string, JObject>(path, pack.ReadJson(path)));
+            }
+            else
+            {
+                documentsToLoad = pack.ReadDefinitionDocuments(manifest);
+            }
+            foreach (var document in documentsToLoad)
             {
                 string relative = document.Key;
                 var json = document.Value;
@@ -426,9 +556,8 @@ namespace YC.Infrastructure.Lua
                     foreach (var face in model.RoundGroups.SelectMany(g => g.Candidates))
                     {
                         pack.ReadArtwork(face.Artwork);
-                        using (var sha = System.Security.Cryptography.SHA256.Create())
-                            if (string.Concat(sha.ComputeHash(pack.GetArtworkBytes(face.Artwork)).Select(b => b.ToString("x2"))) != face.ArtworkSha256)
-                                throw new InvalidDataException("entrepreneur_artwork_hash_mismatch:" + face.SourceId);
+                        if (DiyFrozenFiles.Hex(pack.BorrowFileSha256(face.Artwork)) != face.ArtworkSha256)
+                            throw new InvalidDataException("entrepreneur_artwork_hash_mismatch:" + face.SourceId);
                     }
                 }
                 if (definition.Data["effectScript"] != null) pack.LoadScript((string)definition.Data["effectScript"]);
@@ -468,7 +597,7 @@ namespace YC.Infrastructure.Lua
                     pack.LoadScript(ability.Script);
                     if (!string.IsNullOrEmpty(ability.CleanupScript)) pack.LoadScript(ability.CleanupScript);
                     if (ability.ObservedEvents == null || ability.ObservedEvents.Distinct(StringComparer.Ordinal).Count() != ability.ObservedEvents.Length ||
-                        ability.ObservedEvents.Any(eventType => !new[] { "InfluenceRemoved", "InfluenceReplaced", "CharacterCardCovered", "CharacterEffectCompleted", "CharacterUseStarting", "CharacterUseFinished", "CollectionStarted", "OperatorDispatchStarting", "CandidateSetBuilding", YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent }.Contains(eventType)) ||
+                        ability.ObservedEvents.Any(eventType => !new[] { "InfluenceRemoved", "InfluenceReplaced", "CharacterCardCovered", "CharacterEffectCompleted", "CharacterUseStarting", "CharacterUseFinished", "CollectionStarted", "OperatorDispatchStarting", EventCardEffectEventTypeIds.Revealed, FacilitySelectionEffectExecutor.StartingEvent, FacilitySelectionEffectExecutor.EndedEvent, "CandidateSetBuilding", YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent }.Contains(eventType)) ||
                         ability.ObservedEvents.Length > 0 && (ability.SkillType != "persistent" || !new[] { "departed_owner", "self" }.Contains(ability.ObserverSubjectPolicy)) ||
                         ability.ObservedEvents.Length == 0 && ability.ObserverSubjectPolicy != "") throw new InvalidDataException("持续事件声明无效：" + ability.AbilityId);
                     if (ability.EventResponseAttachments == null || ability.EventResponseAttachments.Any(pair =>
@@ -490,7 +619,13 @@ namespace YC.Infrastructure.Lua
                 if (definition.ContentType == "character" && (definition.Abilities.Count != 2 ||
                     definition.Abilities.Count(a => a.Mode == "strategy") != 1 || definition.Abilities.Count(a => a.Mode == "tactic") != 1))
                     throw new InvalidDataException("角色牌必须定义策略和计谋两个能力：" + definition.DefinitionId);
+                definition.InternalCanonicalCache = new CanonicalJsonBox();
                 pack.definitions.Add(definition);
+            }
+            if (presentationSeed != null && presentationSeed.DiyComposition == null)
+            {
+                for (int i = seedPrefixCount; i < presentationSeed.definitions.Count; i++)
+                    AddSeededCoreDefinition(pack, presentationSeed.definitions[i], ids, abilityIds, subscriptionIds);
             }
             foreach (var definition in pack.definitions)
             {
@@ -552,16 +687,71 @@ namespace YC.Infrastructure.Lua
             if (pack.activeDefinitions.SelectMany(d => d.UsageTracks).GroupBy(d => d.TrackId, StringComparer.Ordinal).Any(g => g.Count() > 1)) throw new InvalidDataException("usage_track_global_id_conflict");
             if (manifest["sharedArtwork"] is JObject shared)
                 foreach (var item in shared.Properties()) { pack.ReadArtwork((string)item.Value); pack.sharedArtwork.Add(item.Name, (string)item.Value); }
-            var hashInput = new StringBuilder();
-            foreach (var item in pack.files.OrderBy(p => p.Key, StringComparer.Ordinal))
-                hashInput.Append(item.Key).Append(':').Append(Convert.ToBase64String(item.Value)).Append('\n');
-            pack.ContentHash = LuaContentHasher.ComputeSha256(hashInput.ToString() + pack.PresentationExtensionIdentity());
-            var presentationInput = new StringBuilder();
-            foreach (var item in pack.files.Where(p => pack.presentationFiles.Contains(p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal))
-                presentationInput.Append(item.Key).Append(':').Append(Convert.ToBase64String(item.Value)).Append('\n');
-            pack.PresentationContentHash = pack.Presentation.SchemaVersion == 0 ? string.Empty : LuaContentHasher.ComputeSha256(presentationInput.ToString() + pack.PresentationExtensionIdentity());
-            pack.Presentation.BindContentHash(pack.ContentHash);
+            string extensionIdentity = pack.PresentationExtensionIdentity();
+            pack.PresentationContentHash = pack.Presentation.SchemaVersion == 0
+                ? string.Empty
+                : ComputeFilesContentHash(pack.files.Where(p => pack.presentationFiles.Contains(p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal), extensionIdentity);
+            if (presentationSeed == null)
+            {
+                pack.ContentHash = ComputeFilesContentHash(pack.files.OrderBy(p => p.Key, StringComparer.Ordinal), extensionIdentity);
+                pack.Presentation.BindContentHash(pack.ContentHash);
+            }
+            else
+            {
+                pack.deferredContentHash = () => ComputeFilesContentHash(pack.files.OrderBy(p => p.Key, StringComparer.Ordinal), extensionIdentity);
+                pack.Presentation.BindDeferredContentHash(() => pack.ContentHash);
+            }
             return pack;
+        }
+
+        private static void AddSeededCoreDefinition(ExternalContentPack pack, ExternalContentDefinition coreDef,
+            HashSet<string> ids, HashSet<string> abilityIds, HashSet<string> subscriptionIds)
+        {
+            if (!ids.Add(coreDef.DefinitionId))
+                throw new InvalidDataException("内容定义缺字段或 ID 重复：" + coreDef.DefinitionId);
+            foreach (var ability in coreDef.Abilities)
+                if (!abilityIds.Add(ability.AbilityId) || !subscriptionIds.Add(ability.SubscriptionId))
+                    throw new InvalidDataException("能力 ID、订阅或版本缺失/重复：" + coreDef.DefinitionId);
+            var copy = CloneForInternalSnapshot(coreDef);
+            if (!string.IsNullOrEmpty(copy.ArtworkSpriteId))
+                copy.ArtworkSlice = pack.FindRegisteredArtworkSlice(copy.ArtworkSpriteId);
+            pack.definitions.Add(copy);
+        }
+
+        private static string ComputeFilesContentHash(IEnumerable<KeyValuePair<string, byte[]>> orderedFiles, string suffix)
+        {
+            const int ChunkBytes = 48 * 1024;
+            var charBuffer = new char[64 * 1024];
+            var byteBuffer = new byte[64 * 1024];
+            var newline = new[] { (byte)'\n' };
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                foreach (var item in orderedFiles)
+                {
+                    byte[] header = Encoding.UTF8.GetBytes(item.Key + ":");
+                    sha.TransformBlock(header, 0, header.Length, null, 0);
+                    byte[] data = item.Value ?? Array.Empty<byte>();
+                    int offset = 0;
+                    while (data.Length - offset > ChunkBytes)
+                    {
+                        int chars = Convert.ToBase64CharArray(data, offset, ChunkBytes, charBuffer, 0);
+                        for (int i = 0; i < chars; i++) byteBuffer[i] = (byte)charBuffer[i];
+                        sha.TransformBlock(byteBuffer, 0, chars, null, 0);
+                        offset += ChunkBytes;
+                    }
+                    int tail = data.Length - offset;
+                    if (tail > 0)
+                    {
+                        int chars = Convert.ToBase64CharArray(data, offset, tail, charBuffer, 0);
+                        for (int i = 0; i < chars; i++) byteBuffer[i] = (byte)charBuffer[i];
+                        sha.TransformBlock(byteBuffer, 0, chars, null, 0);
+                    }
+                    sha.TransformBlock(newline, 0, 1, null, 0);
+                }
+                byte[] suffixBytes = string.IsNullOrEmpty(suffix) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(suffix);
+                sha.TransformFinalBlock(suffixBytes, 0, suffixBytes.Length);
+                return DiyFrozenFiles.Hex(sha.Hash);
+            }
         }
 
         private IEnumerable<KeyValuePair<string, JObject>> ReadDefinitionDocuments(JObject manifest)
@@ -687,13 +877,17 @@ namespace YC.Infrastructure.Lua
             var snapshot = new ExternalContentPack { RootPath = RootPath, PackId = PackId, SchemaVersion = SchemaVersion,
                 Manifest = (JObject)Manifest.DeepClone(), ContentHash = activeHash, PresentationContentHash = PresentationContentHash,
                 Presentation = Presentation.WithContentHash(activeHash), snapshotInput = this.snapshotInput,
+                snapshotInputHashes = this.snapshotInputHashes, manifestDefinitionCount = this.manifestDefinitionCount,
                 officialPreparationOrigin = officialPreparationOrigin ?? this };
             CopyPresentationSourcesTo(snapshot);
-            snapshot.definitions.AddRange(definitions.Select(Clone));
+            snapshot.definitions.AddRange(definitions.Select(CloneForInternalSnapshot));
             snapshot.presentationFiles.UnionWith(presentationFiles);
             snapshot.settlementHandlers.AddRange(settlementHandlers.Select(YC.Domain.State.GameStateCloneService.DeepClone));
             foreach (var pair in scripts) snapshot.scripts.Add(pair.Key, pair.Value);
+            snapshot.assembledModuleTargets.UnionWith(assembledModuleTargets);
             foreach (var pair in files) snapshot.files.Add(pair.Key, pair.Value);
+            lock (fileSha256Cache)
+                foreach (var pair in fileSha256Cache) snapshot.fileSha256Cache.Add(pair.Key, pair.Value);
             foreach (var pair in artworkSlices) snapshot.artworkSlices.Add(pair.Key, CloneSlice(pair.Value));
             foreach (var pair in sharedArtwork) snapshot.sharedArtwork.Add(pair.Key, pair.Value);
             snapshot.setupRecipes.AddRange(setupRecipes.Select(YC.Domain.State.GameStateCloneService.DeepClone));
@@ -986,6 +1180,25 @@ namespace YC.Infrastructure.Lua
         public string GetDefinitionSourcePackId(string definitionId) =>
             definitionId != null && definitionOrigins.TryGetValue(definitionId, out var source) ? source : PackId;
         public byte[] GetArtworkBytes(string relative) => (byte[])ReadFile(relative).Clone();
+        internal byte[] BorrowFileSha256(string relative)
+        {
+            byte[] data = ReadFile(relative);
+            lock (fileSha256Cache)
+            {
+                if (fileSha256Cache.TryGetValue(relative, out var cached)) return cached;
+                if (snapshotInputHashes != null && snapshotInputHashes.TryGetValue(relative, out var precomputed))
+                {
+                    fileSha256Cache[relative] = precomputed;
+                    return precomputed;
+                }
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    var computed = sha.ComputeHash(data);
+                    fileSha256Cache[relative] = computed;
+                    return computed;
+                }
+            }
+        }
         public string FindArtwork(string type, string id) => FindActiveDefinition(type, id)?.Artwork;
         public ExternalArtworkSlice FindArtworkSlice(string type, string id) => CloneSlice(FindActiveDefinition(type, id)?.ArtworkSlice);
         public ExternalArtworkSlice FindRegisteredArtworkSlice(string id) => id != null && artworkSlices.TryGetValue(id, out var slice) ? CloneSlice(slice) : null;

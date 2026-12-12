@@ -1,0 +1,75 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.emma.award.cooperation_token",
+  "contentType": "award",
+  "version": "1.0.0",
+  "displayName": "企业合作标记",
+  "artwork": "artwork/emma/components/cooperation_token.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "core.award_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "ability_sources.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.award.cooperation_token.passive",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.emma.award.cooperation_token.passive",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.player_rewards"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.award.cooperation_token.passive",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.emma.award.cooperation_token.passive",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "data": {
+    "lifecycle": "held",
+    "randomAwardPool": false,
+    "acquisitionPolicy": "content_granted",
+    "quantityPolicy": "dynamic_opponents",
+    "sourceId": "E_TOKEN",
+    "activationRounds": [
+      3,
+      7
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.emma.award.cooperation_token.passive",
+        "displayName": "企业合作标记",
+        "activation": "Held",
+        "displayCategory": "PlayerEffect",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.award.cooperation_token.description"
+        }
+      }
+    ]
+  },
+  "presentation": {
+    "description": {
+      "key": "diy.entrepreneur:emma.award.cooperation_token.description"
+    }
+  }
+}

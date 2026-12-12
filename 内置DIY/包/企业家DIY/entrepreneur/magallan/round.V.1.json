@@ -1,0 +1,356 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.magallan.round.V.1",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "薇恩塔·麦哲伦·第1回合",
+  "artwork": "artwork/magallan/entrepreneurs/V1A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "usage_tracks.v1",
+    "item_transfer.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V1A.build_source",
+      "kind": "ruleQuery",
+      "handlerRef": "diy.entrepreneur.magallan.V1A.build_source",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "V1A",
+      "observedEvents": [],
+      "queryKinds": [
+        "facility.build.sources.v1"
+      ],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.round.V.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V1A.build_flow",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.magallan.V1A.build_flow",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "V1A",
+      "observedEvents": [
+        "FacilityBuildStarting",
+        "FacilityPlaced",
+        "FacilityBuildEnded"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.round.V.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V1A.quick",
+      "kind": "quick",
+      "handlerRef": "diy.entrepreneur.magallan.V1A.quick",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "V1A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.round.V.1",
+      "actions": [
+        {
+          "actionId": "diy.entrepreneur.magallan.V1A.quick",
+          "entryKind": "quick",
+          "bodyHandlerRef": "diy.entrepreneur.magallan.V1A.quick",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "diy.entrepreneur.magallan.V1A.track",
+          "lifecyclePolicy": "round",
+          "lockPolicy": "none",
+          "sortOrder": 20,
+          "presentationRef": "diy.entrepreneur.magallan.round.V.1",
+          "presentation": {
+            "name": {
+              "key": "diy.entrepreneur:magallan.V1A.action.name"
+            },
+            "description": {
+              "key": "diy.entrepreneur:magallan.V1A.action.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V1B.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.magallan.V1B.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "V1B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.round.V.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V1B.event_reveal",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.magallan.V1B.event_reveal",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "V1B",
+      "observedEvents": [
+        "EventCardRevealed"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.round.V.1",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.magallan.V1A.build_source",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.magallan.V1A.build_flow",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.magallan.V1A.quick",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.magallan.V1A.quick.completed"
+    },
+    {
+      "handlerId": "diy.entrepreneur.magallan.V1B.immediate.1",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.magallan.V1B.event_reveal",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [
+    {
+      "localZoneId": "revealed_facilities",
+      "zoneTemplateId": "core.zone.card_facility_storage",
+      "acceptedItemKinds": [
+        "Card"
+      ],
+      "acceptedTypeIds": [
+        "core.facility_card"
+      ],
+      "capacityPolicy": "bounded",
+      "capacity": 2,
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": []
+    },
+    {
+      "localZoneId": "peek_facilities",
+      "zoneTemplateId": "core.zone.card_facility_storage",
+      "acceptedItemKinds": [
+        "Card"
+      ],
+      "acceptedTypeIds": [
+        "core.facility_card"
+      ],
+      "capacityPolicy": "bounded",
+      "capacity": 3,
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.owner_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": []
+    },
+    {
+      "localZoneId": "track_V1A",
+      "zoneTemplateId": "core.zone.board_marker_track",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "capacityPolicy": "bounded",
+      "capacity": 1,
+      "orderingKind": "Track",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": [
+        "unused",
+        "used"
+      ]
+    }
+  ],
+  "usageTracks": [
+    {
+      "protocolVersion": 1,
+      "version": "1.0.0",
+      "trackId": "diy.entrepreneur.magallan.V1A.track",
+      "cardZoneLocalId": "track_V1A",
+      "slots": [
+        "unused",
+        "used"
+      ],
+      "initialSlotId": "unused",
+      "activationTransitions": [
+        {
+          "fromSlotId": "unused",
+          "toSlotId": "used"
+        }
+      ],
+      "resetTransitions": [
+        {
+          "fromSlotId": "used",
+          "toSlotId": "unused"
+        }
+      ],
+      "resetBoundary": "all_cleanup_completed",
+      "initializationPolicy": "owner_supply_or_retrieve",
+      "usageGroupScope": "source_player_round"
+    }
+  ],
+  "data": {
+    "sourceIds": [
+      "V1A",
+      "V1B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.magallan.candidate.V1A",
+        "entityDefinitionId": "diy.entrepreneur.magallan.round.V.1",
+        "faceId": "V1A",
+        "sourceId": "V1A",
+        "artwork": "artwork/magallan/entrepreneurs/V1A.png",
+        "artworkSha256": "9ba30796df3c34542451f409703879a3cbde23252df1c79ef20d38bb22614786",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.magallan.face.V1A"
+        ],
+        "immediateHandlerRefs": []
+      },
+      {
+        "candidateId": "diy.entrepreneur.magallan.candidate.V1B",
+        "entityDefinitionId": "diy.entrepreneur.magallan.round.V.1",
+        "faceId": "V1B",
+        "sourceId": "V1B",
+        "artwork": "artwork/magallan/entrepreneurs/V1B.png",
+        "artworkSha256": "384dce8a1deab3155db8a839c6f4e41a95130175d31051ba3de52e4bed104e81",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.magallan.face.V1B"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.magallan.V1B.immediate.1"
+        ]
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.magallan.V1A.build_flow",
+        "detailSlot": "dispatch",
+        "displayName": "1A·绝地寻机",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V1A.dispatch.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.magallan.V1A.build_flow",
+        "detailSlot": "build",
+        "displayName": "1A·绝地寻机",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V1A.build.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [
+          "revealed_facilities"
+        ],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.magallan.V1A.quick",
+        "displayName": "1A·绝地寻机·快速行动",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V1A.action.description"
+        },
+        "displayCategory": "QuickAction",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.magallan.V1B.immediate.1",
+        "displayName": "1B·全域测绘·立即",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V1B.immediate.detail"
+        },
+        "displayCategory": "Immediate",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.magallan.V1B.event_reveal",
+        "detailSlot": "event_reveal",
+        "displayName": "1B·全域测绘",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V1B.event.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

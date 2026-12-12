@@ -365,7 +365,8 @@ namespace YC.Domain.Effects
                             context.State,
                             context.Node.PlayerId,
                             targetLocationId,
-                            ReadString(context.Node.NormalizedResult, "sourceLocationId", string.Empty))));
+                            ReadString(context.Node.NormalizedResult, "sourceLocationId", string.Empty),
+                            ReadString(context.Node.NormalizedResult, "routeId", string.Empty))));
             }
 
             if (stage == "destination_event_resolved")
@@ -540,15 +541,17 @@ namespace YC.Domain.Effects
             => CreateLifecycleEvent(owner, CityMoveEventTypeIds.BeforeCityMove, targetLocationId, "before",
                 CreateMovePayload(state, owner.PlayerId, targetLocationId, owner.Payment.Preparation.SourceLocationId));
 
-        private static NormalizedValue CreateMovePayload(GameState state, int playerId, string targetLocationId, string sourceLocationId)
+        private static NormalizedValue CreateMovePayload(GameState state, int playerId, string targetLocationId, string sourceLocationId, string routeId = "")
         {
             PlayerState player = state.FindPlayer(playerId);
-            return NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+            var entries = new List<NormalizedValueEntry>
             {
                 new NormalizedValueEntry { Name = "playerId", Value = NormalizedValue.CreateInteger(playerId) },
+                new NormalizedValueEntry { Name = "routeId", Value = NormalizedValue.CreateString(routeId ?? string.Empty) },
                 new NormalizedValueEntry { Name = "sourceLocationId", Value = NormalizedValue.CreateString(string.IsNullOrEmpty(sourceLocationId) && player != null ? player.CityLocationId : sourceLocationId) },
                 new NormalizedValueEntry { Name = "targetLocationId", Value = NormalizedValue.CreateString(targetLocationId) }
-            });
+            };
+            return NormalizedValue.CreateObject(entries);
         }
 
         private static NormalizedValue ResultObject(params string[] values)

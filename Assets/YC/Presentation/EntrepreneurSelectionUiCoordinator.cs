@@ -89,7 +89,7 @@ namespace YC.Presentation
                 !ids.SequenceEqual(candidates.Select(c => c.ItemId), StringComparer.Ordinal))
                 return Array.Empty<EntrepreneurCardPresentation>();
             var result = new List<EntrepreneurCardPresentation>();
-            var definitions = ExternalContentRuntime.Pack.Definitions;
+            var definitions = ExternalContentRuntime.ActivePack.Definitions;
             foreach (var candidate in candidates)
             {
                 // 只消费本人显示投影与公开内容定义，不读取隐藏物品或从实例ID猜定义。

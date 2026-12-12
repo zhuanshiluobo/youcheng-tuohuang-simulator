@@ -1,0 +1,225 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "diy.entrepreneur:magallan.V00.drone.detail": {
+      "parameters": {},
+      "template": "你初始拥有5个腾龙。[[腾龙作为影响力时被称为无人机，无人机是你的影响力。至多3个腾龙同时作为影响力。]]\n无人机被移除或替换后，将该腾龙放回游戏盒。"
+    },
+    "diy.entrepreneur:magallan.V00.cover.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每角色牌盖放阶段一次：[/b]支付4[icon:core:resource.gold_voucher][icon:core:syntax.condition]获得1个腾龙，放入玩家供应区。"
+    },
+    "diy.entrepreneur:magallan.V00.cover.condition": {
+      "parameters": {},
+      "template": "支付4[icon:core:resource.gold_voucher][icon:core:syntax.condition]获得1个腾龙，放入玩家供应区。"
+    },
+    "diy.entrepreneur:magallan.V1A.dispatch.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你的[/b][icon:core:rule.operator_dispatch][b]：[/b]多抽取2张干员牌。"
+    },
+    "diy.entrepreneur:magallan.V1A.build.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你[/b][icon:core:rule.build][b]时：[/b]从设施卡牌堆顶翻开2张设施卡，可改为建设其中1张，并将未建设的翻开牌按任意顺序放回设施卡牌堆顶。"
+    },
+    "diy.entrepreneur:magallan.V1A.action.name": {
+      "parameters": {},
+      "template": "1A·绝地寻机"
+    },
+    "diy.entrepreneur:magallan.V1A.action.description": {
+      "parameters": {},
+      "template": "查看设施卡牌堆顶3张设施卡。将玩家供应区的1个腾龙放回游戏盒[icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.entrepreneur:magallan.V1A.return_order.prompt": {
+      "parameters": {},
+      "template": "绝地寻机：选择将未建设的2张翻开设施卡放回设施卡牌堆顶的顺序"
+    },
+    "diy.entrepreneur:magallan.V1A.return_order.option": {
+      "parameters": {
+        "topCard": "item",
+        "secondCard": "item"
+      },
+      "template": "{topCard}置于最顶部，{secondCard}置于其下方"
+    },
+    "diy.entrepreneur:magallan.V1A.peek.prompt": {
+      "parameters": {},
+      "template": "绝地寻机：查看设施卡牌堆顶设施卡（从上到下排列，点击任一项按原顺序放回）"
+    },
+    "diy.entrepreneur:magallan.V1A.peek.option": {
+      "parameters": {
+        "index": "integer",
+        "card": "item"
+      },
+      "template": "牌堆顶第{index}张：{card}"
+    },
+    "diy.entrepreneur:magallan.V1A.quick.condition": {
+      "parameters": {},
+      "template": "将玩家供应区的1个腾龙放回游戏盒[icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.entrepreneur:magallan.V1B.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]放置1个无人机。"
+    },
+    "diy.entrepreneur:magallan.V1B.event.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你翻开事件牌后：[/b]每个无人机到该资源点的最短路径上，除该无人机所在位置外每有1个航道或资源点，获得1[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:magallan.V3A.cleanup.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段：[/b]每有2个与无人机相邻的航道或资源点，获得3[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:magallan.V3A.action.name": {
+      "parameters": {},
+      "template": "3A·高效制冷"
+    },
+    "diy.entrepreneur:magallan.V3A.action.description": {
+      "parameters": {},
+      "template": "放置1个无人机或[icon:core:rule.deploy]，[icon:core:rule.dispatch]。"
+    },
+    "diy.entrepreneur:magallan.V3B.restrict.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]无人机不能放置或移动至航道。"
+    },
+    "diy.entrepreneur:magallan.V3B.collection.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]采集阶段开始时：[/b]每个无人机使你获得1次该无人机所在资源点对应的资源。"
+    },
+    "diy.entrepreneur:magallan.V3B.action.name": {
+      "parameters": {},
+      "template": "3B·激光开采"
+    },
+    "diy.entrepreneur:magallan.V3B.action.description": {
+      "parameters": {},
+      "template": "支付4[icon:core:resource.gold_voucher][icon:core:syntax.condition]放置1个无人机。"
+    },
+    "diy.entrepreneur:magallan.V3B.quick.condition": {
+      "parameters": {},
+      "template": "支付4[icon:core:resource.gold_voucher][icon:core:syntax.condition]放置1个无人机。"
+    },
+    "diy.entrepreneur:magallan.V3C.restrict.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]无人机不能放置或移动至已有无人机的区块。"
+    },
+    "diy.entrepreneur:magallan.V3C.cleanup.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段：[/b]每有2个无人机，移除1个与无人机相邻的资源点上的影响力。"
+    },
+    "diy.entrepreneur:magallan.V3C.action.name": {
+      "parameters": {},
+      "template": "3C·武装打击"
+    },
+    "diy.entrepreneur:magallan.V3C.action.description": {
+      "parameters": {},
+      "template": "获得5[icon:core:resource.gold_voucher]，放置1个无人机或[icon:core:rule.deploy]。"
+    },
+    "diy.entrepreneur:magallan.place_choice.prompt": {
+      "parameters": {},
+      "template": "选择放置1个无人机或普通影响力"
+    },
+    "diy.entrepreneur:magallan.place_choice.drone": {
+      "parameters": {},
+      "template": "放置1个无人机"
+    },
+    "diy.entrepreneur:magallan.place_choice.normal": {
+      "parameters": {},
+      "template": "[icon:core:rule.deploy]"
+    },
+    "diy.entrepreneur:magallan.V5A.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]放置1个无人机，移动所有无人机。"
+    },
+    "diy.entrepreneur:magallan.V5A.respawn.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每玩家行动轮一次：当无人机被移除后：[/b]在该行动轮结束时放置1个无人机。"
+    },
+    "diy.entrepreneur:magallan.V5A.cover.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每角色牌盖放阶段一次：[/b]支付5[icon:core:resource.gold_voucher][icon:core:syntax.condition]本回合被移除或替换的无人机改为放回玩家供应区。"
+    },
+    "diy.entrepreneur:magallan.V5A.cover.condition": {
+      "parameters": {},
+      "template": "支付5[icon:core:resource.gold_voucher][icon:core:syntax.condition]本回合被移除或替换的无人机改为放回玩家供应区。"
+    },
+    "diy.entrepreneur:magallan.V5A.move_all.prompt": {
+      "parameters": {},
+      "template": "绝境调度：选择下一个要移动的无人机"
+    },
+    "diy.entrepreneur:magallan.V5A.move_all.option_loc": {
+      "parameters": {
+        "drone": "item",
+        "loc": "location"
+      },
+      "template": "移动位于{loc}的{drone}"
+    },
+    "diy.entrepreneur:magallan.V5A.move_all.option_route": {
+      "parameters": {
+        "drone": "item"
+      },
+      "template": "移动位于航道上的{drone}"
+    },
+    "diy.entrepreneur:magallan.V5B.immediate1.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]将所有无人机放回玩家供应区，放置1个无人机。"
+    },
+    "diy.entrepreneur:magallan.V5B.immediate2.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]获得4个腾龙，放入玩家供应区。"
+    },
+    "diy.entrepreneur:magallan.V5B.cap.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]至多4个腾龙同时作为影响力。"
+    },
+    "diy.entrepreneur:magallan.V5B.action.name": {
+      "parameters": {},
+      "template": "5B·薪火相传"
+    },
+    "diy.entrepreneur:magallan.V5B.action.description": {
+      "parameters": {},
+      "template": "放置1个无人机。"
+    },
+    "diy.entrepreneur:magallan.V7A.protect.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]至少有3个无人机时，你在资源点上的[b]非[/b]无人机影响力不能被其他玩家[icon:core:rule.city_move]以外的效果移动、移除或替换。"
+    },
+    "diy.entrepreneur:magallan.V7A.final.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement]每有1个无人机，获得[icon:core:resource.score|value=1]；游戏盒中每有3个腾龙，获得[icon:core:resource.score|value=1]，至多[icon:core:resource.score|value=2]。"
+    },
+    "diy.entrepreneur:magallan.V7A.action.name": {
+      "parameters": {},
+      "template": "7A·越过群山"
+    },
+    "diy.entrepreneur:magallan.V7A.action.description": {
+      "parameters": {},
+      "template": "放置1个无人机，[icon:core:rule.dispatch]。"
+    },
+    "diy.entrepreneur:magallan.V7B.action.name": {
+      "parameters": {},
+      "template": "7B·冰霜盛会"
+    },
+    "diy.entrepreneur:magallan.V7B.action.description": {
+      "parameters": {},
+      "template": "移除所有无人机，选择1家企业，每移除1个无人机，触发1次[icon:core:rule.enterprise_upgrade]；选择1家不同企业，[b]执行任意次：[/b]将玩家供应区的3个腾龙放回游戏盒[icon:core:syntax.condition]触发1次[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.entrepreneur:magallan.V7B.first_ent.prompt": {
+      "parameters": {},
+      "template": "冰霜盛会：选择第1家要升级的企业"
+    },
+    "diy.entrepreneur:magallan.V7B.second_ent.prompt": {
+      "parameters": {},
+      "template": "冰霜盛会：选择1家不同的企业以消耗腾龙升级"
+    },
+    "diy.entrepreneur:magallan.V7B.ent_option": {
+      "parameters": {
+        "enterprise": "item"
+      },
+      "template": "选择{enterprise}"
+    },
+    "diy.entrepreneur:magallan.V7B.repeat.condition": {
+      "parameters": {
+        "enterprise": "item"
+      },
+      "template": "将玩家供应区的3个腾龙放回游戏盒[icon:core:syntax.condition]对{enterprise}触发1次[icon:core:rule.enterprise_upgrade]。"
+    }
+  }
+}

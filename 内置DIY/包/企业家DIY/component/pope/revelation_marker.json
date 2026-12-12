@@ -1,0 +1,31 @@
+{
+  "definitionId": "diy.entrepreneur.pope.revelation_marker",
+  "contentType": "component",
+  "version": "1.0.0",
+  "displayName": "启示标记",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "artwork": "",
+  "artworkSpriteId": "",
+  "tags": [
+    "entrepreneur"
+  ],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.cube",
+  "cardZones": [],
+  "abilities": [],
+  "cubeAppearance": {
+    "color": {
+      "mode": "fixed",
+      "name": "启示",
+      "rgb": "FB9D16"
+    }
+  },
+  "data": {
+    "instanceTypeId": "core.cube",
+    "quantityPolicy": "finite"
+  }
+}

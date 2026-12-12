@@ -17,7 +17,7 @@ namespace YC.Presentation
         private static Dictionary<string, EntrepreneurDefinition> definitions;
         internal static EntrepreneurDefinition Definition(string id)
         {
-            var pack = ExternalContentRuntime.Pack;
+            var pack = ExternalContentRuntime.ActivePack;
             if (cachedPack != pack) { cachedPack = pack; definitions = EntrepreneurContentCatalog.Read(pack.Definitions).ToDictionary(d => d.DefinitionId); }
             return id != null && definitions.TryGetValue(id, out var definition) ? definition : null;
         }

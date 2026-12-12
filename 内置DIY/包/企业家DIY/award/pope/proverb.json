@@ -1,0 +1,99 @@
+{
+  "definitionId": "diy.entrepreneur.pope.proverb",
+  "contentType": "award",
+  "version": "1.0.0",
+  "displayName": "启示箴言",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "artwork": "artwork/pope/entrepreneurs/E00.png",
+  "tags": [
+    "entrepreneur"
+  ],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.award_card",
+  "cardZones": [],
+  "abilities": [
+    {
+      "abilityId": "diy.entrepreneur.pope.proverb.quick",
+      "mode": "quick",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.entrepreneur.pope.proverb.quick",
+      "script": "lua/pope.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.pope.proverb.quick.completed",
+      "presentation": {
+        "description": {
+          "key": "diy.entrepreneur:pope.proverb.description",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "instanceTypeId": "core.award_card",
+    "acquisitionRole": "reward_pool",
+    "lifecycle": "held_quick_action",
+    "titleKey": "启示箴言",
+    "descriptionKey": "伊万杰利斯塔十一世共享快速行动",
+    "randomAwardPool": false,
+    "acquisitionPolicy": "content_granted",
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.pope.proverb.quick",
+        "displayCategory": "QuickAction",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false,
+        "displayName": "启示箴言",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.proverb.description",
+          "arguments": []
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.proverb.quick",
+      "kind": "quick",
+      "handlerRef": "content.diy.entrepreneur.pope.proverb.quick",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "holder",
+      "effectiveZones": [
+        "core.zone.player_rewards"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.proverb.quick",
+      "actions": [
+        {
+          "actionId": "diy.entrepreneur.pope.proverb.quick",
+          "entryKind": "quick",
+          "bodyHandlerRef": "content.diy.entrepreneur.pope.proverb.quick",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 90,
+          "presentationRef": "diy.entrepreneur.pope.proverb",
+          "presentation": {
+            "name": {
+              "key": "diy.entrepreneur:pope.proverb.action.name"
+            },
+            "description": {
+              "key": "diy.entrepreneur:pope.proverb.description"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "abilityHandlers": []
+}

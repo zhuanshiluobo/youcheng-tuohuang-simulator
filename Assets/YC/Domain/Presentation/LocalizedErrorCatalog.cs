@@ -15,6 +15,8 @@ namespace YC.Domain.Presentation
             { "unsupported_player_count", "当前实际人数不满足开局条件。" },
             { "map_requires_four_player", "四名玩家必须使用四人地图。" },
             { "missing_enterprise_dependency", "启用感染者需要同时启用企业。" },
+            { "missing_entrepreneur_dependency", "启用企业家模式需要同时启用企业与感染者。" },
+            { "entrepreneur_bots_unsupported", "企业家模式不支持人机。" },
             { "rule_mode_not_implemented", "所选规则模式尚未实现。" },
             { "content_not_ready", "所选内容组合或人数配方尚未完成。" },
             { "content_version_mismatch", "玩家的内容或规则版本与房间不一致。" },

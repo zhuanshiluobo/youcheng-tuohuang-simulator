@@ -1,0 +1,318 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.magallan.ability.V00",
+  "contentType": "entrepreneur_ability",
+  "version": "1.0.0",
+  "displayName": "薇恩塔·麦哲伦",
+  "artwork": "artwork/magallan/entrepreneurs/V00.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.ability_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1",
+    "item_transfer.v1",
+    "item_transfer_batch.v2",
+    "final_scoring.v2",
+    "usage_tracks.v1",
+    "cube_appearance.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V00.setup",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.magallan.V00.setup",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.ability.V00",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V00.cover",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.magallan.V00.cover",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "CharacterCardCovered"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.V00.cover",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.magallan.V00.departure",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.magallan.V00.departure",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.influence.remove",
+        "effect.influence.replace"
+      ],
+      "completionPolicy": "succeeded",
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.magallan.V00.departure",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.magallan.V00.setup",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.magallan.V00.cover",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.magallan.V00.departure",
+      "script": "lua/magallan.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [],
+  "data": {
+    "sourceId": "V00",
+    "entrepreneur": {
+      "definitionId": "diy.entrepreneur.magallan.ability.V00",
+      "version": "1.0.0",
+      "sourceId": "V00",
+      "displayName": "薇恩塔·麦哲伦",
+      "artwork": "artwork/magallan/entrepreneurs/V00.png",
+      "setupHandlerRefs": [
+        "diy.entrepreneur.magallan.V00.setup"
+      ],
+      "roundGroups": [
+        {
+          "groupId": "diy.entrepreneur.magallan.group.1",
+          "roundNumber": 1,
+          "previewCandidateId": "diy.entrepreneur.magallan.candidate.V1A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V1A",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.1",
+              "faceId": "V1A",
+              "sourceId": "V1A",
+              "artwork": "artwork/magallan/entrepreneurs/V1A.png",
+              "artworkSha256": "9ba30796df3c34542451f409703879a3cbde23252df1c79ef20d38bb22614786",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V1A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V1B",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.1",
+              "faceId": "V1B",
+              "sourceId": "V1B",
+              "artwork": "artwork/magallan/entrepreneurs/V1B.png",
+              "artworkSha256": "384dce8a1deab3155db8a839c6f4e41a95130175d31051ba3de52e4bed104e81",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V1B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.magallan.V1B.immediate.1"
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.magallan.group.3",
+          "roundNumber": 3,
+          "previewCandidateId": "diy.entrepreneur.magallan.candidate.V3A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V3A",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.3",
+              "faceId": "V3A",
+              "sourceId": "V3A",
+              "artwork": "artwork/magallan/entrepreneurs/V3A.png",
+              "artworkSha256": "c6369b282c3de061d8a3dcbfff68fd2efb53ade58af6418b77b84aaf78ebc0b1",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V3A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V3B",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.3",
+              "faceId": "V3B",
+              "sourceId": "V3B",
+              "artwork": "artwork/magallan/entrepreneurs/V3B.png",
+              "artworkSha256": "794d7ae56e0b84f81f5b05673f0207be8b0d9fa4ad22675cd532b2a6f693572a",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V3B"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V3C",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.3",
+              "faceId": "V3C",
+              "sourceId": "V3C",
+              "artwork": "artwork/magallan/entrepreneurs/V3C.png",
+              "artworkSha256": "17ef256612d3cb6a64920d7909a627686137d876c95259690a62a3a1707a986b",
+              "displayOrder": 2,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V3C"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.magallan.group.5",
+          "roundNumber": 5,
+          "previewCandidateId": "diy.entrepreneur.magallan.candidate.V5A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V5A",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.5",
+              "faceId": "V5A",
+              "sourceId": "V5A",
+              "artwork": "artwork/magallan/entrepreneurs/V5A.png",
+              "artworkSha256": "e0aea5949393b308a7cf65fb335a435455b17eaf1992603daf2a13e69032a058",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V5A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.magallan.V5A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V5B",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.5",
+              "faceId": "V5B",
+              "sourceId": "V5B",
+              "artwork": "artwork/magallan/entrepreneurs/V5B.png",
+              "artworkSha256": "1eb30980621cd61aaaacb620a2d4988b6c49007133b936c382b41a7cdf1f5c93",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V5B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.magallan.V5B.immediate.1",
+                "diy.entrepreneur.magallan.V5B.immediate.2"
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.magallan.group.7",
+          "roundNumber": 7,
+          "previewCandidateId": "diy.entrepreneur.magallan.candidate.V7A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V7A",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.7",
+              "faceId": "V7A",
+              "sourceId": "V7A",
+              "artwork": "artwork/magallan/entrepreneurs/V7A.png",
+              "artworkSha256": "ebdb0bd2545bfb3b3241c5c64b76a3183540301dda48a1c507f3fc4104023f46",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V7A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.magallan.candidate.V7B",
+              "entityDefinitionId": "diy.entrepreneur.magallan.round.V.7",
+              "faceId": "V7B",
+              "sourceId": "V7B",
+              "artwork": "artwork/magallan/entrepreneurs/V7B.png",
+              "artworkSha256": "c57300d4db7f13a17fc2fccdc85ba9b136bbdfc908eb665f3f305a51cc0bc0e9",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.magallan.face.V7B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        }
+      ],
+      "components": [
+        {
+          "entryId": "diy.entrepreneur.magallan.entry.tenglong_markers",
+          "definitionId": "diy.entrepreneur.magallan.tenglong_marker",
+          "typeId": "entrepreneur.gang_marker",
+          "quantity": 25,
+          "destinationRole": "supply",
+          "carrierLocalZoneId": "",
+          "sourceRole": "reserve"
+        }
+      ]
+    },
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.magallan.V00.departure",
+        "displayName": "薇恩塔·麦哲伦·无人机与腾龙",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V00.drone.detail"
+        },
+        "displayCategory": "Public",
+        "activation": "Held",
+        "includeSupplyMarkers": true,
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.magallan.V00.cover",
+        "displayName": "薇恩塔·麦哲伦·增购腾龙",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:magallan.V00.cover.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

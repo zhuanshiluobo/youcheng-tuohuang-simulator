@@ -33,9 +33,10 @@ namespace YC.Presentation.Workflows
         public bool IsEffectBuild => !string.IsNullOrEmpty(effectBuildOwner);
         public EffectBuildScope EffectBuildScope => IsEffectBuild ? selection.ReadEffectBuildScope(context.CurrentState) : null;
         public Func<IReadOnlyList<InteractionRequest>> GetVisibleRequests { private get; set; }
+        private Func<GameStateView> getVisibleState;
         public Func<GameStateView> GetVisibleState
         {
-            set { paymentPreparation.GetVisibleState = value; selection.GetVisibleState = value; }
+            set { getVisibleState = value; paymentPreparation.GetVisibleState = value; selection.GetVisibleState = value; }
         }
         public bool HasPreparedPayment => paymentPreparation.HasPreparation;
         public bool CanResumePreparedDraft => selection.IsActive && selection.PlayerId == context.LocalPlayerId &&
@@ -782,6 +783,18 @@ namespace YC.Presentation.Workflows
                 return false;
             }
 
+            if (!IsEffectBuild && RequiresAuthoritativeMainBuild(state))
+            {
+                var beginCommand = new GameCommand
+                {
+                    Kind = GameCommandKind.BuildFacility,
+                    PlayerId = context.LocalPlayerId,
+                    Parameters = { { BuildFacilityCommandHandler.BeginEffectSelectionParameter, "true" } }
+                };
+                SubmitConfirmation(beginCommand);
+                return false;
+            }
+
             selection.Begin(context.LocalPlayerId);
             if (selection.QueryOptions(state).Count == 0)
             {
@@ -886,6 +899,16 @@ namespace YC.Presentation.Workflows
                 default:
                     return "建设：拖动公共建设牌到合法槽位";
             }
+        }
+
+        private bool RequiresAuthoritativeMainBuild(GameState state)
+        {
+            var visible = getVisibleState?.Invoke();
+            if (visible != null && visible.ViewerRole == GameStateViewerRole.Player && visible.ViewerPlayerId == context.LocalPlayerId)
+                return visible.RequiresAuthoritativeMainBuild;
+            return state?.ContentDefinitions?.AbilitySources != null &&
+                YC.Domain.Effects.AbilitySourceService.QuerySources(state, state.ContentDefinitions.AbilitySources,
+                    context.LocalPlayerId, "event", YC.Domain.Effects.FacilitySelectionEffectExecutor.StartingEvent).Count > 0;
         }
 
         private bool RejectMutationWhileSubmitting()

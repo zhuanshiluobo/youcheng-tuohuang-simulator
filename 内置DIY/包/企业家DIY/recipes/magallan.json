@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "recipeId": "diy.entrepreneur.magallan.recipe",
+  "expansionId": "diy.entrepreneur.collection",
+  "applicableModes": [
+    "entrepreneur"
+  ],
+  "entries": [
+    {
+      "entryId": "diy.entrepreneur.magallan.entry.round.1",
+      "definitionId": "diy.entrepreneur.magallan.round.V.1",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.magallan.entry.round.3",
+      "definitionId": "diy.entrepreneur.magallan.round.V.3",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.magallan.entry.round.5",
+      "definitionId": "diy.entrepreneur.magallan.round.V.5",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.magallan.entry.round.7",
+      "definitionId": "diy.entrepreneur.magallan.round.V.7",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.magallan.entry.tenglong_markers",
+      "definitionId": "diy.entrepreneur.magallan.tenglong_marker",
+      "quantity": 25,
+      "perPlayer": false,
+      "initialZoneRole": "supply",
+      "condition": {
+        "kind": "entrepreneur_selected",
+        "abilityId": "diy.entrepreneur.magallan.ability.V00"
+      }
+    },
+    {
+      "entryId": "diy.entrepreneur.magallan.entry.ability",
+      "definitionId": "diy.entrepreneur.magallan.ability.V00",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    }
+  ]
+}

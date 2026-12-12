@@ -46,7 +46,7 @@
 
 角色 observedEvents 白名单恰好为：
 
-`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`CandidateSetBuilding`、`PostEntranceHandRetentionStarting`。
+`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`EventCardRevealed`、`FacilityBuildStarting`、`FacilityBuildEnded`、`CandidateSetBuilding`、`PostEntranceHandRetentionStarting`。
 
 `CandidateSetBuilding` 要求 `observerSubjectPolicy='self'`，持续角色可修改自己执行操作的设施、影响力或企业候选。`DeferredPlayerResponse` 只允许离场两事件且必须 departed_owner；默认是 RequiredChild。这些字段的完整包体位置和资源引用见 JSON 文档。
 
@@ -89,30 +89,40 @@
 
 ## 3. 通用来源的事件白名单与实际触发
 
-通用 abilitySources 接受下表 16 个事件名。**允许声明与实际可响应是两层检查。** 只有存在正式生产者、当前来源有效且该事件允许响应时才调用。
+通用 abilitySources 接受下表 28 个事件名。**允许声明与实际可响应是两层检查。** 只有存在正式生产者、当前来源有效且该事件允许响应时才调用。
 
 | 事件名 | 时点／事实 | 入口和限制 |
 | --- | --- | --- |
 | `PlayerCleanupStarted` | 指定玩家的收尾开始 | event／cleanup 及角色 cleanupScript；来源与执行顺序按正式收尾窗口 |
 | `RoundStarted` | 新大回合开始节点 | 通用来源事件 |
 | `RoundEnded` | 大回合结束节点 | 通用来源事件；不自行清空使用记录 |
+| `CharacterCoverStarted` | 角色牌盖放阶段开始（企业家奇数轮选面完成后、创建各玩家盖牌任务前） | 通用来源与 DIY ruleBindings |
 | `CharacterCardCovered` | 正常主链完成一位玩家盖牌 | 角色／通用来源；附加盖放不冒发此事件 |
 | `CharacterCoverCompleted` | 全体正常盖牌任务收口 | 通用来源；不同于单人盖牌 |
 | `CharacterEffectCompleted` | 单项角色能力结束的记录 | 当前生产者发为 `ResponseKind=None`，内核直接跳过分发；名称在白名单不代表可靠它获得 Lua 响应 |
 | `CharacterUseStarting` | 已确定角色实例，尚未选择策略／计谋 | 响应可返回 `Effect.SetCharacterDoubleUseRule({apiVersion=1,player=ctx.playerId,scope="current_use",enabled=true})`。事件携带 `useId`、`cardInstanceId`、`canDoubleUse`。通过 `Effect.ActivateCharacterEffect` 单独触发角色效果时**不会**派发此事件 |
 | `CharacterUseFinished` | 整次角色使用结束 | 角色／通用来源；与一次策略／计谋完成不同；通过 `Effect.ActivateCharacterEffect` 单独触发角色效果时**不会**派发此事件 |
+| `ActionRoundStarted` | 每大回合第 1／第 2 玩家行动轮开始 | 通用来源与 DIY ruleBindings；payload 含 `actionRound`（1 或 2） |
+| `PlayerActionWindowCompleted` | 单名玩家行动窗口结束 | 通用来源与 DIY ruleBindings；payload 含 `actionRound`、`playerId`、`playerOrder`，可结合末尾席位判定整个玩家行动轮结束 |
 | `EffectCompleted` | 某个具体效果提交完成／正常失败事实 | 通用来源须 completedEffectTypes；完成处理器走精确续接绑定；见第 5 节 |
 | `CollectionStarted` | 正常主链采集阶段开始 | 角色／通用来源；不是每次额外采集都重复发布的承诺 |
 | `OperatorDispatchStarting` | 特派读取配置后、抽牌前；此时尚未移动任何候选牌 | 角色持续订阅、通用来源 event、DIY 模式／扩展 ruleBindings；专门返回 `{drawCountDelta=整数}`，无效果子节点或页面 |
+| `InitialEnterprisesConfirmed` | 开局初始企业确认、安装科室与首级升级全部完成后、各玩家入场落城前 | 通用来源 event 与 DIY 模式／扩展 ruleBindings；可配合 `Effect.ReleaseUnselectedEnterprises` 与 `Effect.ActivateEnterpriseBoard` 从剩余企业板中公开挑选并激活额外企业板 |
 | `PostEntranceHandRetentionStarting` | 入场后生成删牌候选之前，每人一次 | 角色持续订阅、通用来源 event、模式及扩展 ruleBindings 可用 `Effect.ProtectFromEntranceDiscard({itemIds={id1,id2}})` 保护本人的手牌实例 |
-| `CityMoveCompleted` | 城市抵达目的地、清理影响力及其离场响应结束后 | 通用来源；后续入场／事件响应仍是正式子树 |
+| `enterprise.level.changed` | 某名玩家在某家企业的合作等级实际发生正向升级（每提升 1 级触发一次，直接改级不结算到达奖励时不触发） | 通用来源 event 与 DIY ruleBindings；payload 含 `playerId`（升级玩家整数）、`initiatingPlayerId`、`enterpriseItemId`、`enterpriseDefinitionId`、`oldLevel`、`newLevel`、`abilityId` |
+| `EnterpriseSpecialEffectCompleted` | 某家企业的企业特效正文及子响应结算完成后 | 通用来源 event 与 DIY ruleBindings；payload 含 `playerId`（发动特效玩家整数）、`enterpriseItemId`、`enterpriseDefinitionId`、`abilityId`、`level` |
+| `SpecialActionCompleted` | 玩家执行完成一次特殊行动后（不区分城市样式特殊行动、角色／设施／企业家特殊行动来源） | 通用来源 event 与 DIY ruleBindings；payload 含 `playerId`（执行玩家整数）、`actionId`、`sourceKind`（`city_style` 或 `ability_action`） |
+| `CityMoveCompleted` | 城市抵达目的地、清理影响力及其离场响应结束后（早于目的地事件牌翻开与起点放置影响力） | 通用来源与 DIY ruleBindings；后续入场／事件响应仍是正式子树 |
+| `EventCardRevealed` | 事件牌从牌堆翻开并放置资源点标记后、弹出奖励选项前 | 角色／通用来源与 DIY ruleBindings；响应子树可附加效果或调用 `Effect.SkipEventCardChoice({apiVersion=1,player=ctx.playerId})` 跳过本次事件牌奖励选择／立即结算 |
+| `FacilityBuildStarting` | `Effect.Build(targetMode='select')`（含主行动权威建设选牌）解析候选集前 | 角色／通用来源与 DIY ruleBindings；可将额外设施移入已授权 `card_facility_storage` 供本次建设候选读取 |
+| `FacilityBuildEnded` | 触发过 `FacilityBuildStarting` 的选牌建设未建成（如 `player_declined` 或 `no_legal_target`）结束时 | 角色／通用来源与 DIY ruleBindings；与 `FacilityPlaced` 配合回收未建设的临时翻开设施 |
 | `InfluenceRemoved` | 真实影响力离场 | 角色／通用来源；必须按离场身份及协议处理 |
 | `InfluenceReplaced` | 真实替换相关事实 | 角色／通用来源；规范离场协议避免对同一离场重复领取 |
-| `FacilityPlaced` | 设施真实落位，具有建设事实 | 通用来源；选择根不是第二次落位，不能重复奖励 |
+| `FacilityPlaced` | 设施真实落位，具有建设事实（早于该设施入场效果执行） | 通用来源；选择根不是第二次落位，不能重复奖励 |
 | `FinalScoringStarted` | 末轮终局计分流程开始 | 通用来源；不得用不受约束的监听重复改写终局结果 |
 | `CandidateSetBuilding` | Host 正在计算正式候选 | 专门候选补丁入口，不返回普通 Effect，不等于“某页面已经打开” |
 
-不要在 JSON 自由填 `InfluencePlaced`、`InfluenceMoved`、`ResourcePaid`、`ActionRoundStarted` 等名字就期待通用订阅生效。内核可能有此类事件，不代表当前外部来源白名单开放它们。所需时机没有公开入口时，需要先扩展引擎合同。
+不要在 JSON 自由填 `InfluencePlaced`、`InfluenceMoved`、`ResourcePaid` 等名字就期待通用订阅生效。内核可能有此类事件，不代表当前外部来源白名单开放它们。所需时机没有公开入口时，需要先扩展引擎合同。
 
 ## 4. payload 的读取方式
 
@@ -148,12 +158,13 @@
 
 ### 4.2 大回合及阶段 payload
 
-`RoundStarted/RoundEnded/PlayerCleanupStarted/CollectionStarted/FinalScoringStarted` 的正常主链生产者提供：
+`RoundStarted/RoundEnded/CharacterCoverStarted/ActionRoundStarted/PlayerActionWindowCompleted/PlayerCleanupStarted/CollectionStarted/FinalScoringStarted` 的正常主链生产者提供：
 
 | 字段 | 内容 |
 | --- | --- |
 | `roundExecutionId` | 本次回合主链执行身份 |
 | `roundNumber` | 大回合整数 |
+| `actionRound` | 当前玩家行动轮序号（1 或 2；非行动轮阶段可为 0） |
 | `nodeId` | 真实阶段节点 ID |
 | `playerId` | 阶段绑定玩家整数；全局节点可为 -1 |
 | `playerOrder` | 冻结玩家引用数组 |
@@ -176,7 +187,11 @@
 
 ### 4.4 城市与设施
 
-`CityMoveCompleted`：`playerId` 是移动玩家整数，`sourceLocationId/targetLocationId` 是起终点 ID。目的地事件由此触发。所有响应结清后，移动玩家才在起点放置己方影响力。
+`CityMoveCompleted`：`playerId` 是移动玩家整数，`sourceLocationId/targetLocationId` 是起终点 ID，`routeId` 是本次实际经过的航道 ID。通用来源与 DIY `ruleBindings` 的 `CityMoveCompleted` 响应优先于目的地事件牌翻开执行；所有响应（含目的地事件牌）结清后，移动玩家才在起点放置己方影响力。
+
+`EventCardRevealed`：`playerId` 是翻开事件牌的玩家整数，`cardId/cardName/cardDescription/eventColor` 为翻开的事件牌信息，`targetLocationId` 是翻开资源点 ID，`eventEffectId` 是当前事件解析节点 ID，`optionIds` 为稳定选项引用数组。响应子树结清后才弹出事件奖励选择（若响应中执行了 `Effect.SkipEventCardChoice({apiVersion=1,player=ctx.playerId})`，则保留已翻开事件牌与资源点标记并直接跳过奖励选择／立即结算）。
+
+`FacilityBuildStarting`：`playerId` 是建设玩家整数，`sourceKind`（如 `'supply'`）、`paymentMode`、`consumeMainAction` 为本次选牌建设参数。若当前玩家存在订阅 `FacilityBuildStarting` 的生效 `abilitySources`，点击主界面“建设”按钮也会自动进入权威选牌建设流程并先触发此事件。
 
 淬羽赫默的「锁定协议」用这个事件判断标记是否跟随。标记监听 `CityMoveCompleted`，Lua 读取 `ctx.payload.playerId`、`sourceLocationId` 和 `targetLocationId`。当所属玩家移城，且这枚有效标记位于起点的 Token 区时，脚本返回 `Effect.MoveItem` 将它移到终点的 Token 区。单独挪开的标记留在实际位置。用 `MoveItem` 直接转移城市只移动棋子，不产生正式移城的完成事件。
 
@@ -380,9 +395,9 @@ DIY 模式／扩展也可通过 `ruleBindings` 订阅 `CandidateSetBuilding`，�
 | `influence.move.destination` | 地图槽位 ID | 为每枚影响力分别计算目的地，`context.sourceItemId` 是该枚的实例 ID |
 | `influence.replace.target` | 旧影响力实例 ID | 移除旧影响力之前。随后放置新影响力也会经过放置候选 |
 | `enterprise.upgrade` | 企业板实例 ID | 选择或指定升级企业，含正向改级、不同企业、全员升级、先升级再发动 |
-| `enterprise.special` | 特效候选 ID | 选择、指定、借用、整组发动。用 `context.specials` 中的 `candidateId/enterpriseItemId/specialId` 对照 |
+| `enterprise.special` | 特效候选 ID | 选择、指定、借用、整组发动。`candidatePoolIds` 包含当前等级区间及企业范围内全部在场企业特效，`defaultCandidateIds` 为 `unlockedByPlayer` 已解锁特效；可用 `context.specials` 中的 `candidateId/enterpriseItemId/specialId/level` 对照并通过 `Candidate.Add` 跨玩家交叉授权特效 |
 
-`ctx.payload.context` 提供 `effectTypeId`、`sourceId`、`reasonId`、`causeKind` 和 `targetPlayerId`。企业升级的 `targetPlayerId` 是本次被升级的玩家，借用特效时是提供解锁等级的玩家。手选页按补丁结果展示，提交时再按当前状态检查。已指定的目标被排除时不会改选其他实例或槽位。严格批量移除或移动中任一目标被排除，本次整组均不提交。城市移动清理途经影响力时，受保护的标记留在原位，继续结算目的地事件和起点放置。
+`ctx.payload.context` 提供 `effectTypeId`、`sourceId`、`reasonId`、`causeKind`、`targetPlayerId` 与 `itemTypeId`（如放置影响力指定专属标记类型 `entrepreneur.gang_marker` 时，可据 `context.itemTypeId` 区分普通影响力与专属标记）。企业升级的 `targetPlayerId` 是本次被升级的玩家，借用特效时是提供解锁等级的玩家。手选页按补丁结果展示，提交时再按当前状态检查。已指定的目标被排除时不会改选其他实例或槽位。严格批量移除或移动中任一目标被排除，本次整组均不提交。城市移动清理途经影响力时，受保护的标记留在原位，继续结算目的地事件和起点放置。
 
 例如，在 `influence.remove.target` 的处理器里保护一枚已知实例。参数 `protectedId` 可由脚本按卡牌规则查询得到。
 

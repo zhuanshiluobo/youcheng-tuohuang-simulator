@@ -1,0 +1,274 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.clementia.round.C.1",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "克莱门莎 第一回合",
+  "artwork": "artwork/clementia/entrepreneurs/C1A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1",
+    "usage_tracks.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C1A.special",
+      "kind": "special",
+      "handlerRef": "diy.entrepreneur.clementia.C1A.special",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C1A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C1A.special",
+      "actions": [
+        {
+          "actionId": "diy.entrepreneur.clementia.C1A.action",
+          "entryKind": "special",
+          "bodyHandlerRef": "diy.entrepreneur.clementia.C1A.special",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "diy.entrepreneur.clementia.C1A.track",
+          "lifecyclePolicy": "round",
+          "lockPolicy": "none",
+          "sortOrder": 701,
+          "presentationRef": "diy.entrepreneur.clementia.C1A.special",
+          "presentation": {
+            "name": {
+              "key": "diy.entrepreneur:clementia.C1A.action.name"
+            },
+            "description": {
+              "key": "diy.entrepreneur:clementia.C1A.action.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C1B.special",
+      "kind": "special",
+      "handlerRef": "diy.entrepreneur.clementia.C1B.special",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C1B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C1B.special",
+      "actions": [
+        {
+          "actionId": "diy.entrepreneur.clementia.C1B.action",
+          "entryKind": "special",
+          "bodyHandlerRef": "diy.entrepreneur.clementia.C1B.special",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "diy.entrepreneur.clementia.C1B.track",
+          "lifecyclePolicy": "round",
+          "lockPolicy": "none",
+          "sortOrder": 702,
+          "presentationRef": "diy.entrepreneur.clementia.C1B.special",
+          "presentation": {
+            "name": {
+              "key": "diy.entrepreneur:clementia.C1B.action.name"
+            },
+            "description": {
+              "key": "diy.entrepreneur:clementia.C1B.action.description"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.clementia.C1A.special",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C1B.special",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [
+    {
+      "localZoneId": "track_C1A",
+      "zoneTemplateId": "core.zone.board_marker_track",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "capacityPolicy": "bounded",
+      "capacity": 1,
+      "orderingKind": "Track",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": [
+        "unused",
+        "used"
+      ]
+    },
+    {
+      "localZoneId": "track_C1B",
+      "zoneTemplateId": "core.zone.board_marker_track",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "capacityPolicy": "bounded",
+      "capacity": 1,
+      "orderingKind": "Track",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": [
+        "unused",
+        "used"
+      ]
+    }
+  ],
+  "usageTracks": [
+    {
+      "protocolVersion": 1,
+      "version": "1.0.0",
+      "trackId": "diy.entrepreneur.clementia.C1A.track",
+      "cardZoneLocalId": "track_C1A",
+      "slots": [
+        "unused",
+        "used"
+      ],
+      "initialSlotId": "unused",
+      "activationTransitions": [
+        {
+          "fromSlotId": "unused",
+          "toSlotId": "used"
+        }
+      ],
+      "resetTransitions": [
+        {
+          "fromSlotId": "used",
+          "toSlotId": "unused"
+        }
+      ],
+      "resetBoundary": "all_cleanup_completed",
+      "initializationPolicy": "owner_supply_or_retrieve",
+      "usageGroupScope": "source_player_round"
+    },
+    {
+      "protocolVersion": 1,
+      "version": "1.0.0",
+      "trackId": "diy.entrepreneur.clementia.C1B.track",
+      "cardZoneLocalId": "track_C1B",
+      "slots": [
+        "unused",
+        "used"
+      ],
+      "initialSlotId": "unused",
+      "activationTransitions": [
+        {
+          "fromSlotId": "unused",
+          "toSlotId": "used"
+        }
+      ],
+      "resetTransitions": [
+        {
+          "fromSlotId": "used",
+          "toSlotId": "unused"
+        }
+      ],
+      "resetBoundary": "all_cleanup_completed",
+      "initializationPolicy": "owner_supply_or_retrieve",
+      "usageGroupScope": "source_player_round"
+    }
+  ],
+  "data": {
+    "sourceIds": [
+      "C1A",
+      "C1B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.clementia.candidate.C1A",
+        "entityDefinitionId": "diy.entrepreneur.clementia.round.C.1",
+        "faceId": "C1A",
+        "sourceId": "C1A",
+        "artwork": "artwork/clementia/entrepreneurs/C1A.png",
+        "artworkSha256": "9e68dabcf409e9a6670407b02479b869d3abea157c54bb1798d2983eb0fff870",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.clementia.face.C1A"
+        ],
+        "immediateHandlerRefs": []
+      },
+      {
+        "candidateId": "diy.entrepreneur.clementia.candidate.C1B",
+        "entityDefinitionId": "diy.entrepreneur.clementia.round.C.1",
+        "faceId": "C1B",
+        "sourceId": "C1B",
+        "artwork": "artwork/clementia/entrepreneurs/C1B.png",
+        "artworkSha256": "1d2c6558d8169f5ead095a81d6861af87a5131cdf3da6ba8a1017cad759c79f8",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.clementia.face.C1B"
+        ],
+        "immediateHandlerRefs": []
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.clementia.C1A.special",
+        "detailSlot": "city_move",
+        "displayName": "1A·风暴潮涌",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C1A.city_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C1B.special",
+        "detailSlot": "city_move",
+        "displayName": "1B·逆潮归巢",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C1B.city_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

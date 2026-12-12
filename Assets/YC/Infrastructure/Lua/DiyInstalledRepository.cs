@@ -13,6 +13,7 @@ namespace YC.Infrastructure.Lua
         private readonly GameplayOptionsCatalog coreOptions;
         private readonly IReadOnlyList<DiyDiscoveredPack> discovered;
         private readonly DiyVersionProfile profile;
+        private GameplayOptionsCatalog cachedOptions;
         public DiyInstalledRepository(ExternalContentPack core, IReadOnlyList<DiyDiscoveredPack> discovered, DiyVersionProfile profile)
         {
             this.core = core ?? throw new ArgumentNullException(nameof(core));
@@ -33,11 +34,13 @@ namespace YC.Infrastructure.Lua
         /// <summary>统一列出本机绑定版本提供的玩法；损坏或未绑定的包保留诊断。</summary>
         public GameplayOptionsCatalog GetOptions()
         {
+            if (cachedOptions != null) return cachedOptions;
             var diagnostics = new List<string>();
             foreach (var item in discovered.Where(x => x.Status != DiyDiscoveryStatus.Parsed))
                 diagnostics.Add((item.PackId ?? "") + "/" + (item.Version ?? "") + "：" + item.Diagnostic);
             var bound = GetBoundPacks(diagnostics);
-            return GameplayOptionsCatalog.Create(core, bound, diagnostics);
+            cachedOptions = GameplayOptionsCatalog.Create(core, bound, diagnostics);
+            return cachedOptions;
         }
 
         private List<DiyPackSnapshot> GetBoundPacks(List<string> diagnostics)

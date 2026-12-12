@@ -1,0 +1,191 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.clementia.round.C.3",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "克莱门莎 第三回合",
+  "artwork": "artwork/clementia/entrepreneurs/C3A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C3A.collection",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C3A.collection",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C3A",
+      "observedEvents": [
+        "CollectionStarted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C3A.collection",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C3A.after_move",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C3A.after_move",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C3A",
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.city.move"
+      ],
+      "completionPolicy": "succeeded",
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C3A.after_move",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C3B.passive",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C3B.passive",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C3B",
+      "observedEvents": [
+        "RoundEnded"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C3B.passive",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.clementia.C3A.collection",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C3A.after_move",
+      "script": "lua/clementia.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C3B.passive",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [],
+  "data": {
+    "sourceIds": [
+      "C3A",
+      "C3B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.clementia.candidate.C3A",
+        "entityDefinitionId": "diy.entrepreneur.clementia.round.C.3",
+        "faceId": "C3A",
+        "sourceId": "C3A",
+        "artwork": "artwork/clementia/entrepreneurs/C3A.png",
+        "artworkSha256": "3e99da5cc5df0bc989a165b761c37cde9cf03f53f6890948c5a2128035190a5c",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.clementia.face.C3A"
+        ],
+        "immediateHandlerRefs": []
+      },
+      {
+        "candidateId": "diy.entrepreneur.clementia.candidate.C3B",
+        "entityDefinitionId": "diy.entrepreneur.clementia.round.C.3",
+        "faceId": "C3B",
+        "sourceId": "C3B",
+        "artwork": "artwork/clementia/entrepreneurs/C3B.png",
+        "artworkSha256": "bada6bd9ece97e01f493cd003ae5c4d8590988c7c6cefc7994ffda790bc9c179",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.clementia.face.C3B"
+        ],
+        "immediateHandlerRefs": []
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.clementia.C3A.collection",
+        "detailSlot": "collection",
+        "displayName": "3A·重启航道",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C3A.collection.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C3A.after_move",
+        "detailSlot": "after_move",
+        "displayName": "3A·重启航道",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C3A.after_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C3B.passive",
+        "detailSlot": "city_move",
+        "displayName": "3B·围猎海巢",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C3B.city_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C3B.passive",
+        "detailSlot": "beacon_move",
+        "displayName": "3B·围猎海巢",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C3B.beacon_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

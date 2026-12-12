@@ -42,8 +42,10 @@ namespace YC.Infrastructure.Lua
                     throw new InvalidDataException("carrier_permission_target_invalid:" + source.AbilityId);
             }
         }
-        private static readonly string[] Events = { "PlayerCleanupStarted", "RoundStarted", "RoundEnded", "CharacterCardCovered", "CharacterCoverCompleted", "CharacterEffectCompleted", "CharacterUseStarting", "CharacterUseFinished", "EffectCompleted",
-            ExpansionSetupFlow.RetentionStartingEvent, "CollectionStarted", "OperatorDispatchStarting", "CityMoveCompleted", "InfluenceRemoved", "InfluenceReplaced", "FacilityPlaced", "FinalScoringStarted", "CandidateSetBuilding" };
+        private static readonly string[] Events = { "PlayerCleanupStarted", "RoundStarted", "RoundEnded", "CharacterCoverStarted", "CharacterCardCovered", "CharacterCoverCompleted", "CharacterEffectCompleted", "CharacterUseStarting", "CharacterUseFinished", "ActionRoundStarted", "PlayerActionWindowCompleted", "EffectCompleted",
+            PreparationWindowFlow.AfterConfirmationEvent, ExpansionSetupFlow.RetentionStartingEvent, "CollectionStarted", "OperatorDispatchStarting", "CityMoveCompleted", EventCardEffectEventTypeIds.Revealed, FacilitySelectionEffectExecutor.StartingEvent, FacilitySelectionEffectExecutor.EndedEvent,
+            YC.Domain.Enterprises.EnterpriseEffectExecutor.LevelChangedEvent, "EnterpriseSpecialEffectCompleted", CityStyleSpecialActionEventTypeIds.SpecialActionCompleted,
+            "InfluenceRemoved", "InfluenceReplaced", "FacilityPlaced", "FinalScoringStarted", "CandidateSetBuilding" };
         private static readonly string[] Queries = { "scoringModifiers.v1", "collection_free_locations.v1", "city_destination.v1", "built_facilities.v1", "payment_substitution.v1", "influence_place_attaching.v1",
             ResourcePaymentSourceService.QueryKind, ResourcePaymentCostPreview.DemandQueryKind,
             YC.Domain.Facilities.FacilityBuildQueryService.SlotKind, YC.Domain.Facilities.FacilityBuildQueryService.SourceKind };
@@ -302,11 +304,16 @@ namespace YC.Infrastructure.Lua
             CleanupSourceLuaCatalog.Register(registry, settlements);
             foreach (string eventType in Events.Where(e => e != "CandidateSetBuilding" && e != YC.Domain.Cards.OperatorDispatchFlow.StartingEvent))
             {
-                if ((eventType == ExpansionSetupFlow.RetentionStartingEvent || eventType == CharacterLifecycleService.UseStartingEvent) && !declarations.Any(d => d.ObservedEvents.Contains(eventType))) continue;
+                if ((eventType == PreparationWindowFlow.AfterConfirmationEvent || eventType == ExpansionSetupFlow.RetentionStartingEvent || eventType == CharacterLifecycleService.UseStartingEvent ||
+                     eventType == EventCardEffectEventTypeIds.Revealed || eventType == FacilitySelectionEffectExecutor.StartingEvent ||
+                     eventType == FacilitySelectionEffectExecutor.EndedEvent || eventType == YC.Domain.Enterprises.EnterpriseEffectExecutor.LevelChangedEvent ||
+                     eventType == "EnterpriseSpecialEffectCompleted" || eventType == CityStyleSpecialActionEventTypeIds.SpecialActionCompleted) &&
+                    !declarations.Any(d => d.ObservedEvents.Contains(eventType))) continue;
                 if (eventType == "EffectCompleted" && AbilityCompletionSourceCatalog.TryRegister(registry, pack.ContentHash)) continue;
                 string subscription = "ability-source.event." + eventType;
-                // 城市移动以终点地点为路由，标记需要接收任意终点的完成事件。
-                string route = eventType == CityMoveEventTypeIds.CityMoveCompleted ? "*" : "";
+                // 城市移动以终点地点为路由、事件牌翻开以事件牌 ID 为路由、特殊行动完成以行动 ID 为路由；订阅者需要接收任意路由的触发。
+                string route = eventType == CityMoveEventTypeIds.CityMoveCompleted || eventType == EventCardEffectEventTypeIds.Revealed ||
+                    eventType == CityStyleSpecialActionEventTypeIds.SpecialActionCompleted ? "*" : "";
                 registry.RegisterEventHandler(new EffectEventHandlerRegistration(subscription, eventType, route, subscription, context =>
                 {
                     var effects = new List<EffectSpec>();

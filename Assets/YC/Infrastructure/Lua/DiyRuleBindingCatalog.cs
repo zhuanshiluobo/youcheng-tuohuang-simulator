@@ -20,10 +20,14 @@ namespace YC.Infrastructure.Lua
         {
             switch (eventType)
             {
+                case YC.Domain.Rules.PreparationWindowFlow.AfterConfirmationEvent:
                 case YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent:
                 case "PlayerCleanupStarted": case "RoundStarted": case "RoundEnded":
+                case "CharacterCoverStarted": case "ActionRoundStarted": case "PlayerActionWindowCompleted":
                 case "CharacterUseStarting": case "CharacterCardCovered": case "CharacterCoverCompleted": case "CharacterUseFinished":
-                case "CollectionStarted": case "CityMoveCompleted": case "FacilityPlaced": case "FinalScoringStarted":
+                case "CollectionStarted": case "CityMoveCompleted": case EventCardEffectEventTypeIds.Revealed:
+                case FacilitySelectionEffectExecutor.StartingEvent: case FacilitySelectionEffectExecutor.EndedEvent: case "FacilityPlaced": case "FinalScoringStarted":
+                case YC.Domain.Enterprises.EnterpriseEffectExecutor.LevelChangedEvent: case "EnterpriseSpecialEffectCompleted": case CityStyleSpecialActionEventTypeIds.SpecialActionCompleted:
                     return true;
                 default: return false;
             }
@@ -130,8 +134,13 @@ namespace YC.Infrastructure.Lua
                                 EffectHandlerRole.Observer, contentInstanceId: scope, abilityId: id,
                                 completionHandlerId: completionId, continuationTarget: completion), completedTypes[index], filter);
                     }
-                    else dispatcher.Register(new LuaHandlerDefinition(subscription, eventType, "", body, EffectHandlerRole.Observer,
-                        contentInstanceId: scope, abilityId: id, completionHandlerId: completionId, continuationTarget: completion));
+                    else
+                    {
+                        string route = eventType == CityMoveEventTypeIds.CityMoveCompleted || eventType == EventCardEffectEventTypeIds.Revealed ||
+                            eventType == CityStyleSpecialActionEventTypeIds.SpecialActionCompleted ? "*" : "";
+                        dispatcher.Register(new LuaHandlerDefinition(subscription, eventType, route, body, EffectHandlerRole.Observer,
+                            contentInstanceId: scope, abilityId: id, completionHandlerId: completionId, continuationTarget: completion));
+                    }
                     registered.Add(subscription, signature);
                 }
             }

@@ -567,6 +567,11 @@ namespace YC.Presentation.Validation
                         lastBuildDefinition = match.DefinitionId;
                         lastBuildRecorded = false;
                         yield return Press(hud.ActionPanelView.BuildButton, "训练人机进入建设供应区");
+                        if (TryCurrentEffectBuild(out _) || Request != null)
+                        {
+                            RecordVisiblePaymentSummary();
+                            yield break;
+                        }
                         preparedMainAction = new PreparedMainActionContinuation
                         {
                             GameId = State.GameId,

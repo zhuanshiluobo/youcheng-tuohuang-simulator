@@ -154,8 +154,13 @@ internal sealed class GameContentBridge
         "PlayerCleanupStarted" => "diy.rule_bindings.cleanup.v1",
         "CandidateSetBuilding" => "diy.rule_bindings.candidate.v1",
         "EffectCompleted" => "diy.rule_bindings.completed.v1",
-        "RoundStarted" or "RoundEnded" or "CharacterCardCovered" or "CharacterCoverCompleted" or "CharacterUseStarting" or "CharacterUseFinished" or
-        "CollectionStarted" or "CityMoveCompleted" or "FacilityPlaced" or "FinalScoringStarted" or "PostEntranceHandRetentionStarting" => "diy.rule_bindings.events.v1",
+        "OperatorDispatchStarting" => "diy.rule_bindings.dispatch.v1",
+        "InitialEnterprisesConfirmed" or "PostEntranceHandRetentionStarting" or "RoundStarted" or "RoundEnded" or
+        "CharacterCoverStarted" or "ActionRoundStarted" or "PlayerActionWindowCompleted" or
+        "CharacterCardCovered" or "CharacterCoverCompleted" or "CharacterUseStarting" or "CharacterUseFinished" or
+        "CollectionStarted" or "CityMoveCompleted" or "EventCardRevealed" or
+        "FacilitySelectionStarting" or "FacilitySelectionEnded" or "FacilityPlaced" or "FinalScoringStarted" or
+        "EnterpriseLevelChanged" or "EnterpriseSpecialEffectCompleted" or "SpecialActionCompleted" => "diy.rule_bindings.events.v1",
         _ => throw new InvalidDataException("安装工具无法核对规则绑定入口：" + eventType)
     };
 

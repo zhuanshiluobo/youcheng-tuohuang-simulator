@@ -1,0 +1,294 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "diy.entrepreneur:pope.E00.name": {
+      "parameters": {},
+      "template": "伊万杰利斯塔十一世"
+    },
+    "diy.entrepreneur:pope.E00.description": {
+      "parameters": {},
+      "template": "你拥有7个启示标记，在游戏中其他玩家会获得启示。\n[b]启示标记不是玩家标记。在企业家牌上放置的启示标记被称为启示。其他玩家可执行启示箴言。[/b]"
+    },
+    "diy.entrepreneur:pope.E00.supply.description": {
+      "parameters": {},
+      "template": "尚未放置到企业家牌上的启示标记供应。"
+    },
+    "diy.entrepreneur:pope.proverb.action.name": {
+      "parameters": {},
+      "template": "启示箴言"
+    },
+    "diy.entrepreneur:pope.proverb.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.quick_action][b]每两回合一次：启示箴言：[/b]（该效果盖放的角色牌不能连续使用策略和计谋）\n· 将2个启示放到伊万杰利斯塔十一世上[icon:core:syntax.condition]选择手牌的1张初始角色牌盖放，伊万杰利斯塔十一世获得[icon:core:resource.score|value=1]。\n· 将3个启示放到伊万杰利斯塔十一世上[icon:core:syntax.condition]选择手牌的1张角色牌盖放，伊万杰利斯塔十一世获得[icon:core:resource.score|value=1]，4[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.E1A.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]当你使用角色牌时：[/b]在其他企业家牌上放置1个启示。"
+    },
+    "diy.entrepreneur:pope.E1B.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]当你使用角色牌时：[/b]在其他企业家牌上放置1个启示。"
+    },
+    "diy.entrepreneur:pope.E3A.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]启示箴言：[/b]该玩家获得3[icon:core:resource.gold_voucher]，你获得4[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.E3B.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每收尾阶段一次：[/b]企业家牌上每有1个启示，该玩家获得2[icon:core:resource.gold_voucher]，至多6[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.E5A.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate]失去[icon:core:resource.score|value=2]。"
+    },
+    "diy.entrepreneur:pope.E5A.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]启示箴言可以选择弃牌区的角色牌。"
+    },
+    "diy.entrepreneur:pope.E5A.action.name": {
+      "parameters": {},
+      "template": "第五日，赐以【规则】"
+    },
+    "diy.entrepreneur:pope.E5A.action.description": {
+      "parameters": {},
+      "template": "使用启示箴言，支付改为移除等量启示。"
+    },
+    "diy.entrepreneur:pope.E5B.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker]启示箴言可以选择持续留在场上的角色牌。"
+    },
+    "diy.entrepreneur:pope.E5B.action.name": {
+      "parameters": {},
+      "template": "第六日，赐以【意义】"
+    },
+    "diy.entrepreneur:pope.E5B.action.description": {
+      "parameters": {},
+      "template": "使用启示箴言，支付改为将其他企业家牌上的等量启示放置到你的企业家牌上。"
+    },
+    "diy.entrepreneur:pope.E7A.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate]使用启示箴言，支付改为将场上的等量启示放置到任意企业家牌上。"
+    },
+    "diy.entrepreneur:pope.E7A.final.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement]每个至少有3个启示的其他玩家，该玩家获得[icon:core:resource.score|value=1]，你获得[icon:core:resource.score|value=2]。若你没有启示，你获得[icon:core:resource.score|value=2]。"
+    },
+    "diy.entrepreneur:pope.E7A.action.name": {
+      "parameters": {},
+      "template": "第七日，赐以【尊严】"
+    },
+    "diy.entrepreneur:pope.E7A.action.description": {
+      "parameters": {},
+      "template": "支付4个启示[icon:core:syntax.condition]选择你的手牌或弃牌区的1张角色牌盖放。"
+    },
+    "diy.entrepreneur:pope.E7.action.entryCost": {
+      "parameters": {},
+      "template": "支付4个启示"
+    },
+    "diy.entrepreneur:pope.E7B.immediate.description": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][b]所有玩家（包括自己）[/b]选择1张手牌向你展示，然后选择将其持续留在场上或令你获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:pope.E7B.final.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement]你每有2个启示，获得[icon:core:resource.score|value=1]。若其他玩家没有启示，你获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:pope.E7B.action.name": {
+      "parameters": {},
+      "template": "第八日，在光明中行"
+    },
+    "diy.entrepreneur:pope.E7B.action.description": {
+      "parameters": {},
+      "template": "支付4个启示[icon:core:syntax.condition]下次执行特殊行动后，你可以额外执行1次主要行动。"
+    },
+    "diy.entrepreneur:pope.proverb.choose_tier": {
+      "parameters": {},
+      "template": "选择要执行的启示箴言"
+    },
+    "diy.entrepreneur:pope.proverb.other.tier2": {
+      "parameters": {
+        "pope": "player"
+      },
+      "template": "将2个启示放到{pope}的企业家牌上[icon:core:syntax.condition]选择1张初始角色牌盖放，{pope}获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:pope.proverb.other.tier3": {
+      "parameters": {
+        "pope": "player"
+      },
+      "template": "将3个启示放到{pope}的企业家牌上[icon:core:syntax.condition]选择1张角色牌盖放，{pope}获得[icon:core:resource.score|value=1]，4[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.proverb.r5a.tier2": {
+      "parameters": {},
+      "template": "移除2个启示[icon:core:syntax.condition]选择1张初始角色牌盖放，获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:pope.proverb.r5a.tier3": {
+      "parameters": {},
+      "template": "移除3个启示[icon:core:syntax.condition]选择1张角色牌盖放，获得[icon:core:resource.score|value=1]，4[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.proverb.r5b.tier2": {
+      "parameters": {},
+      "template": "将其他企业家牌上的2个启示放置到你的企业家牌上[icon:core:syntax.condition]选择1张初始角色牌盖放，获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:pope.proverb.r5b.tier3": {
+      "parameters": {},
+      "template": "将其他企业家牌上的3个启示放置到你的企业家牌上[icon:core:syntax.condition]选择1张角色牌盖放，获得[icon:core:resource.score|value=1]，4[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.proverb.r7a.tier2": {
+      "parameters": {},
+      "template": "将场上的2个启示放置到任意企业家牌上[icon:core:syntax.condition]选择1张初始角色牌盖放，获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:pope.proverb.r7a.tier3": {
+      "parameters": {},
+      "template": "将场上的3个启示放置到任意企业家牌上[icon:core:syntax.condition]选择1张角色牌盖放，获得[icon:core:resource.score|value=1]，4[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:pope.proverb.pay.pick_source": {
+      "parameters": {
+        "index": "integer",
+        "total": "integer"
+      },
+      "template": "选择第{index}/{total}个启示来源的企业家牌"
+    },
+    "diy.entrepreneur:pope.proverb.pay.pick_dest": {
+      "parameters": {
+        "index": "integer",
+        "total": "integer"
+      },
+      "template": "选择第{index}/{total}个启示放置目标的企业家牌"
+    },
+    "diy.entrepreneur:pope.proverb.cover_basic": {
+      "parameters": {},
+      "template": "选择1张初始角色牌盖放"
+    },
+    "diy.entrepreneur:pope.proverb.cover_any": {
+      "parameters": {},
+      "template": "选择1张角色牌盖放"
+    },
+    "diy.entrepreneur:pope.player.option": {
+      "parameters": {
+        "player": "player"
+      },
+      "template": "{player}"
+    },
+    "diy.entrepreneur:pope.card.option": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "{card}"
+    },
+    "diy.entrepreneur:pope.r1.cover_hand": {
+      "parameters": {},
+      "template": "选择你的手牌的1张角色牌盖放"
+    },
+    "diy.entrepreneur:pope.r1.place_revelation": {
+      "parameters": {},
+      "template": "选择要放置1个启示的其他企业家牌"
+    },
+    "diy.entrepreneur:pope.r3a.prompt": {
+      "parameters": {},
+      "template": "第三日，赐以【言语】：可选择其他企业家牌额外放置1个启示"
+    },
+    "diy.entrepreneur:pope.r3b.place.prompt": {
+      "parameters": {
+        "step": "integer"
+      },
+      "template": "第四日，赐以【价值】（放置{step}/2）：选择要放置标记的企业家牌或角色牌"
+    },
+    "diy.entrepreneur:pope.r3b.place.card_option": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "选择{card}"
+    },
+    "diy.entrepreneur:pope.r3b.place.choose_kind": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "选择在{card}上放置的标记类型"
+    },
+    "diy.entrepreneur:pope.r3b.place.kind_rev": {
+      "parameters": {},
+      "template": "放置1个启示标记"
+    },
+    "diy.entrepreneur:pope.r3b.place.kind_marker": {
+      "parameters": {},
+      "template": "放置1个玩家标记"
+    },
+    "diy.entrepreneur:pope.r3b.remove.prompt": {
+      "parameters": {
+        "step": "integer"
+      },
+      "template": "第四日，赐以【价值】（移除{step}/2）：选择要移除标记的企业家牌或角色牌"
+    },
+    "diy.entrepreneur:pope.r3b.remove.card_option": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "选择{card}"
+    },
+    "diy.entrepreneur:pope.r3b.remove.choose_kind": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "选择从{card}上移除的标记类型"
+    },
+    "diy.entrepreneur:pope.r3b.remove.kind_rev": {
+      "parameters": {},
+      "template": "移除1个启示标记"
+    },
+    "diy.entrepreneur:pope.r3b.remove.kind_marker": {
+      "parameters": {},
+      "template": "移除1个玩家标记"
+    },
+    "diy.entrepreneur:pope.r7a.quick.condition": {
+      "parameters": {},
+      "template": "支付4个启示[icon:core:syntax.condition]选择你的手牌或弃牌区的1张角色牌盖放。"
+    },
+    "diy.entrepreneur:pope.r7a.quick.cover": {
+      "parameters": {},
+      "template": "选择你的手牌或弃牌区的1张角色牌盖放"
+    },
+    "diy.entrepreneur:pope.r7b.quick.condition": {
+      "parameters": {},
+      "template": "支付4个启示[icon:core:syntax.condition]下次执行特殊行动后，你可以额外执行1次主要行动。"
+    },
+    "diy.entrepreneur:pope.r7b.pick_hand": {
+      "parameters": {},
+      "template": "第八日，在光明中行：选择1张手牌展示"
+    },
+    "diy.entrepreneur:pope.r7b.choose_fate": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "选择如何处理展示的{card}"
+    },
+    "diy.entrepreneur:pope.r7b.persist": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "将{card}持续留在场上"
+    },
+    "diy.entrepreneur:pope.r7b.give_vp": {
+      "parameters": {
+        "pope": "player"
+      },
+      "template": "令{pope}获得[icon:core:resource.score|value=1]"
+    },
+    "diy.entrepreneur:pope.E00.self_markers.detail": {
+      "parameters": {},
+      "template": "本牌上的启示标记（其他玩家可执行启示箴言）。"
+    },
+    "diy.entrepreneur:pope.revelation_slot.detail": {
+      "parameters": {},
+      "template": "你企业家牌上的启示标记（可用于执行启示箴言）。"
+    },
+    "diy.entrepreneur:pope.E3A.extra.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每玩家行动轮一次：放置启示后：[/b]你可额外放置至多1个启示至其他企业家牌上。"
+    },
+    "diy.entrepreneur:pope.E3B.marker_shift.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]当其他玩家的启示放置到你的企业家牌上后：[/b]可放置至多2个启示标记或玩家标记在企业家牌或角色牌上，之后可移除至多2个企业家牌或角色牌上的标记。"
+    }
+  }
+}

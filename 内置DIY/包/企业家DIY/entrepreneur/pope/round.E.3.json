@@ -1,0 +1,160 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.pope.round.E.3",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "伊万杰利斯塔十一世·第3回合",
+  "artwork": "artwork/pope/entrepreneurs/E3A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E3A.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.pope.E3A.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E3A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.E3A.immediate.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E3B.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.pope.E3B.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E3B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.E3B.immediate.1",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.pope.E3A.immediate.1",
+      "script": "lua/pope_stateless.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.pope.E3B.immediate.1",
+      "script": "lua/pope_stateless.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [],
+  "usageTracks": [],
+  "data": {
+    "sourceIds": [
+      "E3A",
+      "E3B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.pope.candidate.E3A",
+        "entityDefinitionId": "diy.entrepreneur.pope.round.E.3",
+        "faceId": "E3A",
+        "sourceId": "E3A",
+        "artwork": "artwork/pope/entrepreneurs/E3A.png",
+        "artworkSha256": "ea9f7f6ded01e1346fa2f612951ef0a125e9032e248e166d41c00aa9f5629867",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.pope.face.E3A"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.pope.E3A.immediate.1"
+        ]
+      },
+      {
+        "candidateId": "diy.entrepreneur.pope.candidate.E3B",
+        "entityDefinitionId": "diy.entrepreneur.pope.round.E.3",
+        "faceId": "E3B",
+        "sourceId": "E3B",
+        "artwork": "artwork/pope/entrepreneurs/E3B.png",
+        "artworkSha256": "83d594036474f4f9546861beb2dacc4ca8deecc44ef454d241c19b3103c4b2b4",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.pope.face.E3B"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.pope.E3B.immediate.1"
+        ]
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.pope.E3A.immediate.1",
+        "detailSlot": "proverb_gold",
+        "displayName": "3A·第三日，赐以【言语】",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E3A.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.pope.E3A.immediate.1",
+        "detailSlot": "extra_revelation",
+        "displayName": "3A·第三日，赐以【言语】",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E3A.extra.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.pope.E3B.immediate.1",
+        "detailSlot": "cleanup_gold",
+        "displayName": "3B·第四日，赐以【价值】",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E3B.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.pope.E3B.immediate.1",
+        "detailSlot": "marker_shift",
+        "displayName": "3B·第四日，赐以【价值】",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E3B.marker_shift.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

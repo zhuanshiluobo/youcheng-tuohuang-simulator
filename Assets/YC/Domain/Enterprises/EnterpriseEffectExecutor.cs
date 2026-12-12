@@ -51,7 +51,7 @@ namespace YC.Domain.Enterprises
             if (typeId == LuaDomainEffectTypeIds.SwitchDepartment) return new[] { "apiVersion", "player", "enterpriseItemId", "departmentItemId" };
             if (typeId == EnterpriseSpecialSelectionExecutor.UpgradeThenActivateTypeId) return new[] { "apiVersion", "player", "levels", "enterpriseItemIds" };
             if (typeId == EnterpriseSpecialSelectionExecutor.ActivateAllTypeId) return new[] { "apiVersion", "player", "unlockedByPlayer", "minLevel", "maxLevel", "enterpriseItemIds" };
-            return new[] { "apiVersion", "player", "unlockedByPlayer", "minLevel", "maxLevel", "enterpriseItemIds", "specialId", "candidateIds" };
+            return new[] { "apiVersion", "player", "targetPlayer", "unlockedByPlayer", "minLevel", "maxLevel", "enterpriseItemIds", "specialId", "candidateIds" };
         }
         public static List<string> MissingFields(string typeId, NormalizedValue args)
         {
@@ -68,7 +68,7 @@ namespace YC.Domain.Enterprises
         {
             if (args?.Kind != NormalizedValueKind.Object || args.Properties.Any(entry => !AllowedFields(typeId).Concat(new[] { "kind", "effectTypeId" }).Contains(entry.Name))) return "invalid_enterprise_arguments";
             if (Value(args, "apiVersion")?.Kind != NormalizedValueKind.Integer || !SupportsSchema(typeId, args)) return "enterprise_schema_unsupported";
-            if (Value(args, "targetPlayer") != null && (typeId != LuaDomainEffectTypeIds.UpgradeEnterprise || Number(args, "apiVersion") != 2)) return "enterprise_target_player_version_unsupported";
+            if (Value(args, "targetPlayer") != null && ((typeId != LuaDomainEffectTypeIds.UpgradeEnterprise && typeId != LuaDomainEffectTypeIds.ActivateEnterpriseSpecial) || Number(args, "apiVersion") != 2)) return "enterprise_target_player_version_unsupported";
             if ((typeId == LuaDomainEffectTypeIds.UpgradeEnterprise || typeId == UpgradeAllPlayersTypeId) && Value(args, "enterpriseItemId") != null && Value(args, "enterpriseItemIds") != null) return "enterprise_upgrade_target_ambiguous";
             if (typeId == EnterpriseDistinctUpgradeFlow.TypeId && (Value(args, "count")?.Kind != NormalizedValueKind.Integer || Number(args, "count") < 1 || Number(args, "count") > 16)) return "enterprise_distinct_count_invalid";
             foreach (var entry in args.Properties)
@@ -116,8 +116,11 @@ namespace YC.Domain.Enterprises
             return null;
         }
 
-        private static bool SupportsSchema(string type, NormalizedValue args) => Number(args, "apiVersion") == 1 || type == LuaDomainEffectTypeIds.UpgradeEnterprise && Number(args, "apiVersion") == 2;
+        private static bool SupportsSchema(string type, NormalizedValue args) => Number(args, "apiVersion") == 1 ||
+            (type == LuaDomainEffectTypeIds.UpgradeEnterprise || type == LuaDomainEffectTypeIds.ActivateEnterpriseSpecial) && Number(args, "apiVersion") == 2;
         public static int UpgradePlayer(EffectNodeRuntimeState node) => node.EffectTypeId == LuaDomainEffectTypeIds.UpgradeEnterprise && Value(node.NormalizedArguments, "targetPlayer") != null
+            ? int.TryParse(Text(node.NormalizedArguments, "targetPlayer"), NumberStyles.None, CultureInfo.InvariantCulture, out int target) ? target : -1 : node.PlayerId;
+        public static int SpecialActorPlayer(EffectNodeRuntimeState node) => node.EffectTypeId == LuaDomainEffectTypeIds.ActivateEnterpriseSpecial && Value(node.NormalizedArguments, "targetPlayer") != null
             ? int.TryParse(Text(node.NormalizedArguments, "targetPlayer"), NumberStyles.None, CultureInfo.InvariantCulture, out int target) ? target : -1 : node.PlayerId;
 
         private static bool TryValidateTargetPlayers(GameState state, out string reason)

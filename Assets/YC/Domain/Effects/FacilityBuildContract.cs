@@ -167,7 +167,7 @@ namespace YC.Domain.Effects
                 }
                 error = ""; return true;
             }
-            if (!new[] { "", "deck_select", "deck_preparing", "deck_declined", "card", "built" }.Contains(node.FlowStage) ||
+            if (!new[] { "", "build_starting", "deck_select", "deck_preparing", "deck_declined", "card", "built" }.Contains(node.FlowStage) ||
                 node.NestedEffects.Count > 0 || node.NestedGroupSizes.Count > 0) return false;
             if (IsExplicitAuto(node.NormalizedArguments) && node.FlowStage.Length > 0 && Number(node.NormalizedArguments, "cityBoardSlotIndex", -1) >= 0)
             {

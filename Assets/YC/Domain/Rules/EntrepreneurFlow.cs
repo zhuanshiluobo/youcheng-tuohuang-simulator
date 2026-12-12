@@ -137,7 +137,8 @@ namespace YC.Domain.Rules
                 }
                 foreach (var component in definition.Components)
                 {
-                    var destination = component.DestinationRole == "ability_card" ? c.State.ItemZones.Zones.Single(z => z.ParentId == item.ItemId && z.LocalZoneId == component.CarrierLocalZoneId).ZoneId : FindZone(c.State, component.DestinationRole, c.Node.PlayerId).ZoneId;
+                    var destination = component.DestinationRole == "ability_card" ? c.State.ItemZones.Zones.Single(z => z.ParentId == item.ItemId && z.LocalZoneId == component.CarrierLocalZoneId).ZoneId :
+                        component.DestinationRole == "reserve" ? FindZone(c.State, "reserve").ZoneId : FindZone(c.State, component.DestinationRole, c.Node.PlayerId).ZoneId;
                     List<ItemInstanceState> items;
                     if (component.SourceRole == "supply")
                         items = PlayerAreaPolicy.Supply(c.State, c.Node.PlayerId, component.TypeId).Where(i => i.DefinitionId == component.DefinitionId).Take(component.Quantity).Select(i => c.State.ItemZones.Items.Single(x => x.ItemId == i.ItemId)).ToList();

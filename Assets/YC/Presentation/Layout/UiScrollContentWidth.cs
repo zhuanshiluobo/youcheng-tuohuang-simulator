@@ -7,12 +7,39 @@ namespace YC.Presentation
     public sealed class UiScrollContentWidth : MonoBehaviour, ILayoutSelfController
     {
         [SerializeField] private RectTransform viewport;
+        private ScrollRect cachedScroll;
+        private bool scrollResolved;
+        private bool defaultHorizontal;
+
         public void SetLayoutHorizontal()
         {
             var rect = transform as RectTransform;
             if (rect == null || viewport == null) return;
-            rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal,
-                Mathf.Max(viewport.rect.width, LayoutUtility.GetMinWidth(rect)));
+            float viewportWidth = viewport.rect.width;
+            float minWidth = LayoutUtility.GetMinWidth(rect);
+            rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, Mathf.Max(viewportWidth, minWidth));
+            if (!scrollResolved)
+            {
+                cachedScroll = viewport.GetComponentInParent<ScrollRect>();
+                if (cachedScroll != null && cachedScroll.content == rect)
+                    defaultHorizontal = cachedScroll.horizontal;
+                else
+                    cachedScroll = null;
+                scrollResolved = true;
+            }
+            if (cachedScroll != null)
+            {
+                bool shouldScroll = defaultHorizontal || (viewportWidth > 0f && minWidth > viewportWidth + 0.5f);
+                if (cachedScroll.horizontal != shouldScroll)
+                {
+                    cachedScroll.horizontal = shouldScroll;
+                    if (!shouldScroll)
+                    {
+                        cachedScroll.StopMovement();
+                        cachedScroll.horizontalNormalizedPosition = 0f;
+                    }
+                }
+            }
         }
         public void SetLayoutVertical() { }
 #if UNITY_EDITOR

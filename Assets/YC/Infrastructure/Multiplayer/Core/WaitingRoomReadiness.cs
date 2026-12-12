@@ -168,6 +168,9 @@ namespace YC.Infrastructure.Multiplayer
                 if (slot.Occupant == null) continue;
                 if (slot.Occupant.IsBot)
                 {
+                    if (room.Configuration?.ActiveRuleModeIds != null &&
+                        System.Linq.Enumerable.Contains(room.Configuration.ActiveRuleModeIds, "entrepreneur"))
+                    { reason = RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode; return false; }
                     if (!BotSeatProfileCatalog.TryValidate(slot.Occupant.BotProfile, out _))
                     { reason = "人机席位配置无效。"; return false; }
                     continue;

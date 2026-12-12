@@ -29,6 +29,7 @@ namespace YC.Domain.Effects
     {
         public const string Activated = "CityStyleSpecialActionActivated";
         public const string CleanupStarted = "PlayerCleanupStarted";
+        public const string SpecialActionCompleted = "SpecialActionCompleted";
     }
 
     public static class CityStyleCandidateKinds
@@ -334,7 +335,23 @@ namespace YC.Domain.Effects
             {
                 new NormalizedValueEntry { Name = "outcome", Value = NormalizedValue.CreateString("completed") },
                 new NormalizedValueEntry { Name = "specialActionId", Value = NormalizedValue.CreateString(actionId) }
-            }));
+            })).AddEvent(new EffectEventRequest
+            {
+                EventId = StableIdFactory.Create("event", context.Node.EffectId, CityStyleSpecialActionEventTypeIds.SpecialActionCompleted, actionId),
+                EventType = CityStyleSpecialActionEventTypeIds.SpecialActionCompleted,
+                SourceEffectId = context.Node.EffectId,
+                OwnerNodeId = context.Node.EffectId,
+                RouteKey = actionId,
+                TargetEntityId = actionId,
+                PlayerId = context.Node.PlayerId,
+                ResponseKind = RuleEventResponseKind.Effects,
+                Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry { Name = "playerId", Value = NormalizedValue.CreateInteger(context.Node.PlayerId) },
+                    new NormalizedValueEntry { Name = "actionId", Value = NormalizedValue.CreateString(actionId) },
+                    new NormalizedValueEntry { Name = "sourceKind", Value = NormalizedValue.CreateString("city_style") }
+                })
+            });
         }
 
         private EffectStepResult ExecuteScriptStep(EffectExecutionContext context)

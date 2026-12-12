@@ -118,7 +118,7 @@ namespace YC.Domain.Rules
                         !new[] { "reserve", "retired" }.Contains(g.UnselectedEntityDestination)) throw new InvalidOperationException("entrepreneur_candidates_invalid:" + g.GroupId);
                 }
                 if (d.Components.Any(c => c == null || string.IsNullOrEmpty(c.EntryId) || string.IsNullOrEmpty(c.DefinitionId) || ItemTypeRegistry.CreateBuiltIn().Find(c.TypeId) == null || c.Quantity < 1 ||
-                    (c.DestinationRole != "supply" && c.DestinationRole != "ability_card")) || d.Components.Select(c => c.EntryId).Distinct().Count() != d.Components.Count)
+                    (c.DestinationRole != "supply" && c.DestinationRole != "ability_card" && c.DestinationRole != "reserve")) || d.Components.Select(c => c.EntryId).Distinct().Count() != d.Components.Count)
                     throw new InvalidOperationException("entrepreneur_components_invalid:" + d.DefinitionId);
             }
         }

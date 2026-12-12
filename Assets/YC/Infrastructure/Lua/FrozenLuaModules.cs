@@ -21,6 +21,7 @@ namespace YC.Infrastructure.Lua
         {
             internal string Id, Version, Path, Hash, Source;
         }
+        private readonly HashSet<string> assembledModuleTargets = new HashSet<string>(StringComparer.Ordinal);
         private void LoadFrozenModules(JObject manifest)
         {
             var catalogToken = manifest["luaModules"]; var bindingsToken = manifest["scriptDependencies"];
@@ -59,6 +60,7 @@ namespace YC.Infrastructure.Lua
             foreach (var token in bindings)
             {
                 var binding = (JObject)token; string target = ModuleText(binding, "script");
+                if (assembledModuleTargets.Contains(target)) continue;
                 var aliases = new HashSet<string>(StringComparer.Ordinal); var used = new HashSet<string>(StringComparer.Ordinal);
                 var source = new StringBuilder("-- " + FrozenLuaModuleProtocol.Version + "\nlocal Shared = {}\n");
                 foreach (var dependency in (JArray)binding["modules"])
@@ -76,6 +78,7 @@ namespace YC.Infrastructure.Lua
                 string assembled = source.ToString();
                 new Script(CoreModules.None).LoadString(assembled, null, target); // 只编译，执行仍受正式宿主的同一沙箱/预算约束。
                 scripts[target] = assembled;
+                assembledModuleTargets.Add(target);
             }
         }
         private static JObject ModuleShape(JToken token, params string[] fields)

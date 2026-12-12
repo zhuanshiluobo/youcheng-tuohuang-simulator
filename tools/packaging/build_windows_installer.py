@@ -260,9 +260,14 @@ def read_diy_release(path, game, tool, output):
                 'PlayerCleanupStarted': 'diy.rule_bindings.cleanup.v1',
                 'CandidateSetBuilding': 'diy.rule_bindings.candidate.v1',
                 'EffectCompleted': 'diy.rule_bindings.completed.v1',
-                **{event: 'diy.rule_bindings.events.v1' for event in ('RoundStarted', 'RoundEnded', 'CharacterCardCovered',
-                    'CharacterCoverCompleted', 'CharacterUseStarting', 'CharacterUseFinished', 'CollectionStarted', 'CityMoveCompleted', 'FacilityPlaced', 'FinalScoringStarted',
-                    'PostEntranceHandRetentionStarting')},
+                'OperatorDispatchStarting': 'diy.rule_bindings.dispatch.v1',
+                **{event: 'diy.rule_bindings.events.v1' for event in (
+                    'InitialEnterprisesConfirmed', 'PostEntranceHandRetentionStarting',
+                    'RoundStarted', 'RoundEnded', 'CharacterCoverStarted', 'ActionRoundStarted', 'PlayerActionWindowCompleted',
+                    'CharacterCardCovered', 'CharacterCoverCompleted', 'CharacterUseStarting', 'CharacterUseFinished',
+                    'CollectionStarted', 'CityMoveCompleted', 'EventCardRevealed',
+                    'FacilitySelectionStarting', 'FacilitySelectionEnded', 'FacilityPlaced', 'FinalScoringStarted',
+                    'EnterpriseLevelChanged', 'EnterpriseSpecialEffectCompleted', 'SpecialActionCompleted')},
             }
             for kind, collection, identity in (('模式', 'ruleModes', 'modeId'), ('扩展', 'expansions', 'expansionId')):
                 for scope in package.get(collection, []):

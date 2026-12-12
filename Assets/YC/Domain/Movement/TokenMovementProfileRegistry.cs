@@ -24,7 +24,7 @@ namespace YC.Domain.Movement
             var parent = item == null ? null : InfluenceSubjectQuery.GetMapParent(state, item.ZoneId);
             return parent?.TemplateId == "core.zone.map_location" ? parent.LocalZoneId : "";
         }
-        internal static string LocationForZone(GameState state, string zoneId)
+        public static string LocationForZone(GameState state, string zoneId)
         {
             var zone = state.ItemZones.Zones.SingleOrDefault(z => z.ZoneId == zoneId && z.TemplateId == "core.zone.map_tokens");
             return zone == null ? "" : state.ItemZones.Zones.SingleOrDefault(z => z.ZoneId == zone.ParentId && z.TemplateId == "core.zone.map_location")?.LocalZoneId ?? "";

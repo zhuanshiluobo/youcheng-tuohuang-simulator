@@ -59,28 +59,33 @@ namespace YC.Domain.Effects
         }
 
         public List<string> Apply(EffectExecutionContext context, string kind, IEnumerable<string> legal,
-            string sourceItemId = "", int targetPlayerId = 0, List<NormalizedValue> specialOptions = null)
-            => Apply(context.State, context.Node, context.Node.PlayerId, kind, legal, sourceItemId, targetPlayerId, specialOptions);
+            string sourceItemId = "", int targetPlayerId = 0, List<NormalizedValue> specialOptions = null,
+            IEnumerable<string> defaultCandidates = null, int executingPlayerOverride = 0)
+            => Apply(context.State, context.Node, executingPlayerOverride > 0 ? executingPlayerOverride : context.Node.PlayerId,
+                kind, legal, sourceItemId, targetPlayerId, specialOptions, defaultCandidates);
 
         public List<string> Apply(GameState state, EffectNodeRuntimeState node, int executingPlayerId, string kind,
-            IEnumerable<string> legal, string sourceItemId = "", int targetPlayerId = 0, List<NormalizedValue> specialOptions = null)
+            IEnumerable<string> legal, string sourceItemId = "", int targetPlayerId = 0, List<NormalizedValue> specialOptions = null,
+            IEnumerable<string> defaultCandidates = null)
         {
             var pool = legal as List<string> ?? legal.ToList();
-            if (pool.Count == 0 || !Has(kind)) return pool;
+            var defaults = defaultCandidates == null ? pool : (defaultCandidates as List<string> ?? defaultCandidates.ToList());
+            if (pool.Count == 0 || !Has(kind)) return defaults;
             var registrations = ActivePolicies(state, executingPlayerId, kind);
-            if (!registrations.HasMatchingRegistration(kind)) return pool;
+            if (!registrations.HasMatchingRegistration(kind)) return defaults;
             var facts = Object("stateRevision", NormalizedValue.CreateInteger(state.EffectRuntime.StateRevision),
                 "effectTypeId", NormalizedValue.CreateString(node.EffectTypeId),
                 "sourceId", NormalizedValue.CreateString(node.SourceId), "sourceItemId", NormalizedValue.CreateString(sourceItemId),
                 "targetPlayerId", NormalizedValue.CreateInteger(targetPlayerId == 0 ? executingPlayerId : targetPlayerId),
                 "reasonId", NormalizedValue.CreateString(Text(node.NormalizedArguments, "reasonId")),
-                "causeKind", NormalizedValue.CreateString(Text(node.NormalizedArguments, "causeKind")));
+                "causeKind", NormalizedValue.CreateString(Text(node.NormalizedArguments, "causeKind")),
+                "itemTypeId", NormalizedValue.CreateString(Text(node.NormalizedArguments, "itemTypeId")));
             var draft = new CandidateSetDraft {
                 CandidateSetId = StableIdFactory.Create("candidate", state.GameId, node.EffectId, kind, sourceItemId,
                     executingPlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     state.EffectRuntime.StateRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 Version = 1, CandidateKind = kind, SourceEffectId = node.EffectId, ExecutingPlayerId = executingPlayerId,
-                CandidatePoolIds = pool, DefaultCandidateIds = pool, CurrentIds = pool, Context = facts, SpecialOptions = specialOptions
+                CandidatePoolIds = pool, DefaultCandidateIds = defaults, CurrentIds = new List<string>(defaults), Context = facts, SpecialOptions = specialOptions
             };
             var result = new CandidateSetResolver().Resolve(state, draft, registrations);
             if (!result.Succeeded) throw new InvalidOperationException(result.FaultCode + ":" + result.Diagnostic);

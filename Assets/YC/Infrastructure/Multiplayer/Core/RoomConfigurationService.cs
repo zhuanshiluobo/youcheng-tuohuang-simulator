@@ -38,6 +38,13 @@ namespace YC.Infrastructure.Multiplayer
             }
         }
 
+        public bool AllowsBots(GameRuleConfiguration configuration)
+        {
+            if (configuration == null || configuration.ActiveRuleModeIds.Contains("entrepreneur")) return false;
+            if (content is IRoomBotPolicyProvider policy && !policy.AllowsBots(configuration)) return false;
+            return true;
+        }
+
         public RoomConfigurationResult ChangeConfiguration(RoomState room, ChangeRoomConfigurationRequest request) =>
             Execute(room, request, true, () =>
             {
@@ -47,7 +54,8 @@ namespace YC.Infrastructure.Multiplayer
                 next.AdditionalRuleModeIds = request.AdditionalRuleModeIds == null || request.AdditionalRuleModeIds.Count == 0
                     ? null : new List<string>(request.AdditionalRuleModeIds);
                 next.EnabledExpansionIds = request.EnabledExpansionIds == null ? null : new List<string>(request.EnabledExpansionIds);
-                next.PlayerCount = room.PlayerCount;
+                bool stripBots = !AllowsBots(next) && room.SeatSlots.Exists(s => s?.Occupant?.IsBot == true);
+                next.PlayerCount = stripBots ? room.Seats.Count(p => p != null && !p.IsBot) : room.PlayerCount;
                 next.OfficialPreparationContract = (content as IRoomOfficialPreparationProvider)?.NewGamePreparationContract(next);
                 string reason;
                 if (content is IRoomContentLockProvider)
@@ -57,7 +65,7 @@ namespace YC.Infrastructure.Multiplayer
                 next.AdditionalRuleModeIds?.Sort(StringComparer.Ordinal);
                 var previous = new List<string>(room.Configuration.EnabledExpansionIds);
                 previous.Sort(StringComparer.Ordinal);
-                if (next.MapId == room.Configuration.MapId && next.RuleModeId == room.Configuration.RuleModeId &&
+                if (!stripBots && next.MapId == room.Configuration.MapId && next.RuleModeId == room.Configuration.RuleModeId &&
                     string.Join("|", next.AdditionalRuleModeIds ?? new List<string>()) == string.Join("|", (room.Configuration.AdditionalRuleModeIds ?? new List<string>()).OrderBy(id => id, StringComparer.Ordinal)) &&
                     next.OfficialPreparationContract == room.Configuration.OfficialPreparationContract &&
                     string.Join("|", previous) == string.Join("|", next.EnabledExpansionIds)) return string.Empty;
@@ -70,6 +78,17 @@ namespace YC.Infrastructure.Multiplayer
                 if (content != null && !content.TryValidate(next, out reason)) return reason;
                 if (content == null && next.RuleModeId != "standard") return "content_not_ready";
                 next.ContentPackHash = content?.GetContentPackHash(next) ?? string.Empty;
+                if (stripBots)
+                {
+                    foreach (var slot in room.SeatSlots)
+                    {
+                        if (slot?.Occupant != null && slot.Occupant.IsBot && slot.Occupant.PlayerId != room.HostPlayerId)
+                        {
+                            slot.Occupant = null;
+                            slot.Status = "open";
+                        }
+                    }
+                }
                 room.Configuration = next;
                 var host = FindSlot(room, room.HostPlayerId)?.Occupant;
                 if (host != null) { host.ContentPackHash = next.ContentPackHash; host.RuleContractVersion = next.RuleContractVersion; }
@@ -219,6 +238,8 @@ namespace YC.Infrastructure.Multiplayer
                 if (!VersionsMatch(room.Configuration, slot.Occupant)) { reasonCode = "content_version_mismatch"; return false; }
                 if (slot.Occupant.IsBot)
                 {
+                    if (!AllowsBots(room.Configuration))
+                    { reasonCode = RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode; return false; }
                     if (!BotSeatProfileCatalog.TryValidate(slot.Occupant.BotProfile, out _))
                     { reasonCode = "room_protocol_mismatch"; return false; }
                     continue;
@@ -286,6 +307,7 @@ namespace YC.Infrastructure.Multiplayer
         public RoomConfigurationResult AddBotPlayer(RoomState room, AddBotRoomPlayerRequest request) =>
             Execute(room, request, true, () =>
             {
+                if (!AllowsBots(room.Configuration)) return RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode;
                 if (request.SeatIndex < 0 || request.SeatIndex >= 4) return "room_protocol_mismatch";
                 var slot = room.SeatSlots[request.SeatIndex];
                 if (slot.Status != "open" || slot.Occupant != null) return "seat_occupied";
@@ -327,6 +349,7 @@ namespace YC.Infrastructure.Multiplayer
         public RoomConfigurationResult UpdateBotPlayer(RoomState room, UpdateBotRoomPlayerRequest request) =>
             Execute(room, request, true, () =>
             {
+                if (!AllowsBots(room.Configuration)) return RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode;
                 if (request.SeatIndex < 0 || request.SeatIndex >= 4) return "room_protocol_mismatch";
                 var slot = room.SeatSlots[request.SeatIndex];
                 if (slot.Occupant == null || !slot.Occupant.IsBot || slot.Occupant.PlayerId == room.HostPlayerId)

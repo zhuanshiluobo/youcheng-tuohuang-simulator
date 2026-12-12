@@ -150,6 +150,7 @@ end
 | `Global.Map.GetCitiesAt(locationId)` | 地点 ID → 此处城市数组 |
 | `Global.Map.IsRoad(routeId)` | 路线 ID → 是否为道路 |
 | `Global.Map.FindInfluences(filter?)` | 下表过滤器 → 影响力实例数组 |
+| `Global.Map.GetShortestDistances(options)` | `{ targets = {...}, graphMode? = 'node'\|'location', roadShortcut? = false, fromNode? = ... }` → `{ distances = {...}, nextNodes = {...}, distance? = N }`（通用开放地图最短步数与首步邻接节点查询；`roadShortcut=true` 时有公路覆盖的航道在连通地点间记 1 步且不经过航道节点） |
 | `Global.Content.GetDefinition(id)` | 定义 ID → 内容定义快照 |
 | `Global.Content.GetInstance(id)` | 物品实例 ID → 实例快照 |
 | `Global.Content.FindZones(filter?)` | 下表过滤器 → 区域数组 |
@@ -427,7 +428,7 @@ UI：替代分配页 → 必要时选择真实消耗实例 → 确认／放弃�
 
 | API | 字段：类型、范围、默认及作用 | 预期 UI 操作页面顺序 |
 | --- | --- | --- |
-| `Effect.ChooseResources` | 必填 `player`、`amount` 整数 1～99；没有资源种类自定义参数 | 三种基础资源数量分配页 → 合计恰好 amount → 确认 → 真正获得资源；不含至纯源石／金券 |
+| `Effect.ChooseResources` | 必填 `player`、`amount` 整数 1～99；可选 `targetPlayer` 指定实际回答并获得资源的玩家（默认 `player`）；没有资源种类自定义参数 | 三种基础资源数量分配页（由 `targetPlayer` 回答） → 合计恰好 amount → 确认 → `targetPlayer` 真正获得资源；不含至纯源石／金券 |
 | `Effect.SellResource` 批量 | 必填 `apiVersion=2,player,saleMode='batch',pricePolicy='core.resource_sale'`；可选 `interactionType`（默认 `lua.choice`）、`promptKey`（省略为 `effect.resource.sell`；当前正式内容统一显式用 `core:interaction.sale.batch`） | 统一出售数量页 → 调整源岩／源石碎片／异铁／至纯源石四行、查看单价及预计收益 → 确认本批；全 0 结束 |
 | `Effect.SellResource` 全部某资源 | 必填 `apiVersion=1,player,targetPlayer,resourceType,saleMode='all',unitPrice`；类型限三种基础资源，单价 1～99 | 无独立页面，读取指定玩家该资源钱包总量，清零并增加金券；不是按扣除预留后的可用量结算 |
 | `Effect.Collect` | 必填 `apiVersion=1,player,scope='extra'`；目前无其他 scope | 地图额外采集选点／选路 → 需要付路费时选择费用及收款方 → 核对并确认 → 采集及响应；城市离图时仅可选免费采集点，不选择航道或收款方 |
@@ -738,6 +739,7 @@ Effect.MoveItem({
 | `Effect.MoveFacilityCard` 普通转移 | `apiVersion=2,player,itemRefs,expectedSource,destination,insertion,operationProfileId='core.facility_card_transfer'`；`requiredCount?` 非负整数、`carrierPolicy?='preserve'`。itemRefs 每项 `{itemId=真实ID}`；源 `{zoneId,slotId?}`；目的 `{zoneId}`；insertion 同前 | 无选择页；复验后移动 |
 | `Effect.MoveFacilityCard` 回底补槽 | `apiVersion=4,player,operation='cycle_supply',selector={mode='explicit',itemIds={单枚ID},expectedSource={zoneId,slotId?}}` | 无选择页；供应顶牌回底 → 仅原槽实际为空时补牌；下层仍在不补 |
 | `Effect.ProtectFromEntranceDiscard` | `itemIds` 为当前玩家的手牌实例 ID 数组，多个响应的保护名单取并集 | 用于 `PostEntranceHandRetentionStarting`。受保护牌保留在手中，达到五张时自动移出其余手牌 |
+| `Effect.SkipEventCardChoice` | 必填 `apiVersion=1,player` | 仅用于 `EventCardRevealed` 响应子树中。保留已翻开回盒的事件牌与地图资源点标记，直接跳过本次事件牌奖励选项交互／零选项立即结算，事件节点以 `outcome='choice_skipped'` 正常完成 |
 | `Effect.MoveCharacterCard` | `apiVersion=2,player,itemRefs,expectedSource,destination,insertion={kind='unordered'},operationProfileId='core.character_card_transfer'`；`requiredCount?`、`carrierPolicy?='preserve'`、`reveal?=false`。引用结构同上 | 无选牌／选玩家页；等待真实在途角色与载物退出 → 转移 → 必要交接／展示响应 |
 | `Effect.ReturnCityStyleMarker` | `apiVersion=2,player,selector={mode='explicit',itemIds={单枚真实标记ID},expectedSource={zoneId,slotId?}}` | 无选择页；明确返还；结果 `changed/markerItemId` |
 | `Effect.OperatePlayerMarker` | `apiVersion=1,player,operation='transfer',selector,destination,insertion,requiredCount`；selector 仅 explicit；其他结构同 v4 单组，`carrierPolicy?='preserve'`；包装固定玩家标记 profile | 无选择页；明确移动并同步当前资格；结果 `changed/movedCount/movedItemIds` |
@@ -768,7 +770,9 @@ Effect.MoveItem({
 | `Effect.UpgradeEnterprise` | `enterpriseItemId` 单实例或 `enterpriseItemIds` 无重复候选数组，二选一；`levels` 正整数。v2 可另给 `targetPlayer`（默认 player），指定实际被升级玩家 | 显式目标直接逐级升级／每级到达奖励；列表多项先企业选择，单项自动定目标，空集结束。v2 由发起者选企业，目标玩家处理自己的奖励 |
 | `Effect.ChangeEnterpriseLevel` | 必填 `enterpriseItemId`、非零整数 `levelDelta`、布尔 `resolveArrivalReward`；true 结算到达奖励，false 只改等级 | 无选企业页；改级 → 必要到达奖励子页面 |
 | `Effect.SwitchDepartment` | 必填 `enterpriseItemId`；可选 `departmentItemId` 为具体科室板实例 | 明确科室直接切；省略则科室板选择页（单项也确认）→ 新科室当前等级奖励；无合法项结束 |
-| `Effect.ActivateEnterpriseSpecial` | 必填 `unlockedByPlayer` 为解锁资格玩家；`minLevel?=1,maxLevel?=5` 均 1～5 且前者≤后者；`enterpriseItemIds?` 无重复企业范围；`candidateIds?` 无重复正式特效候选 ID；`specialId?` 为指定特效 | 指定 specialId 时必须同时给恰好一家 enterpriseItemIds，跳过选择直接发动；否则特效选择页（单项也选择）→ 正文及响应 |
+| `Effect.ActivateEnterpriseSpecial` | 必填 `unlockedByPlayer` 为解锁资格玩家；v2 可另给 `targetPlayer`（默认 `player`）指定实际选择并执行该企业特效的玩家；`minLevel?=1,maxLevel?=5` 均 1～5 且前者≤后者；`enterpriseItemIds?` 无重复企业范围；`candidateIds?` 无重复正式特效候选 ID；`specialId?` 为指定特效 | 指定 specialId 时必须同时给恰好一家 enterpriseItemIds，跳过选择直接发动；否则特效选择页（由 `targetPlayer` 回答，单项也选择；无候选直接按 `no_candidates` 结束）→ 正文及响应 |
+| `Effect.ReleaseUnselectedEnterprises` | 仅在开局企业分发公开后（如 `InitialEnterprisesConfirmed`）可用；必填 `apiVersion=1,player` | 无页面；将开局选企业时弃入 `box_secret_retired` 的企业合作板移回公开 `box_reserve`，使剩余企业池（未发牌＋各玩家弃选）统一可在 `box_reserve` 中读取 |
+| `Effect.ActivateEnterpriseBoard` | 仅在开局企业分发公开后可用；必填 `apiVersion=1,player,enterpriseItemId` | 将指定企业合作板移入场上 `core.zone.enterprise_display`（并将该企业板 `ownerSubject` 记为 `player`）、为全体玩家建好空的 `cooperation_<pid>` 轨道（不自动放玩家标记，需放 0 级标记时另行调用 `Effect.OperatePlayerMarker`），并自动激活该企业的条件组件（如罗德岛干员牌堆移入并洗牌、莱茵生命科室板移入并由 `player` 选择初始当前科室） |
 
 `levels` 不限于 1 的接口可以逐级升级；`Flow.UpgradeEnterpriseForAllPlayers` 单独仅支持 1。升级封顶、缺合作标记或来源变化须读实际结果，不凭请求的 levels 发额外奖励。v2 升级结果区分 `initiatingPlayerId/targetPlayerId` 及真实升级收据；移动企业标记不等于调用升级。
 
@@ -793,9 +797,9 @@ Effect.MoveItem({
 | `Effect.InvokeAction` | 必填 `apiVersion=1,player,itemId,actionId`；可选布尔 `omitEntryCost/omitEntryAfterEffects/omitMainAction` 均默认 false；精确调用当前玩家真实来源上的已登记行动，无需额外调用许可，逐字段说明见第 9.3.1 节 | 无选来源页 → 未省略的入口费用／条件及其页面 → 正常次数／占用结算 → 行动正文及其页面 → 未省略的入口后置效果 → 必要的主要行动额度消费；页面由实际执行的效果决定 |
 | `Effect.ScheduleCleanupObligation` | 必填 `apiVersion=1,player,handlerRef,dueRound,context`；handlerRef 是本来源已登记处理器，dueRound 正整数，context 普通对象；要求 `cleanup.defer:<handlerRef>` 权限 | 登记时无页面；到指定回合该玩家收尾窗口 → 执行处理器返回的业务页面 |
 | `Effect.GrantReward` | 必填 `apiVersion=1,player,definitionId,typeId,count,recipientPlayer,destination,operationId`；count 1～16；typeId=`core.award_card`；destination=`core.zone.player_rewards`；definitionId/typeId/operationId 为非空≤128字符字符串，operationId 为本次稳定操作键 | 无选择页；生成指定奖励交付目标玩家 → 获得奖励响应 |
-| `Effect.CreateMapToken` | 必填 `apiVersion=1,player,definitionId,sourceItemId,destinationLocationId,operationProfileId='core.adjacent_location_token_move'`；definitionId 为已登记组件，sourceItemId 须匹配真实来源，地点须已开放且存在资源点标记 | 无选择页；创建合法地图 Token；同一来源已存在对应 Token 时返回该 tokenItemId，不重复生成 |
+| `Effect.CreateMapToken` | 必填 `apiVersion=1,player,definitionId,sourceItemId,destinationLocationId,operationProfileId='core.adjacent_location_token_move'`；definitionId 为已登记组件，sourceItemId 须匹配真实来源，地点须已开放且存在资源点标记 | 无选择页；创建合法地图 Token；同一来源已存在对应 Token 时返回该 tokenItemId，不重复生成。任何位于地点 `core.zone.map_tokens` 区域的 Token 组件若声明了 `artwork`，地图层会自动按标准指示物世界尺寸等比渲染其贴图 |
 | `Effect.ActivateCityStyleSpecial` | 必填 `apiVersion=1,player,specialActionId,declarationMarkerId,activationSource`；实际样式行动和宣告标记；activationSource 只接受 `public_style/immediate`，分别对应合法公共样式调用／即时发动合同 | 无选样式页 → 入口条件／付款 → 特殊行动正文；不凭填写来源免印刷费用 |
-| `Effect.RollDice` | 必填 `apiVersion=1,player,count=1,sides=6`；当前只支持单枚六面骰 | 无操作页；Host 投骰，返回 `{diceResult=1到6}`；后续按点数创建的页面属于续接效果 |
+| `Effect.RollDice` | 必填 `apiVersion=1,player,count=1,sides`；`sides` 支持 `1～1000` 整数（基于对局确定性随机种子生成 `1..sides`） | 无操作页；Host 投骰，返回 `{diceResult=1到sides}`；后续按点数创建的页面属于续接效果 |
 
 `GrantReward` 要求真实来源声明精确 `reward.grant:<definitionId>:core.award_card:<最大数1～16>:<self/other/any>:core.zone.player_rewards`，并且奖励定义 acquisitionPolicy 为 `content_granted`。`RecycleCharacterCover/BindCharacterToFacility/CreateMapToken/ActivateCityStyleSpecial` 等会核对真实调用祖先；填写 sourceItemId 或复制 payload 都不能伪造资格。
 

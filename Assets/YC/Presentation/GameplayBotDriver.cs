@@ -97,7 +97,11 @@ namespace YC.Presentation
                 .OrderBy(seat => seat.PlayerId)
                 .ToList() ?? new List<PlayerSeat>();
 
-            if (botSeats.Count == 0 || !BotMatchController.CanDriveBots(launchMode))
+            bool entrepreneurEnabled = launchContext?.RuleConfiguration?.ActiveRuleModeIds != null &&
+                launchContext.RuleConfiguration.ActiveRuleModeIds.Contains("entrepreneur") ||
+                session?.State != null && YC.Domain.Rules.EntrepreneurFlow.Enabled(session.State);
+
+            if (botSeats.Count == 0 || entrepreneurEnabled || !BotMatchController.CanDriveBots(launchMode))
             {
                 return;
             }

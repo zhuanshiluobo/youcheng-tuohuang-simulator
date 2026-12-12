@@ -55,6 +55,7 @@ namespace YC.Domain.Rules
         public const string Before = "beforeDistribution";
         public const string Middle = "betweenDistributionAndConfirmation";
         public const string After = "afterConfirmation";
+        public const string AfterConfirmationEvent = "InitialEnterprisesConfirmed";
         public const string Version = "1.0.0";
 
         public static void Register(EffectRegistry registry)
@@ -118,10 +119,28 @@ namespace YC.Domain.Rules
                     return EffectStepResult.Failed("preparation_step_failed");
                 if (context.ChildNodes.Any(child => child.Status != EffectNodeStatus.Completed))
                     return EffectStepResult.NoProgress("等待准备步骤及其子效果完成。");
-                Set(node, "nextStep", NormalizedValue.CreateInteger(Number(node.ContinuationData, "nextStep") + 1));
+                if (node.FlowStage == "waiting_step")
+                    Set(node, "nextStep", NormalizedValue.CreateInteger(Number(node.ContinuationData, "nextStep") + 1));
             }
             int index = Number(node.ContinuationData, "nextStep");
-            if (index == steps.Count) return EffectStepResult.Completed().WithFlowStage("finished");
+            if (index == steps.Count)
+            {
+                if (window == After && node.FlowStage != "awaiting_after_event" && context.Registry.HasEventSubscribers(AfterConfirmationEvent))
+                {
+                    Set(node, "afterEventDispatched", NormalizedValue.CreateBoolean(true));
+                    return EffectStepResult.Continue("awaiting_after_event").AddEvent(new EffectEventRequest
+                    {
+                        EventId = StableIdFactory.Create("event", node.EffectId, AfterConfirmationEvent),
+                        EventType = AfterConfirmationEvent,
+                        PlayerId = node.PlayerId,
+                        SourceEffectId = node.EffectId,
+                        OwnerNodeId = node.EffectId,
+                        ResponseKind = RuleEventResponseKind.Effects,
+                        Payload = Object("playerOrder", NormalizedValue.CreateArray(order.Select(id => NormalizedValue.CreateInteger(id)).ToList()))
+                    });
+                }
+                return EffectStepResult.Completed().WithFlowStage("finished");
+            }
             if (index < 0 || index > steps.Count) return EffectStepResult.Failed("preparation_step_index_invalid");
             var step = steps[index];
             if (!context.Registry.TryGetPreparationStep(step, out _)) return EffectStepResult.Failed("preparation_step_unregistered:" + step.StepId);
@@ -182,13 +201,16 @@ namespace YC.Domain.Rules
                 if (empty) diagnostic = string.Empty;
                 return empty;
             }
+            string window = Text(node.NormalizedArguments, "window");
             int index = Number(node.ContinuationData, "nextStep", -1);
             bool finished = node.FlowStage == "finished";
-            if (index < 0 || index > steps.Count || finished && index != steps.Count ||
-                !finished && (node.FlowStage != "waiting_step" || index >= steps.Count)) return false;
-            int activeCount = finished ? steps.Count : index + 1;
+            bool afterEventDispatched = Flag(node.ContinuationData, "afterEventDispatched");
+            bool awaitingAfterEvent = window == After && node.FlowStage == "awaiting_after_event" && afterEventDispatched;
+            if (afterEventDispatched && window != After) return false;
+            if (index < 0 || index > steps.Count || (finished || awaitingAfterEvent) && index != steps.Count ||
+                !finished && !awaitingAfterEvent && (node.FlowStage != "waiting_step" || index >= steps.Count)) return false;
+            int activeCount = finished || awaitingAfterEvent ? steps.Count : index + 1;
             int cursor = 0, groupCount = 0;
-            string window = Text(node.NormalizedArguments, "window");
             for (int i = 0; i < activeCount; i++)
             {
                 var step = steps[i];
@@ -215,10 +237,23 @@ namespace YC.Domain.Rules
                         step.Execution != "once" && child.Visibility != GameStateVisibilityPolicy.Owner ||
                         step.Execution == "eachIndependent" && groups[0].ChildEffectIds[p] != id ||
                         i < index && child.Status != EffectNodeStatus.Completed ||
-                        finished && child.Status != EffectNodeStatus.Completed) return false;
+                        (finished || awaitingAfterEvent) && child.Status != EffectNodeStatus.Completed) return false;
                 }
             }
-            if (cursor != node.ChildEffectIds.Count || node.ChildSchedulingGroups.Count != groupCount) return false;
+            if (!afterEventDispatched)
+            {
+                if (cursor != node.ChildEffectIds.Count || node.ChildSchedulingGroups.Count != groupCount) return false;
+            }
+            else
+            {
+                if (cursor > node.ChildEffectIds.Count || node.ChildSchedulingGroups.Count != groupCount) return false;
+                for (int c = cursor; c < node.ChildEffectIds.Count; c++)
+                {
+                    var eventChild = state.EffectRuntime.EffectNodes.Find(item => item.EffectId == node.ChildEffectIds[c]);
+                    if (eventChild == null || eventChild.ParentEffectId != node.EffectId ||
+                        finished && eventChild.Status != EffectNodeStatus.Completed) return false;
+                }
+            }
             diagnostic = string.Empty;
             return true;
         }

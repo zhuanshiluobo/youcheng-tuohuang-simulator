@@ -52,25 +52,30 @@ namespace YC.Infrastructure.Lua
     {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly Dictionary<string, byte[]> files;
+        private readonly Dictionary<string, byte[]> fileHashes;
         public string ContentHash { get; }
         public long TotalBytes { get; }
         public IReadOnlyList<string> Paths { get; }
         private DiyFrozenFiles(Dictionary<string, byte[]> files, long bytes)
         {
             this.files = files; TotalBytes = bytes;
+            fileHashes = new Dictionary<string, byte[]>(files.Count, StringComparer.Ordinal);
             Paths = Array.AsReadOnly(files.Keys.OrderBy(x => x, StringComparer.Ordinal).ToArray());
             using (var input = new MemoryStream())
             using (var writer = new BinaryWriter(input, Encoding.UTF8, true))
+            using (var hash = SHA256.Create())
             {
                 writer.Write(Encoding.ASCII.GetBytes("nomadcity.diy.files.v1\0"));
                 foreach (string path in Paths)
                 {
                     byte[] name = Encoding.UTF8.GetBytes(path), data = files[path];
+                    byte[] digest = hash.ComputeHash(data);
+                    fileHashes.Add(path, digest);
                     writer.Write(name.Length); writer.Write(name); writer.Write((long)data.Length);
-                    using (var hash = SHA256.Create()) writer.Write(hash.ComputeHash(data));
+                    writer.Write(digest);
                 }
                 writer.Flush(); input.Position = 0;
-                using (var hash = SHA256.Create()) ContentHash = Hex(hash.ComputeHash(input));
+                ContentHash = Hex(hash.ComputeHash(input));
             }
         }
 
@@ -107,15 +112,22 @@ namespace YC.Infrastructure.Lua
             return new DiyFrozenFiles(files, total);
         }
         public bool Contains(string path) => path != null && files.ContainsKey(DiyPackPaths.ValidateRelative(path));
-        public byte[] ReadBytes(string path)
+        internal byte[] BorrowBytes(string path)
         {
             path = DiyPackPaths.ValidateRelative(path);
             if (!files.TryGetValue(path, out var bytes)) throw new InvalidDataException("包内文件不存在或大小写不一致：" + path);
-            return (byte[])bytes.Clone();
+            return bytes;
         }
+        internal byte[] BorrowSha256(string path)
+        {
+            path = DiyPackPaths.ValidateRelative(path);
+            if (!fileHashes.TryGetValue(path, out var digest)) throw new InvalidDataException("包内文件不存在或大小写不一致：" + path);
+            return digest;
+        }
+        public byte[] ReadBytes(string path) => (byte[])BorrowBytes(path).Clone();
         public string ReadText(string path)
         {
-            try { return Utf8.GetString(ReadBytes(path)).TrimStart('\uFEFF'); }
+            try { return Utf8.GetString(BorrowBytes(path)).TrimStart('\uFEFF'); }
             catch (DecoderFallbackException error) { throw new InvalidDataException("文件不是有效 UTF-8：" + path, error); }
         }
         public JObject ReadJson(string path)
@@ -306,13 +318,13 @@ namespace YC.Infrastructure.Lua
                         throw DiyPackManifest.Error(path + ":replaces", "替换类型不一致或目标是自身");
                 }
                 if (definition["artwork"]?.Type == JTokenType.String && !string.IsNullOrEmpty((string)definition["artwork"]))
-                    DiyImageHeader.Validate(files.ReadBytes((string)definition["artwork"]), (string)definition["artwork"]);
+                    DiyImageHeader.Validate(files.BorrowBytes((string)definition["artwork"]), (string)definition["artwork"]);
                 if (definition["abilitySources"] is JArray rawSources)
                     foreach (var rawSource in rawSources.OfType<JObject>())
                         if (rawSource["actions"] is JArray rawActions)
                             foreach (var rawAction in rawActions.OfType<JObject>())
                                 if (rawAction["cardArtwork"]?.Type == JTokenType.String && !string.IsNullOrEmpty((string)rawAction["cardArtwork"]))
-                                    DiyImageHeader.Validate(files.ReadBytes((string)rawAction["cardArtwork"]), (string)rawAction["cardArtwork"]);
+                                    DiyImageHeader.Validate(files.BorrowBytes((string)rawAction["cardArtwork"]), (string)rawAction["cardArtwork"]);
                 if (type == "event")
                 {
                     DiyPackManifest.Text(definition, "artwork", path);

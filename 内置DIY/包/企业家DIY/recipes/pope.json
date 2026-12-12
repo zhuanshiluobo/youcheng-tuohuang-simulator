@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "recipeId": "diy.entrepreneur.pope.recipe",
+  "expansionId": "diy.entrepreneur.collection",
+  "applicableModes": [
+    "entrepreneur"
+  ],
+  "entries": [
+    {
+      "entryId": "diy.entrepreneur.pope.entry.round.1",
+      "definitionId": "diy.entrepreneur.pope.round.E.1",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.pope.entry.round.3",
+      "definitionId": "diy.entrepreneur.pope.round.E.3",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.pope.entry.round.5",
+      "definitionId": "diy.entrepreneur.pope.round.E.5",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.pope.entry.round.7",
+      "definitionId": "diy.entrepreneur.pope.round.E.7",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.pope.entry.revelation_markers",
+      "definitionId": "diy.entrepreneur.pope.revelation_marker",
+      "quantity": 7,
+      "perPlayer": false,
+      "initialZoneRole": "reserve",
+      "condition": {
+        "kind": "entrepreneur_selected",
+        "abilityId": "diy.entrepreneur.pope.ability.E00"
+      }
+    },
+    {
+      "entryId": "diy.entrepreneur.pope.entry.ability",
+      "definitionId": "diy.entrepreneur.pope.ability.E00",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    }
+  ]
+}

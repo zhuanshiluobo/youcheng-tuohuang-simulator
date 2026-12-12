@@ -1,0 +1,185 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.emma.round.E.1",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "艾玛·霍普金斯·第1回合",
+  "artwork": "artwork/emma/entrepreneurs/E1A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "item_transfer.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E1A.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.emma.E1A.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E1A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.round.E.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E1A.level_up",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.emma.E1A.level_up",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E1A",
+      "observedEvents": [
+        "enterprise.level.changed"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.round.E.1",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E1B.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.emma.E1B.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E1B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.round.E.1",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.emma.E1A.immediate.1",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.emma.E1A.level_up",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.emma.E1B.immediate.1",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [],
+  "usageTracks": [],
+  "data": {
+    "sourceIds": [
+      "E1A",
+      "E1B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.emma.candidate.E1A",
+        "entityDefinitionId": "diy.entrepreneur.emma.round.E.1",
+        "faceId": "E1A",
+        "sourceId": "E1A",
+        "artwork": "artwork/emma/entrepreneurs/E1A.png",
+        "artworkSha256": "94f263c95c0c1f97b3139d3424df3bcbaf5b22735addd3a7dac775bdc3b46289",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.emma.face.E1A"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.emma.E1A.immediate.1"
+        ]
+      },
+      {
+        "candidateId": "diy.entrepreneur.emma.candidate.E1B",
+        "entityDefinitionId": "diy.entrepreneur.emma.round.E.1",
+        "faceId": "E1B",
+        "sourceId": "E1B",
+        "artwork": "artwork/emma/entrepreneurs/E1B.png",
+        "artworkSha256": "6bfae8f7d55a9c68547db1ad60925fcbb8b1ab80ffe31118ef2837ea6e39d57c",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.emma.face.E1B"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.emma.E1B.immediate.1"
+        ]
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.emma.E1A.immediate.1",
+        "displayName": "1A·独家协议·立即",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E1A.immediate.detail"
+        },
+        "displayCategory": "Immediate",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.emma.E1A.level_up",
+        "detailSlot": "self_exclusive",
+        "displayName": "1A·独家协议",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E1A.self.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.emma.E1A.level_up",
+        "detailSlot": "other_non_exclusive",
+        "displayName": "1A·独家协议",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E1A.other.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.emma.E1B.immediate.1",
+        "displayName": "1B·联合开发·立即",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E1B.immediate.detail"
+        },
+        "displayCategory": "Immediate",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

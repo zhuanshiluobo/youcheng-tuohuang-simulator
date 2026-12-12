@@ -15,6 +15,7 @@ namespace YC.Domain.Effects
     public static class EventCardEffectTypeIds
     {
         public const string Resolve = "effect.event_card.resolve";
+        public const string SkipChoice = "effect.event_card.skip_choice";
     }
 
     public static class EventCardEffectEventTypeIds
@@ -131,7 +132,7 @@ namespace YC.Domain.Effects
             }
             if (string.IsNullOrEmpty(node.FlowStage)) return true;
             string outcome = ReadString(node.NormalizedResult, "outcome", "");
-            if (outcome == "skipped_existing_resource") return true;
+            if (outcome == "skipped_existing_resource" || outcome == "choice_skipped") return true;
             string cardId = ReadString(node.NormalizedResult, "cardId", "");
             var card = EventCardDatabase.Get(state, cardId);
             if (card == null) { diagnostic = "event_card_restore_definition_missing：事件定义不在原局内容快照中。"; return false; }
@@ -141,6 +142,7 @@ namespace YC.Domain.Effects
                 return false;
             }
             if (card.Choices == null) { diagnostic = "event_card_restore_choices_missing"; return false; }
+            if (node.PendingOutcome == EffectPendingOutcome.None && node.FlowStage == "awaiting_reveal_responses") return true;
             if (node.PendingOutcome == EffectPendingOutcome.None && node.FlowStage == "awaiting_option")
             {
                 var requests = state.EffectRuntime.InteractionRequests.Where(request => request != null &&
@@ -197,6 +199,45 @@ namespace YC.Domain.Effects
             this.resourceTokenService = resourceTokenService ?? throw new ArgumentNullException(nameof(resourceTokenService));
         }
 
+        public static string ValidateSkipChoiceArguments(NormalizedValue args) =>
+            args?.Kind == NormalizedValueKind.Object &&
+            args.Properties.All(p => new[] { "kind", "effectTypeId", "apiVersion", "player" }.Contains(p.Name)) &&
+            ItemTransferEffectExecutor.Value(args, "apiVersion")?.Kind == NormalizedValueKind.Integer &&
+            ItemTransferEffectExecutor.Number(args, "apiVersion") == 1 &&
+            CharacterLifecycleService.ParsePlayer(ItemTransferEffectExecutor.Text(args, "player")) > 0
+                ? string.Empty : "skip_event_choice_arguments_invalid";
+
+        public static void RegisterSkipChoice(EffectRegistry registry)
+        {
+            if (registry == null) throw new ArgumentNullException(nameof(registry));
+            if (registry.TryGet(EventCardEffectTypeIds.SkipChoice, out _)) return;
+            registry.Register(new EffectRegistration(
+                EventCardEffectTypeIds.SkipChoice,
+                ExecuteSkipChoice,
+                EffectExecutorKind.IntrinsicFlow,
+                DefinitionVersion)
+            {
+                ExecutionDoesNotRetainState = true,
+                Validator = spec => ValidateSkipChoiceArguments(spec?.NormalizedArguments)
+            });
+        }
+
+        private static EffectStepResult ExecuteSkipChoice(EffectExecutionContext context)
+        {
+            string invalid = ValidateSkipChoiceArguments(context.Node.NormalizedArguments);
+            if (invalid.Length > 0) return EffectStepResult.Failed(invalid);
+            if (ItemTransferEffectExecutor.Text(context.Node.NormalizedArguments, "player") !=
+                context.Node.PlayerId.ToString(CultureInfo.InvariantCulture))
+                return EffectStepResult.Failed("invalid_player");
+            var owner = context.Node;
+            while (owner != null && owner.EffectTypeId != EventCardEffectTypeIds.Resolve)
+                owner = context.State.EffectRuntime.EffectNodes.Find(node => node.EffectId == owner.ParentEffectId);
+            if (owner == null || owner.FlowStage != "awaiting_reveal_responses")
+                return EffectStepResult.Failed("skip_event_choice_outside_reveal_window");
+            ItemTransferEffectExecutor.Set(owner, "skipRewardChoice", NormalizedValue.CreateBoolean(true));
+            return EffectStepResult.Completed(ResultObject("skipped", "true", "eventEffectId", owner.EffectId));
+        }
+
         public static void Register(
             EffectRegistry registry,
             IMapQueryService mapQuery,
@@ -205,6 +246,7 @@ namespace YC.Domain.Effects
             ResourceTokenService resourceTokenService)
         {
             if (registry == null) throw new ArgumentNullException(nameof(registry));
+            RegisterSkipChoice(registry);
             var executor = new EventCardEffectExecutor(mapQuery, influenceService, eventDeckService, resourceTokenService);
             EffectRegistration ignored;
             if (registry.TryGet(EventCardEffectTypeIds.Resolve, out ignored)) return;
@@ -256,6 +298,19 @@ namespace YC.Domain.Effects
             }
             if (card.EventChoiceSchemaVersion != 1 || card.Choices == null)
                 return EffectStepResult.Failed("event_choice_schema_unsupported");
+
+            if (stage == "awaiting_reveal_responses")
+            {
+                if (context.ChildNodes.Any(child => child.Status != EffectNodeStatus.Completed &&
+                    child.Status != EffectNodeStatus.Failed && child.Status != EffectNodeStatus.Faulted))
+                    return EffectStepResult.NoProgress("等待翻开事件牌前置响应完成。");
+                if (ItemTransferEffectExecutor.Flag(context.Node.ContinuationData, "skipRewardChoice"))
+                    return EffectStepResult.Completed(ResultObject("cardId", card.CardId, "outcome", "choice_skipped",
+                        "selectedChoiceId", string.Empty, "selectedOptionId", string.Empty, "targetLocationId", targetLocationId));
+                if (card.Choices.Count > 0)
+                    return EffectStepResult.Continue("awaiting_option").AddInteraction(CreateOptionInteraction(context.Node, card));
+                return ResolveChoice(context, card, targetLocationId, string.Empty, string.Empty, primaryInfluenceSlotId);
+            }
 
             if (stage == "awaiting_option")
             {
@@ -359,7 +414,10 @@ namespace YC.Domain.Effects
 
             SetChoiceResult(context.Node, card, targetLocationId, string.Empty, string.Empty, primaryInfluenceSlotId);
             bool hasChoiceInteraction = card.Choices.Count > 0;
-            var step = EffectStepResult.Continue(hasChoiceInteraction ? "awaiting_option" : "resolving_immediate");
+            bool awaitRevealResponses = context.Registry != null && context.Registry.HasEventSubscribers(EventCardEffectEventTypeIds.Revealed);
+            var step = EffectStepResult.Continue(awaitRevealResponses
+                ? "awaiting_reveal_responses"
+                : hasChoiceInteraction ? "awaiting_option" : "resolving_immediate");
             step.AddEvent(new EffectEventRequest
             {
                 EventId = StableIdFactory.Create("event", context.Node.EffectId, EventCardEffectEventTypeIds.Revealed, card.CardId),
@@ -369,13 +427,13 @@ namespace YC.Domain.Effects
                 RouteKey = card.CardId,
                 TargetEntityId = targetLocationId,
                 PlayerId = context.Node.PlayerId,
-                Payload = CreateRevealPayload(card, targetLocationId),
+                Payload = CreateRevealPayload(card, targetLocationId, context.Node.PlayerId, context.Node.EffectId),
                 ResponseKind = RuleEventResponseKind.Effects,
                 DefinitionVersion = DefinitionVersion,
                 Visibility = "public",
                 SemanticKey = "reveal"
             });
-            if (hasChoiceInteraction)
+            if (!awaitRevealResponses && hasChoiceInteraction)
             {
                 step.AddInteraction(CreateOptionInteraction(context.Node, card));
             }
@@ -433,13 +491,15 @@ namespace YC.Domain.Effects
             return interaction;
         }
 
-        private static NormalizedValue CreateRevealPayload(EventCardDefinition card, string targetLocationId)
+        private static NormalizedValue CreateRevealPayload(EventCardDefinition card, string targetLocationId, int playerId, string eventEffectId)
         {
             return ResultObjectWithValues(
                 "cardDescription", card.Description,
                 "cardId", card.CardId,
                 "cardName", card.Name,
                 "eventColor", card.Color.ToString(),
+                "eventEffectId", eventEffectId ?? string.Empty,
+                "playerId", NormalizedValue.CreateInteger(playerId),
                 "targetLocationId", targetLocationId,
                 "optionIds", CreateOptionIds(card));
         }

@@ -317,7 +317,7 @@ end
 | `settlement` | 段/插入/收尾入口声明，须引用已登记结算处理器 |
 | `presentation` | 已有能力/效果表现字段 |
 
-`abilities[].observedEvents` 当前仅允许：`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`CandidateSetBuilding`。它不是整套内核事件总表。
+`abilities[].observedEvents` 当前仅允许：`InfluenceRemoved`、`InfluenceReplaced`、`CharacterCardCovered`、`CharacterEffectCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`OperatorDispatchStarting`、`EventCardRevealed`、`FacilityBuildStarting`、`FacilityBuildEnded`、`CandidateSetBuilding`、`PostEntranceHandRetentionStarting`。它不是整套内核事件总表。
 
 `settlement.entryKind` 为 `optional_insertion/cleanup_order`；`localId` 必须以 `abilityId + "."` 开头；必须有 availability handler，optional_insertion 还要有 offer handler；cleanup_order 的 `wholeEffectPolicy` 为 `optional/required`。
 
@@ -351,7 +351,7 @@ end
 | `completionPolicy` | `succeeded/terminal`；完成事件触发范围 |
 | `completedEffectTypes` | 观察 EffectCompleted 时必需的类型过滤；非空时要求 kind=event，不可递归观察来源执行器本身 |
 
-来源事件白名单比角色旧能力更广：`PlayerCleanupStarted, RoundStarted, RoundEnded, CharacterCardCovered, CharacterCoverCompleted, CharacterEffectCompleted, CharacterUseStarting, CharacterUseFinished, EffectCompleted, CollectionStarted, OperatorDispatchStarting, CityMoveCompleted, InfluenceRemoved, InfluenceReplaced, FacilityPlaced, FinalScoringStarted, CandidateSetBuilding`。仍须满足来源类型、区域和权限。
+来源事件白名单比角色旧能力更广：`PlayerCleanupStarted, RoundStarted, RoundEnded, CharacterCoverStarted, ActionRoundStarted, PlayerActionWindowCompleted, PostEntranceHandRetentionStarting, CharacterCardCovered, CharacterCoverCompleted, CharacterEffectCompleted, CharacterUseStarting, CharacterUseFinished, EffectCompleted, CollectionStarted, OperatorDispatchStarting, CityMoveCompleted, EventCardRevealed, FacilityBuildStarting, FacilityBuildEnded, InfluenceRemoved, InfluenceReplaced, FacilityPlaced, FinalScoringStarted, CandidateSetBuilding`。仍须满足来源类型、区域和权限。
 
 ### 6.2 行动字段
 

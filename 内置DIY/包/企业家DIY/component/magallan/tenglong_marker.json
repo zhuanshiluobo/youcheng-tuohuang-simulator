@@ -1,0 +1,31 @@
+{
+  "definitionId": "diy.entrepreneur.magallan.tenglong_marker",
+  "contentType": "component",
+  "version": "1.0.0",
+  "displayName": "腾龙",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "artwork": "",
+  "artworkSpriteId": "",
+  "tags": [
+    "entrepreneur"
+  ],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "playerMarkerZones": [],
+  "itemTypeId": "entrepreneur.gang_marker",
+  "cardZones": [],
+  "abilities": [],
+  "cubeAppearance": {
+    "color": {
+      "mode": "fixed",
+      "name": "腾龙",
+      "rgb": "8E9AA4"
+    }
+  },
+  "data": {
+    "instanceTypeId": "entrepreneur.gang_marker",
+    "quantityPolicy": "finite"
+  }
+}

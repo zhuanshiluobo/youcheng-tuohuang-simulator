@@ -24,8 +24,9 @@ namespace YC.Tests.EditMode
             public string GetContentPackHash(GameRuleConfiguration configuration)
             {
                 if (configuration == null || !configuration.TryValidate(out _)) return string.Empty;
+                var suffix = configuration.RuleModeId == "standard" ? "" : ":" + configuration.RuleModeId;
                 return "bot-test-content:" + configuration.PlayerCount + ":" + configuration.MapId + ":" +
-                    string.Join(",", configuration.EnabledExpansionIds);
+                    string.Join(",", configuration.EnabledExpansionIds) + suffix;
             }
 
             public bool TryValidate(GameRuleConfiguration configuration, out string reasonCode)
@@ -507,6 +508,95 @@ namespace YC.Tests.EditMode
                 Assert.That(campPolicy, Is.Not.Null);
                 Assert.That(campPolicy.Options.EnableDynamicRouteStance, Is.False);
                 Assert.That(campPolicy.Options.FixedRouteStance, Is.EqualTo(YC.AI.Contracts.StrategicRouteStance.Camp));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void EntrepreneurMode_ForbidsAddingOrLaunchingBots_AndClearsExistingBotsOnModeSwitch()
+        {
+            var content = new TestContentProvider();
+            var service = new RoomConfigurationService(content, localPlayers: false);
+            var room = CreateOnlineRoom(content);
+
+            // 1. 标准模式下先添加 2 名人机
+            for (int seatIndex = 1; seatIndex <= 2; seatIndex++)
+            {
+                var addBot = MakeRequest<AddBotRoomPlayerRequest>(room);
+                addBot.SeatIndex = seatIndex;
+                addBot.BotProfile = BotSeatProfileCatalog.CreateDefault(seatIndex);
+                Assert.That(service.AddBotPlayer(room, addBot).Success, Is.True);
+            }
+            Assert.That(room.PlayerCount, Is.EqualTo(3));
+            Assert.That(room.Seats.Count(s => s.IsBot), Is.EqualTo(2));
+
+            // 2. 切换至企业家模式：自动清理全部人机座位并重算人数与哈希
+            var switchToEntrepreneur = MakeRequest<ChangeRoomConfigurationRequest>(room);
+            switchToEntrepreneur.MapId = StaticMapDefinitions.ThreePlayerMapId;
+            switchToEntrepreneur.RuleModeId = "entrepreneur";
+            switchToEntrepreneur.EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" };
+            var switchResult = service.ChangeConfiguration(room, switchToEntrepreneur);
+            Assert.That(switchResult.Success, Is.True, switchResult.ReasonCode);
+            Assert.That(room.Configuration.RuleModeId, Is.EqualTo("entrepreneur"));
+            Assert.That(room.Seats.Any(s => s.IsBot), Is.False);
+            Assert.That(room.PlayerCount, Is.EqualTo(1));
+            Assert.That(room.SeatSlots[1].Status, Is.EqualTo("open"));
+            Assert.That(room.SeatSlots[2].Status, Is.EqualTo("open"));
+
+            // 3. 企业家模式下尝试添加人机必须被拒绝
+            var rejectedAdd = MakeRequest<AddBotRoomPlayerRequest>(room);
+            rejectedAdd.SeatIndex = 1;
+            rejectedAdd.BotProfile = BotSeatProfileCatalog.CreateDefault(1);
+            var rejectedResult = service.AddBotPlayer(room, rejectedAdd);
+            Assert.That(rejectedResult.Success, Is.False);
+            Assert.That(rejectedResult.ReasonCode, Is.EqualTo(RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode));
+            Assert.That(YC.Domain.Presentation.LocalizedErrorCatalog.ResolveRoomReason(rejectedResult.ReasonCode), Does.Contain("企业家模式不支持人机"));
+            Assert.That(room.Seats.Any(s => s.IsBot), Is.False);
+
+            // 4. 即便快照被篡改塞入人机，TryValidateLaunch 与 RoomReadinessPolicy.TryValidateStart 均必须拦截
+            room.SeatSlots[1].Status = "occupied";
+            room.SeatSlots[1].Occupant = new PlayerSeat
+            {
+                PlayerId = 2,
+                PlayerName = "非法塞入人机",
+                Color = PlayerColor.Yellow,
+                LobbyMemberPresent = true,
+                IsReady = true,
+                IsBot = true,
+                BotProfile = BotSeatProfileCatalog.CreateDefault(1),
+                ContentPackHash = "bot-test-content:2:map-three-players:core,enterprise,infected:entrepreneur",
+                RuleContractVersion = room.Configuration.RuleContractVersion
+            };
+            room.Configuration.PlayerCount = 2;
+            room.Configuration.ContentPackHash = content.GetContentPackHash(room.Configuration);
+            room.SeatSlots[0].Occupant.ContentPackHash = room.Configuration.ContentPackHash;
+            room.SeatSlots[1].Occupant.ContentPackHash = room.Configuration.ContentPackHash;
+
+            Assert.That(service.TryValidateLaunch(room, out var launchReason), Is.False);
+            Assert.That(launchReason, Is.EqualTo(RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode));
+            Assert.That(RoomReadinessPolicy.TryValidateStart(room, out var readinessReason), Is.False);
+            Assert.That(readinessReason, Is.EqualTo(RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode));
+
+            // 5. GameplayBotDriver 在企业家模式下同样不启用人机驱动
+            var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var mapQuery = new MapQueryService(map);
+            var launchType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp");
+            var driverType = Type.GetType("YC.Presentation.GameplayBotDriver, Assembly-CSharp");
+            var go = new UnityEngine.GameObject("EntrepreneurBotGuardTest");
+            try
+            {
+                var launch = go.AddComponent(launchType);
+                launchType.GetField("Mode").SetValue(launch, LaunchMode.Local);
+                launchType.GetField("GameId").SetValue(launch, "entrepreneur-no-bot");
+                launchType.GetField("RuleConfiguration").SetValue(launch, room.Configuration.Clone());
+                launchType.GetField("Players").SetValue(launch, room.Seats.Select(s => s.Clone()).ToList());
+                var ctor = driverType.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)[0];
+                using var driver = (IDisposable)ctor.Invoke(new object[] { null, launch, mapQuery, null, null, null, null, 0.25f, null });
+                Assert.That((bool)driverType.GetProperty("IsEnabled").GetValue(driver), Is.False);
+                Assert.That((int)driverType.GetProperty("BotCount").GetValue(driver), Is.Zero);
             }
             finally
             {

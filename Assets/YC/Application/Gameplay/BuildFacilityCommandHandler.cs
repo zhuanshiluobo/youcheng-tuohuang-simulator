@@ -21,6 +21,7 @@ namespace YC.Application.Gameplay
         public const string PaymentPreparationOwnerEffectIdParameter = "paymentPreparationOwnerEffectId";
         public const string ExpectedTopItemIdParameter = "expectedTopItemId";
         public const string ExpectedLayerDigestParameter = "expectedLayerDigest";
+        public const string BeginEffectSelectionParameter = "beginEffectSelection";
 
         private readonly BuildFacilityService buildFacilityService;
         private readonly RoundAdvanceService roundAdvanceService;
@@ -77,6 +78,57 @@ namespace YC.Application.Gameplay
             if (!guard.IsValid)
             {
                 return CommandResult.Invalid(guard);
+            }
+
+            if (string.Equals(GetParameter(command, BeginEffectSelectionParameter), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                if (effectRegistry == null || !ItemZoneLegacyProjection.IsActive(state))
+                    return CommandResult.Invalid(ValidationResult.Failure(CommandErrorCode.InvalidTarget, "权威建设选牌需要正式效果宿主。"));
+                var selectionExecutor = new EffectTreeExecutor(state, effectRegistry);
+                var selectionSpec = EffectSpec.Create(
+                    FacilityEntryEffectTypeIds.Build,
+                    ItemTransferEffectExecutor.Object(
+                        "allowDecline", NormalizedValue.CreateBoolean(true),
+                        "apiVersion", NormalizedValue.CreateInteger(3),
+                        "consumeMainAction", NormalizedValue.CreateBoolean(true),
+                        "includeStoredFacilities", NormalizedValue.CreateBoolean(true),
+                        "paymentMode", NormalizedValue.CreateString("auto"),
+                        "player", NormalizedValue.CreateString(command.PlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                        "sourceKind", NormalizedValue.CreateString("supply"),
+                        "targetMode", NormalizedValue.CreateString("select")),
+                    command.PlayerId);
+                selectionSpec.SourceId = command.CommandId ?? string.Empty;
+                selectionSpec.DefinitionVersion = FacilityBuildEffectExecutor.DefinitionVersion;
+                if (!selectionExecutor.TryCreatePlayerActionEffect(
+                        command.PlayerId,
+                        selectionSpec,
+                        state.EffectRuntime.CurrentRoundExecutionId ?? string.Empty,
+                        command.CommandId ?? string.Empty,
+                        out string selectionEffectId,
+                        commandOwnsWork))
+                {
+                    return CommandResult.Invalid(ValidationResult.Failure(
+                        CommandErrorCode.UnknownCommand,
+                        "建设选牌 Effect 创建失败：" + selectionExecutor.LastDiagnostic));
+                }
+                EffectRunReport selectionReport = commandOwnsWork
+                    ? selectionExecutor.RunInCommandWorkUntilQuiescent()
+                    : selectionExecutor.RunUntilQuiescent();
+                if (selectionReport.Faulted)
+                {
+                    return CommandResult.Invalid(ValidationResult.Failure(
+                        CommandErrorCode.UnknownCommand,
+                        "建设选牌 Effect 执行失败：" + selectionReport.FaultCode + "：" + state.EffectRuntime.LastFaultMessage));
+                }
+                var selectionNode = selectionExecutor.GetNode(selectionEffectId);
+                if (selectionNode == null || (selectionNode.Status != EffectNodeStatus.Completed &&
+                    !(selectionNode.Status == EffectNodeStatus.Blocked && state.HasOpenActionableInteraction())))
+                {
+                    return CommandResult.Invalid(ValidationResult.Failure(
+                        CommandErrorCode.UnknownCommand,
+                        "建设选牌 Effect 尚未就绪。"));
+                }
+                return CommandResult.SuccessResult(new List<GameEvent>(), "已开启主要行动建设选牌。");
             }
 
             var facilityId = GetFacilityId(command);

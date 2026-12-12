@@ -201,7 +201,7 @@ namespace YC.Presentation
                     if (entries.Any(e => e.SourceItemId == player.AbilityItemId)) continue;
                     var item = view.ItemZones.Items.FirstOrDefault(i => i.ItemId == player.AbilityItemId);
                     var definition = item == null ? null : EntrepreneurCardPresentation.Definition(item.DefinitionId);
-                    var metadata = item == null ? null : ExternalContentRuntime.Pack.FindDefinition(item.DefinitionId);
+                    var metadata = item == null ? null : ExternalContentRuntime.ActivePack.FindDefinition(item.DefinitionId);
                     if (definition == null || metadata == null) continue;
                     var zones = view.ItemZones.Zones.Where(z => z.Zone.ParentId == item.ItemId &&
                         metadata.CardZones.Any(c => c.LocalZoneId == z.Zone.LocalZoneId &&
@@ -645,7 +645,7 @@ namespace YC.Presentation
         {
             var counters = new Dictionary<Tuple<string, int>, int>();
             var source = view.ItemZones.Items.FirstOrDefault(i => i.ItemId == entry.SourceItemId);
-            var metadata = source == null ? null : ExternalContentRuntime.Pack.FindDefinition(source.DefinitionId);
+            var metadata = source == null ? null : ExternalContentRuntime.ActivePack.FindDefinition(source.DefinitionId);
             foreach (var zoneId in entry.StorageZoneIds)
             {
                 var zone = view.ItemZones.Zones.FirstOrDefault(z => z.Zone.ZoneId == zoneId)?.Zone;
@@ -1328,23 +1328,50 @@ namespace YC.Presentation
         }
 
         private static bool IsNonInteractiveMapToken(MapTokenView token) =>
-            token.TypeId == "infected.gavial_token" || token.TypeId == "infected.influence_lock_token";
+            token != null && token.TypeId != "infected.company_marker";
+
+        private Sprite ResolveLocationMapTokenSprite(MapTokenView token)
+        {
+            if (token == null || token.TypeId == "infected.company_marker" || string.IsNullOrEmpty(token.LocationId)) return null;
+            if (token.TypeId == "infected.gavial_token") return mapGavialTokenTemplate != null ? mapGavialTokenTemplate.sprite : null;
+            if (mapGavialTokenTemplate == null || mapGavialTokenTemplate.sprite == null || string.IsNullOrEmpty(token.DefinitionId)) return null;
+            return ExternalContentRuntime.GetArtworkSprite("component", token.DefinitionId);
+        }
 
         private void RefreshMapTokens(GameStateView view)
         {
             mapTokenGeometry.Clear();
             if (mapTokenHost == null || mapTokenTemplate == null) return;
-            var ids = new HashSet<string>(view.MapTokens.Where(value => value.TypeId != "infected.gavial_token").Select(value => value.ItemId));
-            foreach (string id in mapTokens.Keys.Where(id => !ids.Contains(id)).ToArray())
-            { EnterpriseBoardItemView.Retire(mapTokens[id].gameObject); mapTokens.Remove(id); }
-            var gavialIds = new HashSet<string>(view.MapTokens.Where(value => value.TypeId == "infected.gavial_token").Select(value => value.ItemId));
-            foreach (string id in gavialMapTokens.Keys.Where(id => !gavialIds.Contains(id)).ToArray())
-            { EnterpriseBoardItemView.Retire(gavialMapTokens[id].gameObject); gavialMapTokens.Remove(id); }
+            var spriteByTokenId = new Dictionary<string, Sprite>(StringComparer.Ordinal);
             foreach (var token in view.MapTokens)
             {
                 if (token.TypeId == "infected.gavial_token")
                 {
-                    RefreshGavialMapToken(token, view);
+                    spriteByTokenId[token.ItemId] = mapGavialTokenTemplate != null ? mapGavialTokenTemplate.sprite : null;
+                    continue;
+                }
+                var customSprite = ResolveLocationMapTokenSprite(token);
+                if (customSprite != null) spriteByTokenId[token.ItemId] = customSprite;
+            }
+            var ids = new HashSet<string>(view.MapTokens.Where(value => !spriteByTokenId.ContainsKey(value.ItemId)).Select(value => value.ItemId));
+            foreach (string id in mapTokens.Keys.Where(id => !ids.Contains(id)).ToArray())
+            { EnterpriseBoardItemView.Retire(mapTokens[id].gameObject); mapTokens.Remove(id); }
+            var spriteIds = new HashSet<string>(spriteByTokenId.Keys);
+            foreach (string id in gavialMapTokens.Keys.Where(id => !spriteIds.Contains(id)).ToArray())
+            { EnterpriseBoardItemView.Retire(gavialMapTokens[id].gameObject); gavialMapTokens.Remove(id); }
+            var coLocatedOrder = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var group in view.MapTokens.Where(value => spriteByTokenId.ContainsKey(value.ItemId))
+                         .GroupBy(value => value.LocationId ?? string.Empty, StringComparer.Ordinal))
+            {
+                int index = 0;
+                foreach (var item in group.OrderBy(value => value.TypeId == "infected.gavial_token" ? 0 : 1))
+                    coLocatedOrder[item.ItemId] = index++;
+            }
+            foreach (var token in view.MapTokens)
+            {
+                if (spriteByTokenId.TryGetValue(token.ItemId, out var sprite))
+                {
+                    RefreshLocationSpriteMapToken(token, sprite, coLocatedOrder.TryGetValue(token.ItemId, out var order) ? order : 0, view);
                     continue;
                 }
                 // 帧间只保留已绑定的公开几何，不为相机移动重新投影整局。
@@ -1372,21 +1399,50 @@ namespace YC.Presentation
             PositionMapTokens();
         }
 
-        private void RefreshGavialMapToken(MapTokenView token, GameStateView view)
+        private void RefreshLocationSpriteMapToken(MapTokenView token, Sprite sprite, int coLocatedIndex, GameStateView view)
         {
             if (mapView == null || mapGavialTokenTemplate == null) return;
             var location = mapView.CoordinateSpace.Layout.Locations.Find(value => value.LocationId == token.LocationId);
             if (!gavialMapTokens.TryGetValue(token.ItemId, out var visual) || visual == null)
             {
                 visual = Instantiate(mapGavialTokenTemplate, mapView.MapRenderer.transform, false);
-                visual.name = "GavialTokenArtwork";
                 gavialMapTokens[token.ItemId] = visual;
             }
+            visual.name = token.TypeId == "infected.gavial_token" ? "GavialTokenArtwork"
+                : token.TypeId == "infected.influence_lock_token" ? "InfluenceLockTokenArtwork"
+                : "MapLocationTokenArtwork";
+            var resolvedSprite = sprite != null ? sprite : mapGavialTokenTemplate.sprite;
+            visual.sprite = resolvedSprite;
+            var templateScale = mapGavialTokenTemplate.transform.localScale;
+            var templateSprite = mapGavialTokenTemplate.sprite;
+            float templateExtent = templateSprite == null ? 0f : Mathf.Max(
+                templateSprite.bounds.size.x * Mathf.Abs(templateScale.x),
+                templateSprite.bounds.size.y * Mathf.Abs(templateScale.y));
+            if (resolvedSprite == null || resolvedSprite == templateSprite || templateExtent <= 0.0001f)
+            {
+                visual.transform.localScale = templateScale;
+            }
+            else
+            {
+                float customExtent = Mathf.Max(resolvedSprite.bounds.size.x, resolvedSprite.bounds.size.y);
+                float uniformScale = customExtent > 0.0001f ? templateExtent / customExtent : 1f;
+                visual.transform.localScale = new Vector3(
+                    uniformScale * Mathf.Sign(templateScale.x),
+                    uniformScale * Mathf.Sign(templateScale.y),
+                    templateScale.z);
+            }
+            visual.sortingOrder = mapGavialTokenTemplate.sortingOrder + coLocatedIndex;
             visual.gameObject.SetActive(location != null && mapView.gameObject.activeInHierarchy);
             if (location == null) return;
             // 与移动城市使用同一Location.NormalizedPosition；仅有共存时的资产视觉偏移，不改变占用。
             var offset = mapGavialTokenTemplate.transform.localPosition;
-            if (view.Players.Any(player => player.CityLocationId == token.LocationId)) offset += gavialSharedCityOffset;
+            bool hasCity = view.Players.Any(player => player.CityLocationId == token.LocationId);
+            if (hasCity) offset += gavialSharedCityOffset;
+            if (coLocatedIndex > 0 && templateExtent > 0.0001f)
+            {
+                float stepDirection = hasCity && gavialSharedCityOffset.x > 0.0001f ? -1f : 1f;
+                offset += new Vector3(stepDirection * templateExtent * 0.55f * coLocatedIndex, 0f, 0f);
+            }
             var anchor = mapView.CoordinateSpace.ToWorldPosition(location.NormalizedPosition, 0);
             visual.transform.position = anchor + mapView.MapRenderer.transform.TransformVector(offset);
         }
@@ -1411,13 +1467,18 @@ namespace YC.Presentation
         private void PositionMapTokens()
         {
             if (mapTokenGeometry.Count == 0 || mapView == null || Camera.main == null || mapTokenHost == null) return;
+            bool anyInfluenceSlotInteractive = mapView.Buttons.Any(value =>
+                value != null && value.IsInteractive && value.TargetKind == Workflows.WorkflowHighlightTargetKind.InfluenceSlot);
             foreach (var token in mapTokenGeometry)
             {
                 if (!mapTokens.TryGetValue(token.ItemId, out var label) || label == null) continue;
                 var location = mapView.CoordinateSpace.Layout.Locations.Find(value => value.LocationId == token.LocationId);
                 var slot = string.IsNullOrEmpty(token.SlotId) ? null : mapView.Buttons.FirstOrDefault(value => value.TargetId == token.SlotId);
-                label.gameObject.SetActive((location != null || slot != null) && mapView.gameObject.activeInHierarchy);
-                if (location == null && slot == null) continue;
+                bool slotSelecting = anyInfluenceSlotInteractive || (slot != null && slot.IsInteractive) ||
+                    (!string.IsNullOrEmpty(token.LocationId) && mapView.Buttons.Any(value => value != null && value.IsInteractive && value.TargetId == token.LocationId)) ||
+                    (!string.IsNullOrEmpty(token.RouteId) && mapView.Buttons.Any(value => value != null && value.IsInteractive && value.TargetId == token.RouteId));
+                label.gameObject.SetActive((location != null || slot != null) && !slotSelecting && mapView.gameObject.activeInHierarchy);
+                if (slotSelecting || location == null && slot == null) continue;
                 var screen = Camera.main.WorldToScreenPoint(mapView.CoordinateSpace.ToWorldPosition(slot == null ? location.NormalizedPosition : mapView.GetButtonPosition(slot), 0));
                 var canvas = mapTokenHost.GetComponentInParent<Canvas>();
                 var viewportCanvas = mapTokenViewport.GetComponentInParent<Canvas>();

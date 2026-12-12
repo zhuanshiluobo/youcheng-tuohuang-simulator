@@ -38,6 +38,14 @@ namespace YC.Infrastructure.Lua
     /// <summary>只发现 Mods/包 ID/版本；隔离暂存、备份及损坏包，不运行包内代码。</summary>
     public static class DiyPackDiscovery
     {
+        private static readonly HashSet<string> SupersededSplitEntrepreneurPacks = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "diy.entrepreneur.clementia",
+            "diy.entrepreneur.emma",
+            "diy.entrepreneur.magallan",
+            "diy.entrepreneur.pope"
+        };
+
         public static IReadOnlyList<DiyDiscoveredPack> Scan(DiyDataPaths paths, Action<byte[], string, int, int> imageDecoder = null)
         {
             if (paths == null) throw new ArgumentNullException(nameof(paths));
@@ -51,6 +59,9 @@ namespace YC.Infrastructure.Lua
                 foreach (string packDirectory in packs)
                 {
                     string id = Path.GetFileName(packDirectory);
+                    if (SupersededSplitEntrepreneurPacks.Contains(id) &&
+                        result.Any(x => x.PackId == "diy.entrepreneur" && x.Status == DiyDiscoveryStatus.Parsed))
+                        continue;
                     if (!DiyIdentifiers.ValidPackId(id) || id == "core" || !packNames.Add(id))
                     { result.Add(Bad(id, "", packDirectory, "包目录名无效或大小写冲突")); continue; }
                     try

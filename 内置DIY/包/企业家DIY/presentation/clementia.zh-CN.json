@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "diy.entrepreneur:clementia.C00.beacon.detail": {
+      "parameters": {},
+      "template": "你拥有3个[b]信标[/b]。[[没有移动城市的资源点至多放置1个信标。游戏开始时随机放置；角色牌盖放阶段开始、移动城市进入或驱离在此移除影响力时，信标随机移至相邻可放置资源点。]]\n[b]驱离：[/b]越过公路，向离最近信标更近方向移至相邻航道或资源点的影响力空格；若无影响力空格，则随机驱离相邻满位上的1个影响力，在信标处改为移除，再移入该空格；无法移动则移除。不视为放置或调度影响力。"
+    },
+    "diy.entrepreneur:clementia.C00.city_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你的城市移动：[/b]移除影响力时，改为将经过航道与目的地上的所有影响力依次[b]驱离[/b]。"
+    },
+    "diy.entrepreneur:clementia.C1A.city_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你的城市移动：[/b]从目的地向除经过的航道外的相邻航道驱离影响力。"
+    },
+    "diy.entrepreneur:clementia.C1A.action.name": {
+      "parameters": {},
+      "template": "1A·风暴潮涌"
+    },
+    "diy.entrepreneur:clementia.C1A.action.description": {
+      "parameters": {},
+      "template": "执行1次[b]免费[/b][icon:core:rule.city_move]，获得10[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:clementia.C1B.city_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你的城市移动：[/b]在出发点放置影响力改为在驱离前执行，并沿经过的航道向出发点驱离影响力。"
+    },
+    "diy.entrepreneur:clementia.C1B.action.name": {
+      "parameters": {},
+      "template": "1B·逆潮归巢"
+    },
+    "diy.entrepreneur:clementia.C1B.action.description": {
+      "parameters": {},
+      "template": "执行1次[b]免费[/b][icon:core:rule.city_move][icon:core:rule.deploy]。"
+    },
+    "diy.entrepreneur:clementia.C3A.collection.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]采集阶段开始时：[/b]获得1次所有信标所在资源点对应的资源。"
+    },
+    "diy.entrepreneur:clementia.C3A.after_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]城市移动后：[/b]在离你的移动城市最近且可放置影响力的1个信标所在资源点放置自己影响力。"
+    },
+    "diy.entrepreneur:clementia.C3B.city_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你的城市移动：[/b]驱离经过的航道与目的地上的影响力后，再将目的地相邻航道上的所有影响力向远离目的地的方向驱离。"
+    },
+    "diy.entrepreneur:clementia.C3B.beacon_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]当信标因你的移动城市进入或你的驱离而移动时：[/b]选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.entrepreneur:clementia.C5A.after_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]城市移动后：[/b]本次城市移动中每有1个其他玩家的影响力被驱离，获得3[icon:core:resource.gold_voucher]，至多9[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:clementia.C5A.action.name": {
+      "parameters": {},
+      "template": "5A·超频推演"
+    },
+    "diy.entrepreneur:clementia.C5A.action.description": {
+      "parameters": {},
+      "template": "将1个信标移至没有移动城市和信标的相邻资源点，获得5[icon:core:resource.gold_voucher]。"
+    },
+    "diy.entrepreneur:clementia.C5A.pick_beacon.prompt": {
+      "parameters": {},
+      "template": "超频推演：选择要移动的信标所在资源点"
+    },
+    "diy.entrepreneur:clementia.C5A.pick_dest.prompt": {
+      "parameters": {},
+      "template": "超频推演：选择信标移往的相邻资源点"
+    },
+    "diy.entrepreneur:clementia.C5B.action.name": {
+      "parameters": {},
+      "template": "5B·壳衣蓄势"
+    },
+    "diy.entrepreneur:clementia.C5B.action.description": {
+      "parameters": {},
+      "template": "支付2[icon:core:resource.gold_voucher][icon:core:syntax.condition]执行1次[b]免费[/b][icon:core:rule.city_move]。"
+    },
+    "diy.entrepreneur:clementia.C5B.quick.condition": {
+      "parameters": {},
+      "template": "支付2[icon:core:resource.gold_voucher][icon:core:syntax.condition]执行1次[b]免费[/b][icon:core:rule.city_move]。"
+    },
+    "diy.entrepreneur:clementia.C7A.remove_score.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]当其他玩家的影响力因你的驱离被移除时：[/b]获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:clementia.C7A.region_control.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement][b]结算区块控制时：[/b]你的移动城市视为的影响力数量+1；你在有信标的区块视为有1额外影响力。"
+    },
+    "diy.entrepreneur:clementia.C7B.after_move.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]城市移动后：[/b]若本次城市移动中有其他玩家的影响力被驱离且未被移除，获得1次目的地资源点对应的资源。"
+    },
+    "diy.entrepreneur:clementia.C7B.final.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement]每个同时有信标、你的影响力和其他玩家影响力的区块，使你获得[icon:core:resource.score|value=2]。"
+    }
+  }
+}

@@ -99,6 +99,7 @@ namespace YC.Infrastructure.Lua
             var additions = composite.BuildAdditions(resolved.MapId);
             ValidateDiyModuleOrigins(core, resolved);
             var input = new Dictionary<string, byte[]>(core.files, StringComparer.Ordinal);
+            var inputHashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var manifest = core.Manifest;
             // core 来源的准备脚本可能没有被其他定义引用；组合快照也须冻结这部分输入。
             var preparations = resolved.Packs.SelectMany(locked => locked.Snapshot.Manifest.RuleModes)
@@ -148,7 +149,8 @@ namespace YC.Infrastructure.Lua
                 {
                     string mounted = Mount(path);
                     if (input.ContainsKey(mounted)) throw new InvalidDataException("虚拟资源路径冲突：" + mounted);
-                    input.Add(mounted, source.Files.ReadBytes(path));
+                    input.Add(mounted, source.Files.BorrowBytes(path));
+                    inputHashes.Add(mounted, source.Files.BorrowSha256(path));
                     if (path.EndsWith(".lua", StringComparison.Ordinal)) scriptOrigins.Add(mounted, (locked.PackId, path));
                 }
                 if (declaration["presentation"] is JObject rawPresentation)
@@ -164,11 +166,12 @@ namespace YC.Infrastructure.Lua
                             {
                                 if (asset.Value.Type != JTokenType.String) throw new InvalidDataException(locked.PackId + "/" + path + ": 资源路径无效");
                                 string original = (string)asset.Value;
-                                DiyImageHeader.Validate(source.Files.ReadBytes(original), original);
+                                DiyImageHeader.Validate(source.Files.BorrowBytes(original), original);
                                 asset.Value = Mount(original);
                             }
                         RewritePaths(document, Mount);
-                        string mounted = Mount(path); input[mounted] = Encoding.UTF8.GetBytes(document.ToString(Formatting.None)); return mounted;
+                        string mounted = Mount(path); input[mounted] = Encoding.UTF8.GetBytes(document.ToString(Formatting.None));
+                        inputHashes.Remove(mounted); return mounted;
                     }
                     var mountedTexts = new JArray();
                     foreach (var item in texts)
@@ -187,6 +190,7 @@ namespace YC.Infrastructure.Lua
                     var body = document.Source;
                     RewritePaths(body, Mount);
                     input[mounted] = Encoding.UTF8.GetBytes(body.ToString(Formatting.None));
+                    inputHashes.Remove(mounted);
                     definitions.Add(mounted);
                     if (definitionSources.ContainsKey(document.DefinitionId)) throw new InvalidDataException("跨包定义 ID 冲突：" + document.DefinitionId);
                     definitionSources.Add(document.DefinitionId, locked.PackId);
@@ -264,7 +268,7 @@ namespace YC.Infrastructure.Lua
             }
             if (sliceCatalog != null) input[slicePath] = Encoding.UTF8.GetBytes(sliceCatalog.ToString(Formatting.None));
             input["pack.json"] = Encoding.UTF8.GetBytes(manifest.ToString(Formatting.None));
-            var candidate = LoadCombined(core.RootPath, Array.Empty<string>(), "", input, core);
+            var candidate = LoadCombined(core.RootPath, Array.Empty<string>(), "", input, core, inputHashes);
             candidate.DiyComposition = resolved;
             candidate.officialPreparationOrigin = core.officialPreparationOrigin ?? core;
             candidate.diyAppendEntries.AddRange(additions.Select(YC.Domain.State.GameStateCloneService.DeepClone));

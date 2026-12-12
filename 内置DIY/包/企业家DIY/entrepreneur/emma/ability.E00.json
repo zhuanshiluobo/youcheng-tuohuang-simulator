@@ -1,0 +1,229 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.emma.ability.E00",
+  "contentType": "entrepreneur_ability",
+  "version": "1.0.0",
+  "displayName": "艾玛·霍普金斯",
+  "artwork": "artwork/emma/entrepreneurs/E00.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.ability_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1",
+    "item_transfer.v1",
+    "final_scoring.v2",
+    "usage_tracks.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E00.exclusive",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.emma.E00.exclusive",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "InitialEnterprisesConfirmed"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.E00.exclusive",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.emma.E00.exclusive",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.emma.E00.exclusive.completed"
+    }
+  ],
+  "cardZones": [],
+  "data": {
+    "sourceId": "E00",
+    "entrepreneur": {
+      "definitionId": "diy.entrepreneur.emma.ability.E00",
+      "version": "1.0.0",
+      "sourceId": "E00",
+      "displayName": "艾玛·霍普金斯",
+      "artwork": "artwork/emma/entrepreneurs/E00.png",
+      "setupHandlerRefs": [],
+      "roundGroups": [
+        {
+          "groupId": "diy.entrepreneur.emma.group.1",
+          "roundNumber": 1,
+          "previewCandidateId": "diy.entrepreneur.emma.candidate.E1A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E1A",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.1",
+              "faceId": "E1A",
+              "sourceId": "E1A",
+              "artwork": "artwork/emma/entrepreneurs/E1A.png",
+              "artworkSha256": "94f263c95c0c1f97b3139d3424df3bcbaf5b22735addd3a7dac775bdc3b46289",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E1A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.emma.E1A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E1B",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.1",
+              "faceId": "E1B",
+              "sourceId": "E1B",
+              "artwork": "artwork/emma/entrepreneurs/E1B.png",
+              "artworkSha256": "6bfae8f7d55a9c68547db1ad60925fcbb8b1ab80ffe31118ef2837ea6e39d57c",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E1B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.emma.E1B.immediate.1"
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.emma.group.3",
+          "roundNumber": 3,
+          "previewCandidateId": "diy.entrepreneur.emma.candidate.E3A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E3A",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.3",
+              "faceId": "E3A",
+              "sourceId": "E3A",
+              "artwork": "artwork/emma/entrepreneurs/E3A.png",
+              "artworkSha256": "277c15a0015dfc24b474302396f0a477ae9b04f314635d067728f05afd73b777",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E3A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.emma.E3A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E3B",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.3",
+              "faceId": "E3B",
+              "sourceId": "E3B",
+              "artwork": "artwork/emma/entrepreneurs/E3B.png",
+              "artworkSha256": "5aba0ebcfcc65d037b60d558c4fd05962466b8a22e483a11bd40f062f1abf301",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E3B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.emma.E3B.immediate.1"
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.emma.group.5",
+          "roundNumber": 5,
+          "previewCandidateId": "diy.entrepreneur.emma.candidate.E5A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E5A",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.5",
+              "faceId": "E5A",
+              "sourceId": "E5A",
+              "artwork": "artwork/emma/entrepreneurs/E5A.png",
+              "artworkSha256": "80fda291792c08cf116f47f2f887bd58ea0fe82ba9c553438b14d064a994020c",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E5A"
+              ],
+              "immediateHandlerRefs": []
+            },
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E5B",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.5",
+              "faceId": "E5B",
+              "sourceId": "E5B",
+              "artwork": "artwork/emma/entrepreneurs/E5B.png",
+              "artworkSha256": "0317950e6a61ff2e4a32df7fe1a301bf298026582b977ff721310484486bf3bd",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E5B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.emma.group.7",
+          "roundNumber": 7,
+          "previewCandidateId": "diy.entrepreneur.emma.candidate.E7A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E7A",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.7",
+              "faceId": "E7A",
+              "sourceId": "E7A",
+              "artwork": "artwork/emma/entrepreneurs/E7A.png",
+              "artworkSha256": "cdb001b07b2b84e476f6dae34ebab8fe3623e43ebeb01f938746c65dd287620c",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E7A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.emma.E7A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.emma.candidate.E7B",
+              "entityDefinitionId": "diy.entrepreneur.emma.round.E.7",
+              "faceId": "E7B",
+              "sourceId": "E7B",
+              "artwork": "artwork/emma/entrepreneurs/E7B.png",
+              "artworkSha256": "88d8b78d6ebafcd74f8adb9145ff56d2e0fe0af41841a618c79907896ee70363",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.emma.face.E7B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        }
+      ],
+      "components": []
+    },
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.emma.E00.exclusive",
+        "displayName": "艾玛·霍普金斯·专属合作企业",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E00.exclusive.detail"
+        },
+        "displayCategory": "Public",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

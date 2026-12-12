@@ -1658,6 +1658,11 @@ namespace YC.Domain.Rules
                 },
                 new NormalizedValueEntry
                 {
+                    Name = "actionRound",
+                    Value = NormalizedValue.CreateInteger(node.ActionRound)
+                },
+                new NormalizedValueEntry
+                {
                     Name = "nodeId",
                     Value = NormalizedValue.CreateString(node.NodeId)
                 },
@@ -2172,6 +2177,8 @@ namespace YC.Domain.Rules
             {
                 case RoundMainlineNodeTypeIds.RoundStarted:
                     return "RoundStarted";
+                case RoundMainlineNodeTypeIds.CharacterCover:
+                    return "CharacterCoverStarted";
                 case RoundMainlineNodeTypeIds.PlayerActionWindow:
                     return "PlayerActionWindowStarted";
                 case RoundMainlineNodeTypeIds.Collection:

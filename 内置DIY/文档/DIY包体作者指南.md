@@ -124,7 +124,7 @@ end
 | `eventType` | 作用与返回合同 | 其他字段 |
 | --- | --- | --- |
 | `PlayerCleanupStarted` | 玩家收尾开始时返回现有效果数组 | 可选 `completion`，需要 `diy.rule_bindings.cleanup.v1` |
-| `PostEntranceHandRetentionStarting`、`RoundStarted`、`RoundEnded`、`CharacterCardCovered`、`CharacterCoverCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`CityMoveCompleted`、`FacilityPlaced`、`FinalScoringStarted` | 在对应的事件时返回效果数组 | 可选 `completion`，需要 `diy.rule_bindings.events.v1` |
+| `PostEntranceHandRetentionStarting`、`RoundStarted`、`RoundEnded`、`CharacterCoverStarted`、`ActionRoundStarted`、`PlayerActionWindowCompleted`、`CharacterCardCovered`、`CharacterCoverCompleted`、`CharacterUseStarting`、`CharacterUseFinished`、`CollectionStarted`、`CityMoveCompleted`、`EventCardRevealed`、`FacilityBuildStarting`、`FacilityBuildEnded`、`FacilityPlaced`、`FinalScoringStarted` | 在对应的事件时返回效果数组 | 可选 `completion`，需要 `diy.rule_bindings.events.v1` |
 | `OperatorDispatchStarting` | 抽牌前返回 `{drawCountDelta=整数}`；多个来源累加，仅修改本次数量 | 纯补丁，无 Effect／完成续接，使用 `diy.rule_bindings.dispatch.v1` |
 | `CandidateSetBuilding` | 调整城市目的地、设施建设、四种影响力操作、企业升级或特效候选 | `candidateKind` 从[候选事件表](DIY内容开发-Event.md#7-候选集入口)选择，需要 `diy.rule_bindings.candidate.v1`，省略 `completion` |
 | `EffectCompleted` | 对指定效果类型的真实完成事实返回现有效果数组 | 必填 `completedEffectTypes`；可选 `completionPolicy` 和 `completion`；需要 `diy.rule_bindings.completed.v1` |

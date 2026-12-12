@@ -25,7 +25,9 @@ namespace YC.Domain.Enterprises
         {
             var invalid = EnterpriseEffectExecutor.CheckArguments(context); if (invalid != null) return invalid;
             var node = context.Node; bool upgrade = node.EffectTypeId == UpgradeThenActivateTypeId, all = node.EffectTypeId == ActivateAllTypeId;
-            int unlockedByPlayerId = upgrade ? node.PlayerId : int.Parse(Text(node.NormalizedArguments, "unlockedByPlayer"), CultureInfo.InvariantCulture);
+            int actorPlayerId = EnterpriseEffectExecutor.SpecialActorPlayer(node);
+            if (context.State.FindPlayer(actorPlayerId) == null) return EffectStepResult.Failed("invalid_player");
+            int unlockedByPlayerId = upgrade ? actorPlayerId : int.Parse(Text(node.NormalizedArguments, "unlockedByPlayer"), CultureInfo.InvariantCulture);
             if (context.State.FindPlayer(unlockedByPlayerId) == null) throw new InvalidOperationException("invalid_unlocking_player");
             var query = new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions);
             if (node.FlowStage.Length == 0)
@@ -119,8 +121,8 @@ namespace YC.Domain.Enterprises
                 var completed = Finish(node, failed == null, failed?.FailureReason ?? "");
                 if (failed != null) completed = EffectStepResult.Failed(failed.FailureReason, completed.NormalizedResult).WithFlowStage("finished");
                 return completed.AddEvent(new EffectEventRequest { EventId = StableIdFactory.Create("event", node.EffectId, "special_completed"),
-                    EventType = "EnterpriseSpecialEffectCompleted", SourceEffectId = node.EffectId, PlayerId = node.PlayerId, TargetEntityId = selected.Candidate.EnterpriseItemId,
-                    Payload = SelectionPayload(selected, node.PlayerId) });
+                    EventType = "EnterpriseSpecialEffectCompleted", SourceEffectId = node.EffectId, PlayerId = actorPlayerId, TargetEntityId = selected.Candidate.EnterpriseItemId,
+                    Payload = SelectionPayload(selected, actorPlayerId) });
             }
             if (node.FlowStage == "finished") return EffectStepResult.Completed(node.NormalizedResult);
             throw new InvalidOperationException("enterprise_special_stage_invalid");
@@ -139,11 +141,13 @@ namespace YC.Domain.Enterprises
         private static List<FrozenEnterpriseSpecial> ReadCandidates(EffectExecutionContext context, EnterpriseStateQuery query, int unlockedByPlayerId, int levelDelta)
         {
             var args = context.Node.NormalizedArguments;
+            int actorPlayerId = EnterpriseEffectExecutor.SpecialActorPlayer(context.Node);
             var requested = Value(args, "enterpriseItemIds")?.Items.Select(value => value.StringValue).ToList();
-            var candidates = query.GetSpecialCandidates(context.State, context.Node.PlayerId, unlockedByPlayerId,
+            int minLv = Number(args, "minLevel", 1), maxLv = Number(args, "maxLevel", 5);
+            var candidates = query.GetSpecialCandidates(context.State, actorPlayerId, unlockedByPlayerId,
                 Value(args, "candidateIds") == null ? levelDelta : 5, requested)
                 .Where(candidate => { var definition = query.RequireDefinition(context.State, candidate.EnterpriseItemId); int level = definition.Levels.Single(entry => entry.AbilityId == candidate.SpecialId).Level;
-                    return level >= Number(args, "minLevel", 1) && level <= Number(args, "maxLevel", 5) && IsInCandidateScope(args, candidate.CandidateId); });
+                    return level >= minLv && level <= maxLv && IsInCandidateScope(args, candidate.CandidateId); });
             var options = candidates.Select(candidate => new FrozenEnterpriseSpecial { Candidate = candidate, UnlockedByPlayerId = unlockedByPlayerId,
                 EnterpriseDefinitionId = context.State.ItemZones.Items.Single(item => item.ItemId == candidate.EnterpriseItemId).DefinitionId }).ToList();
             // 已有 all 父节点的基础子式沿冻结范围，不用中途下降或上升重新判定解锁。
@@ -155,11 +159,12 @@ namespace YC.Domain.Enterprises
                 return RemainingFrozen(group, query, unlockedByPlayerId).Where(value => value.Candidate.CandidateId == frozen.Candidate.CandidateId)
                     .Select(value => GameStateCloneService.DeepClone(value)).ToList();
             }
+            List<string> allowedUpgradeEnterprises = null;
             if (context.Node.EffectTypeId == UpgradeThenActivateTypeId && context.Registry.OperationCandidates.Has(OperationCandidateQuery.Upgrade))
             {
-                var upgrades = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Upgrade,
-                    options.Select(value => value.Candidate.EnterpriseItemId).Distinct());
-                options.RemoveAll(value => !upgrades.Contains(value.Candidate.EnterpriseItemId));
+                allowedUpgradeEnterprises = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Upgrade,
+                    query.GetEnterpriseItemIds(context.State, requested));
+                options.RemoveAll(value => !allowedUpgradeEnterprises.Contains(value.Candidate.EnterpriseItemId));
             }
             if (context.Node.EffectTypeId == ActivateAllTypeId && context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special))
             {
@@ -167,7 +172,7 @@ namespace YC.Domain.Enterprises
                 var liveIds = new HashSet<string>(options.Select(value => value.Candidate.CandidateId), StringComparer.Ordinal);
                 options.AddRange(context.Node.FrozenEnterpriseSpecials.Where(value => liveIds.Add(value.Candidate.CandidateId)));
             }
-            return FilterSpecials(context, options, unlockedByPlayerId);
+            return FilterSpecials(context, query, options, unlockedByPlayerId, actorPlayerId, requested, minLv, maxLv, allowedUpgradeEnterprises);
         }
 
         private static List<FrozenEnterpriseSpecial> RemainingFrozen(EffectExecutionContext context, EnterpriseStateQuery query, int unlockedByPlayerId)
@@ -178,15 +183,59 @@ namespace YC.Domain.Enterprises
             return frozen.Where(value => allowed.Contains(value.Candidate.CandidateId)).ToList();
         }
 
-        private static List<FrozenEnterpriseSpecial> FilterSpecials(EffectExecutionContext context, List<FrozenEnterpriseSpecial> options, int unlockedByPlayerId)
+        private static List<FrozenEnterpriseSpecial> FilterSpecials(EffectExecutionContext context, EnterpriseStateQuery query,
+            List<FrozenEnterpriseSpecial> options, int unlockedByPlayerId, int actorPlayerId, IReadOnlyList<string> requested,
+            int minLv, int maxLv, List<string> allowedUpgradeEnterprises)
         {
-            if (!context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special) || options.Count == 0) return options;
-            var facts = options.Select(value => Object("candidateId", NormalizedValue.CreateString(value.Candidate.CandidateId),
-                "enterpriseItemId", NormalizedValue.CreateString(value.Candidate.EnterpriseItemId),
-                "specialId", NormalizedValue.CreateString(value.Candidate.SpecialId))).ToList();
+            if (!context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special)) return options;
+            var universe = new List<FrozenEnterpriseSpecial>(options);
+            var existingIds = new HashSet<string>(options.Select(v => v.Candidate.CandidateId), StringComparer.Ordinal);
+            if (Value(context.Node.NormalizedArguments, "candidateIds") == null)
+            {
+                foreach (string enterpriseItemId in query.GetEnterpriseItemIds(context.State, requested))
+                {
+                    if (allowedUpgradeEnterprises != null && !allowedUpgradeEnterprises.Contains(enterpriseItemId)) continue;
+                    var item = context.State.ItemZones.Items.Single(value => value.ItemId == enterpriseItemId);
+                    var definition = query.RequireDefinition(context.State, enterpriseItemId);
+                    int rawLevel = query.GetLevel(context.State, unlockedByPlayerId, enterpriseItemId);
+                    int displayCurrent = rawLevel == EnterpriseStateQuery.MissingCooperationLevel ? 0 : rawLevel;
+                    foreach (var lv in definition.Levels.Where(l => l.Kind == "special" && l.Level >= minLv && l.Level <= maxLv).OrderBy(l => l.Level))
+                    {
+                        string cid = StableIdFactory.Create("candidate", enterpriseItemId, lv.AbilityId);
+                        if (existingIds.Add(cid))
+                        {
+                            universe.Add(new FrozenEnterpriseSpecial
+                            {
+                                Candidate = new EnterpriseSpecialCandidate
+                                {
+                                    CandidateId = cid,
+                                    EnterpriseItemId = enterpriseItemId,
+                                    SpecialId = lv.AbilityId,
+                                    CurrentLevel = displayCurrent,
+                                    EffectiveLevelCeiling = 5,
+                                    DisplayNameKey = lv.AbilityId
+                                },
+                                UnlockedByPlayerId = unlockedByPlayerId,
+                                EnterpriseDefinitionId = item.DefinitionId
+                            });
+                        }
+                    }
+                }
+            }
+            if (universe.Count == 0) return options;
+            var facts = universe.Select(value =>
+            {
+                var def = query.RequireDefinition(context.State, value.Candidate.EnterpriseItemId);
+                int reqLv = def.Levels.FirstOrDefault(l => l.Kind == "special" && l.AbilityId == value.Candidate.SpecialId)?.Level ?? 1;
+                return Object("candidateId", NormalizedValue.CreateString(value.Candidate.CandidateId),
+                    "enterpriseItemId", NormalizedValue.CreateString(value.Candidate.EnterpriseItemId),
+                    "specialId", NormalizedValue.CreateString(value.Candidate.SpecialId),
+                    "level", NormalizedValue.CreateInteger(reqLv));
+            }).ToList();
             var allowed = context.Registry.OperationCandidates.Apply(context, OperationCandidateQuery.Special,
-                options.Select(value => value.Candidate.CandidateId), targetPlayerId: unlockedByPlayerId, specialOptions: facts);
-            return options.Where(value => allowed.Contains(value.Candidate.CandidateId)).ToList();
+                universe.Select(value => value.Candidate.CandidateId), targetPlayerId: unlockedByPlayerId, specialOptions: facts,
+                defaultCandidates: options.Select(value => value.Candidate.CandidateId), executingPlayerOverride: actorPlayerId);
+            return universe.Where(value => allowed.Contains(value.Candidate.CandidateId)).ToList();
         }
         private static bool StillLegal(EffectExecutionContext context, EnterpriseStateQuery query, FrozenEnterpriseSpecial selected, int levelDelta, bool frozenRange)
         {
@@ -203,7 +252,8 @@ namespace YC.Domain.Enterprises
                 if (!eligible.Any(value => value.Candidate.CandidateId == selected.Candidate.CandidateId)) return false;
             }
             return frozenRange || Value(context.Node.NormalizedArguments, "candidateIds") != null ||
-                query.GetSpecialCandidates(context.State, context.Node.PlayerId, selected.UnlockedByPlayerId, levelDelta, new[] { item.ItemId }).Any(candidate => candidate.CandidateId == selected.Candidate.CandidateId);
+                context.Registry.OperationCandidates.Has(OperationCandidateQuery.Special) ||
+                query.GetSpecialCandidates(context.State, EnterpriseEffectExecutor.SpecialActorPlayer(context.Node), selected.UnlockedByPlayerId, levelDelta, new[] { item.ItemId }).Any(candidate => candidate.CandidateId == selected.Candidate.CandidateId);
         }
         internal static bool IsInCandidateScope(NormalizedValue args, string candidateId) => Value(args, "candidateIds") == null ||
             Value(args, "candidateIds").Items.Any(value => value.StringValue == candidateId);
@@ -247,11 +297,15 @@ namespace YC.Domain.Enterprises
             if (!StillLegal(context, new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions), selected, 0, parent?.EffectTypeId == ActivateAllTypeId)) return EffectStepResult.Failed("enterprise_special_no_longer_legal");
             return Activate(context, selected);
         }
-        private static EffectStepResult Activate(EffectExecutionContext context, FrozenEnterpriseSpecial selected) => EffectStepResult.Continue("activate").AddEvent(new EffectEventRequest
+        private static EffectStepResult Activate(EffectExecutionContext context, FrozenEnterpriseSpecial selected)
         {
-            EventId = StableIdFactory.Create("event", context.Node.EffectId, "special_activated"), EventType = "EnterpriseSpecialEffectActivated", SourceEffectId = context.Node.EffectId,
-            TargetEntityId = selected.Candidate.EnterpriseItemId, PlayerId = context.Node.PlayerId, Payload = SelectionPayload(selected, context.Node.PlayerId)
-        });
+            int actorPlayerId = EnterpriseEffectExecutor.SpecialActorPlayer(context.Node);
+            return EffectStepResult.Continue("activate").AddEvent(new EffectEventRequest
+            {
+                EventId = StableIdFactory.Create("event", context.Node.EffectId, "special_activated"), EventType = "EnterpriseSpecialEffectActivated", SourceEffectId = context.Node.EffectId,
+                TargetEntityId = selected.Candidate.EnterpriseItemId, PlayerId = actorPlayerId, Payload = SelectionPayload(selected, actorPlayerId)
+            });
+        }
         private static NormalizedValue SelectionPayload(FrozenEnterpriseSpecial selected, int playerId) => Object("enterpriseItemId", NormalizedValue.CreateString(selected.Candidate.EnterpriseItemId),
             "specialId", NormalizedValue.CreateString(selected.Candidate.SpecialId), "abilityId", NormalizedValue.CreateString(selected.Candidate.SpecialId), "unlockedByPlayerId", NormalizedValue.CreateInteger(selected.UnlockedByPlayerId),
             "executingPlayerId", NormalizedValue.CreateInteger(playerId), "beneficiaryPlayerId", NormalizedValue.CreateInteger(playerId));
@@ -268,7 +322,8 @@ namespace YC.Domain.Enterprises
         }
         private static EffectStepResult Request(EffectExecutionContext context, string stage, string kind, IEnumerable<string> ids, int count)
         {
-            var interaction = PrepareInteraction(context, new EffectInteractionSpec { InteractionTypeId = kind, AnsweringPlayerId = context.Node.PlayerId, Visibility = "owner", PromptKey = kind + ".choose",
+            int actorPlayerId = EnterpriseEffectExecutor.SpecialActorPlayer(context.Node);
+            var interaction = PrepareInteraction(context, new EffectInteractionSpec { InteractionTypeId = kind, AnsweringPlayerId = actorPlayerId, Visibility = "owner", PromptKey = kind + ".choose",
                 AnswerSchema = "candidate_id", MinSelections = count, MaxSelections = count }.WithCandidates(ids));
             var snapshots = interaction.CandidateIds.Select(id => context.Node.FrozenEnterpriseSpecials.First(value => kind == "enterprise.special.group" ? value.Candidate.EnterpriseItemId == id : value.Candidate.CandidateId == id)).ToList();
             interaction.PromptParameters = Object("candidateEnterpriseItemIds", Strings(snapshots.Select(value => value.Candidate.EnterpriseItemId)), "candidateSpecialIds", Strings(snapshots.Select(value => value.Candidate.SpecialId)),

@@ -27,6 +27,8 @@ namespace YC.Domain.Rules
         public const string BasicCharacterInteraction = "setup.basic_character.discard";
         public const string LegacyBasicCharacterKeepInteraction = "setup.basic_character.keep";
         public const string SupplyRetirementInteraction = "round.supply.retire";
+        public const string ReleaseUnselectedEnterprisesTypeId = "setup.enterprise.release_unselected";
+        public const string ActivateExtraEnterpriseTypeId = "setup.enterprise.activate_board";
 
         public static void Register(EffectRegistry registry)
         {
@@ -34,6 +36,18 @@ namespace YC.Domain.Rules
             EntrepreneurFlow.Register(registry);
             if (!registry.TryGet(RetentionTypeId, out _)) registry.Register(new EffectRegistration(RetentionTypeId, RetainPostEntranceHand, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
             if (!registry.TryGet(ProtectFromDiscardTypeId, out _)) registry.Register(new EffectRegistration(ProtectFromDiscardTypeId, ProtectFromEntranceDiscard, EffectExecutorKind.IntrinsicFlow) { ExecutionDoesNotRetainState = true });
+            if (!registry.TryGet(ReleaseUnselectedEnterprisesTypeId, out _))
+                registry.Register(new EffectRegistration(ReleaseUnselectedEnterprisesTypeId, ReleaseUnselectedEnterprises, EffectExecutorKind.Atomic, "1.0.0")
+                {
+                    ExecutionDoesNotRetainState = true,
+                    Validator = spec => ValidateReleaseUnselectedArguments(spec.NormalizedArguments)
+                });
+            if (!registry.TryGet(ActivateExtraEnterpriseTypeId, out _))
+                registry.Register(new EffectRegistration(ActivateExtraEnterpriseTypeId, ActivateExtraEnterprise, EffectExecutorKind.IntrinsicFlow, "1.0.0")
+                {
+                    ExecutionDoesNotRetainState = true,
+                    Validator = spec => ValidateActivateExtraEnterpriseArguments(spec.NormalizedArguments)
+                });
             if (!registry.TryGet(RoundPreparationTypeId, out _))
                 registry.Register(new EffectRegistration(RoundPreparationTypeId, PrepareRound, EffectExecutorKind.IntrinsicFlow, "2.0.0")
                 {
@@ -299,6 +313,138 @@ namespace YC.Domain.Rules
                 return EffectStepResult.Continue("awaiting_entrepreneur_face").AddChild(EntrepreneurFlow.FaceSpec(order[index]));
             }
             throw new InvalidOperationException("round_preparation_stage_invalid");
+        }
+
+        public static string ValidateReleaseUnselectedArguments(NormalizedValue args) =>
+            args?.Kind == NormalizedValueKind.Object &&
+            args.Properties.All(p => new[] { "kind", "effectTypeId", "apiVersion", "player" }.Contains(p.Name)) &&
+            Value(args, "apiVersion")?.Kind == NormalizedValueKind.Integer &&
+            Number(args, "apiVersion") == 1 &&
+            CharacterLifecycleService.ParsePlayer(Text(args, "player")) > 0
+                ? ""
+                : "unsupported_release_unselected_enterprises_spec";
+
+        public static string ValidateActivateExtraEnterpriseArguments(NormalizedValue args) =>
+            args?.Kind == NormalizedValueKind.Object &&
+            args.Properties.All(p => new[] { "kind", "effectTypeId", "apiVersion", "player", "enterpriseItemId" }.Contains(p.Name)) &&
+            Value(args, "apiVersion")?.Kind == NormalizedValueKind.Integer &&
+            Number(args, "apiVersion") == 1 &&
+            CharacterLifecycleService.ParsePlayer(Text(args, "player")) > 0 &&
+            !string.IsNullOrWhiteSpace(Text(args, "enterpriseItemId"))
+                ? ""
+                : "unsupported_activate_enterprise_board_spec";
+
+        private static EffectStepResult ReleaseUnselectedEnterprises(EffectExecutionContext context)
+        {
+            string error = ValidateReleaseUnselectedArguments(context.Node.NormalizedArguments);
+            if (error.Length > 0) return EffectStepResult.Failed(error);
+            if (!PreparationFrameworkFlow.BoardsReleased(context.State)) return EffectStepResult.Failed("enterprise_boards_not_released");
+            string secretZone = FindZone(context.State, "secret_retired").ZoneId;
+            string reserveZone = FindZone(context.State, "reserve").ZoneId;
+            var released = new List<string>();
+            foreach (var item in context.State.ItemZones.Items.Where(i => i.ZoneId == secretZone &&
+                context.Registry.EnterpriseDefinitions.HasEnterprise(i.DefinitionId)).OrderBy(i => i.ItemId, StringComparer.Ordinal).ToList())
+            {
+                var from = new ItemPositionRef { ZoneId = item.ZoneId, SlotId = item.SlotId };
+                item.ControllerSubject = new ItemSubjectRef();
+                ItemZoneStateMigrator.SetPosition(context.State, item, reserveZone);
+                context.Node.PositionChanges.Add(new ItemPositionChange { ItemId = item.ItemId, From = from, To = new ItemPositionRef { ZoneId = reserveZone, SlotId = item.SlotId } });
+                released.Add(item.ItemId);
+            }
+            return EffectStepResult.Completed(Object("releasedItemIds", Strings(released)));
+        }
+
+        private static EffectStepResult ActivateExtraEnterprise(EffectExecutionContext context)
+        {
+            string error = ValidateActivateExtraEnterpriseArguments(context.Node.NormalizedArguments);
+            if (error.Length > 0) return EffectStepResult.Failed(error);
+            if (!PreparationFrameworkFlow.BoardsReleased(context.State)) return EffectStepResult.Failed("enterprise_boards_not_released");
+            var node = context.Node;
+            string boardId = Text(node.NormalizedArguments, "enterpriseItemId");
+            var board = context.State.ItemZones.Items.SingleOrDefault(i => i.ItemId == boardId);
+            var definition = board == null ? null : context.Registry.EnterpriseDefinitions.FindEnterprise(board.DefinitionId);
+            if (board == null || definition == null) return EffectStepResult.Failed("invalid_enterprise_target");
+
+            if (node.FlowStage == string.Empty)
+            {
+                string reserveZone = FindZone(context.State, "reserve").ZoneId;
+                string secretZone = FindZone(context.State, "secret_retired").ZoneId;
+                string displayZone = FindZone(context.State, "enterprises").ZoneId;
+                if (board.ZoneId != reserveZone && board.ZoneId != secretZone && board.ZoneId != displayZone)
+                    return EffectStepResult.Failed("enterprise_source_zone_invalid");
+                if (board.ZoneId != displayZone)
+                {
+                    var from = new ItemPositionRef { ZoneId = board.ZoneId, SlotId = board.SlotId };
+                    board.OwnerSubject = ItemSubjectRef.Player(node.PlayerId);
+                    board.ControllerSubject = new ItemSubjectRef();
+                    ItemZoneStateMigrator.SetPosition(context.State, board, displayZone);
+                    node.PositionChanges.Add(new ItemPositionChange { ItemId = board.ItemId, From = from, To = new ItemPositionRef { ZoneId = displayZone, SlotId = board.SlotId } });
+                }
+                else if (board.OwnerSubject.Kind == ItemSubjectKind.None)
+                {
+                    board.OwnerSubject = ItemSubjectRef.Player(node.PlayerId);
+                }
+                foreach (var player in context.State.Players.ToArray())
+                    EnterpriseStateQuery.EnsureCooperationTrack(context.State, boardId, player.PlayerId);
+
+                if (definition.DepartmentRewardPolicy == "active_department")
+                {
+                    var deptDisplay = FindZone(context.State, "departments");
+                    foreach (var entry in context.State.SetupRecipe.Entries.Where(e => e.InitialZoneRole == "departments" &&
+                        e.Condition.Kind == "enterprise_selected" && e.Condition.RuntimeId == definition.RuntimeId))
+                        foreach (var item in ReservedCopies(context.State, entry).ToList())
+                            ItemZoneStateMigrator.SetPosition(context.State, item, deptDisplay.ZoneId);
+                    EnterpriseStateQuery.EnsureDepartmentSlot(context.State, boardId);
+                }
+
+                bool operators = ActivateConditionalComponents(context, new List<string> { boardId });
+                Set(node, "shuffleRequired", NormalizedValue.CreateBoolean(operators));
+
+                if (definition.DepartmentRewardPolicy == "active_department" &&
+                    string.IsNullOrEmpty(new EnterpriseStateQuery(context.Registry.EnterpriseDefinitions).GetActiveDepartmentItemId(context.State, boardId)))
+                {
+                    var deptDisplay = FindZone(context.State, "departments");
+                    var departments = context.State.ItemZones.Items.Where(i => i.ZoneId == deptDisplay.ZoneId &&
+                        context.Registry.EnterpriseDefinitions.FindDepartment(i.DefinitionId)?.EnterpriseRuntimeId == definition.RuntimeId).ToList();
+                    if (departments.Count > 0)
+                        return Choose(context, "awaiting_department", "setup.department.choose", node.PlayerId, departments.Select(i => i.ItemId), 1, 1);
+                }
+
+                if (operators)
+                {
+                    var shuffle = EffectSpec.Create(DeckShuffleEffectExecutor.TypeId,
+                        Object("apiVersion", NormalizedValue.CreateInteger(1), "player", NormalizedValue.CreateString(node.PlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                            "deckZone", Object("zoneId", NormalizedValue.CreateString(FindZone(context.State, "operator_deck").ZoneId))), node.PlayerId);
+                    shuffle.StableKey = "extra_enterprise_operator_shuffle:" + boardId;
+                    return EffectStepResult.Continue("shuffling").AddChild(shuffle);
+                }
+                return EffectStepResult.Completed(Object("enterpriseItemId", NormalizedValue.CreateString(boardId))).WithFlowStage("finished");
+            }
+            if (node.FlowStage == "awaiting_department")
+            {
+                var deptDisplay = FindZone(context.State, "departments");
+                var departments = context.State.ItemZones.Items.Where(i => i.ZoneId == deptDisplay.ZoneId &&
+                    context.Registry.EnterpriseDefinitions.FindDepartment(i.DefinitionId)?.EnterpriseRuntimeId == definition.RuntimeId).ToList();
+                string selected = Answer(context);
+                if (!departments.Any(i => i.ItemId == selected)) return EffectStepResult.Failed("department_choice_invalid");
+                EnterpriseStateQuery.InstallDepartment(context.State, boardId, selected);
+                if (Flag(node.ContinuationData, "shuffleRequired"))
+                {
+                    var shuffle = EffectSpec.Create(DeckShuffleEffectExecutor.TypeId,
+                        Object("apiVersion", NormalizedValue.CreateInteger(1), "player", NormalizedValue.CreateString(node.PlayerId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                            "deckZone", Object("zoneId", NormalizedValue.CreateString(FindZone(context.State, "operator_deck").ZoneId))), node.PlayerId);
+                    shuffle.StableKey = "extra_enterprise_operator_shuffle:" + boardId;
+                    return EffectStepResult.Continue("shuffling").AddChild(shuffle);
+                }
+                return EffectStepResult.Completed(Object("enterpriseItemId", NormalizedValue.CreateString(boardId), "departmentItemId", NormalizedValue.CreateString(selected))).WithFlowStage("finished");
+            }
+            if (node.FlowStage == "shuffling")
+            {
+                if (Waiting(context)) return EffectStepResult.NoProgress("等待干员牌堆洗牌。");
+                return EffectStepResult.Completed(Object("enterpriseItemId", NormalizedValue.CreateString(boardId))).WithFlowStage("finished");
+            }
+            if (node.FlowStage == "finished") return EffectStepResult.Completed(node.NormalizedResult);
+            return EffectStepResult.Failed("activate_extra_enterprise_stage_invalid");
         }
     }
 }

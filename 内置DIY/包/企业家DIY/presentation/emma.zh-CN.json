@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "diy.entrepreneur:emma.award.cooperation_token.description": {
+      "parameters": {},
+      "template": "持有艾玛·霍普金斯发放的企业合作标记；配合艾玛的已选指令卡可获得收尾阶段资源／企业升级兑换及企业特效交叉授权收益（同一玩家持有多个企业合作标记不叠加单回合收益次数）。"
+    },
+    "diy.entrepreneur:emma.E00.exclusive.detail": {
+      "parameters": {},
+      "template": "你拥有专属合作企业，在游戏中玩家会获得企业合作标记。\n[[决定初始企业后，从剩余的合作企业板中选择1张作为专属合作企业。]]\n将1个你的玩家标记放在专属合作企业的0级位置。"
+    },
+    "diy.entrepreneur:emma.E00.choose_exclusive.prompt": {
+      "parameters": {},
+      "template": "艾玛·霍普金斯：从剩余的合作企业板中选择1张作为专属合作企业"
+    },
+    "diy.entrepreneur:emma.E00.choose_exclusive.option": {
+      "parameters": {
+        "enterprise": "item"
+      },
+      "template": "选择 {enterprise} 作为专属合作企业"
+    },
+    "diy.entrepreneur:emma.E1A.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]专属合作企业，[icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_special]。"
+    },
+    "diy.entrepreneur:emma.E1A.self.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你每提高1级专属合作企业的合作等级：[/b]获得1[icon:core:resource.orirock]1[icon:core:resource.originium_shard]1[icon:core:resource.iron]。"
+    },
+    "diy.entrepreneur:emma.E1A.other.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]其他玩家每提高1级非专属合作企业的合作等级：[/b]该玩家获得合计1个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。"
+    },
+    "diy.entrepreneur:emma.E1A.other.resources.prompt": {
+      "parameters": {
+        "total": "integer"
+      },
+      "template": "独家协议：获得合计{total}个基础资源"
+    },
+    "diy.entrepreneur:emma.E1B.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]专属合作企业，[icon:core:rule.enterprise_upgrade][icon:core:rule.enterprise_upgrade]。其他玩家各将1个玩家标记放在专属合作企业的0级位置。"
+    },
+    "diy.entrepreneur:emma.E3A.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]获得6[icon:core:resource.orirock]，选择1名玩家（包括自己），该玩家获得1个企业合作标记。"
+    },
+    "diy.entrepreneur:emma.E3A.grant.prompt": {
+      "parameters": {},
+      "template": "电铲采掘：选择1名玩家（包括自己）获得1个企业合作标记"
+    },
+    "diy.entrepreneur:emma.E3A.cleanup.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每收尾阶段一次：[/b]你与拥有企业合作标记的其他玩家可分别：支付3[icon:core:resource.orirock][icon:core:syntax.condition]选择1家非专属合作企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.entrepreneur:emma.E3A.cleanup.condition": {
+      "parameters": {},
+      "template": "电铲采掘：支付3[icon:core:resource.orirock][icon:core:syntax.condition]选择1家非专属合作企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.entrepreneur:emma.E3B.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]获得8[icon:core:resource.iron]，选择1名玩家（包括自己），该玩家获得1个企业合作标记。"
+    },
+    "diy.entrepreneur:emma.E3B.grant.prompt": {
+      "parameters": {},
+      "template": "异铁制备：选择1名玩家（包括自己）获得1个企业合作标记"
+    },
+    "diy.entrepreneur:emma.E3B.cleanup.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每收尾阶段一次：[/b]你与拥有企业合作标记的其他玩家可分别：支付4[icon:core:resource.iron][icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]。"
+    },
+    "diy.entrepreneur:emma.E3B.cleanup.condition": {
+      "parameters": {},
+      "template": "异铁制备：支付4[icon:core:resource.iron][icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]。"
+    },
+    "diy.entrepreneur:emma.grant.option_player": {
+      "parameters": {
+        "target": "player"
+      },
+      "template": "使 {target} 获得1个企业合作标记"
+    },
+    "diy.entrepreneur:emma.E5A.passive.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每回合一次：执行特殊行动后：[/b]支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]执行1次主要行动。"
+    },
+    "diy.entrepreneur:emma.E5A.after_special.condition": {
+      "parameters": {},
+      "template": "共轭动力：支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]执行1次主要行动。"
+    },
+    "diy.entrepreneur:emma.E5A.action.name": {
+      "parameters": {},
+      "template": "5A·共轭动力"
+    },
+    "diy.entrepreneur:emma.E5A.action.description": {
+      "parameters": {},
+      "template": "支付4[icon:core:resource.originium_shard][icon:core:syntax.condition]执行1次主要行动，选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.entrepreneur:emma.E5B.passive.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每回合两次：专属合作企业的企业特效被触发后：[/b]获得合计3个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。"
+    },
+    "diy.entrepreneur:emma.E5B.resources.prompt": {
+      "parameters": {
+        "total": "integer"
+      },
+      "template": "产研协同：获得合计{total}个基础资源"
+    },
+    "diy.entrepreneur:emma.E5B.action.name": {
+      "parameters": {},
+      "template": "5B·产研协同"
+    },
+    "diy.entrepreneur:emma.E5B.action.description": {
+      "parameters": {},
+      "template": "专属合作企业，[icon:core:rule.enterprise_special]。"
+    },
+    "diy.entrepreneur:emma.E7A.immediate.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.immediate][icon:core:rule.limited_marker]选择1家企业，[icon:core:rule.enterprise_upgrade]。选择1名对手，该对手获得1个企业合作标记。"
+    },
+    "diy.entrepreneur:emma.E7A.grant.prompt": {
+      "parameters": {},
+      "template": "交叉授权：选择1名对手获得1个企业合作标记"
+    },
+    "diy.entrepreneur:emma.E7A.passive.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]触发[/b][icon:core:rule.enterprise_special][b]时：[/b]你可选择拥有企业合作标记的其他玩家已解锁的企业特效；该玩家可选择你已解锁的专属合作企业的企业特效。"
+    },
+    "diy.entrepreneur:emma.E7A.final.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement]每有1家合作等级为5的非专属合作企业，获得[icon:core:resource.score|value=2]。"
+    },
+    "diy.entrepreneur:emma.E7A.action.name": {
+      "parameters": {},
+      "template": "7A·交叉授权"
+    },
+    "diy.entrepreneur:emma.E7A.action.description": {
+      "parameters": {},
+      "template": "选择1名拥有企业合作标记的对手：你触发1个该对手已解锁的企业特效，该对手触发1个你已解锁的专属合作企业的企业特效。"
+    },
+    "diy.entrepreneur:emma.E7A.quick.prompt": {
+      "parameters": {},
+      "template": "交叉授权：选择1名拥有企业合作标记的对手"
+    },
+    "diy.entrepreneur:emma.E7A.quick.option": {
+      "parameters": {
+        "target": "player"
+      },
+      "template": "与 {target} 交叉触发企业特效"
+    },
+    "diy.entrepreneur:emma.E7B.final.detail": {
+      "parameters": {},
+      "template": "[icon:core:timing.score_settlement]你的城市面板上每有1个唯一设施，获得[icon:core:resource.score|value=1]。"
+    },
+    "diy.entrepreneur:emma.E7B.action.name": {
+      "parameters": {},
+      "template": "7B·产业集群"
+    },
+    "diy.entrepreneur:emma.E7B.action.description": {
+      "parameters": {},
+      "template": "将你在专属合作企业的合作等级降低1级（不获得该等级奖励）[icon:core:syntax.condition]城市面板上每有1个非核心指挥塔的彩色唯一设施，获得1[icon:core:resource.orirock]1[icon:core:resource.originium_shard]1[icon:core:resource.iron]。"
+    },
+    "diy.entrepreneur:emma.E7B.action.condition": {
+      "parameters": {},
+      "template": "产业集群：将你在专属合作企业的合作等级降低1级（不获得该等级奖励）[icon:core:syntax.condition]按非核心指挥塔的彩色唯一设施数量获得资源。"
+    }
+  }
+}

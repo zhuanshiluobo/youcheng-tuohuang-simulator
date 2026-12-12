@@ -1,0 +1,75 @@
+{
+  "definitionId": "diy.entrepreneur.pope.light_witness",
+  "contentType": "award",
+  "version": "1.0.0",
+  "displayName": "在光明中行",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "artwork": "artwork/pope/entrepreneurs/E7B.png",
+  "tags": [
+    "entrepreneur"
+  ],
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.award_card",
+  "cardZones": [],
+  "abilities": [],
+  "data": {
+    "instanceTypeId": "core.award_card",
+    "acquisitionRole": "reward_pool",
+    "lifecycle": "held",
+    "titleKey": "第八日，在光明中行",
+    "descriptionKey": "选择1张手牌展示，然后选择将其持续留在场上或令教宗获得1分",
+    "randomAwardPool": false,
+    "acquisitionPolicy": "content_granted",
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.pope.light_witness.resolve",
+        "displayCategory": "Immediate",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false,
+        "displayName": "第八日，在光明中行",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E7B.immediate.description",
+          "arguments": []
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.light_witness.resolve",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.pope.light_witness.resolve",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.player_rewards"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.reward.receive_granted"
+      ],
+      "completionPolicy": "succeeded",
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.light_witness.resolve",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.pope.light_witness.resolve",
+      "script": "lua/pope_stateless.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.pope.light_witness.resolve.completed"
+    }
+  ]
+}

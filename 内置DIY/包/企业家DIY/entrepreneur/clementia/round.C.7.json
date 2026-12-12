@@ -1,0 +1,219 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.clementia.round.C.7",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "克莱门莎 第七回合",
+  "artwork": "artwork/clementia/entrepreneurs/C7A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1",
+    "final_scoring.v2"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C7A.passive",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C7A.passive",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C7A",
+      "observedEvents": [
+        "RoundEnded"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C7A.passive",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C7A.region",
+      "kind": "ruleQuery",
+      "handlerRef": "diy.entrepreneur.clementia.C7A.region",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C7A",
+      "observedEvents": [],
+      "queryKinds": [
+        "scoringModifiers.v1"
+      ],
+      "allowedOperations": [
+        "scoring.influence_delta:self"
+      ],
+      "presentationRef": "diy.entrepreneur.clementia.C7A.region",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C7B.after_move",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C7B.after_move",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C7B",
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.city.move"
+      ],
+      "completionPolicy": "succeeded",
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C7B.after_move",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.clementia.C7B.final",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.clementia.C7B.final",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "C7B",
+      "observedEvents": [
+        "FinalScoringStarted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.clementia.C7B.final",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.clementia.C7A.passive",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C7A.region",
+      "script": "lua/clementia_scoring.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C7B.after_move",
+      "script": "lua/clementia.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.clementia.C7B.final",
+      "script": "lua/clementia_actions.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [],
+  "data": {
+    "sourceIds": [
+      "C7A",
+      "C7B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.clementia.candidate.C7A",
+        "entityDefinitionId": "diy.entrepreneur.clementia.round.C.7",
+        "faceId": "C7A",
+        "sourceId": "C7A",
+        "artwork": "artwork/clementia/entrepreneurs/C7A.png",
+        "artworkSha256": "19b83d9e2091bc7a11e789076f0b040457faf1934b6ef67a86756d4c059505a9",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.clementia.face.C7A"
+        ],
+        "immediateHandlerRefs": []
+      },
+      {
+        "candidateId": "diy.entrepreneur.clementia.candidate.C7B",
+        "entityDefinitionId": "diy.entrepreneur.clementia.round.C.7",
+        "faceId": "C7B",
+        "sourceId": "C7B",
+        "artwork": "artwork/clementia/entrepreneurs/C7B.png",
+        "artworkSha256": "8105ac8fa06b829320f7201c29e639586f76b385c522ae019f76218555a42c88",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.clementia.face.C7B"
+        ],
+        "immediateHandlerRefs": []
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.clementia.C7A.passive",
+        "detailSlot": "remove_score",
+        "displayName": "7A·文明至上",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C7A.remove_score.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C7A.region",
+        "detailSlot": "region_control",
+        "displayName": "7A·文明至上",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C7A.region_control.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C7B.after_move",
+        "detailSlot": "after_move",
+        "displayName": "7B·陆海共生",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C7B.after_move.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.clementia.C7B.final",
+        "detailSlot": "final",
+        "displayName": "7B·陆海共生",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:clementia.C7B.final.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

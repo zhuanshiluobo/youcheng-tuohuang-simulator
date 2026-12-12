@@ -461,6 +461,14 @@ namespace YC.Domain.Effects
         {
             int amount = Number(context.Node.NormalizedArguments, "amount", 0);
             if (amount < 1 || amount > 99) return EffectStepResult.Failed("invalid_resource_choice_amount");
+            int targetPlayerId = context.Node.PlayerId;
+            string rawTarget = Text(context.Node.NormalizedArguments, "targetPlayer");
+            if (rawTarget.Length > 0)
+            {
+                if (rawTarget.StartsWith("p", StringComparison.Ordinal)) rawTarget = rawTarget.Substring(1);
+                if (!int.TryParse(rawTarget, NumberStyles.None, CultureInfo.InvariantCulture, out targetPlayerId) || context.State.FindPlayer(targetPlayerId) == null)
+                    return EffectStepResult.Failed("invalid_player");
+            }
             if (context.Node.FlowStage == "applied") return EffectStepResult.Completed(NormalizedValue.CreateInteger(amount));
             if (context.Node.FlowStage == "awaiting")
             {
@@ -470,10 +478,10 @@ namespace YC.Domain.Effects
                     return EffectStepResult.Failed("invalid_resource_allocation");
                 var result = EffectStepResult.Continue("applied");
                 foreach (var entry in amounts)
-                    if (entry.Value > 0) result.AddChild(ResourceEffectSpecFactory.Gain(context.Node.PlayerId, (YC.Domain.Rules.ResourceType)Enum.Parse(typeof(YC.Domain.Rules.ResourceType), entry.Key), entry.Value, context.Node.SourceId));
+                    if (entry.Value > 0) result.AddChild(ResourceEffectSpecFactory.Gain(targetPlayerId, (YC.Domain.Rules.ResourceType)Enum.Parse(typeof(YC.Domain.Rules.ResourceType), entry.Key), entry.Value, context.Node.SourceId));
                 return result;
             }
-            var request = new EffectInteractionSpec { InteractionTypeId = "facility.entry.choice", AnsweringPlayerId = context.Node.PlayerId,
+            var request = new EffectInteractionSpec { InteractionTypeId = "facility.entry.choice", AnsweringPlayerId = targetPlayerId,
                 Visibility = "owner", PromptKey = "effect.resource.choose_amounts", AnswerSchema = "resource_allocation", MinSelections = 1, MaxSelections = 1,
                 PromptParameters = Object("totalAmount", NormalizedValue.CreateInteger(amount),
                     "rowIds", Strings(new[] { "Originium", "OriginiumShard", "Iron" }),

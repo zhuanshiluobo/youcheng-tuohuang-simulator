@@ -86,6 +86,7 @@ namespace YC.Domain.Effects
 
             YC.Domain.Cards.CharacterLifecycleService.Register(registry);
             YC.Domain.Cards.CharacterContentEffectExecutor.Register(registry);
+            EventCardEffectExecutor.RegisterSkipChoice(registry);
             DiceRollEffectExecutor.Register(registry);
             YC.Domain.Movement.MapOperationEffectExecutor.Register(registry);
             YC.Domain.Enterprises.EnterpriseEffectExecutor.Register(registry);

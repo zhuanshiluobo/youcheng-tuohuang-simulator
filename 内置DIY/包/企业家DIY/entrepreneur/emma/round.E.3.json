@@ -1,0 +1,210 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.emma.round.E.3",
+  "contentType": "entrepreneur_round",
+  "version": "1.0.0",
+  "displayName": "艾玛·霍普金斯·第3回合",
+  "artwork": "artwork/emma/entrepreneurs/E3A.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.round_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "ability_sources.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E3A.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.emma.E3A.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E3A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [
+        "reward.grant:diy.entrepreneur.emma.award.cooperation_token:core.award_card:1:any:core.zone.player_rewards"
+      ],
+      "presentationRef": "diy.entrepreneur.emma.round.E.3",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E3A.passive",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.emma.E3A.passive",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E3A",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.round.E.3",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E3B.immediate.1",
+      "kind": "setup",
+      "handlerRef": "diy.entrepreneur.emma.E3B.immediate.1",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E3B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [
+        "reward.grant:diy.entrepreneur.emma.award.cooperation_token:core.award_card:1:any:core.zone.player_rewards"
+      ],
+      "presentationRef": "diy.entrepreneur.emma.round.E.3",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.emma.E3B.passive",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.emma.E3B.passive",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "active_selection",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "E3B",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.emma.round.E.3",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.emma.E3A.immediate.1",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.emma.E3A.passive",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.emma.E3B.immediate.1",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.emma.E3B.passive",
+      "script": "lua/emma.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    }
+  ],
+  "cardZones": [],
+  "usageTracks": [],
+  "data": {
+    "sourceIds": [
+      "E3A",
+      "E3B"
+    ],
+    "faces": [
+      {
+        "candidateId": "diy.entrepreneur.emma.candidate.E3A",
+        "entityDefinitionId": "diy.entrepreneur.emma.round.E.3",
+        "faceId": "E3A",
+        "sourceId": "E3A",
+        "artwork": "artwork/emma/entrepreneurs/E3A.png",
+        "artworkSha256": "277c15a0015dfc24b474302396f0a477ae9b04f314635d067728f05afd73b777",
+        "displayOrder": 0,
+        "ruleRefs": [
+          "diy.entrepreneur.emma.face.E3A"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.emma.E3A.immediate.1"
+        ]
+      },
+      {
+        "candidateId": "diy.entrepreneur.emma.candidate.E3B",
+        "entityDefinitionId": "diy.entrepreneur.emma.round.E.3",
+        "faceId": "E3B",
+        "sourceId": "E3B",
+        "artwork": "artwork/emma/entrepreneurs/E3B.png",
+        "artworkSha256": "5aba0ebcfcc65d037b60d558c4fd05962466b8a22e483a11bd40f062f1abf301",
+        "displayOrder": 1,
+        "ruleRefs": [
+          "diy.entrepreneur.emma.face.E3B"
+        ],
+        "immediateHandlerRefs": [
+          "diy.entrepreneur.emma.E3B.immediate.1"
+        ]
+      }
+    ],
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.emma.E3A.immediate.1",
+        "displayName": "3A·电铲采掘·立即",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E3A.immediate.detail"
+        },
+        "displayCategory": "Immediate",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.emma.E3A.passive",
+        "detailSlot": "cleanup",
+        "displayName": "3A·电铲采掘",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E3A.cleanup.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.emma.E3B.immediate.1",
+        "displayName": "3B·异铁制备·立即",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E3B.immediate.detail"
+        },
+        "displayCategory": "Immediate",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.emma.E3B.passive",
+        "detailSlot": "cleanup",
+        "displayName": "3B·异铁制备",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:emma.E3B.cleanup.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  }
+}

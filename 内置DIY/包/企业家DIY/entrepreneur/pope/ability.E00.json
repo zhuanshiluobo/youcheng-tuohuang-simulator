@@ -1,0 +1,377 @@
+{
+  "enabled": true,
+  "definitionId": "diy.entrepreneur.pope.ability.E00",
+  "contentType": "entrepreneur_ability",
+  "version": "1.0.0",
+  "displayName": "伊万杰利斯塔十一世",
+  "artwork": "artwork/pope/entrepreneurs/E00.png",
+  "expansionId": "diy.entrepreneur.collection",
+  "replaces": null,
+  "itemTypeId": "entrepreneur.ability_card",
+  "requiredMechanisms": [
+    "entrepreneur_selection.v1"
+  ],
+  "requiredCapabilities": [
+    "entrepreneur_selection.v1",
+    "ability_sources.v1",
+    "reward_grant.v1",
+    "item_transfer.v1",
+    "item_transfer_batch.v2",
+    "final_scoring.v2",
+    "usage_tracks.v1",
+    "cube_appearance.v1"
+  ],
+  "tags": [
+    "entrepreneur-diy"
+  ],
+  "playerMarkerZones": [],
+  "abilities": [],
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E00.round_sync",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.pope.E00.round_sync",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "RoundStarted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [
+        "reward.grant:diy.entrepreneur.pope.revelation_slot:core.award_card:1:other:core.zone.player_rewards",
+        "reward.grant:diy.entrepreneur.pope.proverb:core.award_card:1:other:core.zone.player_rewards"
+      ],
+      "presentationRef": "diy.entrepreneur.pope.E00.round_sync",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E00.move_observe",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.pope.E00.move_observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.item.move"
+      ],
+      "completionPolicy": "succeeded",
+      "queryKinds": [],
+      "allowedOperations": [
+        "reward.grant:diy.entrepreneur.pope.revelation_slot:core.award_card:1:other:core.zone.player_rewards",
+        "reward.grant:diy.entrepreneur.pope.proverb:core.award_card:1:other:core.zone.player_rewards"
+      ],
+      "presentationRef": "diy.entrepreneur.pope.E00.move_observe",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.entrepreneur.pope.E00.r3b_observe",
+      "kind": "event",
+      "handlerRef": "diy.entrepreneur.pope.E00.r3b_observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.entrepreneur_active"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.item.move"
+      ],
+      "completionPolicy": "succeeded",
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.entrepreneur.pope.E00.r3b_observe",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.entrepreneur.pope.E00.round_sync",
+      "script": "lua/pope.lua",
+      "version": "1.0.0",
+      "completionHandlerId": ""
+    },
+    {
+      "handlerId": "diy.entrepreneur.pope.E00.move_observe",
+      "script": "lua/pope.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.pope.E00.move_observe.completed"
+    },
+    {
+      "handlerId": "diy.entrepreneur.pope.E00.r3b_observe",
+      "script": "lua/pope_stateless.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.entrepreneur.pope.E00.r3b_observe.completed"
+    }
+  ],
+  "cardZones": [
+    {
+      "localZoneId": "revelation_supply",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [],
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": []
+    },
+    {
+      "localZoneId": "revelations_self",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [],
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "slots": []
+    }
+  ],
+  "data": {
+    "sourceId": "E00",
+    "entrepreneur": {
+      "definitionId": "diy.entrepreneur.pope.ability.E00",
+      "version": "1.0.0",
+      "sourceId": "E00",
+      "displayName": "伊万杰利斯塔十一世",
+      "artwork": "artwork/pope/entrepreneurs/E00.png",
+      "setupHandlerRefs": [],
+      "roundGroups": [
+        {
+          "groupId": "diy.entrepreneur.pope.group.1",
+          "roundNumber": 1,
+          "previewCandidateId": "diy.entrepreneur.pope.candidate.E1A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E1A",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.1",
+              "faceId": "E1A",
+              "sourceId": "E1A",
+              "artwork": "artwork/pope/entrepreneurs/E1A.png",
+              "artworkSha256": "24897ea0aba1849b7d5bf902dab7075e23b88523cf826d4d6f2d85a8fbfab289",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E1A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E1A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E1B",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.1",
+              "faceId": "E1B",
+              "sourceId": "E1B",
+              "artwork": "artwork/pope/entrepreneurs/E1B.png",
+              "artworkSha256": "1e7e81c45b9ec6f619e660fdf2ffb9bb61ba7ed431580af291e346c2c164c58a",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E1B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E1B.immediate.1"
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.pope.group.3",
+          "roundNumber": 3,
+          "previewCandidateId": "diy.entrepreneur.pope.candidate.E3A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E3A",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.3",
+              "faceId": "E3A",
+              "sourceId": "E3A",
+              "artwork": "artwork/pope/entrepreneurs/E3A.png",
+              "artworkSha256": "ea9f7f6ded01e1346fa2f612951ef0a125e9032e248e166d41c00aa9f5629867",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E3A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E3A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E3B",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.3",
+              "faceId": "E3B",
+              "sourceId": "E3B",
+              "artwork": "artwork/pope/entrepreneurs/E3B.png",
+              "artworkSha256": "83d594036474f4f9546861beb2dacc4ca8deecc44ef454d241c19b3103c4b2b4",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E3B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E3B.immediate.1"
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.pope.group.5",
+          "roundNumber": 5,
+          "previewCandidateId": "diy.entrepreneur.pope.candidate.E5A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E5A",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.5",
+              "faceId": "E5A",
+              "sourceId": "E5A",
+              "artwork": "artwork/pope/entrepreneurs/E5A.png",
+              "artworkSha256": "8476122b8116a9f90c3f2cf1d13369d15ec5e950f291a4bdbdfa8243224ccd2b",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E5A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E5A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E5B",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.5",
+              "faceId": "E5B",
+              "sourceId": "E5B",
+              "artwork": "artwork/pope/entrepreneurs/E5B.png",
+              "artworkSha256": "4f1b8d92fdaae8c7891c7759f55789041f4de843a083fe29640a93093ac6034b",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E5B"
+              ],
+              "immediateHandlerRefs": []
+            }
+          ]
+        },
+        {
+          "groupId": "diy.entrepreneur.pope.group.7",
+          "roundNumber": 7,
+          "previewCandidateId": "diy.entrepreneur.pope.candidate.E7A",
+          "unselectedEntityDestination": "reserve",
+          "candidates": [
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E7A",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.7",
+              "faceId": "E7A",
+              "sourceId": "E7A",
+              "artwork": "artwork/pope/entrepreneurs/E7A.png",
+              "artworkSha256": "49ad94264840eb116db88792dba0c46c06e32951ae05054200424695ec476c3a",
+              "displayOrder": 0,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E7A"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E7A.immediate.1"
+              ]
+            },
+            {
+              "candidateId": "diy.entrepreneur.pope.candidate.E7B",
+              "entityDefinitionId": "diy.entrepreneur.pope.round.E.7",
+              "faceId": "E7B",
+              "sourceId": "E7B",
+              "artwork": "artwork/pope/entrepreneurs/E7B.png",
+              "artworkSha256": "227d2ec8917e3e22c502cb77aa65d862f8ad9278ce3cf2ba005d82a446862ce3",
+              "displayOrder": 1,
+              "ruleRefs": [
+                "diy.entrepreneur.pope.face.E7B"
+              ],
+              "immediateHandlerRefs": [
+                "diy.entrepreneur.pope.E7B.immediate.1"
+              ]
+            }
+          ]
+        }
+      ],
+      "components": [
+        {
+          "entryId": "diy.entrepreneur.pope.entry.revelation_markers",
+          "definitionId": "diy.entrepreneur.pope.revelation_marker",
+          "typeId": "core.cube",
+          "quantity": 7,
+          "destinationRole": "ability_card",
+          "carrierLocalZoneId": "revelation_supply",
+          "sourceRole": "reserve"
+        }
+      ]
+    },
+    "playerDetails": [
+      {
+        "abilityId": "diy.entrepreneur.pope.E00.move_observe",
+        "displayName": "伊万杰利斯塔十一世",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E00.self_markers.detail"
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [
+          "revelations_self"
+        ],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.pope.E00.round_sync",
+        "displayName": "启示供应",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.E00.supply.description",
+          "arguments": []
+        },
+        "displayCategory": "PlayerEffect",
+        "activation": "Held",
+        "storageLocalZoneIds": [
+          "revelation_supply"
+        ],
+        "includeCoverSlots": false
+      },
+      {
+        "abilityId": "diy.entrepreneur.pope.E00.r3b_observe",
+        "displayName": "启示箴言",
+        "effectTextRef": {
+          "key": "diy.entrepreneur:pope.proverb.description",
+          "arguments": []
+        },
+        "displayCategory": "Public",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false
+      }
+    ]
+  },
+  "presentation": {
+    "name": {
+      "key": "diy.entrepreneur:pope.E00.name"
+    },
+    "description": {
+      "key": "diy.entrepreneur:pope.E00.description"
+    }
+  }
+}

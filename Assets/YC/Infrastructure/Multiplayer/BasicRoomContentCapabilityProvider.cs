@@ -8,7 +8,7 @@ using YC.Infrastructure.Lua;
 
 namespace YC.Infrastructure.Multiplayer
 {
-    public sealed class BasicRoomContentCapabilityProvider : IRoomContentCapabilityProvider, IRoomContentLockProvider, IRoomOfficialPreparationProvider
+    public sealed class BasicRoomContentCapabilityProvider : IRoomContentCapabilityProvider, IRoomContentLockProvider, IRoomOfficialPreparationProvider, IRoomBotPolicyProvider
     {
         private static readonly ProfilerMarker ContentValidationMarker = new ProfilerMarker("YC.RoomContentValidation");
         private static readonly ProfilerMarker ContentHashMarker = new ProfilerMarker("YC.RoomContentHash");
@@ -16,6 +16,7 @@ namespace YC.Infrastructure.Multiplayer
         private readonly Func<DiyInstalledRepository> diyRepositorySource;
         private readonly object cacheLock = new object();
         private readonly Dictionary<string, Capability> capabilities = new Dictionary<string, Capability>(StringComparer.Ordinal);
+        private readonly Dictionary<string, ExternalContentPack> composedDiyPacks = new Dictionary<string, ExternalContentPack>(StringComparer.Ordinal);
         private ExternalContentPack cachedPack;
         private GameplayOptionsCatalog cachedCoreOptions;
         private string cachedSnapshotHash;
@@ -41,6 +42,45 @@ namespace YC.Infrastructure.Multiplayer
         public string NewGamePreparationContract(GameRuleConfiguration configuration) =>
             configuration == null ? null : GameRuleConfiguration.OfficialPreparationVersion;
 
+        private GameplayOptionsCatalog EnsureCoreOptionsLocked(ExternalContentPack pack)
+        {
+            if (!ReferenceEquals(cachedPack, pack) || cachedSnapshotHash != pack.ContentHash)
+            {
+                capabilities.Clear();
+                composedDiyPacks.Clear();
+                cachedPack = pack;
+                cachedSnapshotHash = pack.ContentHash;
+                cachedCoreOptions = null;
+            }
+            return cachedCoreOptions ?? (cachedCoreOptions = GameplayOptionsCatalog.CoreOnly(pack));
+        }
+
+        private GameplayOptionsCatalog GetCoreOptions(ExternalContentPack pack)
+        {
+            lock (cacheLock) return EnsureCoreOptionsLocked(pack);
+        }
+
+        public bool AllowsBots(GameRuleConfiguration configuration)
+        {
+            if (configuration == null) return false;
+            var active = configuration.ActiveRuleModeIds;
+            if (active.Contains("entrepreneur")) return false;
+            try
+            {
+                var options = diyRepositorySource?.Invoke()?.GetOptions();
+                if (options != null && options.Modes.Any(mode => active.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")))
+                    return false;
+                var core = installedPackSource();
+                if (core != null && GetCoreOptions(core).Modes.Any(mode => active.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")))
+                    return false;
+            }
+            catch
+            {
+                // 目录异常由 TryValidate 拦截；此处仅识别企业家机制禁人机。
+            }
+            return true;
+        }
+
         public bool TryPrepareLock(GameRuleConfiguration configuration, out List<ContentPackLock> lockedPacks, out string reasonCode)
         {
             lockedPacks = null; reasonCode = "content_not_ready";
@@ -49,7 +89,7 @@ namespace YC.Infrastructure.Multiplayer
             {
                 var core = installedPackSource();
                 if (core == null) { reasonCode = "content_not_ready"; return false; }
-                var coreOptions = GameplayOptionsCatalog.CoreOnly(core);
+                var coreOptions = GetCoreOptions(core);
                 bool fromCore = configuration.ActiveRuleModeIds.All(id => coreOptions.Modes.Any(item => item.Id == id)) &&
                     configuration.EnabledExpansionIds.All(id => coreOptions.Expansions.Any(item => item.Id == id));
                 if (fromCore || diyRepositorySource == null)
@@ -108,14 +148,8 @@ namespace YC.Infrastructure.Multiplayer
                 {
                     var pack = installedPackSource();
                     if (pack == null) return new Capability { Reason = "content_not_ready" };
-                    if (!ReferenceEquals(cachedPack, pack) || cachedSnapshotHash != pack.ContentHash)
-                    {
-                        capabilities.Clear();
-                        cachedPack = pack;
-                        cachedSnapshotHash = pack.ContentHash;
-                        cachedCoreOptions = null;
-                    }
-                    if (!hasLocks && !copy.TryValidate(cachedCoreOptions ?? (cachedCoreOptions = GameplayOptionsCatalog.CoreOnly(pack)), out reason))
+                    var coreOptions = EnsureCoreOptionsLocked(pack);
+                    if (!hasLocks && !copy.TryValidate(coreOptions, out reason))
                         return new Capability { Reason = reason };
                     if (capabilities.TryGetValue(key, out var cached)) return cached;
                     Capability result;
@@ -123,9 +157,19 @@ namespace YC.Infrastructure.Multiplayer
                     {
                         CatalogBuildCount++;
                         if (hasLocks && diyRepositorySource == null) result = new Capability { Reason = "content_not_ready" };
-                        else result = new Capability { Hash = hasLocks
-                            ? ActiveContentCatalogBuilder.Build(pack, copy, diyRepositorySource().ResolveExact(copy)).ContentPackHash
-                            : ActiveContentCatalogBuilder.Build(pack, copy).ContentPackHash };
+                        else if (hasLocks)
+                        {
+                            var resolved = diyRepositorySource().ResolveExact(copy);
+                            string composeKey = resolved.CoreHash + "|" + resolved.MapId + "|" +
+                                string.Join(",", resolved.ModeIds) + "|" + string.Join(",", resolved.ExpansionIds) + "|" + resolved.LockHash;
+                            if (!composedDiyPacks.TryGetValue(composeKey, out var composedPack))
+                            {
+                                composedPack = ExternalContentPack.ComposeDiy(pack, resolved);
+                                composedDiyPacks.Add(composeKey, composedPack);
+                            }
+                            result = new Capability { Hash = ActiveContentCatalogBuilder.Build(composedPack, copy).ContentPackHash };
+                        }
+                        else result = new Capability { Hash = ActiveContentCatalogBuilder.Build(pack, copy).ContentPackHash };
                     }
                     catch (InvalidOperationException error) { result = Failure(error); }
                     catch (InvalidDataException error) { result = new Capability { Reason = hasLocks ? error.Message : "content_not_ready" }; }

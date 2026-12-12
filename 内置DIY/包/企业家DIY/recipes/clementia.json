@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "recipeId": "diy.entrepreneur.clementia.recipe",
+  "expansionId": "diy.entrepreneur.collection",
+  "applicableModes": [
+    "entrepreneur"
+  ],
+  "entries": [
+    {
+      "entryId": "diy.entrepreneur.clementia.entry.round.1",
+      "definitionId": "diy.entrepreneur.clementia.round.C.1",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.clementia.entry.round.3",
+      "definitionId": "diy.entrepreneur.clementia.round.C.3",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.clementia.entry.round.5",
+      "definitionId": "diy.entrepreneur.clementia.round.C.5",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.clementia.entry.round.7",
+      "definitionId": "diy.entrepreneur.clementia.round.C.7",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    },
+    {
+      "entryId": "diy.entrepreneur.clementia.entry.beacons",
+      "definitionId": "diy.entrepreneur.clementia.beacon_token",
+      "quantity": 3,
+      "perPlayer": false,
+      "initialZoneRole": "reserve",
+      "condition": {
+        "kind": "entrepreneur_selected",
+        "abilityId": "diy.entrepreneur.clementia.ability.C00"
+      }
+    },
+    {
+      "entryId": "diy.entrepreneur.clementia.entry.ability",
+      "definitionId": "diy.entrepreneur.clementia.ability.C00",
+      "quantity": 1,
+      "perPlayer": false,
+      "initialZoneRole": "reserve"
+    }
+  ]
+}

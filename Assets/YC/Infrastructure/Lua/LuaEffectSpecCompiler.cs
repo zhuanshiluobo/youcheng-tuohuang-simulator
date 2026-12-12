@@ -154,6 +154,9 @@ namespace YC.Infrastructure.Lua
             {
                 CleanupObligation.ScheduleType,
                 ExpansionSetupFlow.ProtectFromDiscardTypeId,
+                ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId,
+                ExpansionSetupFlow.ActivateExtraEnterpriseTypeId,
+                EventCardEffectTypeIds.SkipChoice,
                 ContentPrimitiveEffectExecutor.IncompleteEffect,
                 CityStyleMarkerReturnChoice.TypeId,
                 ContentLifecycleEffectExecutor.RetireFacilityTypeId, ContentLifecycleEffectExecutor.ReturnMarkerTypeId, RewardGrantEffectExecutor.TypeId,
@@ -234,6 +237,9 @@ namespace YC.Infrastructure.Lua
             if (CharacterContentEffectExecutor.IsPublic(typeId)) return CharacterContentEffectExecutor.ValidateArguments(typeId, spec.RawArguments);
             if (ContentTransactionEffectExecutor.IsType(typeId)) return ContentTransactionEffectExecutor.ValidateArguments(typeId, spec.RawArguments);
             if (typeId == LuaDomainEffectTypeIds.RollDice) return DiceRollEffectExecutor.ValidateArguments(spec.RawArguments);
+            if (typeId == EventCardEffectTypeIds.SkipChoice) return EventCardEffectExecutor.ValidateSkipChoiceArguments(spec.RawArguments);
+            if (typeId == ExpansionSetupFlow.ReleaseUnselectedEnterprisesTypeId) return ExpansionSetupFlow.ValidateReleaseUnselectedArguments(spec.RawArguments);
+            if (typeId == ExpansionSetupFlow.ActivateExtraEnterpriseTypeId) return ExpansionSetupFlow.ValidateActivateExtraEnterpriseArguments(spec.RawArguments);
             if (typeId == RewardGrantEffectExecutor.TypeId) return RewardGrantEffectExecutor.ValidateArguments(spec.RawArguments);
             if (ContentLifecycleEffectExecutor.PublicTypeIds.Contains(typeId)) return ContentLifecycleEffectExecutor.ValidateArguments(typeId, spec.RawArguments);
             if(typeId==CityStyleMarkerReturnChoice.TypeId)return CityStyleMarkerReturnChoice.ValidateArguments(spec.RawArguments);

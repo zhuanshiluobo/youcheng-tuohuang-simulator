@@ -255,7 +255,26 @@ namespace YC.Domain.Effects
                     if (player.CompletedMainActionsThisTurn != checked(before + 1) || player.RemainingMainActionsThisTurn != remaining - 1) return Fault(invocation, "action_main_budget_commit_missing");
                     invocation.MainActionCommitted = true;
                 }
-                return Complete(invocation, "completed", true);
+                var completed = Complete(invocation, "completed", true);
+                if (declaration.EntryKind == "special")
+                {
+                    completed = completed.AddEvent(new EffectEventRequest
+                    {
+                        EventId = StableIdFactory.Create("event", node.EffectId, CityStyleSpecialActionEventTypeIds.SpecialActionCompleted, invocation.InvocationId),
+                        EventType = CityStyleSpecialActionEventTypeIds.SpecialActionCompleted,
+                        SourceEffectId = node.EffectId,
+                        OwnerNodeId = node.EffectId,
+                        RouteKey = declaration.ActionId,
+                        TargetEntityId = declaration.ActionId,
+                        PlayerId = node.PlayerId,
+                        ResponseKind = RuleEventResponseKind.Effects,
+                        Payload = Object(
+                            "playerId", NormalizedValue.CreateInteger(node.PlayerId),
+                            "actionId", NormalizedValue.CreateString(declaration.ActionId),
+                            "sourceKind", NormalizedValue.CreateString("ability_action"))
+                    });
+                }
+                return completed;
             }
             if (invocation.Phase == "completed") return EffectStepResult.Completed(NormalizedValue.CreateString(invocation.InvocationId));
             return Fault(invocation, "action_phase_invalid");

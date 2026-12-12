@@ -299,7 +299,7 @@ namespace YC.Presentation
                 });
                 seats[i].BotButton.onClick.AddListener(() =>
                 {
-                    if (!CanConfigure || !supportsBots || !seats[index].BotButton.interactable) return;
+                    if (!CanConfigure || !supportsBots || UsesEntrepreneurs(renderedRoom) || !seats[index].BotButton.interactable) return;
                     EnsureBotUi();
                     botSettingsDialog?.OpenForAdd(index, BotSeatProfileCatalog.CreateDefault(index));
                 });
@@ -337,6 +337,13 @@ namespace YC.Presentation
 
         private bool CanConfigure => renderedRoom != null && renderedRoom.Resume == null && viewerId == renderedRoom.HostPlayerId && !requestPending && !renderedRoom.HasStarted;
         private bool CanUseLocalPlayers => supportsLocalPlayers && !online;
+        private bool UsesEntrepreneurs(RoomState room)
+        {
+            var activeModes = room?.Configuration?.ActiveRuleModeIds;
+            if (activeModes == null) return false;
+            return activeModes.Contains("entrepreneur") || gameplayOptions?.Modes.Any(mode =>
+                activeModes.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")) == true;
+        }
 
         public void Render(RoomState room, int viewerPlayerId)
         {
@@ -397,9 +404,9 @@ namespace YC.Presentation
             }
             var nonBotCount = room.Seats.Count(seat => !seat.IsBot);
             inviteButton.interactable = CanConfigure && canToggleNetworking && (online || nonBotCount <= 1);
-            var activeModes = room.Configuration.ActiveRuleModeIds;
-            bool usesEntrepreneurs = activeModes.Contains("entrepreneur") || gameplayOptions?.Modes.Any(mode =>
-                activeModes.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")) == true;
+            bool usesEntrepreneurs = UsesEntrepreneurs(room);
+            bool canUseBots = supportsBots && !usesEntrepreneurs;
+            if (usesEntrepreneurs && botSettingsDialog != null && botSettingsDialog.IsVisible) botSettingsDialog.Hide();
             for (var i = 0; i < seats.Length; i++)
             {
                 var slot = room.SeatSlots[i];
@@ -427,7 +434,7 @@ namespace YC.Presentation
                 ShowButton(seats[i].RemoveButton, host && occupant != null && !self, canRemove);
                 ShowButton(seats[i].InviteButton, host && occupant == null && slot.Status == "open", supportsInvites && !requestPending);
                 ShowButton(seats[i].HotSeatButton, host && occupant == null && slot.Status == "open", CanUseLocalPlayers && CanConfigure);
-                ShowButton(seats[i].BotButton, host && occupant == null && slot.Status == "open", supportsBots && CanConfigure);
+                ShowButton(seats[i].BotButton, host && occupant == null && slot.Status == "open", canUseBots && CanConfigure);
                 ShowButton(seats[i].CloseButton, host && occupant == null && slot.Status == "open", CanConfigure);
                 ShowButton(seats[i].OpenButton, host && slot.Status == "closed", CanConfigure);
                 if (botConfigButtons != null && i < botConfigButtons.Length && botConfigButtons[i] != null)
@@ -436,7 +443,7 @@ namespace YC.Presentation
                     ShowButton(botConfigButtons[i], isBot, isBot && !requestPending);
                     var configLabel = botConfigButtons[i].GetComponentInChildren<Text>(true);
                     if (configLabel != null)
-                        configLabel.text = CanConfigure && supportsBots ? "人机设置" : "查看人机";
+                        configLabel.text = CanConfigure && canUseBots ? "人机设置" : "查看人机";
                 }
                 swapTargets[i].interactable = room.Resume == null && !requestPending && slot.Status != "closed" && !self;
                 swapTargets[i].GetComponentInChildren<Text>().text = seats[i].NameText.text;
@@ -549,7 +556,7 @@ namespace YC.Presentation
                         var occupant = renderedRoom.SeatSlots[index]?.Occupant;
                         if (occupant == null || !occupant.IsBot) return;
                         EnsureBotUi();
-                        var readOnly = !CanConfigure || !supportsBots;
+                        var readOnly = !CanConfigure || !supportsBots || UsesEntrepreneurs(renderedRoom);
                         botSettingsDialog?.OpenForEdit(index, occupant.BotProfile, readOnly);
                     });
                     var label = clone.GetComponentInChildren<Text>(true);
