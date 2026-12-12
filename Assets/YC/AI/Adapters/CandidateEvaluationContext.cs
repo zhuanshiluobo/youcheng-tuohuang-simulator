@@ -160,7 +160,11 @@ namespace YC.AI.Adapters
                     View.ItemZones.Zones
                         .Where(z => z?.Zone != null &&
                                     z.Zone.OwnerPlayerId == PlayerId &&
-                                    (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_covered"))
+                                    (z.Zone.TemplateId == "core.zone.character_hand" ||
+                                     z.Zone.TemplateId == "core.zone.character_covered" ||
+                                     z.Zone.LocalZoneId == "hand" ||
+                                     z.Zone.LocalZoneId == "character_hand" ||
+                                     z.Zone.LocalZoneId == "character_covered"))
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
                 if (handOrCoveredZones.Count > 0)

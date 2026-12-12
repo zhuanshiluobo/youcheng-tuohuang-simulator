@@ -232,6 +232,54 @@ function PreviewValuation(ctx)
       return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
     end
   end
+
+  local target = (payload.targetId ~= nil and payload.targetId ~= '' and payload.targetId) or (payload.abilityId or '')
+  local function martin_blueprints()
+    for _, ab in ipairs(Global.Content.FindInstances({ definitionId = 'entrepreneur.ability.M13', controller = ctx.playerId })) do
+      for _, z in ipairs(Global.Content.FindZones({ parentId = ab.id, localZoneId = 'blueprints', templateId = 'core.zone.card_facility_storage' })) do
+        return Global.Content.FindInstances({ zoneId = z.id, contentType = 'facility' })
+      end
+    end
+    return nil
+  end
+
+  if target == 'entrepreneur.face.M09' or target == 'entrepreneur.face.M09.action' then
+    local bps = martin_blueprints()
+    if bps == nil then
+      return { protocolVersion = 1, summary = { mechanismBonus = 7.0 } }
+    end
+    local colors = {}
+    for _, it in ipairs(bps) do
+      local def = Global.Content.GetDefinition(it.definitionId)
+      if def and def.color then colors[def.color] = true end
+    end
+    local hasMatch = false
+    for _, slot in ipairs(Global.Facilities.GetSupplyLayers()) do
+      if slot.topItemId ~= '' then
+        local sItem = Global.Content.GetInstance(slot.topItemId)
+        local sDef = sItem and Global.Content.GetDefinition(sItem.definitionId)
+        if sDef and sDef.color ~= 'rainbow' and colors[sDef.color] then
+          hasMatch = true
+          break
+        end
+      end
+    end
+    return { protocolVersion = 1, summary = { mechanismBonus = hasMatch and 7.0 or 2.5 } }
+  elseif target == 'entrepreneur.face.M10' or target == 'entrepreneur.face.M10.action' then
+    local bps = martin_blueprints()
+    if bps ~= nil and #bps == 0 then
+      return { protocolVersion = 1, summary = { mechanismBonus = -25.0 } }
+    end
+    return {
+      protocolVersion = 1,
+      optional = true,
+      mode = 'sequence',
+      branches = {
+        { id = 'gold_cost', effects = { Effect.PayResource({ player = ctx.playerId, cost = { GoldVoucher = 2 } }) } },
+        { id = 'build', summary = { delta = { buildFacility = 1 }, mechanismBonus = 10.0 } }
+      }
+    }
+  end
   return nil
 end
 

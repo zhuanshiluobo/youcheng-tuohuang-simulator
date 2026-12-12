@@ -261,6 +261,8 @@ namespace YC.AI.Contracts
         public StrategicTriggerNode LastTriggerNode = StrategicTriggerNode.None;
         public int LastUpdatedRound;
         public int LastUpdatedRevision = -1;
+        public int LastOwnFacilityInstanceCount = -1;
+        public int LastOwnDeclaredStyleCount = -1;
         public bool Dirty;
         public bool EndgameModeActive;
         public StrategicRouteStance RouteStance = StrategicRouteStance.Undecided;

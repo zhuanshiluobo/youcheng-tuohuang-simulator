@@ -1244,6 +1244,7 @@ namespace YC.AI.Adapters
                             summary.SelfDelta.AddResource(kv.Key, kv.Value);
                     }
 
+                    bool payingWithGold = false;
                     if (request.Kind == "facility.build.normal")
                     {
                         string reqMode = ResolveRequestedBuildPaymentMode(view, request);
@@ -1259,20 +1260,21 @@ namespace YC.AI.Adapters
                         {
                             double rCost = -vp.EvaluateDelta(resCostDelta, ctx.Round, isExchange: false).TotalValue;
                             double gCost = -vp.EvaluateDelta(goldCostDelta, ctx.Round, isExchange: false).TotalValue;
-                            EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, rCost <= gCost ? resCostDelta : goldCostDelta);
+                            payingWithGold = gCost < rCost;
+                            EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, payingWithGold ? goldCostDelta : resCostDelta);
                         }
                         else if (canPayRes) EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, resCostDelta);
-                        else if (canPayGold) EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, goldCostDelta);
-                        else if (!allowRes && allowGold) EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, goldCostDelta);
+                        else if (canPayGold) { payingWithGold = true; EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, goldCostDelta); }
+                        else if (!allowRes && allowGold) { payingWithGold = true; EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, goldCostDelta); }
                         else EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, resCostDelta);
                     }
 
-                    ApplyBlueprintAndFacilityEntryBonus(ctx, request, facDef, summary, cid);
+                    ApplyBlueprintAndFacilityEntryBonus(ctx, request, facDef, summary, cid, payingWithGold);
                     return;
                 }
             }
 
-            // 4b. 供应区设施淘汰
+            // 4b. 供应区设施淘汰：优先清理自己不买/已拥有唯一/低直分滞销卡以翻新 6 格市场，严禁把 2~3 分高直分大房优先淘汰进垃圾桶导致市场长期淤积 0 分卡
             if (request.Kind == ExpansionSetupFlow.SupplyRetirementInteraction)
             {
                 string facId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
@@ -1280,10 +1282,70 @@ namespace YC.AI.Adapters
                     OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, facId, out var facDef, ctx.PublicDefinitions) &&
                     facDef != null)
                 {
-                    var selfStyleFit = ctx.StyleEvaluator.EvaluateBestSlotForFacility(view, playerId, facDef.FacilityId, string.Empty);
-                    double selfNeed = (selfStyleFit?.BonusScore ?? 0.0) + (facDef.HasEntryEffect ? 4.0 : 0.0);
-                    double denyValue = facDef.Score * 1.5;
-                    summary.MechanismScoreBonus = denyValue - selfNeed * 0.8;
+                    var ftRet = vp.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                    bool alreadyOwnedUnique = false;
+                    if (facDef.Unique && view?.Map?.Facilities != null)
+                    {
+                        string uKey = string.IsNullOrEmpty(facDef.UniqueGroupId) ? facDef.FacilityId : facDef.UniqueGroupId;
+                        foreach (var bf in view.Map.Facilities)
+                        {
+                            if (bf == null || bf.PlayerId != playerId || string.IsNullOrEmpty(bf.FacilityCardId)) continue;
+                            if (OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, bf.FacilityCardId, out var bDef, ctx.PublicDefinitions) &&
+                                bDef != null && bDef.Unique &&
+                                string.Equals(string.IsNullOrEmpty(bDef.UniqueGroupId) ? bDef.FacilityId : bDef.UniqueGroupId, uKey, StringComparison.Ordinal))
+                            {
+                                alreadyOwnedUnique = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    double entryVal = 0.0;
+                    if (facDef.HasEntryEffect)
+                    {
+                        ctx.EntFacValuation.TryEvaluateFacilityEntry(
+                            ctx.PreviewStateOrNull, view, playerId, ctx.Round, facDef.FacilityId, vp,
+                            out _, out entryVal,
+                            overflowActionValue: ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0,
+                            extraOccupiedBoardSlots: 1);
+                    }
+                    double scorePrice = vp.GetBaseUnitPrice(AssetValueKind.Score);
+                    double resCost = facDef.ResourceCost != null
+                        ? facDef.ResourceCost.Originium * vp.GetEffectiveUnitPrice(AssetValueKind.Originium, ctx.Round) +
+                          facDef.ResourceCost.OriginiumShard * vp.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, ctx.Round) +
+                          facDef.ResourceCost.Iron * vp.GetEffectiveUnitPrice(AssetValueKind.Iron, ctx.Round) +
+                          facDef.ResourceCost.PureOriginium * vp.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, ctx.Round)
+                        : double.PositiveInfinity;
+                    double goldCost = facDef.GoldVoucherCost > 0
+                        ? facDef.GoldVoucherCost * vp.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round)
+                        : double.PositiveInfinity;
+                    double minCost = Math.Min(resCost, goldCost);
+                    if (double.IsInfinity(minCost)) minCost = 0.0;
+
+                    bool isRainbow = string.Equals((facDef.Color ?? string.Empty).Trim(), "rainbow", StringComparison.OrdinalIgnoreCase);
+                    var selfStyleFit = ctx.StyleEvaluator.EvaluateBestSlotForFacility(
+                        view, playerId, facDef.FacilityId,
+                        ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty,
+                        ctx.PublicDefinitions, ctx.StrategicContext?.StyleBoardPlan, ftRet);
+                    // 万能色 0 分高价卡不能仅凭通用颜色匹配被误判为“必留卡”而永不淘汰
+                    double styleDesire = (selfStyleFit?.BonusScore ?? 0.0) * ((isRainbow && facDef.Score <= 0) ? 0.25 : 0.75);
+                    double selfIntrinsicValue = facDef.Score * (scorePrice + ftRet.FacilityDirectVpSlotBonus) + Math.Max(0.0, entryVal) + styleDesire - minCost;
+
+                    double retireScore;
+                    if (alreadyOwnedUnique)
+                    {
+                        // 自己已建过的唯一建筑自己无法再建：优先淘汰，既腾出市场格又卡对手
+                        retireScore = 14.0 + Math.Max(0, facDef.Score) * 3.0;
+                    }
+                    else
+                    {
+                        // 自己越不想买（负净值/0分负分滞销卡），淘汰优先级越高；高直分好房保留在市场供购买
+                        retireScore = -selfIntrinsicValue;
+                        if (facDef.Score <= 0 && entryVal < 10.0)
+                            retireScore += 8.0;
+                    }
+
+                    summary.MechanismScoreBonus = retireScore;
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                     summary.CoverageGaps.Clear();
                     return;
@@ -1467,14 +1529,20 @@ namespace YC.AI.Adapters
                     analyzed = true;
                 }
 
+                if (!analyzed)
+                {
+                    // 实时发动企业特效时若脚本返回空规格（如弃牌区为空等前置不满足的无效果空操作），严禁赋保底正分浪费发动机会
+                    affordable = false;
+                }
+
                 if (!affordable)
                 {
                     summary.MechanismScoreBonus = Math.Min(summary.MechanismScoreBonus, -35.0);
                 }
                 else
                 {
-                    // 已完整解析真实 EffectSpec 时仅保留极小同分破平 bias，严禁凭等级数字虚高掩盖 L1 纯正收益并把 AI 推进后续必弃条件式
-                    summary.MechanismScoreBonus += analyzed ? specialLevel * 0.25 : 6.0 + specialLevel * 3.0;
+                    // 已完整解析真实 EffectSpec 时仅保留极小同分破平 bias
+                    summary.MechanismScoreBonus += specialLevel * 0.25;
                     if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
                     {
                         summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
@@ -1629,8 +1697,83 @@ namespace YC.AI.Adapters
             InteractionView request,
             FacilityCardDefinition facDef,
             CandidateEffectSummary summary,
-            string excludeFacilityItemId = "")
+            string excludeFacilityItemId = "",
+            bool payingWithGold = false)
         {
+            bool isBlueprintStorageSelect = request.Kind == "facility.supply.select" &&
+                !string.IsNullOrEmpty(request.PromptKey) &&
+                request.PromptKey.IndexOf("blueprint.choose_supply", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (!isBlueprintStorageSelect && facDef != null)
+            {
+                var ftFac = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                if (!summary.IsOverlayBuild)
+                {
+                    summary.MechanismScoreBonus += ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus;
+                }
+                var consFac = ctx.StrategicContext?.Consumption;
+                var boardPlanFac = ctx.StrategicContext?.StyleBoardPlan;
+                var facFeat = ctx.CapabilityInspector.ClassifyFacility(
+                    ctx.PreviewStateOrNull, ctx.View, ctx.PlayerId, ctx.Round, facDef.FacilityId, ctx.ValueProfile, out _);
+                int occupiedNow = ctx.View?.Map?.Facilities?
+                    .Where(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex >= 0)
+                    .Select(f => f.CityBoardSlotIndex)
+                    .Distinct()
+                    .Count() ?? 0;
+
+                if (facDef.Score > 0)
+                {
+                    summary.MechanismScoreBonus += facDef.Score * ftFac.FacilityDirectVpSlotBonus;
+                }
+                else if (!facDef.HasEntryEffect && !facFeat.IsWildcardRetirable)
+                {
+                    if (facDef.Score < 0)
+                        summary.MechanismScoreBonus -= 10.0;
+                    if (occupiedNow >= 4)
+                    {
+                        var bestSlotCheck = ctx.StyleEvaluator.EvaluateBestSlotForFacility(
+                            ctx.View, ctx.PlayerId, facDef.FacilityId,
+                            ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty,
+                            ctx.PublicDefinitions, boardPlanFac, ftFac);
+                        bool finishesHighStyle = bestSlotCheck != null && bestSlotCheck.ImmediateDeclarationReady && bestSlotCheck.MatchedStyleScore >= 4;
+                        if (!finishesHighStyle)
+                        {
+                            summary.MechanismScoreBonus -= ftFac.ZeroVpSlotScarcityPenalty * ((occupiedNow - 3) / 3.0);
+                        }
+                    }
+                }
+
+                if (consFac != null && consFac.ScoreConversionBoost > 0.0 && facDef.Score >= (ctx.Round >= 7 ? 1 : 2))
+                {
+                    summary.MechanismScoreBonus += consFac.ScoreConversionBoost * (payingWithGold ? 0.70 : 0.55);
+                }
+                if (payingWithGold && facDef.GoldVoucherCost > 0 && (facDef.Score >= 1 || facDef.HasEntryEffect))
+                {
+                    int curGold = ctx.Self?.Resources?.GoldVoucher ?? 0;
+                    int baseResTgt = consFac?.HasGoldToScoreOutlet == true ? Math.Max(24, consFac.GoldReserveTarget) : 14;
+                    int effectiveReserve = ctx.Round >= 8
+                        ? (consFac?.HasGoldToScoreOutlet == true ? 12 : 0)
+                        : ctx.Round == 7
+                            ? baseResTgt / 2
+                            : baseResTgt;
+                    int excessPortion = Math.Max(0, Math.Min(facDef.GoldVoucherCost, curGold - effectiveReserve));
+                    if (excessPortion > 0)
+                    {
+                        double expGoldRatio = ctx.Round >= 8
+                            ? 0.88
+                            : ctx.Round == 7
+                                ? 0.68
+                                : ctx.Round == 6
+                                    ? 0.52
+                                    : Math.Min(0.50, (curGold - effectiveReserve) / 36.0);
+                        if (facDef.Score <= 0)
+                            expGoldRatio *= 0.45;
+                        double effGoldUnit = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
+                        summary.MechanismScoreBonus += excessPortion * effGoldUnit * expGoldRatio * ftFac.ExcessGoldBuildLiquidationScale;
+                    }
+                }
+            }
+
             var entPlanFac = ctx.StrategicContext?.EntrepreneurPlan;
             if (entPlanFac != null && entPlanFac.HasBlueprintStackPlan)
             {
@@ -1752,7 +1895,12 @@ namespace YC.AI.Adapters
             var returnableZones = new HashSet<string>(
                 view.ItemZones.Zones
                     .Where(z => z?.Zone != null && z.Zone.OwnerPlayerId == playerId &&
-                                (z.Zone.LocalZoneId == "character_hand" || z.Zone.LocalZoneId == "character_discard"))
+                                (z.Zone.TemplateId == "core.zone.character_hand" ||
+                                 z.Zone.TemplateId == "core.zone.character_discard" ||
+                                 z.Zone.LocalZoneId == "hand" ||
+                                 z.Zone.LocalZoneId == "discard" ||
+                                 z.Zone.LocalZoneId == "character_hand" ||
+                                 z.Zone.LocalZoneId == "character_discard"))
                     .Select(z => z.Zone.ZoneId),
                 StringComparer.Ordinal);
             if (returnableZones.Count == 0) return 14.0;
@@ -2543,12 +2691,34 @@ namespace YC.AI.Adapters
                 var cons = ctx.StrategicContext?.Consumption;
                 var selfResNow = ctx.Self?.Resources;
                 var ft = ctx.ValueProfile.Profile?.FormulaTuning;
-                if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && revenue > 0)
+                int curGold = selfResNow?.GoldVoucher ?? 0;
+                if (ctx.Round >= 6 && revenue > 0)
                 {
-                    int curGold = selfResNow?.GoldVoucher ?? 0;
+                    bool alreadyActedThisTurn = (ctx.Self?.CompletedMainActionsThisTurn ?? 0) > 0 || (ctx.Self?.ActedMainActionThisTurn ?? false);
+                    int remMainTurns = Math.Max(0, (8 - ctx.Round) * 2 + (ctx.View?.Phase == GamePhase.ActionRound1 ? 2 : 1) - (alreadyActedThisTurn ? 1 : 0));
+                    int outletCap = cons?.HasGoldToScoreOutlet == true ? Math.Max(25, cons.GoldReserveTarget) : 6;
+                    int maxSpendableGold = remMainTurns * 24 + outletCap;
+                    int unspendableGold = Math.Max(0, (curGold + revenue) - maxSpendableGold);
+                    if (unspendableGold > 0)
+                    {
+                        int deadRevenue = Math.Min(revenue, unspendableGold);
+                        double effGoldPrice = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
+                        // 超出剩余回合最大可消费上限的终局溢出金券实际价值为 0，扣除其虚高账面估值，杜绝 R8 倾销计分矿产换 100+ 废金券
+                        saleLiqBonus -= deadRevenue * effGoldPrice * 1.05;
+                    }
+                    if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && unspendableGold == 0)
+                    {
+                        if (cons.HasGoldToScoreOutlet && curGold < cons.GoldReserveTarget)
+                            saleLiqBonus += cons.ExcessBasicLiquidationPressure * Math.Min(ft?.SaleLiqWithOutletCap ?? 10.0, revenue * (ft?.SaleLiqWithOutletRate ?? 0.28));
+                        else if (remMainTurns >= 1 && curGold < 24)
+                            saleLiqBonus += cons.ExcessBasicLiquidationPressure * Math.Min(ft?.SaleLiqNoOutletCap ?? 6.0, revenue * (ft?.SaleLiqNoOutletRate ?? 0.16));
+                    }
+                }
+                else if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && revenue > 0)
+                {
                     if (cons.HasGoldToScoreOutlet && curGold < cons.GoldReserveTarget)
                         saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(ft?.SaleLiqWithOutletCap ?? 10.0, revenue * (ft?.SaleLiqWithOutletRate ?? 0.28));
-                    else
+                    else if (curGold < 28)
                         saleLiqBonus = cons.ExcessBasicLiquidationPressure * Math.Min(ft?.SaleLiqNoOutletCap ?? 6.0, revenue * (ft?.SaleLiqNoOutletRate ?? 0.16));
                 }
                 if (cons != null && selfResNow != null && ctx.Round <= 7 && (o + s + i) > 0)
@@ -2743,7 +2913,7 @@ namespace YC.AI.Adapters
                                 summary.SelfDelta.AddResource(kv.Key, kv.Value);
                         }
                         EffectSpecValuationAnalyzer.AddAssetDelta(summary.SelfDelta, costDelta);
-                        ApplyBlueprintAndFacilityEntryBonus(ctx, request, facDef, summary, cid);
+                        ApplyBlueprintAndFacilityEntryBonus(ctx, request, facDef, summary, cid, string.Equals(mode, "gold", StringComparison.OrdinalIgnoreCase));
                     }
 
                     var candidate = new BotCandidate
@@ -3052,14 +3222,20 @@ namespace YC.AI.Adapters
             var zone = view?.ItemZones?.Zones?.FirstOrDefault(z => z?.Zone != null && string.Equals(z.Zone.ZoneId, cid, StringComparison.Ordinal))?.Zone;
             string loc = zone?.LocalZoneId ?? string.Empty;
             string tpl = zone?.TemplateId ?? string.Empty;
-            if (string.Equals(loc, "character_hand", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(tpl, "core.zone.character_hand", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "hand", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "character_hand", StringComparison.OrdinalIgnoreCase) ||
                 zoneToken.IndexOf("hand", StringComparison.OrdinalIgnoreCase) >= 0) return 8.0;
             if (string.Equals(tpl, "core.zone.character_persistent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "persistent", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(loc, "character_persistent", StringComparison.OrdinalIgnoreCase) ||
                 zoneToken.IndexOf("persistent", StringComparison.OrdinalIgnoreCase) >= 0) return 6.0;
-            if (string.Equals(loc, "character_discard", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(tpl, "core.zone.character_discard", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "discard", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "character_discard", StringComparison.OrdinalIgnoreCase) ||
                 zoneToken.IndexOf("discard", StringComparison.OrdinalIgnoreCase) >= 0) return 2.0;
-            if (string.Equals(loc, "character_covered", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(tpl, "core.zone.character_covered", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(loc, "character_covered", StringComparison.OrdinalIgnoreCase) ||
                 zoneToken.IndexOf("covered", StringComparison.OrdinalIgnoreCase) >= 0) return 0.0;
             if (zoneToken.IndexOf("retired", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tpl.IndexOf("box", StringComparison.OrdinalIgnoreCase) >= 0) return -8.0;

@@ -13,27 +13,67 @@ local function gang_points(player)
     return points
 end
 function PreviewValuation(ctx)
-    local points = gang_points(ctx.playerId)
+    local byId = {}
+    for _, item in ipairs(Global.Content.FindInstances({typeId='entrepreneur.gang_marker'})) do
+        if item.ownerSubject == ctx.playerId then byId[item.id] = true end
+    end
+    local points = {}
+    for _, influence in ipairs(Global.Map.FindInfluences()) do
+        if byId[influence.influenceId] and influence.locationId ~= '' and Global.Map.GetResourcePoint(influence.locationId) ~= nil then
+            points[influence.locationId] = true
+        end
+    end
+    local city = PlayerData.GetCityLocation(ctx.playerId)
+    local trig = ctx.payload and ctx.payload.triggerEffectTypeId or ''
+    local srcId = (ctx.payload and ctx.payload.sourceItemId) or ''
     local rewards = {}
     for _, point in ipairs(Global.Map.GetMap().resourcePoints) do
-        if points[point.locationId] then
+        if points[point.locationId] and (trig == 'effect.flow.condition' or point.locationId ~= city) then
             rewards[#rewards + 1] = Effect.GainResource({ player = ctx.playerId, resourceType = point.resourceType, amount = point.amount })
         end
     end
-    local trig = ctx.payload and ctx.payload.triggerEffectTypeId or ''
     if trig == 'effect.flow.condition' then
         if #rewards == 0 then
             return { protocolVersion = 1, summary = { mechanismBonus = 0 } }
         end
         return { protocolVersion = 1, effects = rewards }
     end
-    if #rewards == 0 then return nil end
+    if #rewards == 0 then
+        if srcId == '' then
+            return { protocolVersion = 1, optional = true, summary = { mechanismBonus = 9.0 } }
+        end
+        return nil
+    end
+
+    local costBonus = -20.0
+    if city ~= nil and city ~= '' and Global.Map.GetResourcePoint(city) ~= nil then
+        local cityInfs = Global.Map.FindInfluences({ locationId = city })
+        if #cityInfs ~= 2 then
+            return { protocolVersion = 1, summary = { mechanismBonus = -30.0 } }
+        end
+        local supplyCount = 0
+        for _, sz in ipairs(Global.Content.FindZones({ templateId = 'core.zone.player_supply', owner = ctx.playerId })) do
+            for _, it in ipairs(Global.Content.FindInstances({ zoneId = sz.id, typeId = 'core.player_marker' })) do
+                if it.ownerSubject == ctx.playerId then supplyCount = supplyCount + 1 end
+            end
+        end
+        costBonus = 0.0
+        for _, inf in ipairs(cityInfs) do
+            if inf.owner ~= ctx.playerId then
+                costBonus = costBonus + 4.0
+            elseif byId[inf.influenceId] and supplyCount > 0 then
+                costBonus = costBonus - 1.5
+            else
+                costBonus = costBonus - 10.0
+            end
+        end
+    end
     return {
         protocolVersion = 1,
         optional = true,
         mode = 'sequence',
         branches = {
-            { id = 'cost', summary = { isExchange = true, delta = { removeOwnInfluence = 2 } } },
+            { id = 'cost', summary = { isExchange = true, mechanismBonus = costBonus } },
             { id = 'rewards', effects = rewards }
         }
     }

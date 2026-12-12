@@ -185,25 +185,47 @@ namespace YC.AI.Valuation
                     }
                     abId = fallbackDept?.Rewards?.FirstOrDefault(r => r != null && r.Level == lv)?.AbilityId ?? string.Empty;
                 }
-                if (effectRegistry != null && previewState != null && !string.IsNullOrEmpty(abId) &&
-                    effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, abId, out rawSpecs) &&
-                    rawSpecs != null && rawSpecs.Count > 0)
+                if (effectRegistry != null && previewState != null && !string.IsNullOrEmpty(abId))
                 {
-                    sum = specAnalyzer.AnalyzeSpecs(
-                        rawSpecs,
-                        view,
-                        playerId,
-                        round,
-                        effVp,
-                        cacheKey: "ent_cap:" + (entItemId ?? string.Empty) + ":" + abId,
-                        sourceCategory: "enterprise.capability",
-                        sourceDefinitionId: abId,
-                        effectRegistry: effectRegistry,
-                        previewState: previewState,
-                        ignoreCurrentAffordability: true,
-                        overflowActionValue: overflowActionValue);
+                    if (effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, abId, out rawSpecs) &&
+                        rawSpecs != null && rawSpecs.Count > 0)
+                    {
+                        sum = specAnalyzer.AnalyzeSpecs(
+                            rawSpecs,
+                            view,
+                            playerId,
+                            round,
+                            effVp,
+                            cacheKey: "ent_cap:" + (entItemId ?? string.Empty) + ":" + abId,
+                            sourceCategory: "enterprise.capability",
+                            sourceDefinitionId: abId,
+                            effectRegistry: effectRegistry,
+                            previewState: previewState,
+                            ignoreCurrentAffordability: true,
+                            overflowActionValue: overflowActionValue);
+                    }
+                    else if (effectRegistry.TryPreviewStructuredValuation(previewState, playerId, abId, out var pvNode, sourceItemId: entItemId ?? string.Empty) &&
+                             pvNode != null)
+                    {
+                        sum = specAnalyzer.AnalyzePreviewNode(
+                            pvNode,
+                            view,
+                            playerId,
+                            round,
+                            effVp,
+                            cacheKey: "ent_cap_pv:" + (entItemId ?? string.Empty) + ":" + abId,
+                            sourceCategory: "enterprise.capability",
+                            sourceDefinitionId: abId,
+                            effectRegistry: effectRegistry,
+                            previewState: previewState,
+                            ignoreCurrentAffordability: true,
+                            overflowActionValue: overflowActionValue);
+                    }
 
-                    InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
+                    if (sum != null)
+                    {
+                        InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
+                    }
                 }
 
                 double rawVal = sum != null && sum.CoverageLevel != ValuationCoverageLevel.Uncovered

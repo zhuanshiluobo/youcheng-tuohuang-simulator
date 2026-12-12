@@ -296,15 +296,40 @@ namespace YC.Domain.Effects
             IList<EffectNodeRuntimeState> children = context.ChildNodes;
             for (int i = 0; i < children.Count; i++)
             {
-                // 企业入场特效可以合法放弃其条件费用；设施已经建成，不能将该选择升级成建设故障。
-                // 其他失败及 Faulted 仍沿原路径保留，不能吞掉真实规则故障。
+                // 设施已经付款建成：入场效果子链若因合法放弃条件费用或盘面无合法目标/资源不足而终止（Status == Failed），
+                // 不能将已建成的设施升级为建设故障；真实规则/技术故障与 Faulted 仍原样保留报错。
                 if (children[i].Status == EffectNodeStatus.Failed &&
-                    children[i].EffectTypeId == LuaDomainEffectTypeIds.ActivateEnterpriseSpecial &&
-                    children[i].FailureReason == "player_declined") continue;
+                    IsBenignGameplayEntryUnavailability(children[i].FailureReason))
+                    continue;
                 if (children[i].Status == EffectNodeStatus.Failed || children[i].Status == EffectNodeStatus.Faulted) return true;
             }
 
             return false;
+        }
+
+        private static bool IsBenignGameplayEntryUnavailability(string failureReason)
+        {
+            switch (failureReason)
+            {
+                case "player_declined":
+                case "player_cancelled":
+                case "insufficient_resource":
+                case "insufficient_supply":
+                case "no_candidates":
+                case "no_legal_target":
+                case "no_legal_movement_destination":
+                case "city_move_no_target":
+                case "city_move_route_invalid":
+                case "invalid_influence_target":
+                case "target_excluded":
+                case "place_failed":
+                case "remove_failed":
+                case "InvalidTarget":
+                case "InsufficientResources":
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static bool IsTerminal(EffectNodeStatus status)

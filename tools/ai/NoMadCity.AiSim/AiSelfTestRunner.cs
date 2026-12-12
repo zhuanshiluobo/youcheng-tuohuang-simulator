@@ -79,6 +79,8 @@ namespace NoMadCity.AiSim
             RunCase("layer2_city_style_and_enterprise_overflow_invariants", TestLayer2CityStyleAndEnterpriseOverflowInvariants);
             RunCase("layer3_tempo_variations_and_city_style_board_plan", TestLayer3TempoVariationsAndCityStyleBoardPlan);
             RunCase("layer3_all_entrepreneurs_independent_rhythm_plans", TestLayer3AllEntrepreneursIndependentRhythmPlans);
+            RunCase("layer2_facility_entry_valuation_fixes", TestLayer2FacilityEntryValuationFixes);
+            RunCase("entrepreneur_layer2_valuation_and_guards", TestEntrepreneurLayer2ValuationAndGuards);
 
             var payload = new
             {
@@ -4328,6 +4330,548 @@ return function(ctx) return {} end");
                        m13WideCtx.EntrepreneurPlan.PreferWideMultipleStacks &&
                        !m13WideCtx.EntrepreneurPlan.PreferTallSingleStack,
                 $"Expected M13 M08->Tall and M07->Wide, got M08=(tall={m13TallCtx.EntrepreneurPlan?.PreferTallSingleStack}, wide={m13TallCtx.EntrepreneurPlan?.PreferWideMultipleStacks}), M07=(tall={m13WideCtx.EntrepreneurPlan?.PreferTallSingleStack}, wide={m13WideCtx.EntrepreneurPlan?.PreferWideMultipleStacks})");
+        }
+
+        private static void TestLayer2FacilityEntryValuationFixes()
+        {
+            string contentRoot = HeadlessMatchSessionFactory.ResolveDefaultContentRoot();
+            var pack = ExternalContentPack.Load(contentRoot);
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "standard",
+                EnabledExpansionIds = new List<string> { "core", "enterprise" },
+                ExplicitSeed = 1007,
+                GameId = "self-test-l2-facility-entry",
+                FastMode = true,
+                FullValidationMode = false
+            });
+
+            var coord = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
+            var vp = new ValueProfileService(ValueProfileFactory.CreateDefault());
+            var initPolicy = new TacticalDecisionService(headless.MapQuery, vp.Profile, new TacticalScoringOptions());
+            for (int p = 1; p <= 4; p++)
+                coord.RegisterBotSeat(p, initPolicy, 1007 * 31 + p, headless.Session.State.GameId);
+            for (int step = 0; step < 200 && headless.Session.State.Phase != GamePhase.ActionRound1; step++)
+            {
+                bool moved = false;
+                for (int p = 1; p <= 4 && headless.Session.State.Phase != GamePhase.ActionRound1; p++)
+                {
+                    if (coord.TryStepSingleSeat(headless.Session, p, out _, out var stepOutcome) && stepOutcome?.Accepted == true)
+                        moved = true;
+                }
+                if (!moved) break;
+            }
+            AssertTrue(headless.Session.State.Phase == GamePhase.ActionRound1,
+                $"Expected enterprise session to reach ActionRound1, got {headless.Session.State.Phase}");
+
+            var analyzer = new EffectSpecValuationAnalyzer(headless.MapQuery);
+            var entFac = new EnterpriseAndFacilityValuationService(headless.EffectRegistry, analyzer);
+            var tactical = new TacticalDecisionService(headless.MapQuery, vp.Profile, new TacticalScoringOptions());
+            var spatial = new SpatialValuationService(headless.MapQuery);
+
+            // 1. 附属能源设施（building_004）：按槽位预览，邻接强入场设施（如槽 0 上的护航调度中心 building_037）应显著高分，无相邻的远角槽 11 应为 Full 覆盖且 0 分、不走先验兜底
+            var simAdj = GameStateCloneService.DeepClone(headless.Session.State);
+            simAdj.Round = 3;
+            AssertTrue(simAdj.Players[0].InfluenceSupply >= 2, "Expected player 1 starting supply >= 2");
+            var escortItem = simAdj.ItemZones.Items.FirstOrDefault(i => i != null && (i.ItemId == "building_037" || i.DefinitionId == "building_037"));
+            AssertTrue(escortItem != null, "Expected building_037 instance in game state");
+            var slot0Zone = FacilityLayerQuery.ResolveCity(simAdj, 1).Single(c => c.SlotIndex == 0);
+            escortItem.ZoneId = slot0Zone.CellZoneId;
+            escortItem.ControllerSubject = ItemSubjectRef.Player(1);
+            ItemZoneLegacyProjection.Bind(simAdj, clearLegacy: true);
+            simAdj.EffectRuntime.StateRevision++;
+            var viewAdj = GameStateViewProjector.ProjectForPlayer(simAdj, 1);
+
+            bool okAdjSlot1 = entFac.TryEvaluateFacilityEntry(
+                simAdj, viewAdj, 1, 3, "building_004", vp,
+                out var adjSum, out double adjVal, overflowActionValue: 11.0, sourceSlotIndex: 1);
+            bool okFarSlot11 = entFac.TryEvaluateFacilityEntry(
+                simAdj, viewAdj, 1, 3, "building_004", vp,
+                out var farSum, out double farVal, overflowActionValue: 11.0, sourceSlotIndex: 11);
+            AssertTrue(okAdjSlot1 && adjSum != null && adjVal > 12.0,
+                $"Expected building_004 adjacent to slot 0 escort to gain > 12.0, got ok={okAdjSlot1}, val={adjVal:F2}");
+            AssertTrue(okFarSlot11 && farSum != null && farSum.CoverageLevel == ValuationCoverageLevel.Full && Math.Abs(farVal) < 1e-6,
+                $"Expected building_004 at far slot 11 to be Full coverage with 0 value, got ok={okFarSlot11}, cov={farSum?.CoverageLevel}, val={farVal:F2}");
+            var farBuildCand = new BotCandidate
+            {
+                CandidateId = "test:far:slot11",
+                Category = "build_facility",
+                CommandKind = GameCommandKind.BuildFacility,
+                EffectSummary = farSum
+            };
+            var farBreakdown = tactical.ScoreCandidate(BotObservationBuilder.Build(viewAdj, 1), farBuildCand, new StrategicContext { SeatPlayerId = 1 }, null, null);
+            AssertTrue(!farBreakdown.Sources.Contains("prior:facility.entry_effect"),
+                $"Expected far slot 11 Full-coverage 0-value entry not to fall back to +8 prior, sources={string.Join(",", farBreakdown.Sources)}");
+
+            // 2. 简陋工程营（building_010）：有余款可买第二座且空槽 >= 2 时获得 ExtraActionCount=1 与高连建价值；扣完自身 8 金券后买不起其他设施或满 12 格后返回 0（Full，不吃 +8 兜底）
+            var simCamp = GameStateCloneService.DeepClone(headless.Session.State);
+            simCamp.Round = 3;
+            simCamp.Players[0].Resources = new ResourceSet { GoldVoucher = 35, Originium = 4, OriginiumShard = 4, Iron = 2 };
+            simCamp.EffectRuntime.StateRevision++;
+            var viewCampRich = GameStateViewProjector.ProjectForPlayer(simCamp, 1);
+            bool okCampRich = entFac.TryEvaluateFacilityEntry(
+                simCamp, viewCampRich, 1, 3, "building_010", vp,
+                out var campRichSum, out double campRichVal,
+                overflowActionValue: 13.0,
+                pendingCostDelta: new AssetDelta { GoldVoucher = -8 },
+                extraOccupiedBoardSlots: 1,
+                excludeFacilityItemId: "building_010");
+            AssertTrue(okCampRich && campRichSum != null &&
+                       campRichSum.ExtraActionCount == 1 &&
+                       campRichSum.SelfDelta.BuildFacilityCount == 1 &&
+                       campRichVal >= 15.0,
+                $"Expected building_010 with affordable follow-up to grant ExtraActionCount=1 and val>=15, got ok={okCampRich}, ex={campRichSum?.ExtraActionCount}, bld={campRichSum?.SelfDelta?.BuildFacilityCount}, val={campRichVal:F2}");
+
+            simCamp.Players[0].Resources = new ResourceSet { GoldVoucher = 8 };
+            simCamp.EffectRuntime.StateRevision++;
+            var viewCampPoor = GameStateViewProjector.ProjectForPlayer(simCamp, 1);
+            bool okCampPoor = entFac.TryEvaluateFacilityEntry(
+                simCamp, viewCampPoor, 1, 3, "building_010", vp,
+                out var campPoorSum, out double campPoorVal,
+                overflowActionValue: 13.0,
+                pendingCostDelta: new AssetDelta { GoldVoucher = -8 },
+                extraOccupiedBoardSlots: 1,
+                excludeFacilityItemId: "building_010");
+            AssertTrue(okCampPoor && campPoorSum != null &&
+                       campPoorSum.CoverageLevel == ValuationCoverageLevel.Full &&
+                       campPoorSum.ExtraActionCount == 0 &&
+                       Math.Abs(campPoorVal) < 1e-6,
+                $"Expected building_010 when broke after self cost to evaluate Full 0.0, got ok={okCampPoor}, cov={campPoorSum?.CoverageLevel}, ex={campPoorSum?.ExtraActionCount}, val={campPoorVal:F2}");
+
+            // 3. 载具仓库（building_039）：有免费可达未探索点走探索（且 R1–R5 无 +2.0 重复加分）；无可探索点时退回 remove_move
+            var simVeh = GameStateCloneService.DeepClone(headless.Session.State);
+            simVeh.Round = 3;
+            simVeh.Players[0].Resources.GoldVoucher = 15;
+            simVeh.EffectRuntime.StateRevision++;
+            var viewVehOpen = GameStateViewProjector.ProjectForPlayer(simVeh, 1);
+            bool okVehOpen = entFac.TryEvaluateFacilityEntry(
+                simVeh, viewVehOpen, 1, 3, "building_039", vp,
+                out var vehOpenSum, out double vehOpenVal, overflowActionValue: 10.0);
+            AssertTrue(okVehOpen && vehOpenSum != null &&
+                       vehOpenSum.UnboundExploreCount == 1 &&
+                       vehOpenSum.ExtraActionCount == 1 &&
+                       Math.Abs(vehOpenSum.MechanismScoreBonus) < 1e-6,
+                $"Expected building_039 with reachable explore target in R3 to take explore without extra +2 bonus, got exp={vehOpenSum?.UnboundExploreCount}, ex={vehOpenSum?.ExtraActionCount}, mech={vehOpenSum?.MechanismScoreBonus:F2}, val={vehOpenVal:F2}");
+
+            // 在实体 ItemZones 中把其余尚未放置资源点的地块全填上 resource_point_token，使合法未探索点集合为空
+            var sampleTokItem = simVeh.ItemZones.Items.First(i => i != null && i.TypeId == "core.resource_point_token");
+            var tokZoneTpl = simVeh.ItemZones.Zones.Single(z => z.ZoneId == sampleTokItem.ZoneId).TemplateId;
+            var locZoneByLocId = simVeh.ItemZones.Zones
+                .Where(z => z.TemplateId == "core.zone.map_location")
+                .ToDictionary(z => z.LocalZoneId, z => z.ZoneId, StringComparer.Ordinal);
+            var coveredLocIds = new HashSet<string>(simVeh.Map.ResourceTokens.Select(t => t.LocationId), StringComparer.Ordinal);
+            int tokSeq = 1;
+            foreach (var loc in headless.MapQuery.Map.Locations)
+            {
+                if (loc != null && coveredLocIds.Add(loc.LocationId) && locZoneByLocId.TryGetValue(loc.LocationId, out string pLocZoneId))
+                {
+                    var tokChildZone = simVeh.ItemZones.Zones.FirstOrDefault(z => z.ParentId == pLocZoneId && z.TemplateId == tokZoneTpl);
+                    if (tokChildZone != null)
+                    {
+                        var clonedTok = GameStateCloneService.DeepClone(sampleTokItem);
+                        clonedTok.ItemId = "tok_test_" + (tokSeq++);
+                        clonedTok.ZoneId = tokChildZone.ZoneId;
+                        simVeh.ItemZones.Items.Add(clonedTok);
+                    }
+                }
+            }
+            ItemZoneLegacyProjection.Bind(simVeh, clearLegacy: true);
+            simVeh.EffectRuntime.StateRevision++;
+            var viewVehFull = GameStateViewProjector.ProjectForPlayer(simVeh, 1);
+            string p1Loc = viewVehFull.Players[0].CityLocationId;
+            string p2Loc = viewVehFull.Players[1].CityLocationId;
+            viewVehFull.Map.Influences.Add(new InfluencePlacementView
+            {
+                InfluenceId = "test_veh_own_inf",
+                PlayerId = 1,
+                LocationId = p1Loc,
+                SlotId = InfluenceService.GetLocationSlotId(p1Loc, 0)
+            });
+            viewVehFull.Map.Influences.Add(new InfluencePlacementView
+            {
+                InfluenceId = "test_veh_opp_inf",
+                PlayerId = 2,
+                LocationId = p2Loc,
+                SlotId = InfluenceService.GetLocationSlotId(p2Loc, 0)
+            });
+            bool okVehClosed = entFac.TryEvaluateFacilityEntry(
+                simVeh, viewVehFull, 1, 3, "building_039", vp,
+                out var vehClosedSum, out double vehClosedVal, overflowActionValue: 10.0);
+            AssertTrue(okVehClosed && vehClosedSum != null &&
+                       vehClosedSum.UnboundExploreCount == 0 &&
+                       vehClosedSum.ExtraActionCount == 0 &&
+                       vehClosedSum.SelfDelta.RemoveInfluenceCount >= 1 &&
+                       vehClosedSum.SelfDelta.MoveInfluenceCount >= 1,
+                $"Expected building_039 with 0 legal explore locations to fall back to remove_move, got exp={vehClosedSum?.UnboundExploreCount}, ex={vehClosedSum?.ExtraActionCount}, mv={vehClosedSum?.SelfDelta?.MoveInfluenceCount}, rem={vehClosedSum?.SelfDelta?.RemoveInfluenceCount}, val={vehClosedVal:F2}");
+
+            // 4. 护航调度中心（building_037）：供应 >= 2 时获得 ExtraActionCount=1 且 build_facility 接入空间估值返回正空间增益；供应为 1 时不加 ExtraActionCount
+            var simEscort = GameStateCloneService.DeepClone(headless.Session.State);
+            simEscort.Round = 3;
+            AssertTrue(simEscort.Players[0].InfluenceSupply >= 2, "Expected player 1 starting supply >= 2 for escort test");
+            simEscort.EffectRuntime.StateRevision++;
+            var viewEscort2 = GameStateViewProjector.ProjectForPlayer(simEscort, 1);
+            bool okEscort2 = entFac.TryEvaluateFacilityEntry(
+                simEscort, viewEscort2, 1, 3, "building_037", vp,
+                out var escort2Sum, out double _, overflowActionValue: 11.0);
+            AssertTrue(okEscort2 && escort2Sum != null &&
+                       escort2Sum.SelfDelta.PlaceInfluenceCount == 2 &&
+                       escort2Sum.ExtraActionCount == 1,
+                $"Expected building_037 with supply>=2 to yield Place=2 and ExtraActionCount=1, got place={escort2Sum?.SelfDelta?.PlaceInfluenceCount}, ex={escort2Sum?.ExtraActionCount}");
+
+            double escortSpatial = spatial.EvaluateCandidateSpatialDelta(
+                BotObservationBuilder.Build(viewEscort2, 1),
+                new BotCandidate
+                {
+                    CandidateId = "test:escort:spatial",
+                    Category = "build_facility",
+                    CommandKind = GameCommandKind.BuildFacility,
+                    EffectSummary = escort2Sum
+                },
+                vp);
+            AssertTrue(escortSpatial > 0.0, $"Expected build_facility escort candidate to receive positive spatial delta, got {escortSpatial:F2}");
+
+            var supplyZoneIds = simEscort.ItemZones.Zones
+                .Where(z => z.TemplateId == "core.zone.player_supply" && z.OwnerPlayerId == 1)
+                .Select(z => z.ZoneId)
+                .ToHashSet(StringComparer.Ordinal);
+            var supCubes = simEscort.ItemZones.Items
+                .Where(i => i != null && i.TypeId == "core.player_marker" && i.OwnerSubject.PlayerId == 1 && supplyZoneIds.Contains(i.ZoneId))
+                .ToList();
+            var retiredZone = simEscort.ItemZones.Zones.First(z => z.LocalZoneId == "retired");
+            for (int i = 1; i < supCubes.Count; i++)
+            {
+                supCubes[i].ZoneId = retiredZone.ZoneId;
+            }
+            ItemZoneLegacyProjection.Bind(simEscort, clearLegacy: true);
+            simEscort.EffectRuntime.StateRevision++;
+            var viewEscort1 = GameStateViewProjector.ProjectForPlayer(simEscort, 1);
+            AssertTrue(viewEscort1.Players[0].InfluenceSupply == 1, $"Expected supply=1 after draining cubes, got {viewEscort1.Players[0].InfluenceSupply}");
+            bool okEscort1 = entFac.TryEvaluateFacilityEntry(
+                simEscort, viewEscort1, 1, 3, "building_037", vp,
+                out var escort1Sum, out double _, overflowActionValue: 11.0);
+            AssertTrue(okEscort1 && escort1Sum != null &&
+                       escort1Sum.SelfDelta.PlaceInfluenceCount == 1 &&
+                       escort1Sum.ExtraActionCount == 0,
+                $"Expected building_037 with supply=1 not to grant ExtraActionCount=1, got place={escort1Sum?.SelfDelta?.PlaceInfluenceCount}, ex={escort1Sum?.ExtraActionCount}");
+
+            // 5. 企业办事处（facility_enterprise_office_red）：查找 content.* 处理器，Lv0 时 Full 覆盖 0 分，解锁 Lv2 企业特效后动态大于 10.0
+            var simOffice = GameStateCloneService.DeepClone(headless.Session.State);
+            simOffice.Round = 4;
+            simOffice.Players[0].Resources.GoldVoucher = 20;
+            var officeDispZones = simOffice.ItemZones.Zones
+                .Where(z => z.TemplateId == "core.zone.enterprise_display")
+                .Select(z => z.ZoneId)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var ent in simOffice.ItemZones.Items.Where(i => officeDispZones.Contains(i.ZoneId) && i.TypeId == "core.board_card"))
+            {
+                var tr = simOffice.ItemZones.Zones.Single(z => z.ParentId == ent.ItemId && z.LocalZoneId == "cooperation_1");
+                simOffice.ItemZones.Items.Single(m => m.ZoneId == tr.ZoneId).SlotId = "level_0";
+            }
+            simOffice.EffectRuntime.StateRevision++;
+            var viewOfficeLv0 = GameStateViewProjector.ProjectForPlayer(simOffice, 1);
+            bool okOffice0 = entFac.TryEvaluateFacilityEntry(
+                simOffice, viewOfficeLv0, 1, 4, "facility_enterprise_office_red", vp,
+                out var office0Sum, out double office0Val, overflowActionValue: 11.0);
+            AssertTrue(okOffice0 && office0Sum != null &&
+                       office0Sum.CoverageLevel == ValuationCoverageLevel.Full &&
+                       Math.Abs(office0Val) < 1e-6,
+                $"Expected facility_enterprise_office_red at Lv0 to be Full coverage with 0 value, got ok={okOffice0}, cov={office0Sum?.CoverageLevel}, val={office0Val:F2}");
+
+            foreach (var ent in simOffice.ItemZones.Items.Where(i => officeDispZones.Contains(i.ZoneId) && i.TypeId == "core.board_card"))
+            {
+                var tr = simOffice.ItemZones.Zones.Single(z => z.ParentId == ent.ItemId && z.LocalZoneId == "cooperation_1");
+                simOffice.ItemZones.Items.Single(m => m.ZoneId == tr.ZoneId).SlotId = "level_2";
+            }
+            simOffice.EffectRuntime.StateRevision++;
+            var viewOfficeLv2 = GameStateViewProjector.ProjectForPlayer(simOffice, 1);
+            bool okOffice2 = entFac.TryEvaluateFacilityEntry(
+                simOffice, viewOfficeLv2, 1, 4, "facility_enterprise_office_red", vp,
+                out var office2Sum, out double office2Val, overflowActionValue: 11.0);
+            AssertTrue(okOffice2 && office2Sum != null && office2Val > 10.0 && office2Val > office0Val + 10.0,
+                $"Expected facility_enterprise_office_red with Lv2 unlocked specials to exceed 10.0, got ok={okOffice2}, val={office2Val:F2}, lv0={office0Val:F2}");
+
+            // 6. 城市化区域（building_015）：落在核心指挥塔（默认槽 7）十字相邻空槽（槽 4）比远离空槽（槽 0）精确多 +4 金券
+            var simUrb = GameStateCloneService.DeepClone(headless.Session.State);
+            simUrb.Round = 3;
+            simUrb.EffectRuntime.StateRevision++;
+            var viewUrb = GameStateViewProjector.ProjectForPlayer(simUrb, 1);
+            var towerAdjSlots = FacilityLayerQuery.ResolveTowerAdjacency(simUrb, 1);
+            AssertTrue(towerAdjSlots.Count > 0, "Expected player 1 to start with a core command tower on board");
+            int towerSlot = towerAdjSlots[0].SlotIndex;
+            int urbAdjSlot = towerSlot == 7 ? 4 : (towerSlot >= 3 ? towerSlot - 3 : towerSlot + 3);
+            int urbFarSlot = 0;
+            if (Math.Abs(urbFarSlot / 3 - towerSlot / 3) + Math.Abs(urbFarSlot % 3 - towerSlot % 3) <= 1) urbFarSlot = 2;
+            bool okUrbAdj = entFac.TryEvaluateFacilityEntry(
+                simUrb, viewUrb, 1, 3, "building_015", vp,
+                out var urbAdjSum, out double urbAdjVal, overflowActionValue: 10.0, sourceSlotIndex: urbAdjSlot, extraOccupiedBoardSlots: 1);
+            bool okUrbFar = entFac.TryEvaluateFacilityEntry(
+                simUrb, viewUrb, 1, 3, "building_015", vp,
+                out var urbFarSum, out double urbFarVal, overflowActionValue: 10.0, sourceSlotIndex: urbFarSlot, extraOccupiedBoardSlots: 1);
+            AssertTrue(okUrbAdj && okUrbFar && urbAdjSum != null && urbFarSum != null &&
+                       urbAdjSum.SelfDelta.GoldVoucher - urbFarSum.SelfDelta.GoldVoucher == 4 &&
+                       urbAdjVal > urbFarVal,
+                $"Expected building_015 adjacent to tower slot {towerSlot} (at {urbAdjSlot}) to give +4 GoldVoucher over far slot {urbFarSlot}, got adjG={urbAdjSum?.SelfDelta?.GoldVoucher}, farG={urbFarSum?.SelfDelta?.GoldVoucher}, adjV={urbAdjVal:F2}, farV={urbFarVal:F2}");
+        }
+
+        private static void TestEntrepreneurLayer2ValuationAndGuards()
+        {
+            string contentRoot = Program.ResolveContentRoot(new Dictionary<string, string>());
+            var pack = ExternalContentPack.Load(contentRoot);
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "entrepreneur",
+                EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" },
+                ExplicitSeed = 202612,
+                GameId = "self-test-ent-l2-fixes",
+                FastMode = true,
+                FullValidationMode = false
+            });
+
+            var vp = new ValueProfileService();
+            var analyzer = new EffectSpecValuationAnalyzer(headless.MapQuery);
+            var inspector = new ContentCapabilityInspector(
+                headless.ActiveCatalog.ContentDefinitions,
+                headless.EffectRegistry,
+                analyzer);
+
+            // 1. TryReadLiveNodeSpec + TryAnalyzeOpenChoiceBranch：按分支区分同一 Choice 节点不同收益
+            var simChoice = GameStateCloneService.DeepClone(headless.Session.State);
+            var g15 = EffectSpec.Create(ResourceEffectTypeIds.Gain, ItemTransferEffectExecutor.Object(
+                "player", NormalizedValue.CreateString("1"),
+                "resourceType", NormalizedValue.CreateString("gold_voucher"),
+                "amount", NormalizedValue.CreateInteger(15)), 1).ToRuntimeState();
+            var g1 = EffectSpec.Create(ResourceEffectTypeIds.Gain, ItemTransferEffectExecutor.Object(
+                "player", NormalizedValue.CreateString("1"),
+                "resourceType", NormalizedValue.CreateString("gold_voucher"),
+                "amount", NormalizedValue.CreateInteger(1)), 1).ToRuntimeState();
+            var choiceNode = new EffectNodeRuntimeState
+            {
+                EffectId = "test-live-choice-node",
+                PlayerId = 1,
+                EffectTypeId = LuaDomainEffectTypeIds.Choice,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "options", ItemTransferEffectExecutor.Strings(new[] { "rich", "poor" }),
+                    "minSelections", NormalizedValue.CreateInteger(1),
+                    "maxSelections", NormalizedValue.CreateInteger(1)),
+                NestedGroupSizes = new List<int> { 1, 1 },
+                NestedEffects = new List<EffectSpecRuntimeState> { g15, g1 }
+            };
+            simChoice.EffectRuntime.EffectNodes.Add(choiceNode);
+            var choiceView = GameStateViewProjector.ProjectForPlayer(simChoice, 1);
+            var choiceReq = new InteractionView
+            {
+                InteractionId = "int-live-choice",
+                OwnerEffectId = choiceNode.EffectId,
+                Kind = LuaDomainEffectTypeIds.ChoiceExecutionInteraction,
+                CandidateIds = new List<string> { "rich", "poor" }
+            };
+            bool okRich = analyzer.TryAnalyzeOpenChoiceBranch(
+                headless.EffectRegistry, simChoice, choiceView, choiceReq, "rich", 1, 3, vp, out var richSum);
+            bool okPoor = analyzer.TryAnalyzeOpenChoiceBranch(
+                headless.EffectRegistry, simChoice, choiceView, choiceReq, "poor", 1, 3, vp, out var poorSum);
+            AssertTrue(okRich && okPoor && richSum.CoverageLevel == ValuationCoverageLevel.Full &&
+                       poorSum.CoverageLevel == ValuationCoverageLevel.Full &&
+                       richSum.SelfDelta.GoldVoucher == 15 && poorSum.SelfDelta.GoldVoucher == 1,
+                $"Expected TryAnalyzeOpenChoiceBranch to resolve 15 vs 1 GoldVoucher with Full coverage, got rich=({okRich},{richSum?.CoverageLevel},{richSum?.SelfDelta?.GoldVoucher}), poor=({okPoor},{poorSum?.CoverageLevel},{poorSum?.SelfDelta?.GoldVoucher})");
+
+            // 2. EvaluateItemTransferSpec：T09 归还 original_supply 为正净收益，低供应抽干到载体受惩罚
+            var viewBase = GameStateViewProjector.ProjectForPlayer(headless.Session.State, 1);
+            var t09CondSpec = EffectSpec.Condition(
+                new[]
+                {
+                    EffectSpec.Create(ItemTransferEffectExecutor.TypeId, ItemTransferEffectExecutor.Object(
+                        "player", NormalizedValue.CreateString("1"),
+                        "itemIds", ItemTransferEffectExecutor.Strings(new[] { "m1", "m2", "m3" }),
+                        "expectedSource", ItemTransferEffectExecutor.Object("zoneId", NormalizedValue.CreateString("z_t09_markers")),
+                        "destination", ItemTransferEffectExecutor.Object("kind", NormalizedValue.CreateString("original_supply")),
+                        "operationProfileId", NormalizedValue.CreateString("core.player_marker_storage"),
+                        "requiredCount", NormalizedValue.CreateInteger(3)), 1)
+                },
+                new[]
+                {
+                    EffectSpec.Create(ResourceEffectTypeIds.Gain, ItemTransferEffectExecutor.Object(
+                        "player", NormalizedValue.CreateString("1"),
+                        "resourceType", NormalizedValue.CreateString("PureOriginium"),
+                        "amount", NormalizedValue.CreateInteger(1)), 1)
+                },
+                allowDecline: true, decisionPlayerId: 1, ruleCondition: true);
+            var t09Sum = analyzer.AnalyzeSpecs(
+                new[] { t09CondSpec }, viewBase, 1, 4, vp, isCleanupContext: true, preserveDirectConditionNetValue: true);
+            double t09Net = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(t09Sum, vp, viewBase, 1, 4);
+            AssertTrue(t09Net > 0.0,
+                $"Expected T09 Condition (3 markers -> original_supply, +1 PureOriginium) to have positive net value, got {t09Net:F2}");
+
+            var simStarve = GameStateCloneService.DeepClone(headless.Session.State);
+            string starveRetiredZoneId = simStarve.ItemZones.Zones
+                .FirstOrDefault(z => z != null && z.TemplateId == "core.zone.box_retired")?.ZoneId ?? "zone_box_retired";
+            foreach (var infItem in simStarve.ItemZones.Items.Where(it =>
+                it != null && it.OwnerSubject.Kind == ItemSubjectKind.Player && it.OwnerSubject.PlayerId == 1 &&
+                !string.IsNullOrEmpty(it.SlotId) &&
+                (it.SlotId.StartsWith("location:", StringComparison.Ordinal) || it.SlotId.StartsWith("route:", StringComparison.Ordinal))))
+            {
+                infItem.ZoneId = starveRetiredZoneId;
+                infItem.SlotId = string.Empty;
+            }
+            var p1SupplyZones = simStarve.ItemZones.Zones
+                .Where(z => z.TemplateId == "core.zone.player_supply" && z.OwnerPlayerId == 1)
+                .Select(z => z.ZoneId)
+                .ToHashSet(StringComparer.Ordinal);
+            var p1SupplyCubes = simStarve.ItemZones.Items
+                .Where(it => it != null && p1SupplyZones.Contains(it.ZoneId) && it.TypeId == "core.player_marker")
+                .ToList();
+            for (int idx = 1; idx < p1SupplyCubes.Count; idx++)
+                p1SupplyCubes[idx].ZoneId = starveRetiredZoneId;
+            if (!ItemZoneLegacyProjection.IsActive(simStarve))
+            {
+                simStarve.Map.Influences.RemoveAll(i => i != null && i.PlayerId == 1);
+                simStarve.Players[0].InfluenceSupply = 1;
+            }
+            var viewStarve = GameStateViewProjector.ProjectForPlayer(simStarve, 1);
+            var storeLastSpec = EffectSpec.Create(ItemTransferEffectExecutor.TypeId, ItemTransferEffectExecutor.Object(
+                "player", NormalizedValue.CreateString("1"),
+                "itemIds", ItemTransferEffectExecutor.Strings(new[] { "last_cube" }),
+                "expectedSource", ItemTransferEffectExecutor.Object("zoneId", NormalizedValue.CreateString(p1SupplyZones.FirstOrDefault() ?? "supply")),
+                "destination", ItemTransferEffectExecutor.Object("zoneId", NormalizedValue.CreateString("card_storage")),
+                "operationProfileId", NormalizedValue.CreateString("core.player_marker_storage"),
+                "requiredCount", NormalizedValue.CreateInteger(1)), 1);
+            var starveSum = analyzer.AnalyzeSpecs(new[] { storeLastSpec }, viewStarve, 1, 4, vp);
+            AssertTrue(starveSum.MechanismScoreBonus < -10.0,
+                $"Expected storing last supply cube with 0 map influences to incur starvation penalty (< -10), got {starveSum.MechanismScoreBonus:F2}");
+
+            // 3. 企业家核心能力 TryPreviewStructuredValuation 全面就绪
+            string[] previewTargets =
+            {
+                "entrepreneur.D09.investment",
+                "entrepreneur.D07.quick",
+                "entrepreneur.D02.exchange",
+                "entrepreneur.T09.cleanup",
+                "entrepreneur.A05.cleanup",
+                "entrepreneur.A09.tactic.quick",
+                "entrepreneur.face.M09",
+                "entrepreneur.P03.cleanup",
+                "entrepreneur.P05.quick"
+            };
+            foreach (string target in previewTargets)
+            {
+                bool okPv = headless.EffectRegistry.TryPreviewStructuredValuation(
+                    headless.Session.State, 1, target, out var pvNode);
+                AssertTrue(okPv && pvNode != null, $"Expected TryPreviewStructuredValuation to succeed for '{target}'");
+            }
+
+            // 4. ScoreEntrepreneurT0Baseline：P09 与其余 4 位企业家具备选拔竞争力（不落后中位数超过 6.0）
+            var gaps = new List<string>();
+            var t0Scores = new[] { "A01", "D09", "M13", "P09", "T09" }
+                .ToDictionary(s => s, s => inspector.ScoreEntrepreneurT0Baseline(
+                    headless.Session.State, viewBase, 1, "entrepreneur.ability." + s, 0, vp, gaps));
+            var sortedScores = t0Scores.Values.OrderBy(v => v).ToList();
+            double median = sortedScores[sortedScores.Count / 2];
+            double p09Score = t0Scores["P09"];
+            AssertTrue(median - p09Score <= 6.0,
+                $"Expected P09 T0 baseline score within 6.0 of median ({median:F2}), got scores: {string.Join(", ", t0Scores.Select(kv => $"{kv.Key}={kv.Value:F2}"))}");
+
+            // 5. M13 叠建守卫：地图上无己方影响力时，不枚举带 ownerFilter=self 移棋前提的叠建候选
+            var simM13Session = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "entrepreneur",
+                EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" },
+                ExplicitSeed = 202613,
+                GameId = "self-test-m13-guard",
+                FastMode = true,
+                FullValidationMode = false
+            });
+            for (int step = 0; step < 60 && simM13Session.Session.State.Phase != GamePhase.ActionRound1; step++)
+            {
+                var st = simM13Session.Session.State;
+                if (st.EffectRuntime?.InteractionRequests != null)
+                {
+                    var openReq = st.EffectRuntime.InteractionRequests.FirstOrDefault(r => r != null && r.Status == "open");
+                    if (openReq != null)
+                    {
+                        var rView = GameStateViewProjector.ProjectForPlayer(st, openReq.AnsweringPlayerId);
+                        var iv = rView.Interactions?.FirstOrDefault(r => r.InteractionId == openReq.GetStableInteractionId());
+                        if (iv != null)
+                        {
+                            var cmd = new GameCommand
+                            {
+                                PlayerId = openReq.AnsweringPlayerId,
+                                Kind = GameCommandKind.AnswerInteraction,
+                                TargetId = iv.InteractionId
+                            };
+                            cmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = iv.InteractionId;
+                            if (iv.Kind == EntrepreneurFlow.ChooseInteraction && iv.AnsweringPlayerId == 1)
+                            {
+                                string m13Cand = iv.CandidateIds.FirstOrDefault(id => id.IndexOf("M13", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    ?? iv.CandidateIds[0];
+                                cmd.OptionIds.Add(m13Cand);
+                            }
+                            else if (iv.CandidateIds != null && iv.CandidateIds.Count > 0)
+                            {
+                                int pick = Math.Max(1, iv.MinSelections);
+                                for (int k = 0; k < Math.Min(pick, iv.CandidateIds.Count); k++)
+                                    cmd.OptionIds.Add(iv.CandidateIds[k]);
+                            }
+                            else if (iv.AllowDecline)
+                            {
+                                cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "false";
+                            }
+                            var sr = simM13Session.Session.Submit(cmd);
+                            if (sr.Succeeded) continue;
+                        }
+                    }
+                }
+                int curP = st.CurrentPlayerId > 0 ? st.CurrentPlayerId : 1;
+                if (st.Phase == GamePhase.ResourceCollection)
+                {
+                    simM13Session.Session.Submit(new GameCommand { PlayerId = curP, Kind = GameCommandKind.CollectResource });
+                }
+                else
+                {
+                    simM13Session.Session.Submit(new GameCommand { PlayerId = curP, Kind = GameCommandKind.EndAction });
+                }
+            }
+            var m13State = simM13Session.Session.State;
+            AssertTrue(m13State.Phase == GamePhase.ActionRound1, $"Expected M13 setup helper to reach ActionRound1, got {m13State.Phase}");
+            int m13Pid = m13State.EntrepreneurSetup?.Players?.FirstOrDefault(p => p.DefinitionId == "entrepreneur.ability.M13")?.PlayerId ?? 1;
+            m13State.CurrentPlayerId = m13Pid;
+            var m13Player = m13State.FindPlayer(m13Pid);
+            m13Player.Resources.GoldVoucher = 40;
+            m13Player.Resources.Originium = 10;
+            m13Player.Resources.OriginiumShard = 10;
+            m13Player.Resources.Iron = 10;
+            // 确保该玩家地图上没有任何己方影响力（保留开局已有的核心指挥塔在棋盘上作为低分可叠建槽，且将地图影响力移至退盒）
+            string retiredZoneId = m13State.ItemZones.Zones
+                .FirstOrDefault(z => z != null && z.TemplateId == "core.zone.box_retired")?.ZoneId ?? "zone_box_retired";
+            foreach (var infItem in m13State.ItemZones.Items.Where(it =>
+                it != null && it.OwnerSubject.Kind == ItemSubjectKind.Player && it.OwnerSubject.PlayerId == m13Pid &&
+                !string.IsNullOrEmpty(it.SlotId) &&
+                (it.SlotId.StartsWith("location:", StringComparison.Ordinal) || it.SlotId.StartsWith("route:", StringComparison.Ordinal))))
+            {
+                infItem.ZoneId = retiredZoneId;
+                infItem.SlotId = string.Empty;
+            }
+            if (!ItemZoneLegacyProjection.IsActive(m13State))
+            {
+                m13State.Map.Influences.RemoveAll(i => i != null && i.PlayerId == m13Pid);
+            }
+            m13State.EffectRuntime.StateRevision++;
+            var m13BotObs = BotObservationBuilder.Build(
+                GameStateViewProjector.ProjectForPlayer(m13State, m13Pid),
+                m13Pid);
+            if (m13BotObs.PublicDefinitions == null)
+                m13BotObs.PublicDefinitions = headless.ActiveCatalog.ContentDefinitions;
+            var m13Adapter = new BotCandidateAdapter(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
+            var m13Cands = m13Adapter.EnumerateCandidates(m13BotObs, valueProfileService: vp);
+            AssertTrue(!m13Cands.Any(c => c.Category == "build_facility" && c.EffectSummary != null && c.EffectSummary.IsOverlayBuild),
+                "Expected M13 overlay guard to skip overlay build candidates when player has 0 own influences on map");
         }
     }
 }

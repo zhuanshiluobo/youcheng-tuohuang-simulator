@@ -815,6 +815,8 @@ namespace YC.AI.Valuation
             public int ExtraOccupiedBoardSlots;
             public string ExcludeFacilityItemId = string.Empty;
             public string SourceDefinitionId = string.Empty;
+            public bool HasSupplyRefreshInContext;
+            public int SeenUnboundCityMoveCount;
             public Dictionary<string, int> PinnedLocationPlacements = new Dictionary<string, int>(StringComparer.Ordinal);
             public HashSet<string> ActiveContinuationKeys = new HashSet<string>(StringComparer.Ordinal);
         }
@@ -1215,8 +1217,16 @@ namespace YC.AI.Valuation
                     if (HasFreeFacilityBuildSlot(ctx))
                     {
                         s.SelfDelta.BuildFacilityCount += 1;
-                        s.MechanismScoreBonus += 15.0;
-                        if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
+                        double bestFreeGross = EvaluateBestFreeBuildGrossValue(ctx);
+                        if (TryConsumeAsBonusAction(consumeMain, ctx))
+                        {
+                            s.ExtraActionCount += 1;
+                            s.MechanismScoreBonus += Math.Max(0.0, bestFreeGross - ctx.OverflowActionValue);
+                        }
+                        else
+                        {
+                            s.MechanismScoreBonus += bestFreeGross;
+                        }
                     }
                 }
                 else
@@ -1300,18 +1310,68 @@ namespace YC.AI.Valuation
                              string.Equals(ReadString(args, "costPolicy"), "waived", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(ReadString(args, "movementMode"), "free", StringComparison.OrdinalIgnoreCase);
                 bool consumeMain = ReadBool(args, "consumeMainAction", false);
+                int moveSeq = ++ctx.SeenUnboundCityMoveCount;
                 s.UnboundCityMoveCount += 1;
                 if (string.Equals(spec.CompletionHandlerId, "city-styles.composite.after_move", StringComparison.Ordinal))
                 {
                     s.HasTraversedRoutePlacement = true;
                 }
-                if (ctx.VirtualSupplyRemaining > 0)
+
+                double moveUtilityFactor = 1.0;
+                if (!ctx.IgnoreCurrentAffordability && ctx.SelfPlayer != null && !string.IsNullOrEmpty(ctx.SelfPlayer.CityLocationId))
+                {
+                    var mqMove = ResolveMapQuery(ctx);
+                    if (mqMove?.Map?.Locations != null)
+                    {
+                        var curCityDef = mqMove.Map.Locations.FirstOrDefault(l =>
+                            l != null && string.Equals(l.LocationId, ctx.SelfPlayer.CityLocationId, StringComparison.Ordinal));
+                        var revealedLocs = new HashSet<string>(
+                            ctx.View?.Map?.ResourceTokens?.Where(t => t != null && !string.IsNullOrEmpty(t.LocationId)).Select(t => t.LocationId)
+                            ?? Enumerable.Empty<string>(),
+                            StringComparer.Ordinal);
+                        int unrevAdj = 0;
+                        bool anyAdjCloserToUnrevRed = false;
+                        int totalUnrevOnMap = mqMove.Map.Locations.Count(l => l != null && l.CanDockCity && !revealedLocs.Contains(l.LocationId));
+                        int totalUnrevRed = mqMove.Map.Locations.Count(l => l != null && l.IsRedZone && !revealedLocs.Contains(l.LocationId));
+                        try
+                        {
+                            foreach (var adj in mqMove.GetAdjacentLocations(ctx.SelfPlayer.CityLocationId))
+                            {
+                                if (adj == null || !adj.CanDockCity) continue;
+                                if (!revealedLocs.Contains(adj.LocationId))
+                                    unrevAdj++;
+                                if (adj.IsRedZone && (curCityDef == null || !curCityDef.IsRedZone))
+                                    anyAdjCloserToUnrevRed = true;
+                            }
+                        }
+                        catch { }
+
+                        if (curCityDef != null && curCityDef.IsRedZone && unrevAdj == 0)
+                        {
+                            moveUtilityFactor = moveSeq == 1 ? 0.20 : 0.05;
+                        }
+                        else if (unrevAdj == 0 && !anyAdjCloserToUnrevRed && totalUnrevRed == 0)
+                        {
+                            moveUtilityFactor = moveSeq == 1 ? 0.25 : 0.08;
+                        }
+                        else if (totalUnrevOnMap == 0)
+                        {
+                            moveUtilityFactor = moveSeq == 1 ? 0.35 : 0.10;
+                        }
+                        else if (moveSeq >= 2 && (totalUnrevOnMap <= 1 || (unrevAdj <= 1 && totalUnrevRed == 0)))
+                        {
+                            moveUtilityFactor = 0.20;
+                        }
+                    }
+                }
+
+                if (ctx.VirtualSupplyRemaining > 0 && moveUtilityFactor >= 0.25)
                 {
                     ctx.VirtualSupplyRemaining--;
                     s.SelfDelta.PlaceInfluenceCount += 1;
                 }
                 if (!waive) s.SelfDelta.OriginiumShard -= 2;
-                if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5)
+                if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5 && moveUtilityFactor >= 0.5)
                 {
                     // 前期不占主行动的移动：由长期规划溢出动数用途估算补动价值，仅额外计入免路费差值
                     s.ExtraActionCount += 1;
@@ -1319,7 +1379,7 @@ namespace YC.AI.Valuation
                 }
                 else
                 {
-                    s.MechanismScoreBonus += ctx.ValueProfile.GetEffectValue("city.move", ctx.Round);
+                    s.MechanismScoreBonus += ctx.ValueProfile.GetEffectValue("city.move", ctx.Round) * moveUtilityFactor;
                 }
                 quantified = true;
             }
@@ -1402,7 +1462,48 @@ namespace YC.AI.Valuation
                 int targetPid = ReadPlayerArg(args, "targetPlayer", ctx.SelfPlayerId);
                 if (targetPid == ctx.SelfPlayerId)
                 {
-                    s.SelfDelta.EnterpriseUpgradeCount += levels * distinctCount;
+                    int effectiveUpgradable = distinctCount;
+                    if (!ctx.IgnoreCurrentAffordability && ctx.View != null)
+                    {
+                        var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(ctx.View, targetPid);
+                        if (entStates.Count > 0)
+                        {
+                            var candIdsProp = GetProp(args, "enterpriseItemIds");
+                            if (candIdsProp?.Kind == NormalizedValueKind.Array && candIdsProp.Items != null && candIdsProp.Items.Count > 0)
+                            {
+                                var allowedIds = new HashSet<string>(
+                                    candIdsProp.Items.Select(x => x?.Kind == NormalizedValueKind.StableReference ? x.ReferenceId : x?.StringValue).Where(x => !string.IsNullOrEmpty(x)),
+                                    StringComparer.Ordinal);
+                                int upgradableInPool = entStates.Count(st =>
+                                    st.Level < 5 && (allowedIds.Contains(st.ItemId) || allowedIds.Contains(st.DefId)));
+                                effectiveUpgradable = Math.Min(distinctCount, upgradableInPool);
+                            }
+                            else
+                            {
+                                string singleEnt = ReadRefOrString(args, "enterpriseId");
+                                if (string.IsNullOrEmpty(singleEnt)) singleEnt = ReadRefOrString(args, "enterpriseItemId");
+                                if (!string.IsNullOrEmpty(singleEnt))
+                                {
+                                    int matchedNonMax = entStates.Count(st => st.Level < 5 && (st.ItemId == singleEnt || st.DefId == singleEnt));
+                                    if (entStates.Any(st => st.ItemId == singleEnt || st.DefId == singleEnt))
+                                        effectiveUpgradable = Math.Min(distinctCount, matchedNonMax);
+                                }
+                                else
+                                {
+                                    effectiveUpgradable = Math.Min(distinctCount, entStates.Count(st => st.Level < 5));
+                                }
+                            }
+                        }
+                    }
+
+                    if (effectiveUpgradable <= 0 && !ctx.IgnoreCurrentAffordability)
+                    {
+                        s.MechanismScoreBonus -= 35.0;
+                    }
+                    else
+                    {
+                        s.SelfDelta.EnterpriseUpgradeCount += levels * Math.Max(1, effectiveUpgradable);
+                    }
                 }
                 quantified = true;
             }
@@ -1690,6 +1791,18 @@ namespace YC.AI.Valuation
                     hasUncovered = true;
                     s.CoverageGaps.Add("dice_roll");
                 }
+            }
+            else if (typeId == ItemTransferEffectExecutor.RefreshTypeId)
+            {
+                ctx.HasSupplyRefreshInContext = true;
+                s.MechanismScoreBonus += 2.5;
+                quantified = true;
+            }
+            else if (typeId == ItemTransferEffectExecutor.RefillTypeId ||
+                     typeId == LuaDomainEffectTypeIds.ShuffleFacilityDeck ||
+                     typeId == LuaDomainEffectTypeIds.RotateFacilityCard)
+            {
+                quantified = true;
             }
             else if (hasContinuation &&
                      (typeId == FacilitySelectionEffectExecutor.PanelTypeId ||
@@ -3721,87 +3834,89 @@ namespace YC.AI.Valuation
             int remGold = Math.Max(0, res.GoldVoucher + Math.Min(0, ctx.PendingCostDelta?.GoldVoucher ?? 0));
 
             string sourceKind = ReadString(args, "sourceKind", "supply");
-            if (string.Equals(sourceKind, "deck", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!HasFreeFacilityBuildSlot(ctx)) return;
-                if (remGold >= 8 || remOri + remShard + remIron + remPure >= 3)
-                {
-                    s.SelfDelta.BuildFacilityCount += 1;
-                    if (ctx.ExtraOccupiedBoardSlots > 0)
-                    {
-                        double secondBoardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
-                        s.MechanismScoreBonus += (disc > 0 ? disc * 2.5 : 0.0) + secondBoardProg + 2.0;
-                    }
-                    else
-                    {
-                        s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.5;
-                    }
-                    if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
-                }
-                return;
-            }
-
-            List<string> supplyIds = null;
-            if (ctx.PreviewState != null && ItemZoneLegacyProjection.IsActive(ctx.PreviewState))
-            {
-                supplyIds = FacilityLayerQuery.Supply(ctx.PreviewState).Select(x => x.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList();
-            }
-            else if (ctx.View?.Decks?.PublicFacilitySupplyIds != null)
-            {
-                supplyIds = ctx.View.Decks.PublicFacilitySupplyIds.ToList();
-            }
-
-            if (supplyIds == null)
-            {
-                if (!HasFreeFacilityBuildSlot(ctx)) return;
-                // 无供应区快照时的安全回退
-                s.SelfDelta.BuildFacilityCount += 1;
-                if (ctx.ExtraOccupiedBoardSlots > 0)
-                {
-                    double secondBoardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
-                    s.MechanismScoreBonus += (disc > 0 ? disc * 2.5 : 0.0) + secondBoardProg + 1.5;
-                }
-                else
-                {
-                    s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : 1.0;
-                }
-                if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
-                return;
-            }
-
-            string probeSupplyId = supplyIds.FirstOrDefault(id => !string.Equals(id, ctx.ExcludeFacilityItemId, StringComparison.Ordinal)) ?? string.Empty;
-            if (!HasFreeFacilityBuildSlot(ctx, probeSupplyId)) return;
-
+            double scorePrice = ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score);
+            double boardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
+            var ftBuildSpec = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
             bool allowGold = string.Equals(payMode, "auto", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(payMode, BuildFacilityService.PaymentModeGold, StringComparison.OrdinalIgnoreCase);
             bool allowRes = string.Equals(payMode, "auto", StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(payMode, BuildFacilityService.PaymentModeResources, StringComparison.OrdinalIgnoreCase);
 
-            var ownedUniqueGroups = new HashSet<string>(StringComparer.Ordinal);
-            if (!string.IsNullOrEmpty(ctx.SourceDefinitionId))
+            var ownedUniqueGroups = CollectOwnedUniqueFacilityGroups(ctx);
+
+            if (string.Equals(sourceKind, "deck", StringComparison.OrdinalIgnoreCase))
             {
-                FacilityCardDefinition srcDef = null;
-                if (ctx.PreviewState != null) srcDef = FacilityCardDatabase.Get(ctx.PreviewState, ctx.SourceDefinitionId);
-                if (srcDef == null) FacilityCardDatabase.TryGet(ctx.SourceDefinitionId, out srcDef);
-                if (srcDef != null && srcDef.Unique)
+                if (!HasFreeFacilityBuildSlot(ctx)) return;
+                var deckIds = CollectDeckFacilityIds(ctx);
+                if (deckIds != null && deckIds.Count > 0)
                 {
-                    ownedUniqueGroups.Add(string.IsNullOrEmpty(srcDef.UniqueGroupId) ? srcDef.FacilityId : srcDef.UniqueGroupId);
-                }
-            }
-            if (ctx.View?.Map?.Facilities != null)
-            {
-                foreach (var built in ctx.View.Map.Facilities)
-                {
-                    if (built == null || built.PlayerId != ctx.SelfPlayerId || string.IsNullOrEmpty(built.FacilityCardId)) continue;
-                    FacilityCardDefinition bDef = null;
-                    if (ctx.PreviewState != null) bDef = FacilityCardDatabase.Get(ctx.PreviewState, built.FacilityCardId);
-                    if (bDef == null) FacilityCardDatabase.TryGet(built.FacilityCardId, out bDef);
-                    if (bDef != null && bDef.Unique)
+                    bool anyDeckAffordable = false;
+                    double bestDeckNet = double.NegativeInfinity;
+                    foreach (string dId in deckIds)
                     {
-                        ownedUniqueGroups.Add(string.IsNullOrEmpty(bDef.UniqueGroupId) ? bDef.FacilityId : bDef.UniqueGroupId);
+                        var dDef = ResolveFacilityDefInSpec(ctx, dId);
+                        if (dDef == null) continue;
+                        if (dDef.Unique && ownedUniqueGroups.Contains(string.IsNullOrEmpty(dDef.UniqueGroupId) ? dDef.FacilityId : dDef.UniqueGroupId))
+                            continue;
+                        if (!TryComputeCheapestFacilityCostValue(dDef, allowGold, allowRes, remOri, remShard, remIron, remPure, remGold, disc, ctx, out double costVal))
+                            continue;
+                        anyDeckAffordable = true;
+                        double rewVal = ComputeOnBuiltRewardValue(dDef, ctx);
+                        // 从整副牌库精确检索单张任意颜色/高直分建筑，自带强选色补齐样式优势（+5.5）
+                        double gross = dDef.Score * (scorePrice + ftBuildSpec.FacilityDirectVpSlotBonus * 0.5) + rewVal + (dDef.HasEntryEffect ? 8.0 : 0.0) + boardProg + 5.5;
+                        double net = gross - costVal;
+                        if (net > bestDeckNet) bestDeckNet = net;
+                    }
+                    if (!anyDeckAffordable) return;
+                    double cleanDeckNet = Math.Max(0.0, bestDeckNet);
+                    s.SelfDelta.BuildFacilityCount += 1;
+                    if (TryConsumeAsBonusAction(consumeMain, ctx))
+                    {
+                        s.ExtraActionCount += 1;
+                        s.MechanismScoreBonus += Math.Max(0.0, cleanDeckNet - ctx.OverflowActionValue);
+                    }
+                    else
+                    {
+                        s.MechanismScoreBonus += cleanDeckNet;
                     }
                 }
+                else if (remGold >= 10 || remOri + remShard + remIron + remPure >= 4)
+                {
+                    double estDeckNet = 16.0 + boardProg + (disc > 0 ? disc * 2.5 : 0.0);
+                    s.SelfDelta.BuildFacilityCount += 1;
+                    if (TryConsumeAsBonusAction(consumeMain, ctx))
+                    {
+                        s.ExtraActionCount += 1;
+                        s.MechanismScoreBonus += Math.Max(0.0, estDeckNet - ctx.OverflowActionValue);
+                    }
+                    else
+                    {
+                        s.MechanismScoreBonus += estDeckNet;
+                    }
+                }
+                return;
             }
+
+            List<string> supplyIds = CollectSupplyFacilityIds(ctx);
+            if (supplyIds == null)
+            {
+                if (!HasFreeFacilityBuildSlot(ctx)) return;
+                double estNet = 10.0 + boardProg + (disc > 0 ? disc * 2.5 : 0.0);
+                s.SelfDelta.BuildFacilityCount += 1;
+                if (TryConsumeAsBonusAction(consumeMain, ctx))
+                {
+                    s.ExtraActionCount += 1;
+                    s.MechanismScoreBonus += Math.Max(0.0, estNet - ctx.OverflowActionValue);
+                }
+                else
+                {
+                    s.MechanismScoreBonus += estNet;
+                }
+                return;
+            }
+
+            string probeSupplyId = supplyIds.FirstOrDefault(id => !string.Equals(id, ctx.ExcludeFacilityItemId, StringComparison.Ordinal)) ?? string.Empty;
+            if (!HasFreeFacilityBuildSlot(ctx, probeSupplyId)) return;
 
             bool anyAffordable = false;
             double bestFollowupNet = double.NegativeInfinity;
@@ -3813,19 +3928,7 @@ namespace YC.AI.Valuation
                     continue;
                 }
 
-                FacilityCardDefinition def = null;
-                if (ctx.PreviewState != null) def = FacilityCardDatabase.Get(ctx.PreviewState, facId);
-                if (def == null)
-                {
-                    string defId = facId;
-                    if (ctx.View?.ItemZones?.Items != null)
-                    {
-                        var item = ctx.View.ItemZones.Items.FirstOrDefault(i => i != null && string.Equals(i.ItemId, facId, StringComparison.Ordinal));
-                        if (item != null && !string.IsNullOrEmpty(item.DefinitionId)) defId = item.DefinitionId;
-                    }
-                    if (!FacilityCardDatabase.TryGet(defId, out def) && !FacilityCardDatabase.TryGet(facId, out def))
-                        continue;
-                }
+                FacilityCardDefinition def = ResolveFacilityDefInSpec(ctx, facId);
                 if (def == null) continue;
                 if (def.Unique)
                 {
@@ -3833,46 +3936,12 @@ namespace YC.AI.Valuation
                     if (ownedUniqueGroups.Contains(uKey)) continue;
                 }
 
-                bool canGold = allowGold && def.GoldVoucherCost > 0 && remGold >= def.GoldVoucherCost;
-                bool canRes = false;
-                if (allowRes && def.ResourceCost != null)
-                {
-                    int shortfall = Math.Max(0, def.ResourceCost.Originium - remOri)
-                                  + Math.Max(0, def.ResourceCost.OriginiumShard - remShard)
-                                  + Math.Max(0, def.ResourceCost.Iron - remIron)
-                                  + Math.Max(0, def.ResourceCost.PureOriginium - remPure);
-                    canRes = shortfall <= disc;
-                }
-                if (!canGold && !canRes) continue;
+                if (!TryComputeCheapestFacilityCostValue(def, allowGold, allowRes, remOri, remShard, remIron, remPure, remGold, disc, ctx, out double cheapestCostVal))
+                    continue;
 
                 anyAffordable = true;
-
-                double goldCostVal = canGold
-                    ? def.GoldVoucherCost * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round)
-                    : double.PositiveInfinity;
-                double resCostVal = double.PositiveInfinity;
-                if (canRes && def.ResourceCost != null)
-                {
-                    resCostVal = def.ResourceCost.Originium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Originium, ctx.Round)
-                               + def.ResourceCost.OriginiumShard * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, ctx.Round)
-                               + def.ResourceCost.Iron * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Iron, ctx.Round)
-                               + def.ResourceCost.PureOriginium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, ctx.Round)
-                               - disc * 3.0;
-                    resCostVal = Math.Max(0.0, resCostVal);
-                }
-                double cheapestCostVal = Math.Min(goldCostVal, resCostVal);
-                if (double.IsInfinity(cheapestCostVal)) cheapestCostVal = 0.0;
-
-                double rewardVal = 0.0;
-                if (def.OnBuiltReward != null)
-                {
-                    foreach (var kv in def.OnBuiltReward.Enumerate())
-                    {
-                        if (kv.Value == 0) continue;
-                        rewardVal += kv.Value * ctx.ValueProfile.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(kv.Key), ctx.Round);
-                    }
-                }
-                double rawBenefit = def.Score * 12.0 + rewardVal + (def.HasEntryEffect ? 8.0 : 0.0);
+                double rewardVal = ComputeOnBuiltRewardValue(def, ctx);
+                double rawBenefit = def.Score * (scorePrice + ftBuildSpec.FacilityDirectVpSlotBonus * 0.5) + rewardVal + (def.HasEntryEffect ? 8.0 : 0.0) + boardProg;
                 double net = rawBenefit - cheapestCostVal;
                 if (net > bestFollowupNet) bestFollowupNet = net;
             }
@@ -3883,20 +3952,181 @@ namespace YC.AI.Valuation
                 return;
             }
 
-            if (double.IsNegativeInfinity(bestFollowupNet)) bestFollowupNet = 0.0;
-
+            double cleanSupplyNet = double.IsNegativeInfinity(bestFollowupNet) ? 0.0 : Math.Max(0.0, bestFollowupNet);
             s.SelfDelta.BuildFacilityCount += 1;
-            if (TryConsumeAsBonusAction(consumeMain, ctx)) s.ExtraActionCount += 1;
-            if (ctx.ExtraOccupiedBoardSlots > 0)
+            if (TryConsumeAsBonusAction(consumeMain, ctx))
             {
-                double secondBoardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
-                double netShare = Math.Max(0.0, Math.Min(6.5, bestFollowupNet * 0.45));
-                s.MechanismScoreBonus += (disc > 0 ? disc * 2.5 : 0.0) + secondBoardProg + netShare;
+                s.ExtraActionCount += 1;
+                s.MechanismScoreBonus += Math.Max(0.0, cleanSupplyNet - ctx.OverflowActionValue);
             }
             else
             {
-                s.MechanismScoreBonus += disc > 0 ? disc * 2.5 : Math.Min(5.0, Math.Max(0.0, bestFollowupNet * 0.35));
+                s.MechanismScoreBonus += cleanSupplyNet;
             }
+        }
+
+        private static double EvaluateBestFreeBuildGrossValue(AnalysisContext ctx)
+        {
+            double scorePrice = ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score);
+            double boardProg = Math.Max(0.0, ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus);
+            var ft = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+            var ownedUniqueGroups = CollectOwnedUniqueFacilityGroups(ctx);
+            var supplyIds = CollectSupplyFacilityIds(ctx);
+            double bestGross = 0.0;
+            if (supplyIds != null)
+            {
+                foreach (string facId in supplyIds)
+                {
+                    if (!string.IsNullOrEmpty(ctx.ExcludeFacilityItemId) &&
+                        string.Equals(facId, ctx.ExcludeFacilityItemId, StringComparison.Ordinal))
+                        continue;
+                    var def = ResolveFacilityDefInSpec(ctx, facId);
+                    if (def == null) continue;
+                    if (def.Unique && ownedUniqueGroups.Contains(string.IsNullOrEmpty(def.UniqueGroupId) ? def.FacilityId : def.UniqueGroupId))
+                        continue;
+                    double rew = ComputeOnBuiltRewardValue(def, ctx);
+                    double gross = def.Score * (scorePrice + ft.FacilityDirectVpSlotBonus * 0.5) + rew + (def.HasEntryEffect ? 8.0 : 0.0) + boardProg;
+                    if (gross > bestGross) bestGross = gross;
+                }
+            }
+            if (ctx.HasSupplyRefreshInContext || supplyIds == null || ctx.IgnoreCurrentAffordability)
+            {
+                // 刷新供应区后或前瞻态下，6 张新鲜市场牌中期望最高直分/入场建筑毛值
+                bestGross = Math.Max(bestGross, 22.0 + boardProg);
+            }
+            return bestGross > 0.0 ? bestGross : (16.0 + boardProg);
+        }
+
+        private static HashSet<string> CollectOwnedUniqueFacilityGroups(AnalysisContext ctx)
+        {
+            var owned = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(ctx.SourceDefinitionId))
+            {
+                FacilityCardDefinition srcDef = null;
+                if (ctx.PreviewState != null) srcDef = FacilityCardDatabase.Get(ctx.PreviewState, ctx.SourceDefinitionId);
+                if (srcDef == null) FacilityCardDatabase.TryGet(ctx.SourceDefinitionId, out srcDef);
+                if (srcDef != null && srcDef.Unique)
+                    owned.Add(string.IsNullOrEmpty(srcDef.UniqueGroupId) ? srcDef.FacilityId : srcDef.UniqueGroupId);
+            }
+            if (ctx.View?.Map?.Facilities != null)
+            {
+                foreach (var built in ctx.View.Map.Facilities)
+                {
+                    if (built == null || built.PlayerId != ctx.SelfPlayerId || string.IsNullOrEmpty(built.FacilityCardId)) continue;
+                    FacilityCardDefinition bDef = null;
+                    if (ctx.PreviewState != null) bDef = FacilityCardDatabase.Get(ctx.PreviewState, built.FacilityCardId);
+                    if (bDef == null) FacilityCardDatabase.TryGet(built.FacilityCardId, out bDef);
+                    if (bDef != null && bDef.Unique)
+                        owned.Add(string.IsNullOrEmpty(bDef.UniqueGroupId) ? bDef.FacilityId : bDef.UniqueGroupId);
+                }
+            }
+            return owned;
+        }
+
+        private static List<string> CollectSupplyFacilityIds(AnalysisContext ctx)
+        {
+            if (ctx.PreviewState != null && ItemZoneLegacyProjection.IsActive(ctx.PreviewState))
+                return FacilityLayerQuery.Supply(ctx.PreviewState).Select(x => x.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList();
+            if (ctx.View?.Decks?.PublicFacilitySupplyIds != null)
+                return ctx.View.Decks.PublicFacilitySupplyIds.ToList();
+            return null;
+        }
+
+        private static List<string> CollectDeckFacilityIds(AnalysisContext ctx)
+        {
+            if (ctx.PreviewState?.ItemZones?.Zones != null && ctx.PreviewState.ItemZones.Items != null)
+            {
+                var deckZones = new HashSet<string>(
+                    ctx.PreviewState.ItemZones.Zones
+                        .Where(z => z != null && (z.TemplateId == "core.zone.facility_deck" || string.Equals(z.LocalZoneId, "facility_deck", StringComparison.Ordinal)))
+                        .Select(z => z.ZoneId),
+                    StringComparer.Ordinal);
+                if (deckZones.Count > 0)
+                {
+                    return ctx.PreviewState.ItemZones.Items
+                        .Where(it => it != null && deckZones.Contains(it.ZoneId))
+                        .Select(it => !string.IsNullOrEmpty(it.DefinitionId) ? it.DefinitionId : it.ItemId)
+                        .Where(id => !string.IsNullOrEmpty(id))
+                        .ToList();
+                }
+            }
+            return null;
+        }
+
+        private static FacilityCardDefinition ResolveFacilityDefInSpec(AnalysisContext ctx, string facId)
+        {
+            FacilityCardDefinition def = null;
+            if (ctx.PreviewState != null) def = FacilityCardDatabase.Get(ctx.PreviewState, facId);
+            if (def == null)
+            {
+                string defId = facId;
+                if (ctx.View?.ItemZones?.Items != null)
+                {
+                    var item = ctx.View.ItemZones.Items.FirstOrDefault(i => i != null && string.Equals(i.ItemId, facId, StringComparison.Ordinal));
+                    if (item != null && !string.IsNullOrEmpty(item.DefinitionId)) defId = item.DefinitionId;
+                }
+                FacilityCardDatabase.TryGet(defId, out def);
+                if (def == null) FacilityCardDatabase.TryGet(facId, out def);
+            }
+            return def;
+        }
+
+        private static bool TryComputeCheapestFacilityCostValue(
+            FacilityCardDefinition def,
+            bool allowGold,
+            bool allowRes,
+            int remOri,
+            int remShard,
+            int remIron,
+            int remPure,
+            int remGold,
+            int disc,
+            AnalysisContext ctx,
+            out double cheapestCostVal)
+        {
+            cheapestCostVal = 0.0;
+            bool canGold = allowGold && def.GoldVoucherCost > 0 && remGold >= def.GoldVoucherCost;
+            bool canRes = false;
+            if (allowRes && def.ResourceCost != null)
+            {
+                int shortfall = Math.Max(0, def.ResourceCost.Originium - remOri)
+                              + Math.Max(0, def.ResourceCost.OriginiumShard - remShard)
+                              + Math.Max(0, def.ResourceCost.Iron - remIron)
+                              + Math.Max(0, def.ResourceCost.PureOriginium - remPure);
+                canRes = shortfall <= disc;
+            }
+            if (!canGold && !canRes) return false;
+
+            double goldCostVal = canGold
+                ? def.GoldVoucherCost * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round)
+                : double.PositiveInfinity;
+            double resCostVal = double.PositiveInfinity;
+            if (canRes && def.ResourceCost != null)
+            {
+                resCostVal = def.ResourceCost.Originium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Originium, ctx.Round)
+                           + def.ResourceCost.OriginiumShard * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, ctx.Round)
+                           + def.ResourceCost.Iron * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Iron, ctx.Round)
+                           + def.ResourceCost.PureOriginium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, ctx.Round)
+                           - disc * 3.0;
+                resCostVal = Math.Max(0.0, resCostVal);
+            }
+            cheapestCostVal = Math.Min(goldCostVal, resCostVal);
+            if (double.IsInfinity(cheapestCostVal)) cheapestCostVal = 0.0;
+            return true;
+        }
+
+        private static double ComputeOnBuiltRewardValue(FacilityCardDefinition def, AnalysisContext ctx)
+        {
+            double rewardVal = 0.0;
+            if (def?.OnBuiltReward != null)
+            {
+                foreach (var kv in def.OnBuiltReward.Enumerate())
+                {
+                    if (kv.Value == 0) continue;
+                    rewardVal += kv.Value * ctx.ValueProfile.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(kv.Key), ctx.Round);
+                }
+            }
+            return rewardVal;
         }
 
         private static void EvaluateImmediateBoardHarvest(AnalysisContext ctx, CandidateEffectSummary s)

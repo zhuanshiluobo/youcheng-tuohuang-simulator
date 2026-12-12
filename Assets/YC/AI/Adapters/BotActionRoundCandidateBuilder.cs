@@ -284,6 +284,7 @@ namespace YC.AI.Adapters
                     foreach (string targetSlot in moveTargets)
                     {
                         if (string.Equals(targetSlot, inf.SlotId, StringComparison.Ordinal)) continue;
+                        if (!ctx.InfluenceQuery.CanMove(clientState, playerId, stableId, targetSlot).IsValid) continue;
                         var cmd = new GameCommand
                         {
                             PlayerId = playerId,
@@ -342,8 +343,9 @@ namespace YC.AI.Adapters
                 }
             }
 
-            // J. 受限主行动回退或无其余合法行动时的 EndAction
-            if (ctx.Self.RestrictedMainActionsThisTurn > 0 || output.Count == 0)
+            // J. 已完成至少一次主行动后的可选额外主行动结束，或极端零候选兜底 EndAction
+            bool canEndActionTurn = ctx.Self.CompletedMainActionsThisTurn > 0 || ctx.Self.ActedMainActionThisTurn;
+            if (canEndActionTurn || output.Count == 0)
             {
                 var endCmd = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.EndAction };
                 output.Add(new BotCandidate
@@ -488,6 +490,7 @@ namespace YC.AI.Adapters
         {
             var matcher = new CityStylePatternMatcher();
             var declarationService = new DeclareCityStyleService();
+            var boardPlanOuter = ctx.StrategicContext?.StyleBoardPlan;
 
             foreach (string styleItemId in clientState.Decks.CityStyleSupply)
             {
@@ -496,6 +499,25 @@ namespace YC.AI.Adapters
                 var match = matcher.Match(clientState, ctx.PlayerId, def);
                 if (!match.Succeeded || !declarationService.Validate(clientState, ctx.PlayerId, styleItemId, match.UsedCityBoardSlotIndexes).IsValid)
                     continue;
+
+                if (boardPlanOuter != null &&
+                    boardPlanOuter.ProtectBoardFromSmallConsume &&
+                    boardPlanOuter.ReservedPrimarySlots != null &&
+                    boardPlanOuter.ReservedPrimarySlots.Count > 0 &&
+                    !string.Equals(def.CityStyleId, boardPlanOuter.PrimaryPlannedStyleId, StringComparison.Ordinal) &&
+                    !string.Equals(def.CityStyleId, boardPlanOuter.TargetLevel2StyleId, StringComparison.Ordinal) &&
+                    match.UsedCityBoardSlotIndexes != null &&
+                    match.UsedCityBoardSlotIndexes.Any(s => boardPlanOuter.ReservedPrimarySlots.Contains(s)))
+                {
+                    var nonReservedProbe = BuildNonReservedFacilityProbe(clientState, ctx.PlayerId, boardPlanOuter.ReservedPrimarySlots);
+                    var altMatch = matcher.Match(nonReservedProbe, ctx.PlayerId, def);
+                    if (altMatch.Succeeded &&
+                        altMatch.UsedCityBoardSlotIndexes != null &&
+                        declarationService.Validate(clientState, ctx.PlayerId, styleItemId, altMatch.UsedCityBoardSlotIndexes).IsValid)
+                    {
+                        match = altMatch;
+                    }
+                }
 
                 var cmd = new GameCommand
                 {
@@ -516,48 +538,89 @@ namespace YC.AI.Adapters
                     }
                 }
                 double declStratBonus = 0.0;
-                var boardPlan = ctx.StrategicContext?.StyleBoardPlan;
+                var boardPlan = boardPlanOuter;
                 var variation = ctx.StrategicContext?.TempoVariation;
-                if (boardPlan != null &&
-                    boardPlan.ProtectBoardFromSmallConsume &&
-                    ctx.Round <= 6 &&
-                    !string.Equals(def.CityStyleId, boardPlan.PrimaryPlannedStyleId, StringComparison.Ordinal))
-                {
-                    int reqCells = def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 0;
-                    if (reqCells > 0 && reqCells <= 2 &&
-                        boardPlan.ReservedPrimarySlots != null &&
-                        match.UsedCityBoardSlotIndexes.Any(s => boardPlan.ReservedPrimarySlots.Contains(s)))
-                    {
-                        declStratBonus -= 11.0;
-                    }
-                }
+                int alreadyDeclared = ctx.Self?.DeclaredCityStyles?.Count(d =>
+                    d != null && string.Equals(d.CityStyleId, def.CityStyleId, StringComparison.Ordinal)) ?? 0;
+                int usedCellCount = match.UsedCityBoardSlotIndexes?.Count ?? (def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 2);
                 bool variationMatched = variation != null &&
                     !string.IsNullOrEmpty(variation.TargetStyleId) &&
                     string.Equals(def.CityStyleId, variation.TargetStyleId, StringComparison.Ordinal) &&
                     ctx.Round <= variation.TargetDeclareRound;
+
+                // 1) 首次解锁发动机样式（含 4~7 分 II 级强力特动样式与早中期起步特动）计入未来特动生命周期价值
+                if (alreadyDeclared == 0 && ctx.Round <= 6)
+                {
+                    var stFeat = ctx.CapabilityInspector.InspectCityStyle(
+                        ctx.PreviewStateOrNull, ctx.View, ctx.PlayerId, ctx.Round, def.CityStyleId, ctx.ValueProfile,
+                        ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
+                    if (stFeat != null && stFeat.IsEngineStyle && stFeat.EstimatedSpecialNetValue > 0.0)
+                    {
+                        int remRnds = stFeat.HasFiniteUsageTrack
+                            ? Math.Min(Math.Max(1, stFeat.InitialUsageCharges), Math.Max(0, 8 - ctx.Round))
+                            : Math.Max(0, 8 - ctx.Round);
+                        declStratBonus += Math.Min(18.0, stFeat.EstimatedSpecialNetValue * 0.45 * remRnds);
+                    }
+                }
+
+                // 2) 真实图案蚕食机会成本：当高分/II 级 6 格规划样式正在成型时，严禁被 2~3 分小样式提前免费吃掉已凑槽位或耗尽剩余空位
+                if (boardPlan != null &&
+                    boardPlan.ProtectBoardFromSmallConsume &&
+                    ctx.Round <= 7 &&
+                    !variationMatched &&
+                    !string.Equals(def.CityStyleId, boardPlan.PrimaryPlannedStyleId, StringComparison.Ordinal))
+                {
+                    string protectedId = !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed
+                        ? boardPlan.TargetLevel2StyleId
+                        : boardPlan.PrimaryPlannedStyleId;
+                    if (!string.IsNullOrEmpty(protectedId) &&
+                        !string.Equals(def.CityStyleId, protectedId, StringComparison.Ordinal) &&
+                        YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(ctx.View, protectedId, out var protDef, ctx.PublicDefinitions) &&
+                        protDef != null &&
+                        protDef.Score > def.Score)
+                    {
+                        var protMatch = YC.AI.Tactical.OneStepCityStyleEvaluator.FindBestPatternPlacement(
+                            ctx.View, ctx.PlayerId, protDef, ctx.PublicDefinitions, boardPlan.PreferDeclareBeforeOverlay);
+                        int maxHoldMissing = ctx.Round <= 2 ? 6 : ctx.Round <= 4 ? 5 : ctx.Round == 5 ? 4 : ctx.Round == 6 ? 2 : 1;
+                        if (protMatch != null && protMatch.BlockedSlots == 0 && protMatch.Matched >= 1 && protMatch.Missing > 0 && protMatch.Missing <= maxHoldMissing)
+                        {
+                            bool eatsProtectedSlot = match.UsedCityBoardSlotIndexes != null &&
+                                protMatch.TargetSlots != null &&
+                                match.UsedCityBoardSlotIndexes.Any(s => protMatch.TargetSlots.Contains(s));
+                            int occupiedTotal = ctx.View?.Map?.Facilities?
+                                .Where(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex >= 0)
+                                .Select(f => f.CityBoardSlotIndex)
+                                .Distinct()
+                                .Count() ?? 0;
+                            int emptyBoardSlots = Math.Max(0, BuildFacilityService.CityBoardSlotCount - occupiedTotal);
+                            bool exhaustsBoardRoom = emptyBoardSlots < protMatch.Missing;
+                            if (eatsProtectedSlot || exhaustsBoardRoom)
+                            {
+                                declStratBonus -= ((protDef.Score - def.Score) * 10.0 + 18.0);
+                            }
+                        }
+                    }
+                }
+
                 if (variationMatched)
                 {
                     declStratBonus += variation.Kind == TempoVariationKind.TripleMilitaryEngine ? 4.0 : 8.0;
                     if (variation.TargetDeclareActionRound == 1 && ctx.View.Phase == GamePhase.ActionRound1)
                         declStratBonus += 2.0;
                 }
-                if (boardPlan?.TargetDeclareCounts != null &&
-                    boardPlan.TargetDeclareCounts.TryGetValue(def.CityStyleId, out int targetDeclCnt))
+                int targetDeclCnt = 0;
+                bool withinPlannedRepeat = boardPlan?.TargetDeclareCounts != null &&
+                    boardPlan.TargetDeclareCounts.TryGetValue(def.CityStyleId, out targetDeclCnt) &&
+                    alreadyDeclared < targetDeclCnt;
+                if (withinPlannedRepeat)
                 {
-                    int alreadyDeclared = ctx.Self?.DeclaredCityStyles?.Count(d =>
-                        d != null && string.Equals(d.CityStyleId, def.CityStyleId, StringComparison.Ordinal)) ?? 0;
-                    if (alreadyDeclared < targetDeclCnt)
-                    {
-                        if (variationMatched)
-                        {
-                            if (alreadyDeclared >= 1)
-                                declStratBonus += 2.5;
-                        }
-                        else
-                        {
-                            declStratBonus += 4.5;
-                        }
-                    }
+                    declStratBonus += variationMatched ? (alreadyDeclared >= 1 ? 2.5 : 0.0) : 4.5;
+                }
+                else if (alreadyDeclared >= 1 && def.Score <= 3 && ctx.Round <= 6 && (boardPlan?.ExpectedWildcardCount ?? 0) == 0)
+                {
+                    // 非规划内的中低分（<=3 分，二次宣告无任何新特动收益且白耗 1 枚影响力与 2~3 格面板）在 R1-R6 须承担格子机会成本，留出互补区冲 5~7 分高级样式；R7-R8 自动放开收割残余分
+                    double cellPen = ctx.ValueProfile.Profile?.StrategicTuning?.StyleCellPenalty ?? 6.0;
+                    declStratBonus -= usedCellCount * cellPen * 1.15;
                 }
                 if (boardPlan?.PreferDeclareBeforeOverlay == true)
                 {
@@ -581,6 +644,49 @@ namespace YC.AI.Adapters
                     }
                 });
             }
+        }
+
+        private static GameState BuildNonReservedFacilityProbe(GameState clientState, int playerId, List<int> reservedSlots)
+        {
+            var probe = new GameState
+            {
+                GameId = clientState.GameId,
+                MapId = clientState.MapId,
+                ContentDefinitions = clientState.ContentDefinitions
+            };
+            probe.Players.Add(new PlayerState { PlayerId = playerId });
+
+            var reservedSet = new HashSet<int>(reservedSlots);
+            var player = clientState.FindPlayer(playerId);
+            var usedSlots = new HashSet<int>();
+            if (player?.DeclaredCityStyles != null)
+            {
+                foreach (var decl in player.DeclaredCityStyles)
+                {
+                    if (decl?.UsedCityBoardSlotIndexes == null) continue;
+                    foreach (int s in decl.UsedCityBoardSlotIndexes) usedSlots.Add(s);
+                }
+            }
+            bool entityState = ItemZoneLegacyProjection.IsActive(clientState);
+            var usedInstances = entityState ? FacilityLayerQuery.DeclaredItemIds(clientState, playerId) : null;
+
+            foreach (var f in clientState.Map.Facilities)
+            {
+                if (f == null || f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
+                if (reservedSet.Contains(f.CityBoardSlotIndex)) continue;
+                bool alreadyDeclared = entityState
+                    ? (!string.IsNullOrEmpty(f.ContentInstanceId) && usedInstances != null && usedInstances.Contains(f.ContentInstanceId))
+                    : usedSlots.Contains(f.CityBoardSlotIndex);
+                if (alreadyDeclared) continue;
+                probe.Map.Facilities.Add(new FacilityPlacement
+                {
+                    PlayerId = playerId,
+                    FacilityCardId = f.FacilityCardId,
+                    ContentInstanceId = f.ContentInstanceId,
+                    CityBoardSlotIndex = f.CityBoardSlotIndex
+                });
+            }
+            return probe;
         }
 
         private static void EnumerateBuildFacilityCandidates(
@@ -820,18 +926,83 @@ namespace YC.AI.Adapters
                                 }
 
                                 double buildStratBonus = 0.0;
+                                var ftBuild = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                                var consBuild = ctx.StrategicContext?.Consumption;
+                                int occupiedSlotsNow = ctx.View?.Map?.Facilities?
+                                    .Where(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex >= 0)
+                                    .Select(f => f.CityBoardSlotIndex)
+                                    .Distinct()
+                                    .Count() ?? 0;
+                                int curGoldNow = ctx.Self?.Resources?.GoldVoucher ?? 0;
+
+                                // 1) 有限 12 格面板与单次主行动的高直分压缩收益（2~3 分大房单次行动单格即可落袋高额永久直分）
+                                if (!isOverlayBuild && facilityDef != null && facilityDef.Score > 0)
+                                {
+                                    buildStratBonus += facilityDef.Score * ftBuild.FacilityDirectVpSlotBonus;
+                                }
+
+                                // 2) 面板空位稀缺度保护：已占 >=4 格后抑制无入场效果的 0 分（或负分）纯凑色垃圾房占满剩余格子导致终局 60+ 金券无处可花
+                                if (!isOverlayBuild && facilityDef != null && facilityDef.Score <= 0 && !hasEntry && !facFeat.IsWildcardRetirable)
+                                {
+                                    if (facilityDef.Score < 0)
+                                    {
+                                        buildStratBonus -= 10.0;
+                                    }
+                                    if (occupiedSlotsNow >= 4)
+                                    {
+                                        var quickStyleCheck = ctx.StyleEvaluator.EvaluatePlacement(
+                                            ctx.View, ctx.PlayerId, facilityDef.FacilityId, slot,
+                                            ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty,
+                                            ctx.PublicDefinitions, boardPlanBuild, ftBuild);
+                                        bool finishesHighStyle = quickStyleCheck != null && quickStyleCheck.ImmediateDeclarationReady && quickStyleCheck.MatchedStyleScore >= 4;
+                                        if (!finishesHighStyle)
+                                        {
+                                            buildStratBonus -= ftBuild.ZeroVpSlotScarcityPenalty * ((occupiedSlotsNow - 3) / 3.0);
+                                        }
+                                    }
+                                }
+
                                 if (ctx.StrategicContext?.EntrepreneurPlan?.PreferResourceFacilitiesForStackBase == true &&
                                     facilityDef != null && ctx.Round <= 4 &&
                                     facilityDef.OnBuiltReward != null && facilityDef.OnBuiltReward.Enumerate().Any(kv => kv.Value > 0))
                                 {
                                     buildStratBonus += 4.5;
                                 }
-                                if (ctx.StrategicContext?.Consumption != null &&
-                                    ctx.StrategicContext.Consumption.ScoreConversionBoost > 0.0 &&
-                                    (facilityDef?.Score ?? 0) >= 2 &&
-                                    payMode == BuildFacilityService.PaymentModeResources)
+
+                                // 3) 资源/金券转直分推进 + 溢余/尾盘作废金券向高直分设施的变现折算（终局金券 = 0 分）
+                                if (consBuild != null &&
+                                    consBuild.ScoreConversionBoost > 0.0 &&
+                                    (facilityDef?.Score ?? 0) >= (ctx.Round >= 7 ? 1 : 2))
                                 {
-                                    buildStratBonus += ctx.StrategicContext.Consumption.ScoreConversionBoost * 0.55;
+                                    double convMult = payMode == BuildFacilityService.PaymentModeGold ? 0.70 : 0.55;
+                                    buildStratBonus += consBuild.ScoreConversionBoost * convMult;
+                                }
+                                if (payMode == BuildFacilityService.PaymentModeGold &&
+                                    facilityDef != null &&
+                                    facilityDef.GoldVoucherCost > 0 &&
+                                    (facilityDef.Score >= 1 || hasEntry))
+                                {
+                                    int baseResTgt = consBuild?.HasGoldToScoreOutlet == true ? Math.Max(24, consBuild.GoldReserveTarget) : 14;
+                                    int effectiveReserve = ctx.Round >= 8
+                                        ? (consBuild?.HasGoldToScoreOutlet == true ? 12 : 0)
+                                        : ctx.Round == 7
+                                            ? baseResTgt / 2
+                                            : baseResTgt;
+                                    int excessPortion = Math.Max(0, Math.Min(facilityDef.GoldVoucherCost, curGoldNow - effectiveReserve));
+                                    if (excessPortion > 0)
+                                    {
+                                        double expiringGoldRatio = ctx.Round >= 8
+                                            ? 0.88
+                                            : ctx.Round == 7
+                                                ? 0.68
+                                                : ctx.Round == 6
+                                                    ? 0.52
+                                                    : Math.Min(0.50, (curGoldNow - effectiveReserve) / 36.0);
+                                        if (facilityDef.Score <= 0)
+                                            expiringGoldRatio *= 0.45;
+                                        double effGoldUnit = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
+                                        buildStratBonus += excessPortion * effGoldUnit * expiringGoldRatio * ftBuild.ExcessGoldBuildLiquidationScale;
+                                    }
                                 }
                                 if (facFeat.IsWildcardRetirable)
                                 {

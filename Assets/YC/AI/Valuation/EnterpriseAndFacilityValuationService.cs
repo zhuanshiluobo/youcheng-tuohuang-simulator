@@ -191,27 +191,56 @@ namespace YC.AI.Valuation
             if (effectRegistry == null || previewState == null || string.IsNullOrEmpty(abilityId))
                 return false;
 
-            if (!effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out var specs) ||
-                specs == null || specs.Count == 0)
-                return false;
+            if (effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out var specs) &&
+                specs != null && specs.Count > 0)
+            {
+                summary = specAnalyzer.AnalyzeSpecs(
+                    specs,
+                    view,
+                    playerId,
+                    round,
+                    vp,
+                    isCleanupContext: false,
+                    defaultAsCost: false,
+                    cacheKey: "ent_ability:" + (enterpriseItemId ?? string.Empty) + ":" + abilityId,
+                    sourceCategory: "enterprise.ability",
+                    sourceDefinitionId: abilityId,
+                    effectRegistry: effectRegistry,
+                    previewState: previewState,
+                    ignoreCurrentAffordability: ignoreCurrentAffordability,
+                    preserveDirectConditionNetValue: preserveDirectConditionNetValue,
+                    overflowActionValue: overflowActionValue);
+                return summary != null;
+            }
 
-            summary = specAnalyzer.AnalyzeSpecs(
-                specs,
-                view,
-                playerId,
-                round,
-                vp,
-                isCleanupContext: false,
-                defaultAsCost: false,
-                cacheKey: "ent_ability:" + (enterpriseItemId ?? string.Empty) + ":" + abilityId,
-                sourceCategory: "enterprise.ability",
-                sourceDefinitionId: abilityId,
-                effectRegistry: effectRegistry,
-                previewState: previewState,
-                ignoreCurrentAffordability: ignoreCurrentAffordability,
-                preserveDirectConditionNetValue: preserveDirectConditionNetValue,
-                overflowActionValue: overflowActionValue);
-            return summary != null;
+            if (effectRegistry.TryPreviewStructuredValuation(previewState, playerId, abilityId, out var pvNode, sourceItemId: enterpriseItemId ?? string.Empty) &&
+                pvNode != null)
+            {
+                if (!ignoreCurrentAffordability && specs != null && specs.Count == 0 &&
+                    effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out _))
+                {
+                    // 脚本实际可执行但因当前牌面前置不满足（如弃牌区为空）显式返回空规格时，实战不回退静态前瞻估值
+                    return false;
+                }
+                summary = specAnalyzer.AnalyzePreviewNode(
+                    pvNode,
+                    view,
+                    playerId,
+                    round,
+                    vp,
+                    isCleanupContext: false,
+                    cacheKey: "ent_ability_pv:" + (enterpriseItemId ?? string.Empty) + ":" + abilityId,
+                    sourceCategory: "enterprise.ability",
+                    sourceDefinitionId: abilityId,
+                    effectRegistry: effectRegistry,
+                    previewState: previewState,
+                    ignoreCurrentAffordability: ignoreCurrentAffordability,
+                    preserveDirectConditionNetValue: preserveDirectConditionNetValue,
+                    overflowActionValue: overflowActionValue);
+                return summary != null;
+            }
+
+            return false;
         }
 
         public double EstimateEnterpriseLevelValue(

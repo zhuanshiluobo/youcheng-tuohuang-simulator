@@ -51,6 +51,9 @@ function PreviewValuation(ctx)
         local penalty = handCount > 0 and (-3.0 * handCount) or 0
         return { protocolVersion = 1, summary = { isExchange = true, mechanismBonus = 6.0 + penalty } }
     end
+    if saved == nil and #Global.Content.FindInstances({ zoneId = zone('discard', ctx.playerId) }) == 0 then
+        return { protocolVersion = 1, summary = { selfDelta = { goldVoucher = 10 }, isExchange = true, mechanismBonus = 4.0 } }
+    end
     return nil
 end
 

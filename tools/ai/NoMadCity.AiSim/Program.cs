@@ -62,6 +62,15 @@ namespace NoMadCity.AiSim
                     return AiSelfTestRunner.Run(opts);
                 case "audit-actions":
                     return RunAuditActions(opts);
+                case "export-profiles":
+                {
+                    string outPath = GetStr(opts, "out", "profiles.json");
+                    File.WriteAllText(outPath, JsonConvert.SerializeObject(
+                        ValueProfileFactory.CreateDefault(),
+                        Formatting.Indented,
+                        new Newtonsoft.Json.Converters.StringEnumConverter()));
+                    return 0;
+                }
                 default:
                     Console.Error.WriteLine("Unknown command: " + cmd);
                     PrintUsage();

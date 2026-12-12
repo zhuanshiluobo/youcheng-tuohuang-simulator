@@ -55,6 +55,56 @@ function availability(ctx)
         disabledReasonKey = enabled and '' or 'core:entrepreneur.T.cleanup.unavailable' }
 end
 
+function PreviewValuation(ctx)
+    local cards = Global.Content.FindInstances({ definitionId = 'entrepreneur.ability.T09', controller = ctx.playerId })
+    local card = cards[1]
+    local srcId = (ctx.payload and ctx.payload.sourceItemId) or ''
+    if card ~= nil then
+        local storedCount = 0
+        for _, z in ipairs(Global.Content.FindZones({ parentId = card.id, localZoneId = 'markers' })) do
+            for _, it in ipairs(Global.Content.FindInstances({ zoneId = z.id, typeId = 'core.player_marker' })) do
+                if it.ownerSubject == ctx.playerId then storedCount = storedCount + 1 end
+            end
+        end
+        if storedCount < 3 then
+            return { protocolVersion = 1, summary = { mechanismBonus = -30.0 } }
+        end
+    elseif srcId ~= '' then
+        return { protocolVersion = 1, summary = { mechanismBonus = -30.0 } }
+    end
+
+    local supplyCount = 0
+    for _, sz in ipairs(Global.Content.FindZones({ templateId = 'core.zone.player_supply', owner = ctx.playerId })) do
+        for _, it in ipairs(Global.Content.FindInstances({ zoneId = sz.id, typeId = 'core.player_marker' })) do
+            if it.ownerSubject == ctx.playerId then supplyCount = supplyCount + 1 end
+        end
+    end
+    local costBonus = supplyCount <= 3 and -3.0 or -6.0
+    return {
+        protocolVersion = 1,
+        optional = true,
+        mode = 'sequence',
+        branches = {
+            { id = 'cost', summary = { isExchange = true, mechanismBonus = costBonus } },
+            {
+                id = 'reward',
+                mode = 'best_of',
+                branches = {
+                    {
+                        id = 'place',
+                        effects = { Effect.PlaceInfluence({ executingPlayer = ctx.playerId, ownerSubject = ctx.playerId,
+                            influenceSource = 'player_supply', causeKind = 'other_intrinsic_flow' }) }
+                    },
+                    {
+                        id = 'resource',
+                        effects = { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'PureOriginium', amount = 1 }) }
+                    }
+                }
+            }
+        }
+    }
+end
+
 return function(ctx)
     local card = ctx.payload.sourceItemId
     if type(card) ~= 'string' or card == '' then error('entrepreneur.T.cleanup.source_missing') end

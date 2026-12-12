@@ -27,17 +27,34 @@ function PreviewValuation(ctx)
             end
         end
     end
-    if #branches == 0 then return nil end
+    local srcId = (ctx.payload and ctx.payload.sourceItemId) or ''
+    if #branches == 0 then
+        if srcId == '' then
+            return { protocolVersion = 1, optional = true, summary = { mechanismBonus = 8.0 } }
+        end
+        return nil
+    end
     local trig = ctx.payload and ctx.payload.triggerEffectTypeId or ''
     if trig == 'effect.influence.remove' then
         return { protocolVersion = 1, mode = 'best_of', branches = branches }
     end
+    local supplyCount = 0
+    for _, sz in ipairs(Global.Content.FindZones({ templateId = 'core.zone.player_supply', owner = ctx.playerId })) do
+        for _, it in ipairs(Global.Content.FindInstances({ zoneId = sz.id, typeId = 'core.player_marker' })) do
+            if it.ownerSubject == ctx.playerId then supplyCount = supplyCount + 1 end
+        end
+    end
+    local city = PlayerData.GetCityLocation(ctx.playerId)
+    local canAutoReplenish = supplyCount > 0 and city ~= nil and city ~= '' and Global.Map.GetResourcePoint(city) ~= nil
+    local costNode = canAutoReplenish
+        and { id = 'cost', summary = { isExchange = true, mechanismBonus = -1.5 } }
+        or { id = 'cost', summary = { isExchange = true, delta = { removeOwnInfluence = 1 } } }
     return {
         protocolVersion = 1,
         optional = true,
         mode = 'sequence',
         branches = {
-            { id = 'cost', summary = { isExchange = true, delta = { removeOwnInfluence = 1 } } },
+            costNode,
             { id = 'reward', mode = 'best_of', branches = branches }
         }
     }

@@ -373,16 +373,12 @@ namespace YC.AI.Tactical
 
             if (candidate.Category == "build_facility")
             {
+                // 具体建房行动（build_facility）已逐项精确计入设施直分、建成奖励、实际支付成本、样式逼近分与建房进度加成；
+                // 不再叠加面向抽象未知建设效果（delta.BuildFacilityCount，参考基数 30 分）的 facility.build 曲线折算，避免重复计价压垮早中期建房。
                 if (!summary.IsOverlayBuild && Math.Abs(routeProfileSvc.Profile.BuildFacilityBoardProgressBonus) > 1e-9)
                 {
                     breakdown.BaseNetValue += routeProfileSvc.Profile.BuildFacilityBoardProgressBonus;
                     breakdown.Sources.Add("profile:build_board_progress");
-                }
-                double buildEffRatio = routeProfileSvc.GetEffectConversionRatio("facility.build", round);
-                if (Math.Abs(buildEffRatio) > 1e-6)
-                {
-                    breakdown.StrategicBonus += routeProfileSvc.GetEffectReferenceValue("facility.build") * buildEffRatio;
-                    breakdown.Sources.Add("l3_effect_curve:facility.build");
                 }
             }
 

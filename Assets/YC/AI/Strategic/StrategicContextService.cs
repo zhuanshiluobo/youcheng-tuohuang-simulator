@@ -183,6 +183,13 @@ namespace YC.AI.Strategic
                 if (!string.IsNullOrEmpty(primary.DefId) && primary.Level >= 5 && entStates.Any(e => e.Level < 5))
                     return StrategicTriggerNode.T5_ConditionInvalidated;
             }
+            int curOwnFacCount = view?.Map?.Facilities?.Count(f => f != null && f.PlayerId == obs.SeatPlayerId && f.CityBoardSlotIndex >= 0) ?? 0;
+            int curOwnDeclCount = obs.Self?.DeclaredCityStyles?.Count(d => d != null) ?? 0;
+            if (ctx.LastOwnFacilityInstanceCount >= 0 &&
+                (curOwnFacCount != ctx.LastOwnFacilityInstanceCount || curOwnDeclCount != ctx.LastOwnDeclaredStyleCount))
+            {
+                return StrategicTriggerNode.T5_ConditionInvalidated;
+            }
 
             if (ctx.RouteStance == StrategicRouteStance.Undecided && !string.IsNullOrEmpty(obs.Self?.CityLocationId))
                 return StrategicTriggerNode.T2b_AfterEntrance;
@@ -287,6 +294,8 @@ namespace YC.AI.Strategic
             ctx.LastTriggerNode = trigger;
             ctx.LastUpdatedRound = obs.Round;
             ctx.LastUpdatedRevision = obs.StateRevision;
+            ctx.LastOwnFacilityInstanceCount = obs.View?.Map?.Facilities?.Count(f => f != null && f.PlayerId == obs.SeatPlayerId && f.CityBoardSlotIndex >= 0) ?? 0;
+            ctx.LastOwnDeclaredStyleCount = obs.Self?.DeclaredCityStyles?.Count(d => d != null) ?? 0;
             ctx.Dirty = false;
             return ctx;
         }
@@ -482,6 +491,13 @@ namespace YC.AI.Strategic
             }
             boardPlan.ExpectedWildcardCount = wildcardExpected;
             bool wildcardReshape = wildcardExpected > 0;
+            bool allowOverlay = ctx.EntrepreneurPlan?.HasBlueprintStackPlan == true;
+            int occupiedBoardSlots = view.Map?.Facilities?
+                .Where(f => f != null && f.PlayerId == self.PlayerId && f.CityBoardSlotIndex >= 0)
+                .Select(f => f.CityBoardSlotIndex)
+                .Distinct()
+                .Count() ?? 0;
+            int emptyBoardSlots = Math.Max(0, BuildFacilityService.CityBoardSlotCount - occupiedBoardSlots);
 
             double overflowVal = ctx.OverflowAction?.MarginalActionValue ?? 10.0;
             double scoreUnit = ActiveProfile.GetBaseUnitPrice(AssetValueKind.Score);
@@ -495,23 +511,34 @@ namespace YC.AI.Strategic
                 if (!YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(view, id, out var def, effectiveDefs) || def == null)
                     continue;
 
+                int alreadyDecl = self.DeclaredCityStyles?.Count(d =>
+                    d != null && (string.Equals(d.CityStyleId, id, StringComparison.Ordinal) ||
+                                  string.Equals(d.CityStyleId, def.CityStyleId, StringComparison.Ordinal))) ?? 0;
+                if (def.MaxDeclarationsPerPlayer > 0 && alreadyDecl >= def.MaxDeclarationsPerPlayer)
+                    continue;
+
                 var feat = capabilityInspector.InspectCityStyle(previewState, view, self.PlayerId, round, id, ActiveProfile, overflowVal);
-                var match = YC.AI.Tactical.OneStepCityStyleEvaluator.FindBestPatternPlacement(view, self.PlayerId, def, effectiveDefs);
+                var match = YC.AI.Tactical.OneStepCityStyleEvaluator.FindBestPatternPlacement(view, self.PlayerId, def, effectiveDefs, allowOverlay);
 
                 if (feat.IsDeclareOnlyStyle)
                     boardPlan.DeclareOnlyStyleIds.Add(id);
                 else if (feat.IsEngineStyle)
                     boardPlan.PriorityEngineStyleIds.Add(id);
 
-                if (feat.IsRepeatableMarkerScalingStyle && round <= 6 && self.InfluenceSupply >= 9)
+                bool physicallyReachable = (allowOverlay || match.BlockedSlots <= wildcardExpected) &&
+                                           (allowOverlay || emptyBoardSlots + wildcardExpected >= match.Missing);
+                if (!physicallyReachable)
+                    continue;
+
+                if (feat.IsRepeatableMarkerScalingStyle && round <= 5 && self.InfluenceSupply >= 10)
                 {
-                    int alreadyDecl = self.DeclaredCityStyles?.Count(d =>
-                        d != null && string.Equals(d.CityStyleId, id, StringComparison.Ordinal)) ?? 0;
-                    if (alreadyDecl >= 1 || (match.Missing <= 1 && round <= 4 && self.InfluenceSupply >= 11))
-                        boardPlan.TargetDeclareCounts[id] = 3;
+                    if (alreadyDecl == 1 || (alreadyDecl == 0 && match.Missing <= 1 && round <= 4 && self.InfluenceSupply >= 12))
+                        boardPlan.TargetDeclareCounts[def.CityStyleId] = 2;
+                    else if (alreadyDecl == 2 && round <= 4 && self.InfluenceSupply >= 12)
+                        boardPlan.TargetDeclareCounts[def.CityStyleId] = 3;
                 }
 
-                // 估算样式生命周期收益（发动机多次折现 + II 级 2 次有限次数折现；纯宣告高分样如城建开拓区不因特动扣分而被误杀）
+                // 估算样式生命周期收益（首次解锁计全额发动机折现；已宣告过的同款样式仅计边际增量，达上限或尾盘不再虚加发动机分，促使其转向 4~6 分高级样式）
                 int estFinishRound = Math.Min(8, round + Math.Max(0, match.Missing / 2));
                 double engineLifetimeVal = 0.0;
                 if (feat.IsEngineStyle)
@@ -521,6 +548,17 @@ namespace YC.AI.Strategic
                         : Math.Max(0, 9 - estFinishRound);
                     double perUse = Math.Max(0.0, feat.EstimatedSpecialNetValue);
                     engineLifetimeVal = perUse * Math.Min(3.5, 0.70 * availRounds);
+                    if (alreadyDecl >= 1)
+                    {
+                        if (feat.IsRepeatableMarkerScalingStyle)
+                        {
+                            engineLifetimeVal = (alreadyDecl >= 3 || round >= 6) ? 0.0 : engineLifetimeVal * 0.35;
+                        }
+                        else
+                        {
+                            engineLifetimeVal *= 0.15;
+                        }
+                    }
                 }
 
                 bool missLevel2Window = feat.Level >= 2 && round >= 6 && match.Missing >= 2 && wildcardExpected == 0;
@@ -535,12 +573,50 @@ namespace YC.AI.Strategic
             }
 
             ranked.Sort((a, b) => b.Score.CompareTo(a.Score));
+            // 选定最优物理可达 II 级（或 >=5 分高分多格）样式与窗口止损判定
+            var bestL2 = ranked.FirstOrDefault(x => x.Feat.Level >= 2 || x.Feat.Score >= 5);
+            int totalAlreadyDeclared = self.DeclaredCityStyles?.Count(d => d != null) ?? 0;
+            int maxFeasibleL2Missing = round <= 2 ? 6 : round <= 4 ? 5 : round == 5 ? 4 : round == 6 ? 2 : 1;
+            if (!string.IsNullOrEmpty(bestL2.Id))
+            {
+                boardPlan.TargetLevel2StyleId = bestL2.Id;
+                boardPlan.Level2WindowMissed = (bestL2.Match.Missing > maxFeasibleL2Missing && wildcardExpected == 0) ||
+                                               (round >= 8 && bestL2.Match.Missing >= 1);
+            }
+            else
+            {
+                boardPlan.Level2WindowMissed = true;
+            }
+
             if (ranked.Count > 0)
             {
                 var top = ranked[0];
+                // 从 R1 起只要存在物理无冲突且在剩余回合建造窗口内的 II 级/5+ 分高分样式，优先锁定其靠边 6 格阶梯为主攻方向（仅 R1-R2 首张复合动力抢红区变奏例外）
+                bool earlyMobilityRush = round <= 2 && totalAlreadyDeclared == 0 &&
+                                         top.Feat.IsMobilityWithRoutePlacementStyle && top.Match.Missing <= 2;
+                if (!string.IsNullOrEmpty(bestL2.Id) &&
+                    !boardPlan.Level2WindowMissed &&
+                    top.Feat.Level < 2 &&
+                    top.Feat.Score < 5 &&
+                    bestL2.Match.Missing <= maxFeasibleL2Missing &&
+                    !earlyMobilityRush)
+                {
+                    top = bestL2;
+                }
+
                 boardPlan.PrimaryPlannedStyleId = top.Id;
                 boardPlan.ReservedPrimarySlots = new List<int>(top.Match.TargetSlots);
-                boardPlan.ProtectBoardFromSmallConsume = wildcardExpected == 0 && (top.Feat.Level >= 2 || top.Feat.IsEngineStyle) && top.Match.TargetSlots.Count >= 3 && top.Match.Missing == 1 && round <= 6;
+
+                bool protectTop = (top.Feat.Level >= 2 || top.Feat.Score >= 4) &&
+                                  top.Match.TargetSlots.Count >= 4 &&
+                                  top.Match.BlockedSlots <= wildcardExpected &&
+                                  top.Match.Missing <= maxFeasibleL2Missing;
+                bool protectL2 = !string.IsNullOrEmpty(bestL2.Id) &&
+                                 !boardPlan.Level2WindowMissed &&
+                                 bestL2.Match.TargetSlots.Count >= 4 &&
+                                 bestL2.Match.BlockedSlots <= wildcardExpected &&
+                                 bestL2.Match.Missing <= maxFeasibleL2Missing;
+                boardPlan.ProtectBoardFromSmallConsume = !allowOverlay && wildcardExpected == 0 && round <= 7 && (protectTop || protectL2);
 
                 ctx.PrimaryStyleDirection = new StyleDirectionPlan
                 {
@@ -554,24 +630,19 @@ namespace YC.AI.Strategic
             }
             if (ranked.Count > 1)
             {
-                var bak = ranked[1];
-                ctx.BackupStyleDirection = new StyleDirectionPlan
+                var bak = ranked.FirstOrDefault(x => x.Id != boardPlan.PrimaryPlannedStyleId);
+                if (!string.IsNullOrEmpty(bak.Id))
                 {
-                    CityStyleId = bak.Id,
-                    RotationDegrees = bak.Match.RotationDegrees,
-                    TargetSlots = new List<int>(bak.Match.TargetSlots),
-                    MissingFacilityCount = bak.Match.Missing,
-                    EnableWildcardPanelReshaping = wildcardReshape,
-                    SwitchCondition = "primary_style_invalidated"
-                };
-            }
-
-            // 选定最优 II 级样式与最晚 R5 宣告窗口止损判定
-            var bestL2 = ranked.FirstOrDefault(x => x.Feat.Level >= 2);
-            if (!string.IsNullOrEmpty(bestL2.Id))
-            {
-                boardPlan.TargetLevel2StyleId = bestL2.Id;
-                boardPlan.Level2WindowMissed = round >= 6 && bestL2.Match.Missing >= 2 && wildcardExpected == 0;
+                    ctx.BackupStyleDirection = new StyleDirectionPlan
+                    {
+                        CityStyleId = bak.Id,
+                        RotationDegrees = bak.Match.RotationDegrees,
+                        TargetSlots = new List<int>(bak.Match.TargetSlots),
+                        MissingFacilityCount = bak.Match.Missing,
+                        EnableWildcardPanelReshaping = wildcardReshape,
+                        SwitchCondition = "primary_style_invalidated"
+                    };
+                }
             }
 
             // 2. 给核塔/附属协同设施保留 4x3 面板正交邻接位
@@ -737,13 +808,13 @@ namespace YC.AI.Strategic
             int milDeclaredCount = (milStyle != null && self.DeclaredCityStyles != null)
                 ? self.DeclaredCityStyles.Count(d => d != null && string.Equals(d.CityStyleId, milStyle.StyleId, StringComparison.Ordinal))
                 : 0;
-            bool milActive = milStyle != null && round <= 6 && self.InfluenceSupply >= 9 &&
+            var boardPlan = ctx.StyleBoardPlan;
+            bool level2Active = boardPlan != null && !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed && round >= 2 && round <= 6;
+            bool milActive = !level2Active && milStyle != null && round <= 5 && self.InfluenceSupply >= 10 && milDeclaredCount < 2 &&
                              (!entStrongTempo || milDeclaredCount >= 1) &&
-                             (milDeclaredCount >= 1 || (milMissing <= 1 && round <= 4 && self.InfluenceSupply >= 11));
+                             (milDeclaredCount == 1 || (milMissing <= 1 && round <= 4 && self.InfluenceSupply >= 12));
             bool outpostActive = !compActive && !entStrongTempo && outpostStyle != null && round <= 3 && shards <= 2 && cityDistToRed >= 2 &&
                                  (declaredIds.Contains(outpostStyle.StyleId) || outpostMissing <= 2);
-            var boardPlan = ctx.StyleBoardPlan;
-            bool level2Active = boardPlan != null && !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed && round >= 3 && round <= 5;
 
             int rivalCitiesInRed = 0;
             if (view.Players != null && mapQuery?.Map?.Locations != null)
@@ -770,11 +841,19 @@ namespace YC.AI.Strategic
                 plan.RedZoneApproachBoost = 5.0;
                 plan.Reason = $"R{round}:composite_rush(dist={cityDistToRed},miss={compMissing},uses={uses})";
             }
+            else if (level2Active)
+            {
+                plan.Kind = TempoVariationKind.Level2TimedEngine;
+                plan.TargetStyleId = boardPlan.TargetLevel2StyleId;
+                plan.TargetDeclareRound = 6;
+                plan.PlannedUsesRemaining = 2;
+                plan.Reason = $"R{round}:level2_timed({boardPlan.TargetLevel2StyleId})";
+            }
             else if (milActive)
             {
                 plan.Kind = TempoVariationKind.TripleMilitaryEngine;
                 plan.TargetStyleId = milStyle.StyleId;
-                plan.TargetDeclareRound = Math.Min(6, Math.Max(round, 4));
+                plan.TargetDeclareRound = Math.Min(5, Math.Max(round, 4));
                 plan.TargetDeclareActionRound = 0;
                 plan.PlannedUsesRemaining = Math.Max(1, 9 - Math.Max(round, 6));
                 plan.Reason = $"R{round}:triple_military(sup={self.InfluenceSupply},miss={milMissing})";
@@ -788,14 +867,6 @@ namespace YC.AI.Strategic
                 plan.PlannedUsesRemaining = 2;
                 plan.StrandedCityTokenDispatchBonus = 4.5;
                 plan.Reason = $"R{round}:shard_starved_outpost(shards={shards},miss={outpostMissing})";
-            }
-            else if (level2Active)
-            {
-                plan.Kind = TempoVariationKind.Level2TimedEngine;
-                plan.TargetStyleId = boardPlan.TargetLevel2StyleId;
-                plan.TargetDeclareRound = 5;
-                plan.PlannedUsesRemaining = 2;
-                plan.Reason = $"R{round}:level2_timed({boardPlan.TargetLevel2StyleId})";
             }
             else if (campSmooth && !compActive)
             {
@@ -814,11 +885,14 @@ namespace YC.AI.Strategic
 
         private void HandleT5StyleInvalidation(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
-            ctx.InvalidationConditions.Add($"R{obs.Round}:primary_style_invalidated:{ctx.PrimaryStyleDirection?.CityStyleId}");
-            if (ctx.BackupStyleDirection != null && IsStyleInPublicSupply(obs.View, ctx.BackupStyleDirection.CityStyleId))
+            if (ctx.PrimaryStyleDirection != null && !IsStyleInPublicSupply(obs.View, ctx.PrimaryStyleDirection.CityStyleId))
             {
-                ctx.PrimaryStyleDirection = ctx.BackupStyleDirection;
-                ctx.BackupStyleDirection = null;
+                ctx.InvalidationConditions.Add($"R{obs.Round}:primary_style_invalidated:{ctx.PrimaryStyleDirection?.CityStyleId}");
+                if (ctx.BackupStyleDirection != null && IsStyleInPublicSupply(obs.View, ctx.BackupStyleDirection.CityStyleId))
+                {
+                    ctx.PrimaryStyleDirection = ctx.BackupStyleDirection;
+                    ctx.BackupStyleDirection = null;
+                }
             }
             EvaluateCityStyleBoardPlan(ctx, obs, previewState);
         }
@@ -839,9 +913,7 @@ namespace YC.AI.Strategic
                     view.ItemZones.Zones
                         .Where(z => z?.Zone != null &&
                                     z.Zone.OwnerPlayerId == self.PlayerId &&
-                                    (z.Zone.LocalZoneId == "character_hand" ||
-                                     z.Zone.LocalZoneId == "character_covered" ||
-                                     z.Zone.LocalZoneId == "character_discard"))
+                                    IsCharacterDeckZone(z.Zone.TemplateId, z.Zone.LocalZoneId))
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
 
@@ -900,7 +972,11 @@ namespace YC.AI.Strategic
             {
                 var zones = new HashSet<string>(
                     view.ItemZones.Zones
-                        .Where(z => z?.Zone != null && (z.Zone.TemplateId == "core.zone.city_style_supply" || z.Zone.LocalZoneId.Contains("city_style_supply")))
+                        .Where(z => z?.Zone != null &&
+                                    (z.Zone.TemplateId == "core.zone.city_style_supply" ||
+                                     z.Zone.TemplateId == "core.zone.city_style_display" ||
+                                     (z.Zone.LocalZoneId ?? string.Empty).Contains("city_style_supply") ||
+                                     (z.Zone.LocalZoneId ?? string.Empty).Contains("city_style_display")))
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
                 foreach (var item in view.ItemZones.Items)
@@ -979,7 +1055,7 @@ namespace YC.AI.Strategic
             int basicRes = (self.Resources?.Originium ?? 0) + (self.Resources?.Iron ?? 0) + shards;
             if (shards >= 4) redScore += 4.5;
             else if (shards >= 2) redScore += 2.5;
-            else if (round <= 2) campScore += 2.5;
+            else if (round <= 2 && unrevealedRedCount <= 2) campScore += 2.0;
 
             int builtCount = view.Map?.Facilities?.Count(f => f != null && f.PlayerId == self.PlayerId) ?? 0;
             int builtResourceProducers = 0;
@@ -993,14 +1069,14 @@ namespace YC.AI.Strategic
                 }
             }
             int emptySlots = Math.Max(0, BuildFacilityService.CityBoardSlotCount - builtCount);
-            if (emptySlots >= 4 && (gold >= 10 || basicRes >= 4)) campScore += 4.0;
-            if (builtCount >= 6) redScore += 3.0;
+            if (round >= 3 && emptySlots >= 4 && builtResourceProducers >= 1 && (gold >= 14 || basicRes >= 7)) campScore += 3.0;
+            if (builtCount >= 6) redScore += 2.5;
 
             int styleMissing = ctx.PrimaryStyleDirection != null && ctx.PrimaryStyleDirection.MissingFacilityCount > 0
                 ? ctx.PrimaryStyleDirection.MissingFacilityCount
                 : EstimateStyleMissingCount(view, self, ctx.PrimaryStyleDirection?.CityStyleId, obs.PublicDefinitions ?? publicDefinitions);
-            if (styleMissing > 0 && styleMissing <= 2) campScore += 6.5;
-            else if (styleMissing == 3) campScore += 3.0;
+            if (styleMissing > 0 && styleMissing <= 2) campScore += 5.0;
+            else if (styleMissing == 3 && round >= 4) campScore += 2.5;
 
             if (ctx.TempoVariation?.Kind == TempoVariationKind.CompositePowerRush)
                 redScore += 5.5;
@@ -1009,8 +1085,7 @@ namespace YC.AI.Strategic
             else if (basicRes < 4 && gold < 10 && builtResourceProducers == 0)
                 campScore -= 3.5;
 
-            if (round >= 3 && round <= 5 && unrevealedRedCount > 0) redScore += 2.2;
-            if (round <= 2) campScore += 1.5;
+            if (round <= 5 && unrevealedRedCount > 0) redScore += 2.2;
             redScore += ActiveTuning.RouteStanceRedZoneBias;
 
             double diff = redScore - campScore;
@@ -1191,9 +1266,7 @@ namespace YC.AI.Strategic
                     view.ItemZones.Zones
                         .Where(z => z?.Zone != null &&
                                     z.Zone.OwnerPlayerId == self.PlayerId &&
-                                    (z.Zone.LocalZoneId == "character_hand" ||
-                                     z.Zone.LocalZoneId == "character_covered" ||
-                                     z.Zone.LocalZoneId == "character_discard"))
+                                    IsCharacterDeckZone(z.Zone.TemplateId, z.Zone.LocalZoneId))
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
                 var checkedDefs = new HashSet<string>(StringComparer.Ordinal);
@@ -1582,7 +1655,7 @@ namespace YC.AI.Strategic
                     {
                         activeZoneIds.Add(z.Zone.ZoneId);
                     }
-                    else if (loc == "character_hand" || loc == "character_discard" || loc == "character_covered")
+                    else if (IsCharacterDeckZone(tpl, loc))
                     {
                         deckZoneIds.Add(z.Zone.ZoneId);
                     }
@@ -1748,10 +1821,10 @@ namespace YC.AI.Strategic
                     if (z?.Zone == null || z.Zone.OwnerPlayerId != self.PlayerId) continue;
                     string loc = z.Zone.LocalZoneId ?? string.Empty;
                     string tpl = z.Zone.TemplateId ?? string.Empty;
-                    if (loc == "character_hand") ownHandZones.Add(z.Zone.ZoneId);
-                    else if (loc == "character_discard") ownDiscardZones.Add(z.Zone.ZoneId);
-                    else if (loc == "character_covered") ownCoveredZones.Add(z.Zone.ZoneId);
-                    else if (tpl == "core.zone.character_persistent") ownPersistZones.Add(z.Zone.ZoneId);
+                    if (tpl == "core.zone.character_hand" || loc == "hand" || loc == "character_hand") ownHandZones.Add(z.Zone.ZoneId);
+                    else if (tpl == "core.zone.character_discard" || loc == "discard" || loc == "character_discard") ownDiscardZones.Add(z.Zone.ZoneId);
+                    else if (tpl == "core.zone.character_covered" || loc == "character_covered") ownCoveredZones.Add(z.Zone.ZoneId);
+                    else if (tpl == "core.zone.character_persistent" || loc == "persistent") ownPersistZones.Add(z.Zone.ZoneId);
                 }
                 foreach (var it in view.ItemZones.Items)
                 {
@@ -1981,6 +2054,18 @@ namespace YC.AI.Strategic
                 ctx.OverflowAction.MarginalActionValue = Math.Min(22.0, Math.Max(0.0, bestVal));
                 ctx.OverflowAction.BestOverflowPurpose = bestPurpose;
             }
+        }
+
+        private static bool IsCharacterDeckZone(string templateId, string localZoneId)
+        {
+            return templateId == "core.zone.character_hand" ||
+                   templateId == "core.zone.character_discard" ||
+                   templateId == "core.zone.character_covered" ||
+                   localZoneId == "hand" ||
+                   localZoneId == "discard" ||
+                   localZoneId == "character_hand" ||
+                   localZoneId == "character_discard" ||
+                   localZoneId == "character_covered";
         }
     }
 }

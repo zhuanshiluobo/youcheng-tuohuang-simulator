@@ -22,6 +22,7 @@ namespace YC.AI.Tactical
     {
         public int Matched;
         public int Missing;
+        public int BlockedSlots;
         public int RotationDegrees;
         public List<int> TargetSlots = new List<int>();
     }
@@ -158,52 +159,87 @@ namespace YC.AI.Tactical
 
             // 构造仅含当前玩家己建未宣告顶层设施的微型只读状态，严禁克隆完整 GameState
             // 按实例 ID + 旋转态识别已宣告设施（兼容临时聚居点回盒后腾空槽复用、马丁叠放顶层新设施）
+            bool allowOverlay = boardPlan?.PreferDeclareBeforeOverlay == true;
             var usedSlots = new HashSet<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
             var usedInstanceIds = CollectDeclaredFacilityInstanceIds(view, self, playerId);
+            var beforeBlockedSlots = CollectDeclaredOnlySlots(view, playerId, usedSlots, usedInstanceIds, -1);
+            var afterBlockedSlots = CollectDeclaredOnlySlots(view, playerId, usedSlots, usedInstanceIds, slotIndex);
             var beforeState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, null, -1, effectiveDefs);
             var afterState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, addedDef.FacilityId, slotIndex, effectiveDefs);
 
             int bestBeforeFit = 0;
             int bestAfterFit = 0;
             bool improvesPrimary = false;
+            int primaryFitDrop = 0;
             string primaryId = !string.IsNullOrEmpty(boardPlan?.PrimaryPlannedStyleId) ? boardPlan.PrimaryPlannedStyleId : preferredStyleId;
 
             foreach (string styleId in supplyStyleIds)
             {
                 if (!TryResolveCityStyleDefinition(view, styleId, out var styleDef, effectiveDefs) || styleDef == null) continue;
 
+                int alreadyDeclaredForStyle = self.DeclaredCityStyles?.Count(d =>
+                    d != null && (string.Equals(d.CityStyleId, styleId, StringComparison.Ordinal) ||
+                                  string.Equals(d.CityStyleId, styleDef.CityStyleId, StringComparison.Ordinal))) ?? 0;
+                if (styleDef.MaxDeclarationsPerPlayer > 0 && alreadyDeclaredForStyle >= styleDef.MaxDeclarationsPerPlayer)
+                    continue;
+
+                bool isPrimary = !string.IsNullOrEmpty(primaryId) &&
+                                 (styleId == primaryId || styleDef.CityStyleId == primaryId);
+                int targetDeclCnt = 0;
+                bool hasPlannedRepeat = boardPlan?.TargetDeclareCounts != null &&
+                                        boardPlan.TargetDeclareCounts.TryGetValue(styleDef.CityStyleId, out targetDeclCnt) &&
+                                        alreadyDeclaredForStyle < targetDeclCnt;
+
                 // 1. 直接复用官方只读 CityStylePatternMatcher 判定是否“本次落子立即满足宣告”
                 var beforeMatch = matcher.Match(beforeState, playerId, styleDef);
                 var afterMatch = matcher.Match(afterState, playerId, styleDef);
                 if (!beforeMatch.Succeeded && afterMatch.Succeeded)
                 {
-                    result.ImmediateDeclarationReady = true;
-                    if (styleDef.Score >= result.MatchedStyleScore)
+                    bool suppressedByProtectedPlan = false;
+                    if (boardPlan != null &&
+                        boardPlan.ProtectBoardFromSmallConsume &&
+                        !isPrimary &&
+                        !hasPlannedRepeat &&
+                        styleDef.Score <= 3 &&
+                        boardPlan.ReservedPrimarySlots != null &&
+                        boardPlan.ReservedPrimarySlots.Count > 0 &&
+                        afterMatch.UsedCityBoardSlotIndexes != null &&
+                        afterMatch.UsedCityBoardSlotIndexes.Any(s => boardPlan.ReservedPrimarySlots.Contains(s)))
                     {
-                        result.MatchedStyleScore = styleDef.Score;
-                        result.MatchedStyleId = styleId;
+                        var nonReservedAfter = FilterOutReservedSlots(afterState, boardPlan.ReservedPrimarySlots);
+                        suppressedByProtectedPlan = !matcher.Match(nonReservedAfter, playerId, styleDef).Succeeded;
+                    }
+
+                    if (!suppressedByProtectedPlan)
+                    {
+                        result.ImmediateDeclarationReady = true;
+                        if (styleDef.Score >= result.MatchedStyleScore)
+                        {
+                            result.MatchedStyleScore = styleDef.Score;
+                            result.MatchedStyleId = styleId;
+                        }
                     }
                 }
 
-                // 2. 计算图案缺口收窄增量（包含首选样式与多宣告样式如三军工倾斜）
-                int beforeFit = ComputePatternFit(view, beforeState.Map.Facilities, playerId, styleDef, -1, effectiveDefs);
-                int afterFit = ComputePatternFit(view, afterState.Map.Facilities, playerId, styleDef, slotIndex, effectiveDefs);
+                // 2. 计算图案缺口收窄增量（严格剔除已被旋转/异色占死而物理不可达的方位）
+                int beforeFit = ComputePatternFit(view, beforeState.Map.Facilities, playerId, styleDef, -1, effectiveDefs, beforeBlockedSlots, allowOverlay);
+                int afterFit = ComputePatternFit(view, afterState.Map.Facilities, playerId, styleDef, slotIndex, effectiveDefs, afterBlockedSlots, allowOverlay);
                 bestBeforeFit = Math.Max(bestBeforeFit, beforeFit);
                 bestAfterFit = Math.Max(bestAfterFit, afterFit);
 
-                bool isPrimary = !string.IsNullOrEmpty(primaryId) &&
-                                 (styleId == primaryId || styleDef.CityStyleId == primaryId);
-                if (isPrimary && ((!beforeMatch.Succeeded && afterMatch.Succeeded) || afterFit > beforeFit))
-                    improvesPrimary = true;
+                if (isPrimary)
+                {
+                    if ((!beforeMatch.Succeeded && afterMatch.Succeeded) || afterFit > beforeFit)
+                        improvesPrimary = true;
+                    int afterTotalPrimaryFit = ComputePatternFit(view, afterState.Map.Facilities, playerId, styleDef, -1, effectiveDefs, afterBlockedSlots, allowOverlay);
+                    if (beforeFit > afterTotalPrimaryFit)
+                        primaryFitDrop = beforeFit - afterTotalPrimaryFit;
+                }
 
                 double styleWeight = isPrimary ? ft.StylePrimaryDirectionMult : 1.0;
-                if (boardPlan?.TargetDeclareCounts != null &&
-                    boardPlan.TargetDeclareCounts.TryGetValue(styleDef.CityStyleId, out int targetDeclCnt) &&
-                    targetDeclCnt > 1)
+                if (hasPlannedRepeat && targetDeclCnt > 1)
                 {
-                    int alreadyDeclared = self.DeclaredCityStyles?.Count(d => d != null && string.Equals(d.CityStyleId, styleDef.CityStyleId, StringComparison.Ordinal)) ?? 0;
-                    if (alreadyDeclared < targetDeclCnt)
-                        styleWeight = Math.Max(styleWeight, ft.StyleMultiDeclareMult);
+                    styleWeight = Math.Max(styleWeight, ft.StyleMultiDeclareMult);
                 }
 
                 if (afterFit > beforeFit)
@@ -216,15 +252,22 @@ namespace YC.AI.Tactical
 
             if (result.ImmediateDeclarationReady)
             {
-                double readyBoost = result.MatchedStyleScore * ft.StyleImmediateScoreMult + ft.StyleImmediateFlatBonus;
-                if (boardPlan?.TargetDeclareCounts != null &&
-                    !string.IsNullOrEmpty(result.MatchedStyleId) &&
-                    boardPlan.TargetDeclareCounts.TryGetValue(result.MatchedStyleId, out int tgtCnt) &&
-                    tgtCnt > 1)
+                string matchedDefId = result.MatchedStyleId;
+                if (TryResolveCityStyleDefinition(view, matchedDefId, out var matchedStyleDef, effectiveDefs) && matchedStyleDef != null)
+                    matchedDefId = matchedStyleDef.CityStyleId;
+                int alreadyDecl = self.DeclaredCityStyles?.Count(d =>
+                    d != null && (string.Equals(d.CityStyleId, result.MatchedStyleId, StringComparison.Ordinal) ||
+                                  string.Equals(d.CityStyleId, matchedDefId, StringComparison.Ordinal))) ?? 0;
+                int tgtCnt = 1;
+                if (boardPlan?.TargetDeclareCounts != null && !string.IsNullOrEmpty(matchedDefId))
+                    boardPlan.TargetDeclareCounts.TryGetValue(matchedDefId, out tgtCnt);
+
+                bool withinPlannedRepeat = alreadyDecl > 0 && alreadyDecl < tgtCnt && view.Round <= 5;
+                double flatBonus = (alreadyDecl == 0 || withinPlannedRepeat || result.MatchedStyleScore >= 5) ? ft.StyleImmediateFlatBonus : 0.0;
+                double readyBoost = result.MatchedStyleScore * ft.StyleImmediateScoreMult + flatBonus;
+                if (withinPlannedRepeat)
                 {
-                    int alreadyDecl = self.DeclaredCityStyles?.Count(d => d != null && string.Equals(d.CityStyleId, result.MatchedStyleId, StringComparison.Ordinal)) ?? 0;
-                    if (alreadyDecl < tgtCnt)
-                        readyBoost *= ft.StyleMultiDeclareMult;
+                    readyBoost *= ft.StyleMultiDeclareMult;
                 }
                 result.BonusScore = Math.Max(result.BonusScore, readyBoost);
             }
@@ -237,6 +280,10 @@ namespace YC.AI.Tactical
                         result.BonusScore += ft.StyleReservedSlotImproveBonus;
                     else if (boardPlan.ProtectBoardFromSmallConsume)
                         result.BonusScore -= ft.StyleReservedSlotProtectPenalty;
+                }
+                if (boardPlan.ProtectBoardFromSmallConsume && primaryFitDrop > 0)
+                {
+                    result.BonusScore -= primaryFitDrop * 8.0;
                 }
 
                 if (boardPlan.AdjacencyReserveSlots != null && boardPlan.AdjacencyReserveSlots.Contains(slotIndex))
@@ -262,8 +309,9 @@ namespace YC.AI.Tactical
             CityStyleBoardPlan boardPlan = null,
             TacticalFormulaParams formula = null)
         {
-            var best = new StyleMatchEvaluationResult();
-            if (view == null || string.IsNullOrEmpty(facilityDefinitionId)) return best;
+            var best = new StyleMatchEvaluationResult { BonusScore = double.NegativeInfinity };
+            bool anySlot = false;
+            if (view == null || string.IsNullOrEmpty(facilityDefinitionId)) return new StyleMatchEvaluationResult();
             var effectiveDefs = contentDefs ?? defaultDefinitions;
             var occupied = new HashSet<int>();
             if (view.Map?.Facilities != null)
@@ -279,16 +327,21 @@ namespace YC.AI.Tactical
             {
                 if (!allOccupied && occupied.Contains(slot)) continue;
                 var eval = EvaluatePlacement(view, playerId, facilityDefinitionId, slot, preferredStyleId, effectiveDefs, boardPlan, formula);
-                if (eval.BonusScore > best.BonusScore) best = eval;
+                if (!anySlot || eval.BonusScore > best.BonusScore)
+                {
+                    best = eval;
+                    anySlot = true;
+                }
             }
-            return best;
+            return anySlot ? best : new StyleMatchEvaluationResult();
         }
 
         public static PatternPlacementMatch FindBestPatternPlacement(
             GameStateView view,
             int playerId,
             CityStyleDefinition styleDef,
-            GameContentDefinitions contentDefs = null)
+            GameContentDefinitions contentDefs = null,
+            bool allowOverlay = false)
         {
             var best = new PatternPlacementMatch();
             var req = styleDef?.DeclarationRequirement;
@@ -298,6 +351,7 @@ namespace YC.AI.Tactical
             var usedSlots = new HashSet<int>(self?.CityStyleUsedSlotIndexes ?? new List<int>());
             var usedInstanceIds = CollectDeclaredFacilityInstanceIds(view, self, playerId);
             var undeclaredBySlot = new Dictionary<int, FacilityCardDefinition>();
+            var rawDeclaredSlots = new HashSet<int>();
 
             if (view.Map?.Facilities != null)
             {
@@ -308,25 +362,46 @@ namespace YC.AI.Tactical
                     bool alreadyDeclared = !string.IsNullOrEmpty(f.ContentInstanceId)
                         ? usedInstanceIds.Contains(f.ContentInstanceId)
                         : usedSlots.Contains(f.CityBoardSlotIndex);
-                    if (alreadyDeclared) continue;
+                    if (alreadyDeclared)
+                    {
+                        rawDeclaredSlots.Add(f.CityBoardSlotIndex);
+                        continue;
+                    }
                     if (TryResolveFacilityDefinition(view, f.FacilityCardId, out var def, contentDefs) && def != null)
                         undeclaredBySlot[f.CityBoardSlotIndex] = def;
                 }
             }
+            var declaredOnlySlots = new HashSet<int>(rawDeclaredSlots.Where(s => !undeclaredBySlot.ContainsKey(s)));
 
             if (req.RequiredPatternCells == null || req.RequiredPatternCells.Count == 0)
             {
                 int need = Math.Max(1, req.RequiredFacilityCount);
                 int matched = 0;
+                int nonMatchingOccupied = 0;
                 foreach (var kv in undeclaredBySlot)
                 {
                     if (req.RequiredCityBoardSlotIndexes.Count > 0 && !req.RequiredCityBoardSlotIndexes.Contains(kv.Key)) continue;
-                    if (req.RequiredResourceTypes.Count > 0 && !req.RequiredResourceTypes.Any(r => kv.Value.ResourceCost.Get(r) > 0)) continue;
+                    if (req.RequiredResourceTypes.Count > 0 && !req.RequiredResourceTypes.Any(r => kv.Value.ResourceCost != null && kv.Value.ResourceCost.Get(r) > 0))
+                    {
+                        nonMatchingOccupied++;
+                        continue;
+                    }
                     best.TargetSlots.Add(kv.Key);
                     matched++;
                 }
                 best.Matched = Math.Min(need, matched);
                 best.Missing = Math.Max(0, need - best.Matched);
+                if (!allowOverlay)
+                {
+                    int candidatePoolSize = req.RequiredCityBoardSlotIndexes.Count > 0
+                        ? req.RequiredCityBoardSlotIndexes.Count
+                        : BuildFacilityService.CityBoardSlotCount;
+                    int blockedInPool = req.RequiredCityBoardSlotIndexes.Count > 0
+                        ? req.RequiredCityBoardSlotIndexes.Count(s => declaredOnlySlots.Contains(s)) + nonMatchingOccupied
+                        : declaredOnlySlots.Count + nonMatchingOccupied;
+                    int maxReachable = Math.Max(0, candidatePoolSize - blockedInPool);
+                    best.BlockedSlots = Math.Max(0, need - maxReachable);
+                }
                 return best;
             }
 
@@ -343,7 +418,8 @@ namespace YC.AI.Tactical
                     {
                         bool valid = true;
                         int matched = 0;
-                        int conflictOccupied = 0;
+                        int blockedCount = 0;
+                        int overlayPenalty = 0;
                         var slots = new List<int>(totalCells);
 
                         foreach (var cell in req.RequiredPatternCells)
@@ -367,20 +443,39 @@ namespace YC.AI.Tactical
                             slots.Add(slot);
                             if (undeclaredBySlot.TryGetValue(slot, out var existing))
                             {
-                                if (MatchesFacilityColors(existing, cell.AllowedFacilityColors))
+                                bool resOk = req.RequiredResourceTypes == null || req.RequiredResourceTypes.Count == 0 ||
+                                             req.RequiredResourceTypes.Any(rt => existing.ResourceCost != null && existing.ResourceCost.Get(rt) > 0);
+                                if (resOk && MatchesFacilityColors(existing, cell.AllowedFacilityColors))
                                     matched++;
+                                else if (!allowOverlay)
+                                    blockedCount++;
                                 else
-                                    conflictOccupied++;
+                                    overlayPenalty++;
+                            }
+                            else if (declaredOnlySlots.Contains(slot))
+                            {
+                                if (!allowOverlay)
+                                    blockedCount++;
+                                else
+                                    overlayPenalty++;
                             }
                         }
 
                         if (!valid) continue;
-                        int rankScore = matched * 10 - conflictOccupied * 4;
+                        if (req.RequiredCityBoardSlotIndexes != null && req.RequiredCityBoardSlotIndexes.Count > 0 &&
+                            !req.RequiredCityBoardSlotIndexes.All(reqSlot => slots.Contains(reqSlot)))
+                        {
+                            continue;
+                        }
+
+                        int complementEdges = CountComplementOrthogonalEdges(rows, cols, slots, declaredOnlySlots);
+                        int rankScore = matched * 100 - blockedCount * 2000 - overlayPenalty * 40 + complementEdges;
                         if (rankScore > bestScore)
                         {
                             bestScore = rankScore;
                             best.Matched = matched;
                             best.Missing = Math.Max(0, totalCells - matched);
+                            best.BlockedSlots = blockedCount;
                             best.RotationDegrees = rot * 90;
                             best.TargetSlots = slots;
                         }
@@ -389,8 +484,37 @@ namespace YC.AI.Tactical
             }
 
             if (bestScore == int.MinValue)
+            {
                 best.Missing = totalCells;
+                best.BlockedSlots = totalCells;
+            }
             return best;
+        }
+
+        private static int CountComplementOrthogonalEdges(int rows, int cols, List<int> usedPatternSlots, HashSet<int> declaredOnlySlots)
+        {
+            int edges = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    int s = r * cols + c;
+                    if (declaredOnlySlots.Contains(s) || usedPatternSlots.Contains(s)) continue;
+                    if (c + 1 < cols)
+                    {
+                        int right = r * cols + (c + 1);
+                        if (!declaredOnlySlots.Contains(right) && !usedPatternSlots.Contains(right))
+                            edges++;
+                    }
+                    if (r + 1 < rows)
+                    {
+                        int down = (r + 1) * cols + c;
+                        if (!declaredOnlySlots.Contains(down) && !usedPatternSlots.Contains(down))
+                            edges++;
+                    }
+                }
+            }
+            return edges;
         }
 
         private static List<string> CollectPublicStyleIds(GameStateView view)
@@ -407,7 +531,11 @@ namespace YC.AI.Tactical
             {
                 var supplyZones = new HashSet<string>(
                     view.ItemZones.Zones
-                        .Where(z => z?.Zone != null && (z.Zone.TemplateId == "core.zone.city_style_supply" || z.Zone.LocalZoneId.Contains("city_style_supply")))
+                        .Where(z => z?.Zone != null &&
+                                    (z.Zone.TemplateId == "core.zone.city_style_supply" ||
+                                     z.Zone.TemplateId == "core.zone.city_style_display" ||
+                                     (z.Zone.LocalZoneId ?? string.Empty).Contains("city_style_supply") ||
+                                     (z.Zone.LocalZoneId ?? string.Empty).Contains("city_style_display")))
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
                 foreach (var item in view.ItemZones.Items)
@@ -450,6 +578,54 @@ namespace YC.AI.Tactical
                 }
             }
             return result;
+        }
+
+        private static HashSet<int> CollectDeclaredOnlySlots(
+            GameStateView view,
+            int playerId,
+            HashSet<int> usedSlots,
+            HashSet<string> usedInstanceIds,
+            int extraOverlaySlotIndex)
+        {
+            var rawDeclared = new HashSet<int>();
+            var hasUndeclared = new HashSet<int>();
+            if (extraOverlaySlotIndex >= 0)
+                hasUndeclared.Add(extraOverlaySlotIndex);
+
+            if (view?.Map?.Facilities != null)
+            {
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f == null || f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
+                    if (extraOverlaySlotIndex >= 0 && f.CityBoardSlotIndex == extraOverlaySlotIndex) continue;
+                    bool alreadyDeclared = !string.IsNullOrEmpty(f.ContentInstanceId)
+                        ? usedInstanceIds.Contains(f.ContentInstanceId)
+                        : usedSlots.Contains(f.CityBoardSlotIndex);
+                    if (alreadyDeclared) rawDeclared.Add(f.CityBoardSlotIndex);
+                    else hasUndeclared.Add(f.CityBoardSlotIndex);
+                }
+            }
+            rawDeclared.ExceptWith(hasUndeclared);
+            return rawDeclared;
+        }
+
+        private static GameState FilterOutReservedSlots(GameState sourceProbe, List<int> reservedSlots)
+        {
+            var filtered = new GameState
+            {
+                GameId = sourceProbe.GameId,
+                MapId = sourceProbe.MapId,
+                ContentDefinitions = sourceProbe.ContentDefinitions
+            };
+            foreach (var pl in sourceProbe.Players)
+                filtered.Players.Add(new PlayerState { PlayerId = pl.PlayerId });
+            var reservedSet = new HashSet<int>(reservedSlots);
+            foreach (var f in sourceProbe.Map.Facilities)
+            {
+                if (f != null && !reservedSet.Contains(f.CityBoardSlotIndex))
+                    filtered.Map.Facilities.Add(f);
+            }
+            return filtered;
         }
 
         private static GameState BuildLightweightProbeState(
@@ -536,18 +712,22 @@ namespace YC.AI.Tactical
             int playerId,
             CityStyleDefinition styleDef,
             int requiredSlot,
-            GameContentDefinitions contentDefs)
+            GameContentDefinitions contentDefs,
+            HashSet<int> blockedDeclaredSlots = null,
+            bool allowOverlay = false)
         {
             var req = styleDef?.DeclarationRequirement;
             if (req == null) return 0;
 
+            var undeclaredBySlot = new Dictionary<int, FacilityCardDefinition>();
             var eligible = new List<(int Slot, FacilityCardDefinition Card)>();
             foreach (var f in facilities)
             {
                 if (f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
                 if (!TryResolveFacilityDefinition(view, f.FacilityCardId, out var def, contentDefs) || def == null) continue;
+                undeclaredBySlot[f.CityBoardSlotIndex] = def;
                 if (req.RequiredCityBoardSlotIndexes.Count > 0 && !req.RequiredCityBoardSlotIndexes.Contains(f.CityBoardSlotIndex)) continue;
-                if (req.RequiredResourceTypes.Count > 0 && !req.RequiredResourceTypes.Any(r => def.ResourceCost.Get(r) > 0)) continue;
+                if (req.RequiredResourceTypes.Count > 0 && !req.RequiredResourceTypes.Any(r => def.ResourceCost != null && def.ResourceCost.Get(r) > 0)) continue;
                 eligible.Add((f.CityBoardSlotIndex, def));
             }
 
@@ -579,11 +759,25 @@ namespace YC.AI.Tactical
                             int r = r0 + dr, c = c0 + dc;
                             if (r < 0 || r >= rows || c < 0 || c >= cols) { valid = false; break; }
                             int targetSlot = r * cols + c;
-                            var hit = eligible.FirstOrDefault(e => e.Slot == targetSlot && MatchesFacilityColors(e.Card, cell.AllowedFacilityColors));
-                            if (hit.Card != null)
+                            if (!allowOverlay && blockedDeclaredSlots != null && blockedDeclaredSlots.Contains(targetSlot))
                             {
-                                matched++;
-                                if (targetSlot == requiredSlot) includesAdded = true;
+                                valid = false;
+                                break;
+                            }
+                            if (undeclaredBySlot.TryGetValue(targetSlot, out var occCard))
+                            {
+                                bool slotOk = req.RequiredCityBoardSlotIndexes.Count == 0 || req.RequiredCityBoardSlotIndexes.Contains(targetSlot);
+                                bool resOk = req.RequiredResourceTypes.Count == 0 || req.RequiredResourceTypes.Any(rt => occCard.ResourceCost != null && occCard.ResourceCost.Get(rt) > 0);
+                                if (slotOk && resOk && MatchesFacilityColors(occCard, cell.AllowedFacilityColors))
+                                {
+                                    matched++;
+                                    if (targetSlot == requiredSlot) includesAdded = true;
+                                }
+                                else if (!allowOverlay)
+                                {
+                                    valid = false;
+                                    break;
+                                }
                             }
                         }
                         if (valid && includesAdded) best = Math.Max(best, matched);

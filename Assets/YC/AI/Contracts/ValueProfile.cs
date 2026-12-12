@@ -281,6 +281,9 @@ namespace YC.AI.Contracts
         public double T1SharedPoolPreference = 1.50;
         public double T1MultiKeepComplementaryBonus = 4.00;
         public double DispatchReturnBasicCardBonus = 8.00;
+        public double FacilityDirectVpSlotBonus = 4.50;
+        public double ZeroVpSlotScarcityPenalty = 5.50;
+        public double ExcessGoldBuildLiquidationScale = 1.00;
 
         public TacticalFormulaParams Clone() => (TacticalFormulaParams)MemberwiseClone();
     }

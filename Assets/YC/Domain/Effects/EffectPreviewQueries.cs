@@ -571,6 +571,9 @@ namespace YC.Domain.Effects
                 return cached.Ok;
             }
 
+            string effEntItemId = string.IsNullOrEmpty(enterpriseItemId)
+                ? ("ai-preview-ent-item:" + abilityId)
+                : enterpriseItemId;
             var ownerNode = new EffectNodeRuntimeState
             {
                 EffectId = "ai-preview-ent-" + abilityId,
@@ -584,7 +587,13 @@ namespace YC.Domain.Effects
                 PlayerId = playerId,
                 OwnerNodeId = ownerNode.EffectId,
                 SourceEffectId = ownerNode.EffectId,
-                TargetEntityId = enterpriseItemId ?? string.Empty
+                TargetEntityId = effEntItemId,
+                Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry { Name = "abilityId", Value = NormalizedValue.CreateString(abilityId) },
+                    new NormalizedValueEntry { Name = "enterpriseItemId", Value = NormalizedValue.CreateStableReference("item", effEntItemId) },
+                    new NormalizedValueEntry { Name = "sourceItemId", Value = NormalizedValue.CreateStableReference("item", effEntItemId) }
+                })
             };
 
             bool ok = InvokeWithLuaMemoryGuard(previewState,
