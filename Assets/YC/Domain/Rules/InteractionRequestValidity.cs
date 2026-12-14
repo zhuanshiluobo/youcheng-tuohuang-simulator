@@ -191,12 +191,23 @@ namespace YC.Domain.Rules
                 if (profile == NormalCover)
                 {
                     var player = state.FindPlayer(command.PlayerId);
-                    Text("covered", player.CoveredCharacterCardId);
-                    var coverZone = state.ItemZones.Zones.Find(z => z.LocalZoneId == "covered" &&
-                        z.TemplateId == "core.zone.character_covered" && z.OwnerPlayerId == command.PlayerId);
-                    if (!string.IsNullOrEmpty(player.CoveredCharacterCardId) ||
-                        coverZone != null && state.ItemZones.Items.Exists(item => item.ZoneId == coverZone.ZoneId))
-                    { validation = Invalid("cover_already_completed"); return false; }
+                    if (ItemZoneLegacyProjection.IsActive(state))
+                    {
+                        var coverZone = state.ItemZones.Zones.Find(z => z.LocalZoneId == "covered" &&
+                            z.TemplateId == "core.zone.character_covered" && z.OwnerPlayerId == command.PlayerId);
+                        string primaryCovered = coverZone == null
+                            ? string.Empty
+                            : CharacterLifecycleService.FindOccupiedPrimaryCoverItemId(state, command.PlayerId, coverZone.ZoneId);
+                        Text("covered", primaryCovered);
+                        if (!string.IsNullOrEmpty(primaryCovered))
+                        { validation = Invalid("cover_already_completed"); return false; }
+                    }
+                    else
+                    {
+                        Text("covered", player.CoveredCharacterCardId);
+                        if (!string.IsNullOrEmpty(player.CoveredCharacterCardId))
+                        { validation = Invalid("cover_already_completed"); return false; }
+                    }
                 }
             }
             if (profile == NormalHarvest)

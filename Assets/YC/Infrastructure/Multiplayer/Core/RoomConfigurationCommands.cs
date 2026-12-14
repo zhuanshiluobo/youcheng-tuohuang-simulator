@@ -73,7 +73,7 @@ namespace YC.Infrastructure.Multiplayer
         string NewGamePreparationContract(GameRuleConfiguration configuration);
     }
 
-    /// <summary>校验当前房间玩法配置是否允许开启人机席位（如企业家模式及共享企业家选择机制的模式禁止人机）。</summary>
+    /// <summary>校验当前房间玩法配置是否允许开启人机席位。</summary>
     public interface IRoomBotPolicyProvider
     {
         bool AllowsBots(GameRuleConfiguration configuration);

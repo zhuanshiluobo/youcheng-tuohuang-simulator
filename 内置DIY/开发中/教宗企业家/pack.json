@@ -1,0 +1,100 @@
+{
+  "format": "nomadcity.diy",
+  "schemaVersion": 1,
+  "packId": "diy.entrepreneur.pope",
+  "version": "0.1.0",
+  "displayName": "教宗企业家扩展",
+  "author": "锦鱼本鱼",
+  "description": "收录新企业家「伊万杰利斯塔十一世」（作者：锦鱼本鱼）。需要企业家模式与感染者扩展。",
+  "contentApiVersion": 1,
+  "requiredCapabilities": [
+    "diy.pack.v1",
+    "diy.rule_bindings.cleanup.v1",
+    "diy.rule_bindings.events.v1",
+    "diy.rule_bindings.completed.v1"
+  ],
+  "dependencies": [
+    {
+      "packId": "core",
+      "versionRange": ">=2.2.0 <3.0.0"
+    }
+  ],
+  "expansions": [
+    {
+      "expansionId": "diy.entrepreneur.pope.evangelista",
+      "displayName": "伊万杰利斯塔十一世",
+      "description": "加入企业家「伊万杰利斯塔十一世」（作者：锦鱼本鱼），需要企业家模式与感染者扩展。",
+      "details": "作者：锦鱼本鱼\n新增企业家：伊万杰利斯塔十一世（教宗）\n核心机制：拥有7个启示标记，通过企业家牌上的启示与共享快速行动「启示箴言」同其他玩家协作博弈，包含第1、3、5、7回合共8张抉择指令卡。",
+      "applicableModes": [
+        "entrepreneur"
+      ],
+      "requires": [
+        "infected"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.cleanup.v1",
+        "diy.rule_bindings.events.v1",
+        "diy.rule_bindings.completed.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.use_starting",
+          "eventType": "CharacterUseStarting",
+          "script": "lua/pope.lua",
+          "version": "1.0.0",
+          "completion": {
+            "handlerId": "diy.entrepreneur.pope.binding.use_starting.completed",
+            "script": "lua/pope.lua",
+            "version": "1.0.0"
+          }
+        },
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.use_finished",
+          "eventType": "CharacterUseFinished",
+          "script": "lua/pope.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.cleanup",
+          "eventType": "PlayerCleanupStarted",
+          "script": "lua/pope_stateless.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.pope.binding.special_completed",
+          "eventType": "EffectCompleted",
+          "completedEffectTypes": [
+            "effect.ability.action.invoke",
+            "effect.ability.action.authorized",
+            "effect.city_style.special_action.activate"
+          ],
+          "completionPolicy": "succeeded",
+          "script": "lua/pope.lua",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ],
+  "definitions": [
+    "component/revelation_marker.json",
+    "award/revelation_slot.json",
+    "award/proverb.json",
+    "award/light_witness.json",
+    "entrepreneur/round.E.1.json",
+    "entrepreneur/round.E.3.json",
+    "entrepreneur/round.E.5.json",
+    "entrepreneur/round.E.7.json",
+    "entrepreneur/ability.E00.json"
+  ],
+  "setupRecipes": [
+    "recipes/pope.json"
+  ],
+  "presentation": {
+    "schemaVersion": 1,
+    "texts": [
+      "presentation/zh-CN.json"
+    ],
+    "icons": "presentation/icons.json",
+    "defaults": "presentation/defaults.json"
+  }
+}

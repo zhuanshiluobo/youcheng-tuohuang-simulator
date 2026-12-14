@@ -676,11 +676,14 @@ namespace YC.Tests.EditMode.ExpansionRules
             var engine = rounds.CreateCommandExecutor(state);
             foreach (var allowed in new[] {
                 new[] { "deploy", "dispatch", "explore", "move_city", "build" },
-                new[] { "deploy", "dispatch", "explore", "move_city", "build", "special" } })
+                System.Array.Empty<string>() })
             {
-                var grant = EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
-                    Object("player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
-                        "allowedActionTypes", Strings(allowed)), 1);
+                var args = allowed.Length > 0
+                    ? Object("player", NormalizedValue.CreateString("1"), "amount", NormalizedValue.CreateInteger(1),
+                        "lockCharacterCard", NormalizedValue.CreateBoolean(false), "allowedActionTypes", Strings(allowed))
+                    : Object("player", NormalizedValue.CreateString("1"), "amount", NormalizedValue.CreateInteger(1),
+                        "lockCharacterCard", NormalizedValue.CreateBoolean(false));
+                var grant = EffectSpec.Create(CityStyleSpecialActionEffectTypeIds.GrantMainActions, args, 1);
                 Assert.That(engine.TryCreatePlayerActionEffect(1, grant, "", "grant.fixture", out _), Is.True, engine.LastDiagnostic);
                 Run(engine);
             }
@@ -702,30 +705,44 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(1));
         }
 
-        [Test] public void GrantedSpecialBudgetUsesTheNormalActionAndKeepsItsReward()
+        [Test] public void ImmediateSpecialExecutesNestedAllowsCancelBackToEntryAndKeepsReward()
         {
             var state = State(); string marker = DeclareStyleFixture(state, 1);
             var engine = new EffectTreeExecutor(state, registry);
             string root = engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
                 Object("player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
                     "allowedActionTypes", Strings(new[] { "special" })), 1)); Run(engine);
-            Assert.That(engine.GetNode(root).Status, Is.EqualTo(EffectNodeStatus.Completed));
-            Assert.That(state.EffectRuntime.InteractionRequests.Any(r => r.Status == "open"), Is.False);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2));
-            var command = SpecialActionChoiceCommand.Create(1, state.EffectRuntime.StateRevision, registry.ContentPackHash);
-            command.CommandId = "grant.special.normal";
-            Assert.That(SpecialActionChoiceCommand.Handle(state, registry, command, null).Succeeded, Is.True);
+            Assert.That(engine.GetNode(root).Status, Is.Not.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+
+            // 进入即时主要行动入口选择 -> 选 special -> 取消特殊行动选择 -> 退回入口选择
+            var entry = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
+            Assert.That(entry.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(entry.CandidateIds, Is.EqualTo(new[] { "special" }));
+            Assert.That(engine.TrySubmitInteraction(entry.GetStableInteractionId(), 1, entry.StateRevision, NormalizedValue.CreateString("special"), out string reason), Is.True, reason);
+            Run(engine);
+
+            var specialChoice = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
+            Assert.That(specialChoice.AllowDecline, Is.True);
+            Assert.That(engine.TrySubmitInteraction(specialChoice.GetStableInteractionId(), 1, specialChoice.StateRevision, NormalizedValue.CreateBoolean(false), out reason), Is.True, reason);
+            Run(engine);
+
+            var returnedEntry = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
+            Assert.That(returnedEntry.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(engine.TrySubmitInteraction(returnedEntry.GetStableInteractionId(), 1, returnedEntry.StateRevision, NormalizedValue.CreateString("special"), out reason), Is.True, reason);
+            Run(engine);
+
             var request = state.EffectRuntime.InteractionRequests.Last(r => r.Status == "open");
-            string selectedSource = registry.QuerySpecialActionSources(state, 1, false).Single(o => o.ActionId == SpecialActionDatabase.SourceStoneIndustrialHub).OptionId;
+            string selectedSource = registry.QuerySpecialActionSources(state, 1, true).Single(o => o.ActionId == SpecialActionDatabase.SourceStoneIndustrialHub).OptionId;
             Assert.That(request.CandidateIds, Does.Contain(selectedSource));
-            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), 1, request.StateRevision, NormalizedValue.CreateString(selectedSource), out string reason), Is.True, reason);
+            Assert.That(engine.TrySubmitInteraction(request.GetStableInteractionId(), 1, request.StateRevision, NormalizedValue.CreateString(selectedSource), out reason), Is.True, reason);
             Until(engine, () => state.EffectRuntime.EffectNodes.Any(n => n.Payment?.IsCommitted == true));
-            state = Restore(state, "授予特殊行动额度后已付待正文"); engine = new EffectTreeExecutor(state, registry); Run(engine);
+            state = Restore(state, "即时特殊行动已付待正文"); engine = new EffectTreeExecutor(state, registry); Run(engine);
             Assert.That(Text(engine.GetNode(root).NormalizedResult, "outcome"), Is.EqualTo("completed"));
-            Assert.That(Value(engine.GetNode(root).NormalizedResult, "executed").BooleanValue, Is.False);
+            Assert.That(Value(engine.GetNode(root).NormalizedResult, "executed").BooleanValue, Is.True);
             Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(14));
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(3));
-            Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
             Assert.That(state.ItemZones.Items.Single(i => i.ItemId == marker).SlotId, Is.EqualTo("used_from_2"));
             state = Restore(state, "API18即时特殊行动完成不重放");
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(3));

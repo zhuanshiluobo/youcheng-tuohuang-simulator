@@ -147,7 +147,7 @@
       "handlerId": "diy.entrepreneur.magallan.V1A.build_flow",
       "script": "lua/magallan.lua",
       "version": "1.0.0",
-      "completionHandlerId": ""
+      "completionHandlerId": "diy.entrepreneur.magallan.V1A.build_flow.completed"
     },
     {
       "handlerId": "diy.entrepreneur.magallan.V1A.quick",
@@ -280,7 +280,7 @@
         "faceId": "V1B",
         "sourceId": "V1B",
         "artwork": "artwork/magallan/entrepreneurs/V1B.png",
-        "artworkSha256": "384dce8a1deab3155db8a839c6f4e41a95130175d31051ba3de52e4bed104e81",
+        "artworkSha256": "78ad242c8d0dd5647d2b97a8dea91220d5c49692638c2cb2e818052829b9e921",
         "displayOrder": 1,
         "ruleRefs": [
           "diy.entrepreneur.magallan.face.V1B"

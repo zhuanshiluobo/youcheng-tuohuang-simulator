@@ -11,7 +11,7 @@ namespace YC.AI.Valuation
     /// </summary>
     public static class ValueProfileFactory
     {
-        public static ValueProfile CreateDefault(string profileVersion = "yc.value_profile.l3_20261209")
+        public static ValueProfile CreateDefault(string profileVersion = "yc.value_profile.l3_20261214")
         {
             var profile = new ValueProfile
             {
@@ -162,8 +162,10 @@ namespace YC.AI.Valuation
             }
 
             // 4 档官方合法规则环境第三层规划包（core / enterprise / infected / entrepreneur；一层静态价与二层即时战术全模式统一共享）
-            // core 与 enterprise 已回填 2026-12-11 全 8 回合独立无插值 + 宽寻参范围 + 无保底/无终局取整训练优胜包（core 24/24 盲测 29.92，enterprise 24/24 盲测 35.44）；
-            // infected 保留 2026-12-10 第三层优胜包；entrepreneur 保留 2026-12-09 proto_liquid_endgame，待后续 8 回合重训更新。
+            // core 已回填 2026-12-11 全 8 回合独立无插值优胜包（24/24 盲测 29.92）；
+            // enterprise 采用 2026-12-14 清洁经济曲线底座 + 463 维按企业与城市样式条件策略叠加层（含约翰老妈后期金券转分先验）；
+            // infected 已回填 2026-12-11 329 维（含 T1 开局选企 9 维）全零无偏起点 36 代正交蛇形对偶 ES 优胜包；
+            // entrepreneur 保留 2026-12-09 proto_liquid_endgame 优胜基座，待后续 8 回合重训更新。
             var coreEnv = MakeEnv("core");
             coreEnv.RoundConversionCurves[AssetValueKind.GoldVoucher] = new[] { 0.2500, 0.3670, 0.4830, 0.4200, 0.3880, 0.1971, -0.3618, -0.7693 };
             coreEnv.RoundConversionCurves[AssetValueKind.Originium] = new[] { 0.0251, -0.0700, -0.1850, -0.3000, -0.3600, -0.3548, -0.5594, -0.5400 };
@@ -769,7 +771,7 @@ namespace YC.AI.Valuation
         /// <summary>
         /// 蹲坑基建路线预设（高城市样式缺口权重 + 强特殊行动消化动数，基于 Track B v4 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v6")
+        public static ValueProfile CreateCampRouteProfile(string profileVersion = "yc.value_profile.camp.v7")
         {
             var profile = CreateDefault(profileVersion);
             profile.OpponentHarmWeight = 0.37;
@@ -794,7 +796,7 @@ namespace YC.AI.Valuation
         /// <summary>
         /// 主动进红区路线预设（强化红区发育与全盘满建房推进、抑制无收益裸移城，基于 Track B v4 多峰优胜山头）。
         /// </summary>
-        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v6")
+        public static ValueProfile CreateRedZoneRouteProfile(string profileVersion = "yc.value_profile.redzone.v7")
         {
             var profile = CreateDefault(profileVersion);
             profile.OpponentHarmWeight = 0.37;

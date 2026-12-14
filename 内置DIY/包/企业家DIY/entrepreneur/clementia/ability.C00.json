@@ -37,6 +37,8 @@
       ],
       "activeFaceId": "",
       "observedEvents": [
+        "InitialEnterprisesConfirmed",
+        "PlayerEntered",
         "RoundStarted",
         "CharacterCoverStarted"
       ],

@@ -338,7 +338,7 @@
         "faceId": "V3A",
         "sourceId": "V3A",
         "artwork": "artwork/magallan/entrepreneurs/V3A.png",
-        "artworkSha256": "c6369b282c3de061d8a3dcbfff68fd2efb53ade58af6418b77b84aaf78ebc0b1",
+        "artworkSha256": "414e0dea9e560e1e9d1017c86988f1d0efb2672a98fe59fba2141c53e17786b6",
         "displayOrder": 0,
         "ruleRefs": [
           "diy.entrepreneur.magallan.face.V3A"
@@ -351,7 +351,7 @@
         "faceId": "V3B",
         "sourceId": "V3B",
         "artwork": "artwork/magallan/entrepreneurs/V3B.png",
-        "artworkSha256": "794d7ae56e0b84f81f5b05673f0207be8b0d9fa4ad22675cd532b2a6f693572a",
+        "artworkSha256": "51f063347d23e6ec95bd61b9c43cc88447b4238db59398b495e18cd592f19547",
         "displayOrder": 1,
         "ruleRefs": [
           "diy.entrepreneur.magallan.face.V3B"
@@ -364,7 +364,7 @@
         "faceId": "V3C",
         "sourceId": "V3C",
         "artwork": "artwork/magallan/entrepreneurs/V3C.png",
-        "artworkSha256": "17ef256612d3cb6a64920d7909a627686137d876c95259690a62a3a1707a986b",
+        "artworkSha256": "b80837dde1cbcd0794fa0e529b35a674057f4ad1e2a9bc662e1673d53da7d072",
         "displayOrder": 2,
         "ruleRefs": [
           "diy.entrepreneur.magallan.face.V3C"

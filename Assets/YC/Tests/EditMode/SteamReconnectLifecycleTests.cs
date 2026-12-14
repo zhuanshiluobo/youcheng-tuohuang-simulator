@@ -370,6 +370,179 @@ namespace YC.Tests.EditMode
             }
         }
 
+        [Test]
+        public void ClientHeartbeatTimeoutDetectsSilentDisconnectAndBeginsReconnect()
+        {
+            using (var fixture = new Fixture())
+            {
+                var client = Target("Mirror.NetworkClient");
+                var stateField = client.GetField("connectState", Statics);
+                var originalState = stateField.GetValue(null);
+                var originalConnection = ReadMember(client, null, "connection");
+                var connection = Activator.CreateInstance(Target("Mirror.NetworkConnectionToServer"));
+                int disconnected = 0;
+                Subscribe(fixture.Runtime, "LocalClientDisconnected", (Action)(() => disconnected++));
+                try
+                {
+                    stateField.SetValue(null, Enum.Parse(stateField.FieldType, "Connected"));
+                    SetMember(client, null, "connection", connection);
+                    SetMember(connection.GetType(), connection, "lastMessageTime", 10f);
+
+                    Call(fixture.Runtime, "MonitorHeartbeats", 1f);
+                    Assert.That(Read(fixture.Runtime, "ClientSilentSeconds"), Is.EqualTo(0f));
+                    Call(fixture.Runtime, "MonitorHeartbeats", 3f);
+                    Assert.That(Read(fixture.Runtime, "IsClientLinkSuspectedDead"), Is.False);
+                    // 收到新消息刷新 lastMessageTime 后，静默计时清零。
+                    SetMember(connection.GetType(), connection, "lastMessageTime", 12f);
+                    Call(fixture.Runtime, "MonitorHeartbeats", 2f);
+                    Assert.That(Read(fixture.Runtime, "ClientSilentSeconds"), Is.EqualTo(0f));
+
+                    // 持续静默超过 4 秒后标记疑似失联，但尚未达到 15 秒自动断线阈值。
+                    Call(fixture.Runtime, "MonitorHeartbeats", 4.5f);
+                    Assert.That(Read(fixture.Runtime, "IsClientLinkSuspectedDead"), Is.True);
+                    Assert.That(disconnected, Is.Zero);
+
+                    // 累积达到 15 秒后自动判定客户端掉线并转入原身份重连，不解散原房间。
+                    Call(fixture.Runtime, "MonitorHeartbeats", 11f);
+                    Assert.That(disconnected, Is.EqualTo(1));
+                    Assert.That(Read(fixture.Runtime, "IsReconnectingClient"), Is.True);
+                    Assert.That(fixture.Terminal, Is.Zero);
+                    Assert.That(fixture.Disbanded, Is.Zero);
+                    Assert.That(fixture.Leaves, Is.Zero);
+                    Assert.That(Call(fixture.Room, "GetCurrentRoom"), Is.Not.Null);
+                }
+                finally
+                {
+                    stateField.SetValue(null, originalState);
+                    SetMember(client, null, "connection", originalConnection);
+                }
+            }
+        }
+
+        [Test]
+        public void ManualReconnectBreaksStaleSilentLinkImmediatelyWithoutDeadlockingCoordinatedRequest()
+        {
+            var group = typeof(ConfirmedSimulationRecoveryTests).GetMethod("CreateGroup", Statics).Invoke(null, new object[] { false });
+            var sessions = (GameSession[])Get(group, "Sessions");
+            var registries = (EffectRegistry[])Get(group, "Registries");
+            var coordinators = (DeterministicSimulationCoordinator[])Get(group, "Coordinators");
+            using (var fixture = new Fixture(false, sessions[1].State.GameId, true))
+            {
+                var client = Target("Mirror.NetworkClient");
+                var stateField = client.GetField("connectState", Statics);
+                var originalState = stateField.GetValue(null);
+                var originalConnection = ReadMember(client, null, "connection");
+                var connection = Activator.CreateInstance(Target("Mirror.NetworkConnectionToServer"));
+                object transport = fixture.Root.AddComponent(Target("YC.Infrastructure.Multiplayer.MirrorCommandTransport"));
+                ConfigureTransport(transport, fixture, sessions[1], registries[1], coordinators[1], false);
+                try
+                {
+                    stateField.SetValue(null, Enum.Parse(stateField.FieldType, "Connected"));
+                    SetMember(client, null, "connection", connection);
+                    SetMember(connection.GetType(), connection, "lastMessageTime", 20f);
+                    Set(transport, "checkpointHostConnection", connection);
+                    Set(transport, "checkpointInstallationSent", true);
+                    Set(transport, "clientConnectionToken", "stale-link-token");
+
+                    // 静默超过疑似失联阈值时点击“重新连接”，必须直接断开死链路进入重连，不能卡死在协商等待。
+                    Call(fixture.Runtime, "MonitorHeartbeats", 0.1f);
+                    Call(fixture.Runtime, "MonitorHeartbeats", 4.5f);
+                    Assert.That(Read(fixture.Runtime, "IsClientLinkSuspectedDead"), Is.True);
+                    Assert.That(Read(transport, "CanRequestLocalConnectionRecovery"), Is.True);
+                    Assert.That(Call(transport, "TryRequestLocalConnectionRecovery"), Is.True);
+                    Assert.That(Read(transport, "IsCoordinatedReconnectPending"), Is.False);
+                    Assert.That(Read(fixture.Runtime, "IsReconnectingClient"), Is.True);
+                    Assert.That(fixture.Terminal, Is.Zero);
+                    Assert.That(fixture.Disbanded, Is.Zero);
+                }
+                finally
+                {
+                    Call(transport, "Shutdown");
+                    stateField.SetValue(null, originalState);
+                    SetMember(client, null, "connection", originalConnection);
+                }
+            }
+        }
+
+        [Test]
+        public void CoordinatedReconnectPendingBreaksOutWhenLinkBecomesSilent()
+        {
+            var group = typeof(ConfirmedSimulationRecoveryTests).GetMethod("CreateGroup", Statics).Invoke(null, new object[] { false });
+            var sessions = (GameSession[])Get(group, "Sessions");
+            var registries = (EffectRegistry[])Get(group, "Registries");
+            var coordinators = (DeterministicSimulationCoordinator[])Get(group, "Coordinators");
+            using (var fixture = new Fixture(false, sessions[1].State.GameId, true))
+            {
+                var client = Target("Mirror.NetworkClient");
+                var stateField = client.GetField("connectState", Statics);
+                var originalState = stateField.GetValue(null);
+                var originalConnection = ReadMember(client, null, "connection");
+                var connection = Activator.CreateInstance(Target("Mirror.NetworkConnectionToServer"));
+                object transport = fixture.Root.AddComponent(Target("YC.Infrastructure.Multiplayer.MirrorCommandTransport"));
+                ConfigureTransport(transport, fixture, sessions[1], registries[1], coordinators[1], false);
+                try
+                {
+                    stateField.SetValue(null, Enum.Parse(stateField.FieldType, "Connected"));
+                    SetMember(client, null, "connection", connection);
+                    SetMember(connection.GetType(), connection, "lastMessageTime", 30f);
+                    Set(transport, "checkpointHostConnection", connection);
+                    Set(transport, "checkpointInstallationSent", true);
+                    Set(transport, "clientConnectionToken", "pending-coordinated-token");
+                    Set(transport, "coordinatedReconnectRequest", Guid.NewGuid().ToString("N"));
+                    Set(transport, "coordinatedReconnectDeadline", Time.unscaledTime + 12f);
+
+                    Assert.That(Read(transport, "IsCoordinatedReconnectPending"), Is.True);
+                    Call(fixture.Runtime, "MonitorHeartbeats", 0.1f);
+                    Call(fixture.Runtime, "MonitorHeartbeats", 4.5f);
+                    Call(transport, "Update");
+
+                    Assert.That(Read(transport, "IsCoordinatedReconnectPending"), Is.False);
+                    Assert.That(Read(fixture.Runtime, "IsReconnectingClient"), Is.True);
+                    Assert.That(fixture.Terminal, Is.Zero);
+                }
+                finally
+                {
+                    Call(transport, "Shutdown");
+                    stateField.SetValue(null, originalState);
+                    SetMember(client, null, "connection", originalConnection);
+                }
+            }
+        }
+
+        [Test]
+        public void ServerHeartbeatTimeoutDisconnectsSilentRemoteClientAndPreservesActiveClient()
+        {
+            using (var fixture = new Fixture(true))
+            {
+                var server = Target("Mirror.NetworkServer");
+                var connections = (IDictionary)ReadMember(server, null, "connections");
+                var silentConn = CreateConnection(201);
+                var activeConn = CreateConnection(202);
+                SetMember(server, null, "active", true);
+                connections.Add(201, silentConn);
+                connections.Add(202, activeConn);
+                try
+                {
+                    SetMember(silentConn.GetType(), silentConn, "lastMessageTime", 50f);
+                    SetMember(activeConn.GetType(), activeConn, "lastMessageTime", 50f);
+
+                    Call(fixture.Runtime, "MonitorHeartbeats", 0.1f);
+                    Call(fixture.Runtime, "MonitorHeartbeats", 10f);
+                    SetMember(activeConn.GetType(), activeConn, "lastMessageTime", 60f);
+                    Call(fixture.Runtime, "MonitorHeartbeats", 9f);
+
+                    var queued = (IEnumerable<int>)Get(fixture.Runtime, "pendingServerDisconnects");
+                    Assert.That(queued.ToArray(), Is.EqualTo(new[] { 201 }));
+                }
+                finally
+                {
+                    connections.Remove(201);
+                    connections.Remove(202);
+                    SetMember(server, null, "active", false);
+                }
+            }
+        }
+
         private static DeterministicSimulationCoordinator ConfigureTransport(object transport, Fixture fixture, GameSession session, EffectRegistry registry,
             DeterministicSimulationCoordinator coordinator, bool host)
         {

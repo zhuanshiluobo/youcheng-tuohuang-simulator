@@ -89,13 +89,15 @@ namespace YC.Application.Sessions
         public const string DefaultDifficultyId = "normal";
         public const string DefaultRouteStyleId = "auto";
         public const string DefaultRelationStyleId = "balanced";
+        public const bool RouteStyleSelectable = false;
+        public const bool RelationStyleSelectable = false;
         public const int MaxDisplayNameLength = 24;
 
         private static readonly BotOptionDescriptor[] DifficultyList =
         {
             new BotOptionDescriptor("easy", "简单", "保留较多容错与失误波动，适合新手练习"),
             new BotOptionDescriptor("normal", "标准", "采用最新多模式估值与动态规划，保留适度随机波动"),
-            new BotOptionDescriptor("hard", "困难", "采用最新多模式训练策略与终局转化，无随机波动，优先高收益连携与抢点")
+            new BotOptionDescriptor("hard", "困难", "采用最新多模式全回合策略与企业样式协同，无随机波动，优先高收益连携与抢点")
         };
 
         private static readonly BotOptionDescriptor[] RouteStyleList =
@@ -116,16 +118,8 @@ namespace YC.Application.Sessions
         {
             new BotEffectValueDescriptor("influence.place", "放置影响力", 10.0, 0.0, 100.0, "放置 1 枚影响力的基准参考估值"),
             new BotEffectValueDescriptor("influence.remove", "移除影响力", 9.0, 0.0, 100.0, "移除 1 枚影响力的基准参考估值"),
-            new BotEffectValueDescriptor("influence.replace", "替换影响力", 17.0, 0.0, 100.0, "整体替换 1 枚影响力的基准参考估值"),
-            new BotEffectValueDescriptor("influence.move", "移动影响力", 5.0, 0.0, 100.0, "移动 1 枚影响力的基准参考估值"),
-            new BotEffectValueDescriptor("action.main", "主要行动", 20.0, 0.0, 100.0, "1 次主要行动通用参考估值"),
-            new BotEffectValueDescriptor("enterprise.upgrade", "企业升级", 10.0, 0.0, 100.0, "1 次企业升级基准参考估值"),
-            new BotEffectValueDescriptor("enterprise.special", "企业特效", 14.0, 0.0, 100.0, "1 次企业特效静态参考估值"),
-            new BotEffectValueDescriptor("character.cover", "盖放角色牌", 25.0, 0.0, 100.0, "盖放 1 张角色牌的基准参考估值"),
-            new BotEffectValueDescriptor("event.green", "绿色事件", 9.5, 0.0, 100.0, "绿色事件牌整体收益参考估值"),
-            new BotEffectValueDescriptor("event.yellow", "黄色事件", 15.0, 0.0, 100.0, "黄色事件牌整体收益参考估值"),
-            new BotEffectValueDescriptor("event.red", "红色事件", 19.5, 0.0, 100.0, "红色事件牌整体收益参考估值"),
-            new BotEffectValueDescriptor("facility.build", "建设设施", 30.0, 0.0, 100.0, "1 次设施建设（含宣告分预期）参考估值")
+            new BotEffectValueDescriptor("influence.move", "调度影响力", 5.0, 0.0, 100.0, "调度 1 枚影响力的基准参考估值"),
+            new BotEffectValueDescriptor("influence.replace", "替换影响力", 17.0, 0.0, 100.0, "整体替换 1 枚影响力的基准参考估值")
         };
 
         public static IReadOnlyList<BotOptionDescriptor> DifficultyOptions => DifficultyList;
@@ -194,6 +188,16 @@ namespace YC.Application.Sessions
                 normalized = null;
                 error = $"未知人机交互风格: {candidate.RelationStyleId}";
                 return false;
+            }
+
+            if (!RouteStyleSelectable)
+            {
+                candidate.RouteStyleId = DefaultRouteStyleId;
+            }
+
+            if (!RelationStyleSelectable)
+            {
+                candidate.RelationStyleId = DefaultRelationStyleId;
             }
 
             var cleanedOverrides = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -323,16 +327,16 @@ namespace YC.Application.Sessions
         {
             if (profile == null)
             {
-                return "标准 · 自动搭配";
+                return RouteStyleSelectable ? "标准 · 自动搭配" : "人机｜标准";
             }
 
             var diff = GetDifficultyName(profile.DifficultyId);
-            var route = GetRouteStyleName(profile.RouteStyleId);
-            var relation = GetRelationStyleName(profile.RelationStyleId);
             var customCount = profile.EffectValueOverrides == null ? 0 : profile.EffectValueOverrides.Count;
-            return customCount > 0
-                ? $"人机｜{diff}·{route}·{relation}·自定义{customCount}项"
-                : $"人机｜{diff}·{route}·{relation}";
+            var parts = new List<string> { diff };
+            if (RouteStyleSelectable) parts.Add(GetRouteStyleName(profile.RouteStyleId));
+            if (RelationStyleSelectable) parts.Add(GetRelationStyleName(profile.RelationStyleId));
+            if (customCount > 0) parts.Add($"自定义{customCount}项");
+            return "人机｜" + string.Join("·", parts);
         }
 
         private static BotOptionDescriptor FindOption(IEnumerable<BotOptionDescriptor> list, string id)

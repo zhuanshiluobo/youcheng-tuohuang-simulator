@@ -1,0 +1,169 @@
+{
+  "definitionId": "diy.operator_cards.amiya",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "“阿米娅”",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/amiya.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.amiya.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.amiya.strategy",
+      "script": "lua/characters/amiya.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:amiya.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.amiya.tactic",
+      "mode": "tactic",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.amiya.tactic",
+      "script": "lua/characters/amiya.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:amiya.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.amiya",
+    "cardId": "diy.operator_cards.amiya",
+    "name": "“阿米娅”",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.amiya.strategy",
+    "tacticAbilityId": "diy.operator_cards.amiya.tactic",
+    "strategyName": "尽头重现",
+    "tacticName": "昔日道标"
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.amiya.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.amiya",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.amiya.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.amiya",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.amiya"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.amiya.tactic.observe",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.amiya.tactic.observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_hand",
+        "core.zone.character_discard",
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "RoundEnded"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.amiya.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.amiya.strategy.observe",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.amiya.strategy.observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_hand",
+        "core.zone.character_discard",
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "CharacterCoverCompleted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.amiya.strategy",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.amiya.tactic.observe",
+      "version": "1.0.0",
+      "script": "lua/characters/amiya.tactic.lua",
+      "completionHandlerId": "diy.operator_cards.amiya.tactic.observe.completed"
+    },
+    {
+      "handlerId": "diy.operator_cards.amiya.strategy.observe",
+      "version": "1.0.0",
+      "script": "lua/characters/amiya.strategy.lua",
+      "completionHandlerId": ""
+    }
+  ]
+}

@@ -83,8 +83,8 @@ namespace YC.Infrastructure.Multiplayer
         }
 
         public Task<RoomState> CreateRoomFromSnapshotAsync(RoomState source) => Open(true, null, source, null);
-        // 单次进房总预算：各阶段独立超时累加最坏可达 80~100s，超出预算立即收束并报告最后阶段。
-        internal const int JoinBudgetMs = 50_000;
+        // 单次进房总预算：覆盖登录/查房短重试与弱网建链，超出预算立即收束并报告最后阶段。
+        internal const int JoinBudgetMs = 60_000;
         public async Task<RoomState> JoinRoomAsync(string id, string name)
         {
             var join = Open(false, NormalizeRoomInput(id), null, null);
@@ -614,10 +614,21 @@ namespace YC.Infrastructure.Multiplayer
                 if (SameMembership()) runtime.ConfigureEosClientReconnect(game, owner.ToString(), SameMembership);
             }
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-            else if (steam?.Joined == true && seat.OperatorId == "steam:" + steam.Local &&
-                room.Seats.Exists(s => s.PlayerId == room.HostPlayerId && s.OperatorId == "steam:" + steam.Owner))
+            else if (steam?.Joined == true && steam.OwnerPresent && steam.RoomId == room.RoomId &&
+                seat.OperatorId == "steam:" + steam.Local && HasMatchingSteamCrossplayHost(room, steam.Owner))
                 runtime.ConfigureSteamClientReconnect(steam.LobbyId, steam.Owner, steam.Local, game);
 #endif
+        }
+
+        internal static bool HasMatchingSteamCrossplayHost(RoomState currentRoom, ulong steamOwner)
+        {
+            if (currentRoom == null || steamOwner == 0 || currentRoom.Seats == null) return false;
+            var hostSeat = currentRoom.Seats.Find(s => s != null && s.PlayerId == currentRoom.HostPlayerId);
+            if (hostSeat == null || string.IsNullOrEmpty(hostSeat.OperatorId)) return false;
+            if (hostSeat.OperatorId.StartsWith("steam:", StringComparison.Ordinal))
+                return hostSeat.OperatorId == "steam:" + steamOwner;
+            // 跨端双通道房主在房间状态中以 EOS PUID 作为权威身份，Steam 大厅房主已在调用处核验匹配同一房间号。
+            return hostSeat.OperatorId.StartsWith("eos:", StringComparison.Ordinal);
         }
 
         private void OnSnapshot(RoomState snapshot)

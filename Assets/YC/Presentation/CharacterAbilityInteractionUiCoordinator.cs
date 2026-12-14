@@ -610,6 +610,8 @@ namespace YC.Presentation
             {
                 return CharacterCardDisplayOrder.ResolveDefinition(state, ResolveCandidateDefinition(projection, id, visible));
             });
+            displayRequest = FacilityCardDisplayOrder.ForDisplay(state, visible?.ItemZones, displayRequest,
+                id => ResolveCandidateDefinition(displayRequest, id, visible));
             EffectDialogSelectionSpec specification = null;
             specification = new EffectDialogSelectionSpec
             {
@@ -857,6 +859,11 @@ namespace YC.Presentation
             inFlightPlayerId = command.PlayerId;
             inFlightCommandId = command.CommandId;
             ClearInfluenceMoveDraft();
+            if (ownsUseSelection)
+            {
+                ownsUseSelection = false;
+                ClearUseSelection?.Invoke();
+            }
             ownsPresentation = false;
             dialog.Hide();
             clearHighlights();

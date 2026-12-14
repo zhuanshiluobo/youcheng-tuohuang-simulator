@@ -34,6 +34,7 @@ namespace YC.Presentation
         [SerializeField] private Text cancelLabel;
         [SerializeField] private string inspectTitle = "卡牌详情";
         [SerializeField] private string useTitle = "使用角色牌";
+        [SerializeField] private string secondModeTitle = "可继续使用第二效果";
         [SerializeField] private string quickActionTitle = "使用快速行动";
         [SerializeField] private string useHint = "";
         [SerializeField] private string plotUnavailableFormat = "计谋：{0}";
@@ -68,6 +69,7 @@ namespace YC.Presentation
         public Button CancelButton => cancelButton;
         public string CancelButtonText => cancelButtonText;
         public string DeclineSecondModeButtonText => declineSecondModeButtonText;
+        public string SecondModeTitle => secondModeTitle;
         public string QuickActionTitle => quickActionTitle;
         public string QuickActionConfirmButtonText => quickActionConfirmButtonText;
         public string QuickActionDeclineButtonText => quickActionDeclineButtonText;
@@ -224,6 +226,14 @@ namespace YC.Presentation
             RefreshSubmissionAvailability(true);
             hintDocumentView?.ClearBinding();
             hint.text = string.Empty;
+        }
+
+        public void SetTitleText(string titleOverride)
+        {
+            if (title != null)
+            {
+                title.text = string.IsNullOrEmpty(titleOverride) ? useTitle : titleOverride;
+            }
         }
 
         public void SetCancelButtonText(string labelOverride)

@@ -1,0 +1,118 @@
+{
+  "format": "nomadcity.diy",
+  "schemaVersion": 1,
+  "packId": "diy.entrepreneur.magallan",
+  "version": "0.1.0",
+  "displayName": "麦哲伦企业家扩展",
+  "author": "天箫殒没",
+  "description": "收录新企业家「薇恩塔·麦哲伦」（作者：天箫殒没）。需要企业家模式与感染者扩展。",
+  "contentApiVersion": 1,
+  "requiredCapabilities": [
+    "diy.pack.v1",
+    "diy.rule_bindings.candidate.v1",
+    "diy.rule_bindings.cleanup.v1",
+    "diy.rule_bindings.events.v1",
+    "diy.rule_bindings.completed.v1",
+    "diy.rule_bindings.dispatch.v1"
+  ],
+  "dependencies": [
+    {
+      "packId": "core",
+      "versionRange": ">=2.2.0 <3.0.0"
+    }
+  ],
+  "expansions": [
+    {
+      "expansionId": "diy.entrepreneur.magallan.vienta",
+      "displayName": "薇恩塔·麦哲伦",
+      "description": "加入企业家「薇恩塔·麦哲伦」（作者：天箫殒没），需要企业家模式与感染者扩展。",
+      "details": "作者：天箫殒没\n新增企业家：薇恩塔·麦哲伦\n核心机制：初始拥有5个腾龙（冷钢银灰方块），作为影响力部署在地图上时称为无人机（默认上限3个，5B可提升至4个）；被移除或替换后放回游戏盒。包含第1、3（三选一）、5、7回合共9张抉择指令卡。",
+      "applicableModes": [
+        "entrepreneur"
+      ],
+      "requires": [
+        "infected"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.candidate.v1",
+        "diy.rule_bindings.cleanup.v1",
+        "diy.rule_bindings.events.v1",
+        "diy.rule_bindings.completed.v1",
+        "diy.rule_bindings.dispatch.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.place_slot",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.place.slot",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.move_dest",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.destination",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.remove_target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.remove.target",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.move_source",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.source",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.replace_target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.replace.target",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.operator_dispatch",
+          "eventType": "OperatorDispatchStarting",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.magallan.binding.cleanup",
+          "eventType": "PlayerCleanupStarted",
+          "script": "lua/magallan_rules.lua",
+          "version": "1.0.0",
+          "completion": {
+            "handlerId": "diy.entrepreneur.magallan.binding.cleanup.completed",
+            "script": "lua/magallan_rules.lua",
+            "version": "1.0.0"
+          }
+        }
+      ]
+    }
+  ],
+  "definitions": [
+    "component/tenglong_marker.json",
+    "entrepreneur/round.V.1.json",
+    "entrepreneur/round.V.3.json",
+    "entrepreneur/round.V.5.json",
+    "entrepreneur/round.V.7.json",
+    "entrepreneur/ability.V00.json"
+  ],
+  "setupRecipes": [
+    "recipes/magallan.json"
+  ],
+  "presentation": {
+    "schemaVersion": 1,
+    "texts": [
+      "presentation/zh-CN.json"
+    ],
+    "icons": "presentation/icons.json",
+    "defaults": "presentation/defaults.json"
+  }
+}

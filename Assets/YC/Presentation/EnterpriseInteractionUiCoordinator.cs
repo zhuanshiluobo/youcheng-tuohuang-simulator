@@ -41,12 +41,45 @@ namespace YC.Presentation
         private static bool Handles(string type, string prompt) => type == "setup.enterprise.choose" || type == "setup.department.choose" ||
             type == "enterprise.department" || type == "enterprise.special" || type == "enterprise.special.group" || type == "enterprise.special.order" ||
             IsUpgradeType(type) || type == "lua.choice" && prompt == "enterprise.choose_distinct";
-        public bool CanRender(InteractionRequestProjection request) => request != null && request.VisibleToViewer && request.Status == "open" &&
-            request.AnsweringPlayerId == player() && Handles(request.InteractionTypeId, request.PromptKey) && adapter.VisibleView() != null;
+        private bool IsEnterpriseBoardChoice(InteractionRequestProjection request, GameStateView view)
+        {
+            if (request == null || view == null || adapter.Definitions == null ||
+                (request.InteractionTypeId != "lua.choice" && request.InteractionTypeId != "effect.choice.execute") ||
+                request.CandidateIds == null || request.CandidateIds.Count == 0)
+                return false;
+            foreach (var id in request.CandidateIds)
+            {
+                if (string.IsNullOrEmpty(id)) return false;
+                var item = view.ItemZones?.Items?.Find(value => value.ItemId == id);
+                string definitionId = item?.DefinitionId ?? GameplayExpansionUi.CandidateDefinition(request, id);
+                if (string.IsNullOrEmpty(definitionId) || adapter.Definitions.FindEnterprise(definitionId) == null)
+                    return false;
+            }
+            return true;
+        }
+        private bool Handles(InteractionRequestProjection request, GameStateView view) =>
+            request != null && (Handles(request.InteractionTypeId, request.PromptKey) || IsEnterpriseBoardChoice(request, view));
+        public bool CanRender(InteractionRequestProjection request)
+        {
+            if (request == null || !request.VisibleToViewer || request.Status != "open" ||
+                request.AnsweringPlayerId != player()) return false;
+            var view = adapter.VisibleView();
+            return view != null && Handles(request, view);
+        }
         private InteractionRequestProjection Current()
         {
-            var request = requests()?.FirstOrDefault(value => value.Status == "open" && value.AnsweringPlayerId == player() && Handles(value.InteractionTypeId, value.PromptKey));
-            return request == null ? null : InteractionRequestProjector.ProjectForPlayer(request, player());
+            var view = adapter.VisibleView();
+            var list = requests?.Invoke();
+            if (view == null || list == null) return null;
+            int viewer = player();
+            foreach (var value in list)
+            {
+                if (value == null || value.Status != "open" || value.AnsweringPlayerId != viewer) continue;
+                var projected = InteractionRequestProjector.ProjectForPlayer(value, viewer);
+                if (projected != null && projected.VisibleToViewer && Handles(projected, view))
+                    return projected;
+            }
+            return null;
         }
         private bool IsCurrent(InteractionRequestProjection request)
         {
@@ -88,6 +121,10 @@ namespace YC.Presentation
             bool isDepartment = request.InteractionTypeId == "enterprise.department" || request.InteractionTypeId == "setup.department.choose";
             bool special = request.InteractionTypeId == "enterprise.special" || request.InteractionTypeId == "enterprise.special.order";
             bool upgrade = IsUpgradeType(request.InteractionTypeId) || request.InteractionTypeId == "lua.choice" && request.PromptKey == "enterprise.choose_distinct";
+            bool boardChoice = IsEnterpriseBoardChoice(request, view) && request.InteractionTypeId != "setup.enterprise.choose";
+            string promptContext = boardChoice && hud != null && hud.Frame != null && request.Presentation?.Prompt != null
+                ? adapter.ResolveGameplayText(request.Presentation.Prompt)?.ToPlainText()
+                : null;
             var result = new EnterpriseSelectionProjection { RequestId = request.InteractionId, Revision = request.StateRevision,
                 GameId = view.GameId, ViewerPlayerId = view.ViewerPlayerId, OwnerEffectId = request.OwnerEffectId,
                 CandidateSetId = request.CandidateSetId, RequestContract = InteractionCommandIntent.ContractKey(request),
@@ -96,7 +133,9 @@ namespace YC.Presentation
                 Mode = special ? EnterpriseSelectionMode.Effect : isDepartment ? request.InteractionTypeId == "setup.department.choose"
                     ? EnterpriseSelectionMode.InitialDepartment : EnterpriseSelectionMode.SwitchDepartment : EnterpriseSelectionMode.Company,
                 Context = special ? adapter.Copy.SpecialContext : isDepartment ? request.InteractionTypeId == "setup.department.choose"
-                    ? adapter.Copy.InitialDepartmentContext : adapter.Copy.SwitchDepartmentContext : upgrade ? string.Empty : adapter.Copy.InitialEnterpriseContext };
+                    ? adapter.Copy.InitialDepartmentContext : adapter.Copy.SwitchDepartmentContext :
+                    !string.IsNullOrEmpty(promptContext) ? promptContext :
+                    upgrade || boardChoice ? string.Empty : adapter.Copy.InitialEnterpriseContext };
             var boardList = new Dictionary<string, EnterpriseBoardProjection>();
             var targets = new List<EnterpriseSelectionTarget>();
             var specials = special ? GameplayExpansionUi.SpecialCandidates(request) : null;

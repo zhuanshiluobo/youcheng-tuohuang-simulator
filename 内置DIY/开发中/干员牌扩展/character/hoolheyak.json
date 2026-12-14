@@ -1,0 +1,113 @@
+{
+  "definitionId": "diy.operator_cards.hoolheyak",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "霍尔海雅",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/hoolheyak.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.hoolheyak.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.hoolheyak.strategy",
+      "script": "lua/characters/hoolheyak.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.hoolheyak.strategy.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:hoolheyak.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.hoolheyak.tactic",
+      "mode": "tactic",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.hoolheyak.tactic",
+      "script": "lua/characters/hoolheyak.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:hoolheyak.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.hoolheyak",
+    "cardId": "diy.operator_cards.hoolheyak",
+    "name": "霍尔海雅",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.hoolheyak.strategy",
+    "tacticAbilityId": "diy.operator_cards.hoolheyak.tactic",
+    "strategyName": "文献顾问",
+    "tacticName": "博览风云"
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.hoolheyak.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.hoolheyak",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.hoolheyak.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.hoolheyak",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.hoolheyak"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

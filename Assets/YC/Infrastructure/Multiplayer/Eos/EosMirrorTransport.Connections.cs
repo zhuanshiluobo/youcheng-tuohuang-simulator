@@ -18,8 +18,9 @@ namespace YC.Infrastructure.Multiplayer
         private readonly Dictionary<ProductUserId, long> preAccepted = new Dictionary<ProductUserId, long>();
         internal const long PreAcceptTimeoutMs = SeatAdmissionTimeoutMs;
         private readonly Stopwatch roomClock = new Stopwatch();
-        private long nextRosterRead, rosterDeadline;
+        private long nextRosterRead, rosterDeadline, nextServerRosterRefresh;
         private int pendingRosterIntervalMs = 150;
+        private const long ServerRosterRefreshIntervalMs = 1_500;
         private RelayControl activeRelayPolicy = RelayControl.AllowRelays;
         private bool relayUpgradeAttempted;
         private ulong requestNotification, establishedNotification, interruptedNotification, closedNotification;
@@ -76,7 +77,7 @@ namespace YC.Infrastructure.Multiplayer
             requestNotification = establishedNotification = interruptedNotification = closedNotification = 0;
             pendingMembers.Clear();
             preAccepted.Clear();
-            nextRosterRead = rosterDeadline = 0;
+            nextRosterRead = rosterDeadline = nextServerRosterRefresh = 0;
             pendingRosterIntervalMs = 150;
             relayUpgradeAttempted = false;
             roomClock.Reset();
@@ -93,15 +94,26 @@ namespace YC.Infrastructure.Multiplayer
                 activeRelayPolicy = RelayControl.ForceRelays;
                 Debug.Log($"[EOS P2P] 直连探测超过 {RelayUpgradeDelayMs}ms 未建链，自动切换 ForceRelays 房间={cookie}");
                 HandshakeProgress?.Invoke("直连探测较慢，正在切换 EOS 中继连接…");
-                // SetRelayControl 只对新建 P2P 连接生效：关闭在途 ICE 会话并重新接纳，再用可靠投递补发 Hello。
-                if (client != null && lobby.Owner != null)
+                // SetRelayControl 只对新建 P2P 连接生效：关闭在途 ICE 会话并用新握手号重建未发布 Peer，避免撞上房主侧已退休的旧握手号。
+                if (client != null && !client.Published && lobby.Owner != null)
                 {
+                    var stale = client;
+                    peers.Remove(stale.User);
+                    connections.Remove(stale.Id);
+                    client = null;
                     var close = new CloseConnectionOptions { LocalUserId = lobby.Session.LocalUserId, RemoteUserId = lobby.Owner, SocketId = socket };
                     p2p.CloseConnection(ref close);
                     accepted.Remove(lobby.Owner);
                     RefreshMembers();
+                    uint nextAttempt = NextAttempt(stale.Attempt);
+                    client = AddPeer(lobby.Owner, nextAttempt);
+                    client.SendHello();
+                    Debug.Log($"[EOS KCP] 切换中继后使用新握手号重建握手 旧={stale.Attempt:x8} 新={nextAttempt:x8}");
                 }
-                client?.ReplayOpeningHelloForRelay();
+                else
+                {
+                    client?.ReplayOpeningHelloForRelay();
+                }
             }
             else
             {
@@ -200,6 +212,19 @@ namespace YC.Infrastructure.Multiplayer
             if (hasRequest && pendingRosterIntervalMs < 1000)
                 pendingRosterIntervalMs = Math.Min(1000, pendingRosterIntervalMs * 2);
             lobby.TryReadRoster();
+            if (hasRequest && now >= nextServerRosterRefresh)
+            {
+                bool stillMissing = false;
+                foreach (var pending in pendingMembers)
+                {
+                    if (!lobby.Members.Contains(pending)) { stillMissing = true; break; }
+                }
+                if (stillMissing)
+                {
+                    nextServerRosterRefresh = now + ServerRosterRefreshIntervalMs;
+                    lobby.TryRefreshRosterFromServer();
+                }
+            }
         }
 
         private void OnEstablished(ref OnPeerConnectionEstablishedInfo info)
@@ -223,7 +248,9 @@ namespace YC.Infrastructure.Multiplayer
         private void OnInterrupted(ref OnPeerConnectionInterruptedInfo info)
         {
             if (lobby == null || !ReferenceEquals(info.ClientData, lobby)) return;
-            Debug.LogWarning($"[EOS P2P] 线路中断，等待恢复 {ConnectionLabel(info.RemoteUserId)} 房间耗时={roomClock.ElapsedMilliseconds}ms");
+            var remote = info.RemoteUserId;
+            Debug.LogWarning($"[EOS P2P] 线路中断，等待恢复 {ConnectionLabel(remote)} 房间耗时={roomClock.ElapsedMilliseconds}ms");
+            if (remote != null && peers.TryGetValue(remote, out var peer)) peer.WaitForRecoveryAfterInterrupted();
         }
 
         private void OnClosed(ref OnRemoteConnectionClosedInfo info)
@@ -231,7 +258,11 @@ namespace YC.Infrastructure.Multiplayer
             if (lobby == null || !ReferenceEquals(info.ClientData, lobby)) return;
             var remote = info.RemoteUserId;
             Debug.LogWarning($"[EOS P2P] 线路已关闭 {ConnectionLabel(remote)} 原因={info.Reason} 房间耗时={roomClock.ElapsedMilliseconds}ms");
-            if (remote != null && peers.TryGetValue(remote, out var peer)) peer.WaitForRecoveryAfterClose();
+            if (remote != null && peers.TryGetValue(remote, out var peer))
+            {
+                peer.WaitForRecoveryAfterClose();
+                peer.PromoteNextSendReliable();
+            }
             // SendPacket 禁用了自动接纳：底层连接关闭后必须重新 AcceptConnection，宽限期内才能真正自愈。
             if (remote == null || lobby == null || !accepted.Contains(remote)) return;
             if (lobby.Members.Contains(remote))

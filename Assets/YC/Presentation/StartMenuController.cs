@@ -202,9 +202,9 @@ namespace YC.Presentation
             {
                 return;
             }
-            if (!LocalMirrorTestMode.IsEnabled && OnlineRoomServiceProvider.UseEos)
+            if (!LocalMirrorTestMode.IsEnabled && OnlineRoomServiceProvider.UseEos && !UnityEngine.Application.isBatchMode)
             {
-                MirrorNetworkRuntime.Instance?.WarmupEosSession();
+                MirrorNetworkRuntime.Ensure().WarmupEosSession();
             }
             if (TryStartDevLocalMirrorFromCommandLine())
             {
@@ -909,8 +909,8 @@ namespace YC.Presentation
             roomStatusText = panel.StatusText;
             roomStatusText.text = string.Empty;
             panel.ShowConnectionType(LocalMirrorTestMode.IsEnabled, OnlineRoomServiceProvider.UseEos);
-            if (!LocalMirrorTestMode.IsEnabled && OnlineRoomServiceProvider.UseEos)
-                MirrorNetworkRuntime.Instance?.WarmupEosSession();
+            if (!LocalMirrorTestMode.IsEnabled && OnlineRoomServiceProvider.UseEos && !UnityEngine.Application.isBatchMode)
+                MirrorNetworkRuntime.Ensure().WarmupEosSession();
         }
 
         private async void ConnectToRoom()
@@ -1122,7 +1122,7 @@ namespace YC.Presentation
                 catch (Exception error) when (error is InvalidDataException || error is IOException || error is UnauthorizedAccessException)
                 { SetRoomStatus(string.Format(savedGameplayWriteFailedFormat, error.Message)); return; }
                 bool botsCleared = hadBots && view.RoomPanel.DisplayedRoom != null && !view.RoomPanel.DisplayedRoom.Seats.Exists(s => s != null && s.IsBot);
-                if (botsCleared) SetRoomStatus("企业家模式不支持人机，已自动移除人机座位。");
+                if (botsCleared) SetRoomStatus("当前模式不支持人机，已自动移除人机座位。");
                 else if (removedCaption != null) SetRoomStatus(removedCaption);
                 else if (!string.IsNullOrEmpty(selectedModeDescription)) SetRoomStatus(selectedModeDescription);
             });

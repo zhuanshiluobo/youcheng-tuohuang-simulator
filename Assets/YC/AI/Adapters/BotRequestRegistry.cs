@@ -102,6 +102,7 @@ namespace YC.AI.Adapters
             Add("effect.effects.allocate", "allocation_sequence_v1", "owner", "effect.allocate");
             Add("effect.quantity.choose", "bounded_amount", "owner", "effect.quantity");
             Add("effect.choice.execute", "candidate_id", "owner", "effect.choice");
+            Add("effect.main_action.select_entry", "candidate_id", "owner", "main_action", decline: true);
             Add("character.card.mode", "candidate_id", "owner", "effect.choice", decline: true);
             Add("lua.choice", "candidate_id", "owner", "effect.choice");
             Add("effect.condition.confirm", "boolean_accept", "owner", "effect.condition", decline: true);

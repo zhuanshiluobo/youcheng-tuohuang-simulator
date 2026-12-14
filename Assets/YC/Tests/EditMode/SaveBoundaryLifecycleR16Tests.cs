@@ -355,6 +355,131 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void UnpermittedStaleWindowSaveCandidateDoesNotDeadlockLaterConfirmedSavePoints()
+        {
+            using var group = new NetworkGroup("r16-stale-candidate-no-deadlock", Payment, hostOwnsWindow: false, windowVersion: 2);
+            var hostPoints = new List<SimulationWindowSavePoint>();
+            var actorPoints = new List<SimulationWindowSavePoint>();
+            group.Host.AutomaticSavePointConfirmed += hostPoints.Add;
+            group.Actor.AutomaticSavePointConfirmed += actorPoints.Add;
+
+            // 先完成一个真实独占窗口并确认，拿到合法固定点作为队头残留候选的构造素材。
+            group.Invoke("r16.stale.invoke");
+            group.AnswerAll("r16.stale.answer.");
+            group.End("r16.stale.end");
+            group.Exchange(() => hostPoints.Count == 1 && actorPoints.Count == 1 && group.AllConfirmed(4));
+
+            // 模拟队头滞留一个无精确 permit 的旧候选点（fence = 3，位于当前已确认 fence=4 之前、且下一窗口 fence=5 之前）。
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var hostPending = (SortedDictionary<long, SimulationWindowSavePoint>)typeof(DeterministicSimulationCoordinator)
+                .GetField("pendingWindowSaves", flags).GetValue(group.Host);
+            var actorPending = (SortedDictionary<long, SimulationWindowSavePoint>)typeof(DeterministicSimulationCoordinator)
+                .GetField("pendingWindowSaves", flags).GetValue(group.Actor);
+            var hostLastPublishedField = typeof(DeterministicSimulationCoordinator).GetField("lastPublishedWindowSaveFence", flags);
+            var actorLastPublishedField = typeof(DeterministicSimulationCoordinator).GetField("lastPublishedWindowSaveFence", flags);
+            // 重置 lastPublishedWindowSaveFence 到 2，同时在队头注入一个永久没有 permits[3] 的旧候选点（原实现会在此处永久卡死）。
+            hostLastPublishedField.SetValue(group.Host, 2L);
+            actorLastPublishedField.SetValue(group.Actor, 2L);
+            var staleHostPoint = hostPoints[0];
+            var staleActorPoint = actorPoints[0];
+            hostPending[3] = staleHostPoint;
+            actorPending[3] = staleActorPoint;
+
+            // 推进下一个正式窗口并全员确认：不得被队头 fence=3 阻塞，Host 与 Client 均必须正常发出 fence=5 的自动保存点。
+            group.EndOtherPlayer(2, "r16.stale.p2.end");
+            group.Exchange(() => hostPoints.Count == 2 && actorPoints.Count == 2 && group.AllConfirmed(5));
+            Require(hostPoints[1].GlobalSequence == 5 && actorPoints[1].GlobalSequence == 5,
+                "旧未许可候选点阻塞了后续已确认正式窗口的自动保存发布");
+            Require(hostPending.Count == 0 && actorPending.Count == 0,
+                "被更新确认围栏越过的旧候选点未从待发布队列清理");
+            var exportedHost = hostPoints[1].CreateCheckpointAsync().GetAwaiter().GetResult();
+            var exportedActor = actorPoints[1].CreateCheckpointAsync().GetAwaiter().GetResult();
+            Require(exportedHost.Baseline.ConfirmedGlobalSequence == 5 && exportedActor.Baseline.ConfirmedGlobalSequence == 5,
+                "越过旧候选点后导出的新自动保存点序列号不正确");
+            group.CheckNoFault();
+        }
+
+        [Test]
+        public void SupersededPendingWindowSavePromotesToLatestPermittedCheckpointWhenFenceSkipped()
+        {
+            using var group = new NetworkGroup("r16-superseded-promote", Payment, hostOwnsWindow: false, windowVersion: 2);
+            var actorPoints = new List<SimulationWindowSavePoint>();
+            group.Actor.AutomaticSavePointConfirmed += actorPoints.Add;
+
+            group.Invoke("r16.promote.invoke");
+            group.AnswerAll("r16.promote.answer.");
+            group.End("r16.promote.end");
+            group.Exchange(() => actorPoints.Count == 1 && group.AllConfirmed(4));
+
+            // 模拟跳号确认：fence=4 已从 publishedWindowSaves 移除、pendingWindowSaves 仅留一个无精确 permit 的 fence=3，
+            // 而 latestPermittedSaveCheckpoint 与 permits 已推进到 fence=4；调用 PublishWindowSavePoints 必须将保存需求提升到 fence=4 发布。
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var actorPending = (SortedDictionary<long, SimulationWindowSavePoint>)typeof(DeterministicSimulationCoordinator)
+                .GetField("pendingWindowSaves", flags).GetValue(group.Actor);
+            var actorPublished = (HashSet<long>)typeof(DeterministicSimulationCoordinator)
+                .GetField("publishedWindowSaves", flags).GetValue(group.Actor);
+            typeof(DeterministicSimulationCoordinator).GetField("lastPublishedWindowSaveFence", flags).SetValue(group.Actor, 2L);
+            actorPublished.Remove(4);
+            actorPending[3] = actorPoints[0];
+
+            var publishMethod = typeof(DeterministicSimulationCoordinator).GetMethod("PublishWindowSavePoints", flags);
+            publishMethod.Invoke(group.Actor, null);
+            group.Exchange(() => actorPoints.Count == 2);
+
+            Require(actorPoints[1].GlobalSequence == 4 && actorPending.Count == 0,
+                "跳号确认后未将待保存需求安全提升至最新全员确认检查点");
+            var promotedCheckpoint = actorPoints[1].CreateCheckpointAsync().GetAwaiter().GetResult();
+            Require(promotedCheckpoint.Baseline.ConfirmedGlobalSequence == 4, "提升发布的检查点序列号错误");
+            group.CheckNoFault();
+        }
+
+        [Test]
+        public void OnlineClientAndHostEmitAutomaticSavesAcrossConsecutiveSingleBarrierWindowsAndCrossRoundManualSnapshot()
+        {
+            using var group = new NetworkGroup("r16-consecutive-v2", Payment, hostOwnsWindow: false, windowVersion: 2);
+            var hostPoints = new List<SimulationWindowSavePoint>();
+            var actorPoints = new List<SimulationWindowSavePoint>();
+            var peerPoints = new List<SimulationWindowSavePoint>();
+            group.Host.AutomaticSavePointConfirmed += hostPoints.Add;
+            group.Actor.AutomaticSavePointConfirmed += actorPoints.Add;
+            group.Peer.AutomaticSavePointConfirmed += peerPoints.Add;
+
+            // 连续完成 3 个独占窗口（全部走 v2 单屏障直通 ConfirmedPermit + NextGrant）。
+            group.Invoke("r16.v2.invoke");
+            group.AnswerAll("r16.v2.answer.");
+            group.End("r16.v2.p1.end");
+            group.Exchange(() => hostPoints.Count == 1 && actorPoints.Count == 1 && peerPoints.Count == 1 && group.AllConfirmed(4));
+
+            group.EndOtherPlayer(2, "r16.v2.p2.end");
+            group.Exchange(() => hostPoints.Count == 2 && actorPoints.Count == 2 && peerPoints.Count == 2 && group.AllConfirmed(5));
+
+            group.EndOtherPlayer(3, "r16.v2.p3.end");
+            group.Exchange(() => hostPoints.Count == 3 && actorPoints.Count == 3 && peerPoints.Count == 3 && group.AllConfirmed(6));
+
+            // 验证三方最新自动保存点均可生成有效联机存档。
+            foreach (var point in new[] { hostPoints.Last(), actorPoints.Last(), peerPoints.Last() })
+            {
+                var cp = point.CreateCheckpointAsync().GetAwaiter().GetResult();
+                var data = MatchSaveData.CreateFromWindowSavePointAsync(R16Header(cp, point.LocalPlayerId), point).GetAwaiter().GetResult();
+                data.Validate();
+                Require(data.ReadRecoveryBaseline().ConfirmedGlobalSequence == 6, "连续单屏障直通后的自动存档边界序号错误");
+            }
+
+            // 验证联机通用快照保存当 snapshot.Round 领先于回退检查点时，仍以检查点真实 Round 通过 Validate。
+            Require(group.Actor.TryReadPublishedSnapshot(out var snapshot) && snapshot.CanCreateOnlineSave, "Client 联机快照未就绪");
+            var roundProp = typeof(SimulationPublishedSnapshot).GetProperty("Round");
+            var roundBacking = typeof(SimulationPublishedSnapshot).GetField("<Round>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            int originalRound = snapshot.Round;
+            roundBacking.SetValue(snapshot, originalRound + 1);
+            var baseCp = snapshot.CreateOnlineSaveCheckpointAsync().GetAwaiter().GetResult();
+            var onlineSave = MatchSaveData.CreateFromOnlineSnapshotAsync(R16Header(baseCp, snapshot.LocalPlayerId), snapshot).GetAwaiter().GetResult();
+            onlineSave.Validate();
+            Require(onlineSave.Round == originalRound, "回退检查点保存误用了领先快照的 Round 字段");
+            group.CheckNoFault();
+        }
+
+        [Test]
         public void HotseatLocalAutoSaveTriggersOnFormalWindowClosureRatherThanMidWindowSteps()
         {
             var f = R16LocalFixture("r16-local-window-boundary");

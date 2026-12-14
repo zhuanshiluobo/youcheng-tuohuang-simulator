@@ -60,26 +60,7 @@ namespace YC.Infrastructure.Multiplayer
             lock (cacheLock) return EnsureCoreOptionsLocked(pack);
         }
 
-        public bool AllowsBots(GameRuleConfiguration configuration)
-        {
-            if (configuration == null) return false;
-            var active = configuration.ActiveRuleModeIds;
-            if (active.Contains("entrepreneur")) return false;
-            try
-            {
-                var options = diyRepositorySource?.Invoke()?.GetOptions();
-                if (options != null && options.Modes.Any(mode => active.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")))
-                    return false;
-                var core = installedPackSource();
-                if (core != null && GetCoreOptions(core).Modes.Any(mode => active.Contains(mode.Id) && mode.Mechanisms.Contains("entrepreneur_selection.v1")))
-                    return false;
-            }
-            catch
-            {
-                // 目录异常由 TryValidate 拦截；此处仅识别企业家机制禁人机。
-            }
-            return true;
-        }
+        public bool AllowsBots(GameRuleConfiguration configuration) => configuration != null;
 
         public bool TryPrepareLock(GameRuleConfiguration configuration, out List<ContentPackLock> lockedPacks, out string reasonCode)
         {

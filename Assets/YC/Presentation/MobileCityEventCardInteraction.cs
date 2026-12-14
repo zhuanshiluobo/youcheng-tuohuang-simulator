@@ -12,6 +12,7 @@ namespace YC.Presentation
         private EventCardInteractionUiCoordinator eventCardInteraction;
         private MapEffectInteractionUiCoordinator influenceEffectInteraction;
         private EnterpriseInteractionUiCoordinator enterpriseInteraction;
+        private MainActionEntryInteractionUiCoordinator mainActionEntryInteraction;
 
         private void BuildEventCardInteraction()
         {
@@ -73,6 +74,12 @@ namespace YC.Presentation
             interactionRequestRouter.Register(facilityPanelSelection);
             interactionRouter.Register(facilityPanelSelection);
             interactionRequestRouter.Register(eventCardInteraction);
+            mainActionEntryInteraction = new MainActionEntryInteractionUiCoordinator(
+                () => localPlayerId,
+                () => workflowView.ClearHighlights(),
+                SetPrompt,
+                textRef => gameplayInteractionHud?.ExpansionUi?.ResolveGameplayText(textRef)?.ToPlainText());
+            interactionRequestRouter.Register(mainActionEntryInteraction);
             interactionRequestRouter.Register(characterAbilityInteraction);
             interactionRequestRouter.Register(facilityInteraction);
             specialActionInteraction.GetVisibleRequests = GetVisibleInteractionRequests;

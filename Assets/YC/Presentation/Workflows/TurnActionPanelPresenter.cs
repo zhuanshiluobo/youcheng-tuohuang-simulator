@@ -14,6 +14,26 @@ namespace YC.Presentation.Workflows
         public Func<bool> HasSwitchableMainActionDraft { private get; set; }
         public Func<bool> HasMainActionSubmissionInFlight { private get; set; }
         public Func<bool> HasCommittedSettlement { private get; set; }
+        public Func<InteractionRequest> GetPendingMainActionEntryRequest { private get; set; }
+
+        public static InteractionRequest FindOpenMainActionEntryRequest(GameState state, int playerId)
+        {
+            var requests = state?.EffectRuntime?.InteractionRequests;
+            if (requests == null) return null;
+            for (int i = requests.Count - 1; i >= 0; i--)
+            {
+                var request = requests[i];
+                if (request != null &&
+                    request.Status == "open" &&
+                    request.AnsweringPlayerId == playerId &&
+                    request.InteractionTypeId == YC.Domain.Effects.LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction &&
+                    GameStateVisibilityPolicy.IsVisible(request.Visibility, request.AnsweringPlayerId, GameStateViewer.Player(playerId)))
+                {
+                    return request;
+                }
+            }
+            return null;
+        }
         public static bool HasCommittedSettlementContext(GameState state, GameStateView visible, int playerId)
         {
             if (state == null) return false;
@@ -98,6 +118,43 @@ namespace YC.Presentation.Workflows
             }
 
             var player = state.FindPlayer(context.LocalPlayerId);
+            var pendingMainActionEntry = GetPendingMainActionEntryRequest?.Invoke() ??
+                                         FindOpenMainActionEntryRequest(state, context.LocalPlayerId);
+            if (pendingMainActionEntry != null &&
+                pendingMainActionEntry.Status == "open" &&
+                pendingMainActionEntry.AnsweringPlayerId == context.LocalPlayerId &&
+                pendingMainActionEntry.InteractionTypeId == YC.Domain.Effects.LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction)
+            {
+                var canSubmitEntry = HasMainActionSubmissionInFlight?.Invoke() != true;
+                var candidates = pendingMainActionEntry.CandidateIds;
+                bool AllowEntry(string actionType) =>
+                    canSubmitEntry && candidates != null && candidates.Contains(actionType);
+                return new ActionPanelViewModel(
+                    InteractionMode.ChooseAction,
+                    "本机：" + GetPlayerDisplayName(context.LocalPlayerId) +
+                    " / 行动：" + GetPlayerDisplayName(state.CurrentPlayerId),
+                    "第 " + state.Round + " 回合 / 行动轮 " + state.ActionRound,
+                    MainActionEntryInteractionUiCoordinator.DefaultPrompt,
+                    player != null,
+                    player == null ? PlayerColor.Red : player.Color,
+                    player == null ? 0 : player.InfluenceSupply,
+                    false,
+                    false,
+                    AllowEntry(YC.Domain.Rules.MainActionBudgetService.Deploy),
+                    AllowEntry(YC.Domain.Rules.MainActionBudgetService.Dispatch),
+                    AllowEntry(YC.Domain.Rules.MainActionBudgetService.Explore),
+                    player != null && AllowEntry(YC.Domain.Rules.MainActionBudgetService.MoveCity),
+                    AllowEntry(YC.Domain.Rules.MainActionBudgetService.Build),
+                    ((pendingMainActionEntry.AllowDecline && canSubmitEntry) || canEndCurrentAction()) && !RoundTrackRule.IsFinalState(state),
+                    false)
+                {
+                    CanInspectCityStyles = player != null,
+                    CanUseSpecialAction = AllowEntry(YC.Domain.Rules.MainActionBudgetService.Special),
+                    AllCollectionLocationsSelected = resourceCollectionPresenter.AllLocationsCovered,
+                    CanViewFacilitySupply = player != null
+                };
+            }
+
             var isActionPhase = state.Phase == GamePhase.ActionRound1 ||
                                 state.Phase == GamePhase.ActionRound2;
             var isLocalTurn = state.CurrentPlayerId == context.LocalPlayerId;

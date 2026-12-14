@@ -20,13 +20,16 @@ namespace YC.Infrastructure.Multiplayer
         private const int Mtu = 1150;
         private const int SendWindow = 256;
         private const byte Channel = 18;
-        internal const int ConnectionTimeoutMs = 300_000;
+        internal const int ConnectionTimeoutMs = 45_000;
         internal const int LobbyOpenTimeoutMs = 20_000;
         internal const int SeatAdmissionTimeoutMs = 35_000;
         internal const long RelayUpgradeDelayMs = 6_000;
         internal const long QuietPeerWarningIntervalMs = 15_000;
+        internal const long InterruptedGraceMs = 20_000;
+        internal const long ClosedRecoveryGraceMs = 12_000;
+        internal const long ReconnectReplaceQuietMs = 3_000;
         private readonly KcpConfig config = new KcpConfig(Mtu: Mtu, ReceiveWindowSize: 256, SendWindowSize: SendWindow,
-            FastResend: 2, Timeout: ConnectionTimeoutMs, MaxRetransmits: 64);
+            FastResend: 2, Timeout: ConnectionTimeoutMs, MaxRetransmits: 32);
         private readonly Dictionary<ProductUserId, Peer> peers = new Dictionary<ProductUserId, Peer>();
         private readonly Dictionary<int, Peer> connections = new Dictionary<int, Peer>();
         private readonly List<Peer> ticking = new List<Peer>();
@@ -128,13 +131,16 @@ namespace YC.Infrastructure.Multiplayer
             private long lastReceiveMs;
             private long nextQuietWarningMs = QuietPeerWarningIntervalMs;
             private long closedDeadline = long.MaxValue;
+            private long interruptedDeadline = long.MaxValue;
             private readonly RetryDelivery retryDelivery;
             private byte[] lastHelloPacket;
             private bool p2pEstablished;
+            private bool promoteNextSendReliable;
             private int reliableRetries;
             internal bool AdmissionExpired => elapsed.ElapsedMilliseconds >= ConnectionTimeoutMs;
-            internal bool ClosedWithoutRecovery => elapsed.ElapsedMilliseconds >= closedDeadline;
+            internal bool ClosedWithoutRecovery => elapsed.ElapsedMilliseconds >= closedDeadline || elapsed.ElapsedMilliseconds >= interruptedDeadline;
             internal long ElapsedMs => elapsed.ElapsedMilliseconds;
+            internal long SilentMs => elapsed.ElapsedMilliseconds - lastReceiveMs;
             internal bool HasReceivedPacket => receivedPacket;
             internal bool P2pEstablished => p2pEstablished;
             internal ulong SteamClaim;
@@ -148,12 +154,8 @@ namespace YC.Infrastructure.Multiplayer
                 null, link.config, attempt, null)
             {
                 this.link = link;
-#if UNITY_ANDROID && YC_CROSSPLAY_TABLET
-                if (YC.PlayerJourney.TabletProbeLink.UseReliableRetryForNextRoom) retryDelivery = new RetryDelivery();
-#elif DEVELOPMENT_BUILD || UNITY_EDITOR
-                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-eos-retry-delivery") >= 0)
-                    retryDelivery = new RetryDelivery();
-#endif
+                bool disableRetryDelivery = Array.IndexOf(Environment.GetCommandLineArgs(), "--yc-eos-no-retry-delivery") >= 0;
+                if (!disableRetryDelivery) retryDelivery = new RetryDelivery();
                 User = user;
                 Id = id;
                 Attempt = attempt;
@@ -164,6 +166,7 @@ namespace YC.Infrastructure.Multiplayer
             {
                 // Pump 已核对房间、用户和本次 KCP 握手号。给关闭回调前在途的数据留足三个心跳。
                 if (closedDeadline != long.MaxValue) WaitForRecoveryAfterClose();
+                interruptedDeadline = long.MaxValue;
                 long now = elapsed.ElapsedMilliseconds;
                 lastReceiveMs = now;
                 nextQuietWarningMs = now + QuietPeerWarningIntervalMs;
@@ -187,12 +190,27 @@ namespace YC.Infrastructure.Multiplayer
 
             internal void WaitForRecoveryAfterClose()
             {
-                if (Published) closedDeadline = elapsed.ElapsedMilliseconds + 3 * KcpPeer.PING_INTERVAL;
+                if (!Published) return;
+                long grace = Math.Max(ClosedRecoveryGraceMs, 3L * KcpPeer.PING_INTERVAL);
+                closedDeadline = elapsed.ElapsedMilliseconds + grace;
+            }
+
+            internal void PromoteNextSendReliable()
+            {
+                if (Published) promoteNextSendReliable = true;
+            }
+
+            internal void WaitForRecoveryAfterInterrupted()
+            {
+                if (!Published) return;
+                long target = elapsed.ElapsedMilliseconds + InterruptedGraceMs;
+                if (target < interruptedDeadline) interruptedDeadline = target;
             }
 
             internal void ConnectionEstablished()
             {
                 closedDeadline = long.MaxValue;
+                interruptedDeadline = long.MaxValue;
                 p2pEstablished = true;
                 // EOS 打洞/中继刚建链时，KCP RTO 可能已被退避到 2~4s；尚未入座发布前（含房主回发的 Hello）立即用可靠投递补发。
                 // 房主侧 OnAuthenticated 先置 Ready 再发 Hello，故这里必须以 Published 而非 Ready 判断。
@@ -214,7 +232,9 @@ namespace YC.Infrastructure.Multiplayer
             {
                 // 入座发布前只有 KCP 握手与 1~9B 席位信号等少量小包，全程交给 EOS 可靠投递，避免建链切换瞬间丢包后等 KCP 退避。
                 bool observed = retryDelivery != null && retryDelivery.Observe(data);
-                bool retry = observed || !Published;
+                bool promoted = promoteNextSendReliable;
+                promoteNextSendReliable = false;
+                bool retry = observed || promoted || !Published;
                 var result = link.SendDatagram(User, data, retry);
                 if (observed && (++reliableRetries & (reliableRetries - 1)) == 0)
                     Debug.Log($"[EOS KCP] 重传数据报提交可靠投递 {logContext} 次数={reliableRetries} 字节={data.Count} EOS={result}");
@@ -436,7 +456,17 @@ namespace YC.Infrastructure.Multiplayer
                 retiredAttempts.Add((user, peer.Attempt));
                 if (peer.Published) OnServerDisconnected?.Invoke(id);
             }
-            else { client = null; OnClientDisconnected?.Invoke(); }
+            else
+            {
+                client = null;
+                if (lobby != null && p2p != null && lobby.Owner != null && accepted.Remove(lobby.Owner))
+                {
+                    var close = new CloseConnectionOptions { LocalUserId = lobby.Session.LocalUserId, RemoteUserId = lobby.Owner, SocketId = socket };
+                    if (lobby.Session.Platform != null) p2p.CloseConnection(ref close);
+                }
+                relayUpgradeAttempted = false;
+                OnClientDisconnected?.Invoke();
+            }
         }
 
         private Peer AddPeer(ProductUserId user, uint attempt)
@@ -473,11 +503,29 @@ namespace YC.Infrastructure.Multiplayer
                     {
                         QueueMemberCheck(sender);
                         CheckPendingMembers();
+                        if (!accepted.Contains(sender)) PreAccept(sender);
                         if (!accepted.Contains(sender)) continue;
                     }
                     peer = AddPeer(sender, attempt);
                 }
-                else if (ReadAttempt(data) != peer.Attempt) continue;
+                else if (ReadAttempt(data) != peer.Attempt)
+                {
+                    // 客户端先检测断线并带着新握手号重连时，若房主侧旧连接尚未超时但已静默，立即清理旧连接以接纳重连。
+                    if (!server || !TryReadOpeningAttempt(data, out var nextAttempt) || retiredAttempts.Contains((sender, nextAttempt)) ||
+                        (peer.Published && peer.SilentMs < ReconnectReplaceQuietMs))
+                        continue;
+                    Debug.LogWarning($"[EOS KCP] 收到同成员新握手，替换静默旧连接 {ConnectionLabel(sender)} 旧={peer.Attempt:x8} 新={nextAttempt:x8} 静默={peer.SilentMs}ms");
+                    peer.Disconnect();
+                    if (lobby == null || peers.ContainsKey(sender)) continue;
+                    if (!accepted.Contains(sender))
+                    {
+                        QueueMemberCheck(sender);
+                        CheckPendingMembers();
+                        if (!accepted.Contains(sender)) PreAccept(sender);
+                        if (!accepted.Contains(sender)) continue;
+                    }
+                    peer = AddPeer(sender, nextAttempt);
+                }
                 if (accepted.Contains(sender)) peer.Receive(data);
             }
             if (!server && client != null && !client.HasReceivedPacket && !client.P2pEstablished && client.ElapsedMs >= RelayUpgradeDelayMs)
@@ -502,14 +550,19 @@ namespace YC.Infrastructure.Multiplayer
         public override void ClientEarlyUpdate() { if (!server && client != null) Pump(); }
         public override void ServerEarlyUpdate() { if (server) Pump(); }
         public override bool ClientConnected() => client?.Published == true;
+        internal static uint NextAttempt(uint previous = 0)
+        {
+            uint attempt;
+            do { attempt = BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(), 0); } while (attempt == 0 || attempt == previous);
+            return attempt;
+        }
+
         public override void ClientConnect(string address)
         {
             if (lobby?.Owner == null || lobby.Owner.ToString() != address) throw new InvalidOperationException("EOS 房主身份不匹配。");
             RefreshMembers();
             // 房间用 EOS Socket 隔离，同一游客在本房间的每次拨号再用独立 KCP cookie 隔离。
-            uint attempt;
-            do { attempt = BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(), 0); } while (attempt == 0);
-            client = AddPeer(lobby.Owner, attempt);
+            client = AddPeer(lobby.Owner, NextAttempt());
             client.SendHello();
         }
         public override void ClientSend(ArraySegment<byte> data, int channelId)

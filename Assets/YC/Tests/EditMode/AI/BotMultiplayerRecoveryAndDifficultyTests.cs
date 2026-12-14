@@ -131,7 +131,13 @@ namespace YC.Tests.EditMode.AI
             var tactical = new TacticalDecisionService(mapQuery);
             var decision = tactical.SelectDecision(obs, candidates, null, null, null, new Random(42));
             Assert.That(decision, Is.Not.Null);
-            Assert.That(decision.Breakdown.CoverageGaps, Is.Not.Empty);
+            var unknownCandidates = candidates.Where(c => c.EffectSummary == null || !c.EffectSummary.IsDeclineOrEnd).ToList();
+            Assert.That(unknownCandidates, Is.Not.Empty);
+            foreach (var uc in unknownCandidates)
+            {
+                var ucBreakdown = tactical.ScoreCandidate(obs, uc, null, null, null);
+                Assert.That(ucBreakdown.CoverageGaps, Is.Not.Empty);
+            }
         }
 
         [Test]
@@ -1139,11 +1145,24 @@ namespace YC.Tests.EditMode.AI
             Assert.That(coreCampProfile.StrategicTuning.StyleCellPenalty, Is.EqualTo(6.5020).Within(1e-4));
 
             var enterpriseObs = BotObservationBuilder.Build(MakeModeView("standard", "core", "enterprise"), 1);
-            var enterpriseProfile = hardAuto.ResolveProfileForObservation(enterpriseObs, new StrategicContext { SeatPlayerId = 1, RouteStance = StrategicRouteStance.RedZone }).Profile;
-            Assert.That(enterpriseProfile.FormulaTuning.RedZoneLocationHarvestMult, Is.EqualTo(1.0018).Within(1e-4));
-            Assert.That(enterpriseProfile.FormulaTuning.OuterZoneLocationHarvestMult, Is.EqualTo(0.8636).Within(1e-4));
-            Assert.That(enterpriseProfile.FormulaTuning.T1InitialLevel1Weight, Is.EqualTo(1.5480).Within(1e-4));
-            Assert.That(enterpriseProfile.FormulaTuning.T1EarlyAcceleratorBonus, Is.EqualTo(8.1062).Within(1e-4));
+            var enterpriseCtx = new StrategicContext
+            {
+                SeatPlayerId = 1,
+                RouteStance = StrategicRouteStance.RedZone,
+                EnterpriseFocus = new EnterpriseFocusPlan { PrimaryEnterpriseDefId = "enterprise.mama_johns" },
+                PrimaryStyleDirection = new StyleDirectionPlan { CityStyleId = "city_style_core_commercial_area" }
+            };
+            var enterpriseProfile = hardAuto.ResolveProfileForObservation(enterpriseObs, enterpriseCtx).Profile;
+            Assert.That(enterpriseProfile.BuildFacilityBoardProgressBonus, Is.EqualTo(11.5000).Within(1e-4));
+            Assert.That(enterpriseProfile.RoundConversionCurves[AssetValueKind.Iron][0], Is.EqualTo(0.1500).Within(1e-4));
+            Assert.That(enterpriseProfile.RoundConversionCurves[AssetValueKind.Iron][7], Is.EqualTo(-0.4600).Within(1e-4));
+            Assert.That(enterpriseProfile.ActiveSeatEnterpriseOverlay, Is.Not.Null);
+            Assert.That(enterpriseProfile.ActiveSeatEnterpriseOverlay.UpgradeFocusBias, Is.EqualTo(5.0).Within(1e-4));
+            Assert.That(enterpriseProfile.ActiveSeatEnterpriseOverlay.LateGoldCurveDelta, Is.EqualTo(0.65).Within(1e-4));
+            Assert.That(enterpriseProfile.ActiveSeatEnterpriseOverlay.SaleAggressionMult, Is.EqualTo(1.65).Within(1e-4));
+            Assert.That(enterpriseProfile.RoundConversionCurves[AssetValueKind.GoldVoucher][7], Is.EqualTo(-0.7693 + 0.65).Within(1e-4));
+            Assert.That(enterpriseProfile.ActiveSeatCityStyleOverlay, Is.Not.Null);
+            Assert.That(enterpriseProfile.ActiveSeatCityStyleOverlay.CityStyleId, Is.EqualTo("city_style_core_commercial_area"));
 
             var hardRedZone = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(
                 BotDifficultyId.Hard, BotRelationStyleId.Vindictive, BotRouteStrategyId.RedZone, mapQuery);
@@ -1200,7 +1219,7 @@ namespace YC.Tests.EditMode.AI
 
             // 模拟旧版本存档（ValueProfileVersion 变化）：恢复后自动触发战略上下文刷新
             var staleDto = BotPersistenceState.Deserialize(savedJson);
-            staleDto.Seats[0].ValueProfileVersion = "yc.value_profile.v1";
+            staleDto.Seats[0].ValueProfileVersion = "yc.value_profile.l3_20261209";
             var upgraded = new BotMatchController(LaunchMode.Host, mapQuery);
             Assert.That(upgraded.RestoreFromBotStateJson(Newtonsoft.Json.JsonConvert.SerializeObject(staleDto), mapQuery, restoredStateRevision: 10), Is.True);
             Assert.That(upgraded.Coordinator.Seats[2].StrategicContext.Dirty, Is.True);

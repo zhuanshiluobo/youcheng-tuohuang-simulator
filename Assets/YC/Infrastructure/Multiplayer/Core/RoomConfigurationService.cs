@@ -40,7 +40,7 @@ namespace YC.Infrastructure.Multiplayer
 
         public bool AllowsBots(GameRuleConfiguration configuration)
         {
-            if (configuration == null || configuration.ActiveRuleModeIds.Contains("entrepreneur")) return false;
+            if (configuration == null) return false;
             if (content is IRoomBotPolicyProvider policy && !policy.AllowsBots(configuration)) return false;
             return true;
         }

@@ -68,7 +68,7 @@ namespace YC.Infrastructure.Multiplayer
 #if UNITY_ANDROID && !UNITY_EDITOR
                     CacheDirectory = UnityEngine.Application.temporaryCachePath,
 #endif
-                    TickBudgetInMilliseconds = 2
+                    TickBudgetInMilliseconds = 8
                 };
 #if UNITY_EDITOR
                 options.Flags |= PlatformFlags.LoadingInEditor;

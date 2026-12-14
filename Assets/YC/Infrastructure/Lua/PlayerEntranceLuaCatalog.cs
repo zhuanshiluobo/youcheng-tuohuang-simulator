@@ -29,7 +29,7 @@ end";
                 PlayerEntranceEffectExecutor.RulesSubscriptionId, PlayerEntranceEffectExecutor.EventType, "entrance",
                 new LuaScriptDefinition("content.world.entrance", "world.entrance", "world.entrance",
                     PlayerEntranceEffectExecutor.Version, Source, LuaContentHasher.ComputeSha256(Source)),
-                EffectHandlerRole.Primary, 0, "world", "world.entrance"));
+                EffectHandlerRole.Observer, 10, "world", "world.entrance"));
         }
     }
 }

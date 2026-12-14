@@ -1,0 +1,199 @@
+{
+  "definitionId": "diy.operator_cards.warfarin",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "华法琳",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/warfarin.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [
+    {
+      "localZoneId": "markers",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.card_payment",
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "carrierExitPolicyId": "core.return_contents_before_exit",
+      "displayAnchorId": "markers",
+      "emptyExitPolicyId": "",
+      "paymentPolicyId": "",
+      "maxMarkersPerPayment": 0
+    }
+  ],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.warfarin.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.warfarin.strategy",
+      "script": "lua/characters/warfarin.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:warfarin.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.warfarin.tactic",
+      "mode": "tactic",
+      "skillType": "persistent",
+      "subscriptionId": "content.diy.operator_cards.warfarin.tactic",
+      "script": "lua/characters/warfarin.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.warfarin.tactic.completed",
+      "cleanupScript": "lua/characters/warfarin.tactic.lua",
+      "hasSpecialZone": true,
+      "specialZoneId": "markers",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:warfarin.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.warfarin",
+    "cardId": "diy.operator_cards.warfarin",
+    "name": "华法琳",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.warfarin.strategy",
+    "tacticAbilityId": "diy.operator_cards.warfarin.tactic",
+    "strategyName": "靶向药物",
+    "tacticName": "应急血疗",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.warfarin.tactic",
+        "displayCategory": "PlayerEffect",
+        "activation": "Subscription",
+        "storageLocalZoneIds": [
+          "markers"
+        ],
+        "includeCoverSlots": false,
+        "displayName": "华法琳",
+        "effectTextRef": {
+          "key": "diy.operator_cards:warfarin.tactic.detail"
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.warfarin.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.warfarin",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.warfarin.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.warfarin",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.warfarin"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.warfarin.tactic",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.warfarin.tactic",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [
+        "carrier.load:diy.operator_cards.warfarin:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.warfarin:markers:core.player_marker"
+      ],
+      "presentationRef": "diy.operator_cards.warfarin.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.warfarin.empty",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.warfarin.empty",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "completedEffectTypes": [
+        "effect.item.move"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.warfarin.tactic",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.warfarin.empty",
+      "script": "lua/characters/warfarin.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "diy.operator_cards.warfarin.empty.completed"
+    }
+  ]
+}

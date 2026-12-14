@@ -330,6 +330,7 @@ namespace YC.Application.Sessions
             var value = this.options;
             var identityState = preparedState ?? session.RuleState;
             saveTerminalObserved = SaveTerminal(identityState);
+            lastObservedSaveRound = identityState.Round;
             checkpointStateRevision = identityState.EffectRuntime?.StateRevision ?? 0;
             OperationCommandCanonicalizer.ValidateIdentity(value.GameId, value.SimulationEpoch, value.MembershipVersion);
             if (identityState.GameId != value.GameId || identityState.ContentPackHash != value.ContentPackHash ||
@@ -710,8 +711,10 @@ namespace YC.Application.Sessions
             }
             bool terminal = SaveTerminal(session.RuleState) && !saveTerminalObserved;
             saveTerminalObserved |= SaveTerminal(session.RuleState);
-            if (!initial) CaptureWindowSaveCandidate(closedForSave, terminal);
-            return boundary || terminal;
+            bool roundAdvanced = !initial && session.RuleState.Round > lastObservedSaveRound;
+            if (session.RuleState.Round > lastObservedSaveRound) lastObservedSaveRound = session.RuleState.Round;
+            if (!initial) CaptureWindowSaveCandidate(closedForSave, terminal, roundAdvanced);
+            return boundary || terminal || roundAdvanced;
         }
 
         private SimulationBoundaryDto BuildLocalBoundary(long fence, string prefix, string ruleDigest)

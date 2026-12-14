@@ -271,6 +271,28 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void SteamCrossplayHostSeatMatchesEosAndSteamHostIdentitiesForClientReconnect()
+        {
+            var serviceType = Type.GetType("YC.Infrastructure.Multiplayer.EosRoomService, Assembly-CSharp", true);
+            var matcher = serviceType.GetMethod("HasMatchingSteamCrossplayHost", Static);
+            Assert.That(matcher, Is.Not.Null);
+
+            var eosHostRoom = new RoomState { HostPlayerId = 1 };
+            eosHostRoom.SeatSlots[0].Status = "occupied";
+            eosHostRoom.SeatSlots[0].Occupant = new YC.Application.Sessions.PlayerSeat { PlayerId = 1, OperatorId = "eos:host-puid-123" };
+            Assert.That(matcher.Invoke(null, new object[] { eosHostRoom, 76561198000000101UL }), Is.True);
+
+            var steamHostRoom = new RoomState { HostPlayerId = 1 };
+            steamHostRoom.SeatSlots[0].Status = "occupied";
+            steamHostRoom.SeatSlots[0].Occupant = new YC.Application.Sessions.PlayerSeat { PlayerId = 1, OperatorId = "steam:76561198000000101" };
+            Assert.That(matcher.Invoke(null, new object[] { steamHostRoom, 76561198000000101UL }), Is.True);
+            Assert.That(matcher.Invoke(null, new object[] { steamHostRoom, 76561198000000999UL }), Is.False);
+
+            var emptyHostRoom = new RoomState { HostPlayerId = 1 };
+            Assert.That(matcher.Invoke(null, new object[] { emptyHostRoom, 76561198000000101UL }), Is.False);
+        }
+
+        [Test]
         public void WindowExecutionCodecHashReuseAndLightCopiesPreserveDigests()
         {
             string h1 = YC.Application.Sessions.WindowExecutionCodec.Hash("a", "b", "123");
@@ -290,6 +312,90 @@ namespace YC.Tests.EditMode
             Assert.That(copy, Is.Not.SameAs(seal));
             Assert.That(copy.SealDigest, Is.EqualTo(seal.SealDigest));
             Assert.That(YC.Application.Sessions.WindowExecutionCodec.SealDigest(copy), Is.EqualTo(seal.SealDigest));
+        }
+
+        [Test]
+        public void EosTransientErrorClassificationAndFreshAttemptGeneration()
+        {
+            var sessionType = Type.GetType("YC.Infrastructure.Multiplayer.EosGuestSession, Assembly-CSharp", true);
+            var isTransientLogin = sessionType.GetMethod("IsTransientLoginError", Static);
+            var isTransientFind = Lobby.GetMethod("IsTransientLobbyFindError", Static);
+            var nextAttempt = Transport.GetMethod("NextAttempt", Static);
+            var resultType = Type.GetType("Epic.OnlineServices.Result, com.playeveryware.eos.core", false)
+                ?? isTransientLogin.GetParameters()[0].ParameterType;
+
+            object R(string name) => Enum.Parse(resultType, name);
+
+            Assert.That(isTransientLogin.Invoke(null, new[] { R("TimedOut") }), Is.True);
+            Assert.That(isTransientLogin.Invoke(null, new[] { R("NoConnection") }), Is.True);
+            Assert.That(isTransientLogin.Invoke(null, new[] { R("TooManyRequests") }), Is.True);
+            Assert.That(isTransientLogin.Invoke(null, new[] { R("ServiceFailure") }), Is.True);
+            Assert.That(isTransientLogin.Invoke(null, new[] { R("InvalidParameters") }), Is.False);
+
+            Assert.That(isTransientFind.Invoke(null, new[] { R("NotFound") }), Is.True);
+            Assert.That(isTransientFind.Invoke(null, new[] { R("TimedOut") }), Is.True);
+            Assert.That(isTransientFind.Invoke(null, new[] { R("NoConnection") }), Is.True);
+            Assert.That(isTransientFind.Invoke(null, new[] { R("LobbyTooManyPlayers") }), Is.False);
+
+            uint first = (uint)nextAttempt.Invoke(null, new object[] { 0u });
+            Assert.That(first, Is.Not.EqualTo(0u));
+            for (int i = 0; i < 16; i++)
+            {
+                uint next = (uint)nextAttempt.Invoke(null, new object[] { first });
+                Assert.That(next, Is.Not.EqualTo(0u));
+                Assert.That(next, Is.Not.EqualTo(first));
+                first = next;
+            }
+        }
+
+        [Test]
+        public void EosTransportUsesRelaxedHeartbeatAndReconnectTimeoutsWhileSteamKeepsDefaults()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var runtimeType = Type.GetType("YC.Infrastructure.Multiplayer.MirrorNetworkRuntime, Assembly-CSharp", true);
+            var muxType = Type.GetType("YC.Infrastructure.Multiplayer.CrossplayHostTransport, Assembly-CSharp", true);
+            var serviceType = Type.GetType("YC.Infrastructure.Multiplayer.EosRoomService, Assembly-CSharp", true);
+
+            Assert.That((long)Transport.GetField("InterruptedGraceMs", Static).GetValue(null), Is.EqualTo(20_000L));
+            Assert.That((long)Transport.GetField("ClosedRecoveryGraceMs", Static).GetValue(null), Is.EqualTo(12_000L));
+            Assert.That((int)serviceType.GetField("JoinBudgetMs", Static).GetValue(null), Is.EqualTo(60_000));
+
+            var obj = new UnityEngine.GameObject("EOS 超时策略测试");
+            obj.SetActive(false);
+            try
+            {
+                var runtime = obj.AddComponent(runtimeType);
+                var eos = obj.AddComponent(Transport);
+                var dual = obj.AddComponent(muxType);
+                runtimeType.GetField("eosTransport", flags).SetValue(runtime, eos);
+                runtimeType.GetField("dual", flags).SetValue(runtime, dual);
+
+                var resolveClientHb = runtimeType.GetMethod("ResolveClientHeartbeatTimeoutSeconds", flags);
+                var resolveServerHb = runtimeType.GetMethod("ResolveServerClientHeartbeatTimeoutSeconds", flags);
+                var resolveReconnect = runtimeType.GetMethod("ResolveClientReconnectAttemptTimeoutSeconds", flags);
+                var activeProp = runtimeType.GetProperty("ActiveTransport", flags);
+
+                // 默认非 EOS（Steam / Local）保持 15s / 18s / 10s
+                activeProp.SetValue(runtime, null);
+                Assert.That((float)resolveClientHb.Invoke(runtime, null), Is.EqualTo(15f));
+                Assert.That((float)resolveServerHb.Invoke(runtime, new object[] { 1 }), Is.EqualTo(18f));
+                Assert.That((float)resolveReconnect.Invoke(runtime, null), Is.EqualTo(10f));
+
+                // 纯 EOS 通道切到 28s / 32s / 22s
+                activeProp.SetValue(runtime, eos);
+                Assert.That((float)resolveClientHb.Invoke(runtime, null), Is.EqualTo(28f));
+                Assert.That((float)resolveServerHb.Invoke(runtime, new object[] { 1 }), Is.EqualTo(32f));
+                Assert.That((float)resolveReconnect.Invoke(runtime, null), Is.EqualTo(22f));
+
+                // 跨端双通道房主按来源区分：EOS 远端 32s，Steam 远端 18s
+                activeProp.SetValue(runtime, dual);
+                var addLookup = muxType.GetMethod("AddToLookup");
+                int eosConn = (int)addLookup.Invoke(dual, new object[] { 5, 0 });
+                int steamConn = (int)addLookup.Invoke(dual, new object[] { 5, 1 });
+                Assert.That((float)resolveServerHb.Invoke(runtime, new object[] { eosConn }), Is.EqualTo(32f));
+                Assert.That((float)resolveServerHb.Invoke(runtime, new object[] { steamConn }), Is.EqualTo(18f));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(obj); }
         }
     }
 }

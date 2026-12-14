@@ -33,7 +33,7 @@ namespace YC.AI.Config
     [Serializable]
     public sealed class BotParameterBundle
     {
-        public string BundleVersion = "yc.bot_bundle.v3";
+        public string BundleVersion = "yc.bot_bundle.v4";
         public string DifficultyId = "hard";
         public string StyleId = "balanced";
         public string RouteStrategyId = "auto";

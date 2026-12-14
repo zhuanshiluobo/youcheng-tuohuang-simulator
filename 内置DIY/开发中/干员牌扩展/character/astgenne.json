@@ -1,0 +1,202 @@
+{
+  "definitionId": "diy.operator_cards.astgenne",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "星源",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/astgenne.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [
+    {
+      "localZoneId": "markers",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.card_payment",
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "carrierExitPolicyId": "core.return_contents_before_exit",
+      "displayAnchorId": "markers",
+      "emptyExitPolicyId": "",
+      "paymentPolicyId": "",
+      "maxMarkersPerPayment": 0
+    }
+  ],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.astgenne.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.astgenne.strategy",
+      "script": "lua/characters/astgenne.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.astgenne.strategy.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:astgenne.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.astgenne.tactic",
+      "mode": "tactic",
+      "skillType": "persistent",
+      "subscriptionId": "content.diy.operator_cards.astgenne.tactic",
+      "script": "lua/characters/astgenne.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "lua/characters/astgenne.tactic.lua",
+      "hasSpecialZone": true,
+      "specialZoneId": "markers",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:astgenne.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.astgenne",
+    "cardId": "diy.operator_cards.astgenne",
+    "name": "星源",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.astgenne.strategy",
+    "tacticAbilityId": "diy.operator_cards.astgenne.tactic",
+    "strategyName": "设备维护",
+    "tacticName": "科研热忱",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.astgenne.tactic",
+        "displayCategory": "PlayerEffect",
+        "activation": "Subscription",
+        "storageLocalZoneIds": [
+          "markers"
+        ],
+        "includeCoverSlots": false,
+        "displayName": "星源",
+        "effectTextRef": {
+          "key": "diy.operator_cards:astgenne.tactic",
+          "arguments": []
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.astgenne.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.astgenne",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.astgenne.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.astgenne",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.astgenne"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.astgenne.tactic",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.astgenne.tactic",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [
+        "carrier.load:diy.operator_cards.astgenne:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.astgenne:markers:core.player_marker"
+      ],
+      "presentationRef": "diy.operator_cards.astgenne.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.astgenne.tactic.observe",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.astgenne.tactic.observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "EffectCompleted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [
+        "carrier.load:diy.operator_cards.astgenne:markers:core.player_marker"
+      ],
+      "presentationRef": "diy.operator_cards.astgenne.tactic",
+      "actions": [],
+      "completedEffectTypes": [
+        "effect.enterprise.activate_special"
+      ]
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.astgenne.tactic.observe",
+      "version": "1.0.0",
+      "script": "lua/characters/astgenne.tactic.lua",
+      "completionHandlerId": ""
+    }
+  ]
+}

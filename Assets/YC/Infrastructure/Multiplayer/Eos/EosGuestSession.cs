@@ -27,7 +27,9 @@ namespace YC.Infrastructure.Multiplayer
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
         private EosSteamTicket steamTicket;
 #endif
-        private const int LoginTimeoutMs = 20_000;
+        private const int LoginTimeoutMs = 14_000;
+        private const int MaxLoginAttempts = 3;
+        private static readonly int[] LoginRetryDelaysMs = { 500, 1200 };
         private ulong expirationNotification;
         private bool initialized;
 #if UNITY_EDITOR_WIN
@@ -102,7 +104,46 @@ namespace YC.Infrastructure.Multiplayer
             return login = AuthenticateAsync(account, null);
         }
 
+        internal static bool IsTransientLoginError(Result code) =>
+            code == Result.TimedOut || code == Result.NoConnection || code == Result.TooManyRequests ||
+            code == Result.ServiceFailure || code == Result.UnexpectedError || code == Result.OperationWillRetry;
+
         private async Task<ProductUserId> AuthenticateAsync(ulong account, ProductUserId renewing)
+        {
+            Exception lastError = null;
+            for (int attempt = 1; attempt <= MaxLoginAttempts; attempt++)
+            {
+                if (Platform == null) throw new OperationCanceledException();
+                try
+                {
+                    return await AuthenticateOnceAsync(account, renewing);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) when (attempt < MaxLoginAttempts && ShouldRetryLogin(ex))
+                {
+                    lastError = ex;
+                    int delay = LoginRetryDelaysMs[Math.Min(attempt - 1, LoginRetryDelaysMs.Length - 1)];
+                    Debug.LogWarning($"[EOS] 首次登录第 {attempt} 次未完成，{delay}ms 后自动重试：{ex.Message}");
+                    await Task.Delay(delay);
+                }
+            }
+            throw lastError ?? new InvalidOperationException("EOS 登录失败。");
+        }
+
+        private static bool ShouldRetryLogin(Exception ex)
+        {
+            if (ex is TimeoutException) return true;
+            if (ex is EosResultException eos) return IsTransientLoginError(eos.Code);
+            return false;
+        }
+
+        private sealed class EosResultException : InvalidOperationException
+        {
+            internal readonly Result Code;
+            internal EosResultException(Result code, string message) : base(message) { Code = code; }
+        }
+
+        private async Task<ProductUserId> AuthenticateOnceAsync(ulong account, ProductUserId renewing)
         {
             var result = new TaskCompletionSource<ProductUserId>(TaskCreationOptions.RunContinuationsAsynchronously);
             pendingResults.Add(result);
@@ -207,7 +248,7 @@ namespace YC.Infrastructure.Multiplayer
             if (result != Result.Success) throw Error(result, action);
         }
 
-        private static Exception Error(Result result, string action) => new InvalidOperationException($"EOS {action}失败（{result}）。");
+        private static Exception Error(Result result, string action) => new EosResultException(result, $"EOS {action}失败（{result}）。");
 
         public void Dispose()
         {

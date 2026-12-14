@@ -97,11 +97,7 @@ namespace YC.Presentation
                 .OrderBy(seat => seat.PlayerId)
                 .ToList() ?? new List<PlayerSeat>();
 
-            bool entrepreneurEnabled = launchContext?.RuleConfiguration?.ActiveRuleModeIds != null &&
-                launchContext.RuleConfiguration.ActiveRuleModeIds.Contains("entrepreneur") ||
-                session?.State != null && YC.Domain.Rules.EntrepreneurFlow.Enabled(session.State);
-
-            if (botSeats.Count == 0 || entrepreneurEnabled || !BotMatchController.CanDriveBots(launchMode))
+            if (botSeats.Count == 0 || !BotMatchController.CanDriveBots(launchMode))
             {
                 return;
             }
@@ -365,9 +361,19 @@ namespace YC.Presentation
             {
                 var profile = seat.BotProfile ?? BotSeatProfileCatalog.CreateDefault();
                 var diff = MapDifficulty(profile.DifficultyId);
-                var rel = MapRelationStyle(profile.RelationStyleId);
-                var configuredRoute = MapRouteStrategy(profile.RouteStyleId);
-                var policyId = $"room_bot.{profile.DifficultyId}.{profile.RouteStyleId}.{profile.RelationStyleId}";
+                var rel = BotSeatProfileCatalog.RelationStyleSelectable
+                    ? MapRelationStyle(profile.RelationStyleId)
+                    : BotRelationStyleId.Balanced;
+                var configuredRoute = BotSeatProfileCatalog.RouteStyleSelectable
+                    ? MapRouteStrategy(profile.RouteStyleId)
+                    : BotRouteStrategyId.Auto;
+                var effectiveRouteId = BotSeatProfileCatalog.RouteStyleSelectable
+                    ? profile.RouteStyleId
+                    : BotSeatProfileCatalog.DefaultRouteStyleId;
+                var effectiveRelationId = BotSeatProfileCatalog.RelationStyleSelectable
+                    ? profile.RelationStyleId
+                    : BotSeatProfileCatalog.DefaultRelationStyleId;
+                var policyId = $"room_bot.{profile.DifficultyId}.{effectiveRouteId}.{effectiveRelationId}";
                 var policy = BotDifficultyCatalog.CreatePolicy(
                     diff,
                     rel,

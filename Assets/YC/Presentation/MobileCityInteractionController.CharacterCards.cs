@@ -17,8 +17,6 @@ namespace YC.Presentation
         private CharacterCardEffectChoiceDialog characterCardEffectChoiceDialog;
         private CharacterCardEffectChoiceDialog characterCoverChoiceDialog;
         private CharacterCardEffectInteractionUiCoordinator characterCardEffectInteraction; private CharacterAbilityInteractionUiCoordinator characterAbilityInteraction;
-        private string automaticSecondEffectMode = string.Empty;
-        private bool submittingSecondEffectDecision;
         private CardViewer characterViewer;
         private CardViewer quickActionViewer;
         private string characterUseCommandId = string.Empty;
@@ -301,74 +299,6 @@ namespace YC.Presentation
                 string.Empty, string.Empty);
         }
 
-        private void SubmitSecondEffectDecision(bool continueSecondEffect)
-        {
-            if (!continueSecondEffect)
-            {
-                automaticSecondEffectMode = string.Empty;
-            }
-            showCharacterUseOptions = continueSecondEffect;
-            var parameters = new Dictionary<string, string>
-            {
-                [CharacterEffectParameterKeys.Choice] = continueSecondEffect
-                    ? CharacterEffectChoiceIds.ContinueSecondEffect
-                    : CharacterEffectChoiceIds.FinishCharacterUse
-            };
-            var command = characterCardPresenter.CreateResolvePendingCommand(localPlayerId, parameters);
-            SubmitCharacterCardCommand(
-                command,
-                continueSecondEffect ? "请选择并结算第二个角色牌效果。" : "角色牌使用已结束。",
-                "第二效果选择已发送给主机，等待确认。");
-        }
-
-        private void ContinueWithSecondEffect(string effectMode)
-        {
-            automaticSecondEffectMode = effectMode ?? string.Empty;
-            submittingSecondEffectDecision = true;
-            try
-            {
-                SubmitSecondEffectDecision(true);
-            }
-            finally
-            {
-                submittingSecondEffectDecision = false;
-            }
-
-            TryBeginAutomaticSecondEffect();
-        }
-
-        private void TryBeginAutomaticSecondEffect()
-        {
-            if (submittingSecondEffectDecision || string.IsNullOrEmpty(automaticSecondEffectMode))
-            {
-                return;
-            }
-
-            var view = characterCardPresenter == null || session == null
-                ? null
-                : characterCardPresenter.BuildProjectedView(UiReadState(), localPlayerId, VisibleSaleState());
-            if (view == null || !view.IsSecondEffectExecution)
-            {
-                if (view == null || !view.IsSecondEffectDecision || IsSecondEffectUnavailable())
-                {
-                    automaticSecondEffectMode = string.Empty;
-                }
-                return;
-            }
-
-            var effectMode = automaticSecondEffectMode;
-            automaticSecondEffectMode = string.Empty;
-            BeginCharacterEffect(effectMode);
-        }
-
-        private bool IsSecondEffectUnavailable()
-        {
-            var pending = UiReadState()?.PendingCharacterEffect;
-            return pending != null && pending.IsValid() &&
-                   pending.PlayerId == localPlayerId && pending.ChoiceType == CharacterPendingChoiceTypes.SecondEffectDecision &&
-                   !pending.OptionIds.Contains(CharacterEffectChoiceIds.ContinueSecondEffect);
-        }
-
         private InteractionRequestProjection characterViewerUseRequest;
         private Func<bool> characterViewerRequestIsCurrent;
         private string characterUsePageKey = string.Empty;
@@ -560,7 +490,8 @@ namespace YC.Presentation
         private bool OpenCharacterViewer(CharacterCardPanelViewModel model)
         {
             if (actionConfirmationDialog?.IsShowingActionConfirmation == true) return false;
-            if (!model.CanUse || !string.IsNullOrEmpty(characterUseCommandId)) return false;
+            if (!model.CanUse || !string.IsNullOrEmpty(characterUseCommandId) ||
+                !string.IsNullOrEmpty(pendingEffectCommandId)) return false;
             var selection = model.CurrentUseSelection;
             if (model.UsesEntityLifecycle && !CharacterCardPanelPresenter.UsesOriginalModeViewer(selection)) return false;
             if (model.UsesEntityLifecycle && characterViewer != null && !string.IsNullOrEmpty(characterViewer.CardId) &&
@@ -618,7 +549,11 @@ namespace YC.Presentation
                     if (model.UsesEntityLifecycle && selection.CandidateIds.Contains(CharacterLifecycleService.CancelChoiceId))
                         characterAbilityInteraction.TrySubmitUseSelection(selection, CharacterLifecycleService.CancelChoiceId);
                 });
-            if (isSecondMode) characterViewer.SetCancelButtonText(characterViewer.DeclineSecondModeButtonText);
+            if (isSecondMode)
+            {
+                characterViewer.SetTitleText(characterViewer.SecondModeTitle);
+                characterViewer.SetCancelButtonText(characterViewer.DeclineSecondModeButtonText);
+            }
             characterViewer.CanSubmit = () => CanSubmitGameplayCommand && string.IsNullOrEmpty(characterUseCommandId) &&
                 string.IsNullOrEmpty(pendingEffectCommandId);
             RefreshCharacterViewerSubmissionAvailability(CanSubmitGameplayCommand);
@@ -837,17 +772,12 @@ namespace YC.Presentation
             var view = characterCardPresenter == null || session == null
                 ? null
                 : characterCardPresenter.BuildProjectedView(UiReadState(), localPlayerId, VisibleSaleState());
-            if (view == null || !view.IsSecondEffectDecision)
+            if (view == null || !view.UsesEntityLifecycle || !view.IsSecondEffectDecision)
             {
                 return false;
             }
 
-            if (view.UsesEntityLifecycle)
-                return characterAbilityInteraction.TrySubmitUseSelection(view.CurrentUseSelection, CharacterLifecycleService.FinishChoiceId);
-
-            automaticSecondEffectMode = string.Empty;
-            SubmitSecondEffectDecision(false);
-            return true;
+            return characterAbilityInteraction.TrySubmitUseSelection(view.CurrentUseSelection, CharacterLifecycleService.FinishChoiceId);
         }
 
         private void OnCharacterStrategyClicked()
@@ -879,11 +809,6 @@ namespace YC.Presentation
             if (view.UsesEntityLifecycle && string.IsNullOrEmpty(view.CurrentUseId))
             {
                 ShowCharacterUsePage(view);
-                return;
-            }
-            if (view.IsSecondEffectDecision && !view.UsesEntityLifecycle)
-            {
-                ContinueWithSecondEffect(effectMode);
                 return;
             }
 

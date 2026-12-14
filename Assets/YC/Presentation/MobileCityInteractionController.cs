@@ -1000,6 +1000,7 @@ namespace YC.Presentation
         private void BuildInteractionRouting()
         {
             turnActionPresenter.ActionPanelPresenter.HasCommittedSettlement = HasCommittedSettlement;
+            turnActionPresenter.ActionPanelPresenter.GetPendingMainActionEntryRequest = GetOpenPendingMainActionEntryRequest;
             turnActionPresenter.HasExplorationDraft = () => routeResourceSelection?.HasUnsubmittedMainActionDraft == true;
             turnActionPresenter.HasExplorationSubmission = () => routeResourceSelection?.IsMainActionSubmissionInFlight == true;
             influenceActionPresenter.ObservedStateRevision = () => VisibleSaleState()?.StateRevision ?? ReadUiStateWithTrace()?.EffectRuntime?.StateRevision ?? 0;
@@ -1142,7 +1143,6 @@ namespace YC.Presentation
             if (preserveMove) turnActionPresenter.RestoreMovePresentation();
             RefreshPendingChoiceOrHighlights();
             SynchronizeCharacterSettlementPresentation();
-            TryBeginAutomaticSecondEffect();
             ObserveSharedCityStyleMirrorState();
             PresentLatestResourceSaleReceipt();
             RefreshStoppedCharacterMode();
@@ -1364,16 +1364,6 @@ namespace YC.Presentation
                 gameplayInteractionHud.ExpansionUi.Refresh();
             ApplySubmissionPermission(actionViewModel);
             TraceVisibleBinding(visibleState);
-            if (characterView != null && characterView.IsSecondEffectDecision)
-            {
-                workflowView.ClearHighlights();
-                eventChoiceDialog.Hide();
-                ShowCharacterUsePage(characterView);
-                SetPrompt(IsSecondEffectUnavailable()
-                    ? "当前角色牌效果没有合法的地图目标，请使用结束操作完成结算。"
-                    : "第一个角色牌效果已结算，可继续使用第二个效果，也可结束角色牌使用。");
-                return;
-            }
 
             if (SynchronizeEventCardInteraction())
             {
@@ -1381,12 +1371,6 @@ namespace YC.Presentation
                 return;
             }
 
-            if (characterSettlementInProgress &&
-                characterView != null &&
-                characterView.IsSecondEffectExecution)
-            {
-                ShowCharacterUsePage(characterView);
-            }
             var state = ReadUiStateWithTrace();
             if (state != null && state.HasPendingChoice())
             {
@@ -1400,7 +1384,51 @@ namespace YC.Presentation
                 }
             }
         }
-        private void BeginMoveAction() { if (CanBeginGameplayAction) turnActionPresenter.BeginMoveAction(); }
+        private YC.Domain.State.InteractionRequest GetOpenPendingMainActionEntryRequest()
+        {
+            var requests = GetVisibleInteractionRequests();
+            if (requests == null) return null;
+            for (int i = requests.Count - 1; i >= 0; i--)
+            {
+                var request = requests[i];
+                if (request != null &&
+                    request.Status == "open" &&
+                    request.AnsweringPlayerId == localPlayerId &&
+                    request.InteractionTypeId == YC.Domain.Effects.LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction)
+                {
+                    return request;
+                }
+            }
+            return null;
+        }
+
+        private bool TryAnswerPendingMainActionEntry(string actionType)
+        {
+            if (string.IsNullOrEmpty(actionType) || !CanSubmitGameplayCommand ||
+                !string.IsNullOrEmpty(characterUseCommandId) || !string.IsNullOrEmpty(pendingEffectCommandId) ||
+                GameplayHudFrame.EffectInputSuspended)
+            {
+                return false;
+            }
+            var routed = interactionRequestRouter?.CurrentRequest;
+            if (routed == null ||
+                routed.InteractionTypeId != YC.Domain.Effects.LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction ||
+                routed.AnsweringPlayerId != localPlayerId ||
+                routed.CandidateIds == null || !routed.CandidateIds.Contains(actionType))
+            {
+                return false;
+            }
+            var current = GetVisibleInteractionRequests()?.FirstOrDefault(value =>
+                value.InteractionId == routed.InteractionId && value.StateRevision == routed.StateRevision &&
+                value.CandidateSetId == routed.CandidateSetId && value.CandidateSetVersion == routed.CandidateSetVersion &&
+                value.Status == "open" && value.AnsweringPlayerId == localPlayerId &&
+                value.CandidateIds != null && value.CandidateIds.Contains(actionType));
+            if (current == null) return false;
+            SubmitPendingEffectCommand(YC.Application.Interactions.EffectInteractionCommands.Answer(routed, localPlayerId, new[] { actionType }));
+            return true;
+        }
+
+        private void BeginMoveAction() { if (TryAnswerPendingMainActionEntry(YC.Domain.Rules.MainActionBudgetService.MoveCity)) return; if (CanBeginGameplayAction) turnActionPresenter.BeginMoveAction(); }
 
         private bool CanBeginGameplayAction => CanSubmitGameplayCommand &&
             string.IsNullOrEmpty(characterUseCommandId) && string.IsNullOrEmpty(pendingEffectCommandId) &&
@@ -1444,11 +1472,11 @@ namespace YC.Presentation
             gameplayInteractionHud.ActionPanelView.EndRoundButton.GetComponent<UiMainButtonState>()?.SetAvailable(enabled);
         }
 
-        private void BeginExploreAction() { if (CanBeginGameplayAction) turnActionPresenter.BeginExploreAction(); }
+        private void BeginExploreAction() { if (TryAnswerPendingMainActionEntry(YC.Domain.Rules.MainActionBudgetService.Explore)) return; if (CanBeginGameplayAction) turnActionPresenter.BeginExploreAction(); }
 
-        private void BeginDeployAction() { if (CanBeginGameplayAction) turnActionPresenter.BeginDeployAction(); }
+        private void BeginDeployAction() { if (TryAnswerPendingMainActionEntry(YC.Domain.Rules.MainActionBudgetService.Deploy)) return; if (CanBeginGameplayAction) turnActionPresenter.BeginDeployAction(); }
 
-        private void BeginDispatchAction() { if (CanBeginGameplayAction) turnActionPresenter.BeginDispatchAction(); }
+        private void BeginDispatchAction() { if (TryAnswerPendingMainActionEntry(YC.Domain.Rules.MainActionBudgetService.Dispatch)) return; if (CanBeginGameplayAction) turnActionPresenter.BeginDispatchAction(); }
         private void SubmitCoverCharacterCard(string cardId)
         {
             var current = characterCardPresenter.BuildProjectedView(ReadUiStateWithTrace(), localPlayerId, VisibleSaleState());
@@ -1655,20 +1683,7 @@ namespace YC.Presentation
                 return;
             }
 
-            if (pending.ChoiceType == CharacterPendingChoiceTypes.SecondEffectDecision)
-            {
-                SetPrompt(IsSecondEffectUnavailable()
-                    ? "当前角色牌效果没有合法的地图目标，请使用结束操作完成结算。"
-                    : "第一个角色牌效果已完成，可继续使用第二个效果，也可结束角色牌使用。");
-            }
-            else if (pending.ChoiceType == CharacterPendingChoiceTypes.SecondEffectExecution)
-            {
-                SetPrompt("请选择并结算第二个角色牌效果。");
-            }
-            else
-            {
-                SetPrompt("请继续完成当前角色牌效果选择，全部完成后将统一广播结算。");
-            }
+            SetPrompt("请继续完成当前角色牌效果选择，全部完成后将统一广播结算。");
         }
 
         private void OnDeclareCityStyleClicked()
@@ -1682,6 +1697,7 @@ namespace YC.Presentation
 
         private void OnSpecialActionClicked()
         {
+            if (TryAnswerPendingMainActionEntry(YC.Domain.Rules.MainActionBudgetService.Special)) return;
             if (!CanBeginGameplayAction || !CanSubmitGameplayCommand || turnActionPresenter.IsMainActionSubmissionInFlight) return;
             var interaction = turnActionPresenter.CityStyleInteraction;
             if (!interaction.CanUseSpecialAction) return;
@@ -1690,6 +1706,7 @@ namespace YC.Presentation
 
         private void OnBuildActionClicked()
         {
+            if (TryAnswerPendingMainActionEntry(YC.Domain.Rules.MainActionBudgetService.Build)) return;
             using var latency = InteractionLatencyTrace.Begin("local.open_build");
             var canBegin = CanBeginGameplayAction;
             var panel = turnActionPresenter.BuildActionPanelViewModel();

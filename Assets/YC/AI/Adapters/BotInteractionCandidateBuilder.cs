@@ -576,6 +576,12 @@ namespace YC.AI.Adapters
                 return;
             }
 
+            if (request.Kind == LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction)
+            {
+                EnumerateImmediateMainActionEntryCandidates(ctx, request, output);
+                return;
+            }
+
             if (request.AnswerSchema == "boolean" || request.AnswerSchema == "boolean_accept" || request.AnswerSchema == "bool")
             {
                 CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "true", "accept", output);
@@ -2803,6 +2809,75 @@ namespace YC.AI.Adapters
             if (surO + surS + surI > 0) TryEmitSale(surO, surS, surI, 0, "surplus_keep2");
 
             if (maxO + maxS + maxI > 0) TryEmitSale(maxO, maxS, maxI, 0, "all_basic");
+        }
+
+        private static void EnumerateImmediateMainActionEntryCandidates(
+            CandidateEvaluationContext ctx,
+            InteractionView request,
+            List<BotCandidate> output)
+        {
+            int playerId = ctx.PlayerId;
+            var cancelled = new HashSet<string>(StringComparer.Ordinal);
+            var cancelledProp = request.PromptParameters?.Properties
+                ?.FirstOrDefault(p => p.Name == "recentCancelledActionTypes")?.Value;
+            if (cancelledProp?.Kind == NormalizedValueKind.Array && cancelledProp.Items != null)
+            {
+                foreach (var item in cancelledProp.Items)
+                {
+                    if (item?.Kind == NormalizedValueKind.String && !string.IsNullOrEmpty(item.StringValue))
+                        cancelled.Add(item.StringValue);
+                }
+            }
+
+            var self = ctx.Self;
+            int supply = self?.InfluenceSupply ?? 0;
+            int totalResources = self?.Resources == null
+                ? 0
+                : PaymentResources.Types.Sum(rt => self.Resources.Get(rt));
+
+            foreach (string actionType in request.CandidateIds)
+            {
+                if (string.IsNullOrEmpty(actionType) || cancelled.Contains(actionType)) continue;
+                var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, playerId);
+                cmd.OptionIds.Add(actionType);
+                double bonus;
+                switch (actionType)
+                {
+                    case "build": bonus = totalResources >= 2 ? 14.0 : 4.0; break;
+                    case "deploy": bonus = supply > 0 ? 12.0 : 1.0; break;
+                    case "explore": bonus = 10.0; break;
+                    case "special": bonus = 9.0; break;
+                    case "move_city": bonus = totalResources >= 1 ? 7.0 : 2.0; break;
+                    case "dispatch": bonus = 5.0; break;
+                    default: bonus = 3.0; break;
+                }
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "immediate_main_action:" + actionType,
+                    Category = "main_action.immediate_entry",
+                    CommandKind = GameCommandKind.AnswerInteraction,
+                    Command = cmd,
+                    RequestId = request.InteractionId,
+                    RequestKind = request.Kind,
+                    TargetId = actionType,
+                    OptionIds = new List<string> { actionType },
+                    MinSelections = 1,
+                    MaxSelections = 1,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "main_action.immediate_entry",
+                        SourceDefinitionId = actionType,
+                        IsOptional = request.AllowDecline,
+                        MechanismScoreBonus = bonus,
+                        CoverageLevel = ValuationCoverageLevel.Partial
+                    }
+                });
+            }
+
+            if (request.AllowDecline)
+            {
+                CandidateEvaluationContext.AddBooleanOrDeclineAnswer(request, playerId, "false", "decline", output);
+            }
         }
 
         private static void EnumerateNormalEffectBuildCandidates(

@@ -502,6 +502,115 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void Clementia_PlacesBeaconsBeforeCityEntrance_AndEnteringBeaconLocationJumpsImmediately()
+        {
+            var entChoices = new Dictionary<int, string>
+            {
+                [1] = "diy.entrepreneur.clementia.ability.C00",
+                [2] = "diy.entrepreneur.emma.ability.E00"
+            };
+
+            BootstrappedDiySession matchedEnv = null;
+            InteractionRequest entranceReq = null;
+            string targetBeaconLoc = null;
+            YC.Domain.Items.ItemInstanceState targetBeacon = null;
+
+            for (int trySeed = 201; trySeed <= 220; trySeed++)
+            {
+                var candidateEnv = new BootstrappedDiySession(2, trySeed, ClementiaPackRoot);
+                for (int guard = 0; guard < 200; guard++)
+                {
+                    entranceReq = candidateEnv.OpenRequests.FirstOrDefault(r =>
+                        r.InteractionTypeId == PlayerEntranceEffectExecutor.InteractionTypeId);
+                    if (entranceReq != null) break;
+                    Assert.That(candidateEnv.StepWithPolicy(entChoices), Is.True);
+                }
+                Assert.That(entranceReq, Is.Not.Null, "推进至入场阶段应产生首位玩家的入场选点交互");
+                Assert.That(candidateEnv.State.Players.All(p => string.IsNullOrEmpty(p.CityLocationId)), Is.True,
+                    "首位玩家选入场点前尚无任何移动城市入场");
+
+                var beaconsBeforeEntrance = candidateEnv.State.ItemZones.Items
+                    .Where(i => i.DefinitionId == "diy.entrepreneur.clementia.beacon_token")
+                    .ToList();
+                var locsBeforeEntrance = beaconsBeforeEntrance
+                    .Select(b => TokenMovementProfileRegistry.LocationForZone(candidateEnv.State, b.ZoneId))
+                    .Where(l => !string.IsNullOrEmpty(l))
+                    .ToList();
+                Assert.That(locsBeforeEntrance, Has.Count.EqualTo(3),
+                    "在移动城市入场前（InitialEnterprisesConfirmed 后），3 枚信标必须已经随机部署在地图资源点上");
+                Assert.That(locsBeforeEntrance.Distinct().Count(), Is.EqualTo(3),
+                    "入场前随机部署的 3 枚信标必须位于互不相同的资源点");
+                Assert.That(locsBeforeEntrance, Is.SubsetOf(OpenLocations(candidateEnv.State)),
+                    "入场前部署的信标必须位于已开放的非红区资源点");
+
+                var firstView = GameStateViewProjector.ProjectForPlayer(candidateEnv.State, entranceReq.AnsweringPlayerId);
+                Assert.That(firstView.MapTokens.Count(t => t.DefinitionId == "diy.entrepreneur.clementia.beacon_token"), Is.EqualTo(3),
+                    "选入场点前玩家地图视图必须已能看到全部 3 枚信标");
+
+                string hitLoc = entranceReq.CandidateIds.FirstOrDefault(c => locsBeforeEntrance.Contains(c));
+                if (!string.IsNullOrEmpty(hitLoc))
+                {
+                    matchedEnv = candidateEnv;
+                    targetBeaconLoc = hitLoc;
+                    targetBeacon = beaconsBeforeEntrance.Single(b =>
+                        TokenMovementProfileRegistry.LocationForZone(candidateEnv.State, b.ZoneId) == hitLoc);
+                    break;
+                }
+                candidateEnv.Dispose();
+            }
+
+            Assert.That(matchedEnv, Is.Not.Null, "应在自然随机种子下命中至少一个可入场绿点存在预置信标的开局");
+            using (matchedEnv)
+            {
+                var map = StaticMapDefinitions.Resolve(matchedEnv.State.MapId);
+                var enterCmd = new GameCommand
+                {
+                    CommandId = "enter-on-beacon-" + Guid.NewGuid().ToString("N"),
+                    Kind = GameCommandKind.ChooseInitialLocation,
+                    PlayerId = entranceReq.AnsweringPlayerId,
+                    TargetId = targetBeaconLoc
+                };
+                enterCmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = entranceReq.GetStableInteractionId();
+                enterCmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] =
+                    entranceReq.StateRevision.ToString(CultureInfo.InvariantCulture);
+
+                var enterRes = matchedEnv.Session.Submit(enterCmd);
+                Assert.That(enterRes.Succeeded, Is.True, enterRes.Validation?.Reason);
+
+                Assert.That(matchedEnv.State.FindPlayer(entranceReq.AnsweringPlayerId).CityLocationId, Is.EqualTo(targetBeaconLoc),
+                    "玩家应允许在有信标的合法入场资源点落放移动城市");
+
+                string jumpedLoc = TokenMovementProfileRegistry.LocationForZone(matchedEnv.State, targetBeacon.ZoneId);
+                Assert.That(jumpedLoc, Is.Not.Null.And.Not.Empty);
+                Assert.That(jumpedLoc, Is.Not.EqualTo(targetBeaconLoc),
+                    "移动城市入场落到有信标的资源点时（甚至早于入场绿事件牌选择前），该信标必须立即跳离落城点");
+                var adjacentIds = map.Routes
+                    .Where(r => r.FromLocationId == targetBeaconLoc || r.ToLocationId == targetBeaconLoc)
+                    .Select(r => r.FromLocationId == targetBeaconLoc ? r.ToLocationId : r.FromLocationId)
+                    .ToList();
+                Assert.That(adjacentIds, Does.Contain(jumpedLoc), "被入场移动城市顶走的信标必须跳至相邻开放资源点");
+
+                var allBeaconLocsNow = matchedEnv.State.ItemZones.Items
+                    .Where(i => i.DefinitionId == "diy.entrepreneur.clementia.beacon_token")
+                    .Select(b => TokenMovementProfileRegistry.LocationForZone(matchedEnv.State, b.ZoneId))
+                    .ToList();
+                Assert.That(allBeaconLocsNow.Distinct().Count(), Is.EqualTo(3), "跳离后 3 枚信标仍不得重叠");
+                Assert.That(allBeaconLocsNow, Does.Not.Contain(targetBeaconLoc), "落城点上不得再残留任何信标");
+
+                matchedEnv.CompleteSetupThroughEntrance(entChoices);
+                var cityLocsAfterEntrance = matchedEnv.State.Players.Select(p => p.CityLocationId).ToHashSet();
+                var beaconLocsAfterEntrance = matchedEnv.State.ItemZones.Items
+                    .Where(i => i.DefinitionId == "diy.entrepreneur.clementia.beacon_token")
+                    .Select(b => TokenMovementProfileRegistry.LocationForZone(matchedEnv.State, b.ZoneId))
+                    .ToList();
+                Assert.That(beaconLocsAfterEntrance, Has.Count.EqualTo(3));
+                Assert.That(beaconLocsAfterEntrance.Distinct().Count(), Is.EqualTo(3));
+                Assert.That(beaconLocsAfterEntrance.Intersect(cityLocsAfterEntrance), Is.Empty,
+                    "全员入场结束进入第 1 回合后，任何移动城市所在资源点均不得与信标同格");
+            }
+        }
+
+        [Test]
         public void EventCardRevealed_PreChoiceHookAndSkipEventCardChoice_SkipsOptionUiAndSurvivesRecovery()
         {
             string diyRoot = Path.GetFullPath(Path.Combine("TestResults", "DIY-SkipEventChoice", Guid.NewGuid().ToString("N")));
@@ -684,6 +793,560 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
+        public void MagallanRules_V1ABuildCancelRestoresDeckTopWithoutReorderPrompt_WhileSupplyBuildPromptsOrder()
+        {
+            using var env = new BootstrappedDiySession(2, 405, MagallanPackRoot);
+            env.CompleteSetupThroughEntrance(new Dictionary<int, string>
+            {
+                [1] = "diy.entrepreneur.magallan.ability.V00",
+                [2] = "entrepreneur.ability.A01"
+            });
+
+            AdvanceUntilActionWindow(env, 1, 1, new HashSet<string> { "diy.entrepreneur.magallan.candidate.V1A" });
+            env.State.FindPlayer(1).Resources.GoldVoucher = 30;
+            env.State.FindPlayer(1).Resources.Originium = 10;
+            env.State.FindPlayer(1).Resources.Iron = 10;
+            env.State.FindPlayer(1).Resources.OriginiumShard = 10;
+            env.State.FindPlayer(1).Resources.PureOriginium = 10;
+
+            var deckZone = FindZone(env.State, "facility_deck");
+            var deckOrderBefore = env.State.ItemZones.Orders.Single(o => o.ZoneId == deckZone.ZoneId).ItemIds.ToList();
+            Assert.That(deckOrderBefore.Count, Is.GreaterThanOrEqualTo(2));
+            string origTop0 = deckOrderBefore[0];
+            string origTop1 = deckOrderBefore[1];
+
+            var beginCmd = new GameCommand { Kind = GameCommandKind.BuildFacility, PlayerId = 1 };
+            beginCmd.Parameters[BuildFacilityCommandHandler.BeginEffectSelectionParameter] = "true";
+            var beginRes = env.Session.Submit(beginCmd);
+            Assert.That(beginRes.Succeeded, Is.True, beginRes.Validation?.Reason);
+            env.Pump();
+
+            var revealedZone = env.State.ItemZones.Zones.Single(z => z.LocalZoneId == "revealed_facilities");
+            var revealedCards = env.State.ItemZones.Items.Where(i => i.ZoneId == revealedZone.ZoneId).Select(i => i.ItemId).ToList();
+            Assert.That(revealedCards, Is.EquivalentTo(new[] { origTop0, origTop1 }), "翻开的 2 张设施卡应为原设施牌堆顶前 2 张");
+
+            var buildReq = env.OpenRequests.Single(r => r.AnsweringPlayerId == 1);
+            Assert.That(buildReq.AllowDecline, Is.True, "主行动建设面板选择应允许取消");
+            Assert.That(env.Engine.TrySubmitInteraction(buildReq.GetStableInteractionId(), 1, buildReq.StateRevision,
+                NormalizedValue.CreateBoolean(false), out string declineReason), Is.True, declineReason);
+            env.Pump();
+
+            Assert.That(env.OpenRequests, Is.Empty, "取消建设后不得弹出改牌序（V1A.return_order.prompt）或其他多余交互");
+            Assert.That(env.State.ItemZones.Items.Where(i => i.ZoneId == revealedZone.ZoneId), Is.Empty, "取消建设后翻开区应清空");
+            var deckOrderAfterCancel = env.State.ItemZones.Orders.Single(o => o.ZoneId == deckZone.ZoneId).ItemIds;
+            Assert.That(deckOrderAfterCancel[0], Is.EqualTo(origTop0), "取消建设后牌堆顶第 1 张应保持原序");
+            Assert.That(deckOrderAfterCancel[1], Is.EqualTo(origTop1), "取消建设后牌堆顶第 2 张应保持原序");
+            Assert.That(env.State.FindPlayer(1).ActedMainActionThisTurn, Is.False, "取消建设不应消耗主行动");
+
+            // 再测一次实际建设常规供应槽设施：此时剩 2 张翻开牌，必须弹出改牌序选择
+            var beginCmd2 = new GameCommand { Kind = GameCommandKind.BuildFacility, PlayerId = 1 };
+            beginCmd2.Parameters[BuildFacilityCommandHandler.BeginEffectSelectionParameter] = "true";
+            Assert.That(env.Session.Submit(beginCmd2).Succeeded, Is.True);
+            env.Pump();
+
+            var supplySlotZoneIds = env.State.ItemZones.Zones
+                .Where(z => z.TemplateId == "core.zone.facility_supply_slot")
+                .Select(z => z.ZoneId).ToHashSet();
+            var buildReq2 = env.OpenRequests.Single(r => r.AnsweringPlayerId == 1);
+            var regularSupplyCards = buildReq2.CandidateIds
+                .Where(id => env.State.ItemZones.Items.Any(i => i.ItemId == id && supplySlotZoneIds.Contains(i.ZoneId)))
+                .ToList();
+            Assert.That(regularSupplyCards, Is.Not.Empty, "应存在可建设的常规供应槽设施");
+
+            bool preparedRegular = false;
+            foreach (string cardId in regularSupplyCards)
+            {
+                var cardItem = env.State.ItemZones.Items.Single(i => i.ItemId == cardId);
+                foreach (string payMode in new[] { "gold", "resources" })
+                {
+                    var prepCmd = new GameCommand
+                    {
+                        CommandId = "prep-regular-build-" + Guid.NewGuid().ToString("N"),
+                        Kind = GameCommandKind.PreparePaymentDraft,
+                        PlayerId = 1,
+                        TargetId = cardId,
+                        Parameters = new Dictionary<string, string>
+                        {
+                            ["operation"] = "prepare_effect_build",
+                            ["selectionOwnerEffectId"] = buildReq2.OwnerEffectId,
+                            ["selectionInteractionId"] = buildReq2.GetStableInteractionId(),
+                            ["selectionCandidateSetId"] = buildReq2.CandidateSetId,
+                            ["selectionCandidateSetVersion"] = buildReq2.CandidateSetVersion.ToString(CultureInfo.InvariantCulture),
+                            ["expectedRevision"] = buildReq2.StateRevision.ToString(CultureInfo.InvariantCulture),
+                            ["paymentMode"] = payMode,
+                            ["expectedSourceZoneId"] = cardItem.ZoneId
+                        }
+                    };
+                    if (env.Session.Submit(prepCmd).Succeeded)
+                    {
+                        preparedRegular = true;
+                        break;
+                    }
+                }
+                if (preparedRegular) break;
+            }
+            Assert.That(preparedRegular, Is.True, "玩家资源充裕时应能为至少一张常规供应槽设施准备费用");
+            env.Pump();
+
+            bool sawReorderPrompt = false;
+            var seenPrompts = new List<string>();
+            for (int guard = 0; guard < 30 && env.OpenRequests.Count > 0; guard++)
+            {
+                var req = env.OpenRequests.First();
+                seenPrompts.Add(req.InteractionTypeId + ":" + req.PromptKey);
+                if (req.PromptKey == "diy.entrepreneur:magallan.V1A.return_order.prompt")
+                {
+                    sawReorderPrompt = true;
+                    Assert.That(req.CandidateIds, Has.Count.EqualTo(2));
+                    env.AnswerOption(req, req.CandidateIds[0]);
+                    env.Pump();
+                    continue;
+                }
+                if (req.InteractionTypeId == "effect.resource.payment_confirmation")
+                {
+                    env.AnswerOption(req, req.CandidateIds.Contains("pay") ? "pay" : req.CandidateIds[0]);
+                    env.Pump();
+                    continue;
+                }
+                Assert.That(env.StepWithPolicy(), Is.True);
+                env.Pump();
+            }
+            Assert.That(sawReorderPrompt, Is.True,
+                "实际建造常规供应槽设施并剩 2 张翻开牌时，应弹出 V1A 改牌序选择，实际交互序列=" + string.Join(" -> ", seenPrompts));
+            Assert.That(env.State.ItemZones.Items.Where(i => i.ZoneId == revealedZone.ZoneId), Is.Empty);
+        }
+
+        [Test]
+        public void MagallanRules_DroneRemovalBypassesDorothyTacticIntoBoxRetired_IncludingConcurrentAndReplace()
+        {
+            using var env = new BootstrappedDiySession(2, 406, MagallanPackRoot);
+            env.CompleteSetupThroughEntrance(new Dictionary<int, string>
+            {
+                [1] = "diy.entrepreneur.magallan.ability.V00",
+                [2] = "entrepreneur.ability.A01"
+            });
+
+            AdvanceUntilActionWindow(env, 1, 1, new HashSet<string> { "diy.entrepreneur.magallan.candidate.V1A" });
+
+            // 将多萝西放入玩家 1 持续区并确认其计谋订阅生效
+            var dorothy = env.State.ItemZones.Items.FirstOrDefault(i => i.DefinitionId == "operator.dorothy");
+            Assert.That(dorothy, Is.Not.Null, "企业扩展对局中应存在多萝西角色牌实例");
+            var persistentZone = env.State.ItemZones.Zones.Single(z => z.TemplateId == "core.zone.character_persistent" && z.OwnerPlayerId == 1);
+            MoveItemForFixture(env.State, dorothy, persistentZone.ZoneId);
+            dorothy.ControllerSubject = ItemSubjectRef.Player(1);
+            var dorothyMarkersZone = env.State.ItemZones.Zones.Single(z => z.ParentId == dorothy.ItemId && z.LocalZoneId == "markers");
+            Assert.That(CharacterLifecycleService.IsSubscriptionActive(env.State, dorothy.ItemId, "operator.dorothy.tactic"), Is.True,
+                "多萝西在持续区时其计谋应处于激活状态");
+
+            string retiredZone = FindZone(env.State, "retired").ZoneId;
+            var infService = new InfluenceService(new MapQueryService(StaticMapDefinitions.Resolve(env.State.MapId)));
+            var legalSlots = infService.GetLegalPlacementSlotIds(env.State, ItemSubjectRef.Player(1), "entrepreneur.gang_marker");
+            Assert.That(legalSlots.Count, Is.GreaterThanOrEqualTo(3));
+
+            string drone1 = PlacePlayerDroneForFixture(env.State, 1, legalSlots[0]);
+            string drone2 = PlacePlayerDroneForFixture(env.State, 1, legalSlots[1]);
+            string normalCube = PlacePlayerCubeForFixture(env.State, 1, legalSlots[2]);
+
+            // 1. 本地顺序：移除无人机 -> 多萝西不弹窗，无人机直接回 box_retired，且可正常存读档恢复
+            env.Engine.CreateRoot(InfluenceEffectSpecFactory.RemoveInfluence(1, drone1, "test_remove_drone_1"));
+            env.Pump();
+            Assert.That(env.OpenRequests, Is.Empty, "多萝西计谋在场时移除无人机也不应弹出存牌选择");
+            Assert.That(env.State.ItemZones.Items.Single(i => i.ItemId == drone1).ZoneId, Is.EqualTo(retiredZone),
+                "无人机 1 被移除后必须直接进入游戏盒退场区 box_retired");
+            Assert.That(env.State.ItemZones.Items.Count(i => i.ZoneId == dorothyMarkersZone.ZoneId), Is.EqualTo(0),
+                "多萝西牌上不应截留无人机");
+            var recoveredAfterRemove = HostRecoveryService.Recover(env.Session.CreateHostArchive(), env.Registry);
+            Assert.That(recoveredAfterRemove.Succeeded, Is.True, "强制离场进盒后存档恢复必须通过: " + recoveredAfterRemove.Diagnostic);
+
+            // 2. 替换无人机 -> 同样直接回 box_retired，不给多萝西弹窗
+            env.Engine.CreateRoot(InfluenceEffectSpecFactory.ReplaceInfluence(2, drone2, "test_replace_drone_2",
+                new RuleSubjectReference { SubjectType = "player", PlayerId = 2 }, "other_intrinsic_flow"));
+            env.Pump();
+            Assert.That(env.OpenRequests, Is.Empty, "多萝西计谋在场时替换无人机也不应弹出存牌选择");
+            Assert.That(env.State.ItemZones.Items.Single(i => i.ItemId == drone2).ZoneId, Is.EqualTo(retiredZone),
+                "无人机 2 被替换后必须直接进入游戏盒退场区 box_retired");
+
+            // 3. 并发联机模式对手普通移除无人机 -> 不得因旁路漏回盒，必须直接进 box_retired
+            env.State.RuleConfiguration.PlayerStageSchedulingMode = PlayerStageSchedulingMode.Concurrent;
+            var moreSlots = infService.GetLegalPlacementSlotIds(env.State, ItemSubjectRef.Player(1), "entrepreneur.gang_marker");
+            string drone3 = PlacePlayerDroneForFixture(env.State, 1, moreSlots[0]);
+            env.Engine.CreateRoot(InfluenceEffectSpecFactory.RemoveInfluence(2, drone3, "test_concurrent_remove_drone_3"));
+            env.Pump();
+            Assert.That(env.OpenRequests, Is.Empty, "并发模式对手移除无人机时多萝西也不应弹窗");
+            Assert.That(env.State.ItemZones.Items.Single(i => i.ItemId == drone3).ZoneId, Is.EqualTo(retiredZone),
+                "并发模式对手移除无人机后必须直接进入游戏盒退场区 box_retired");
+            env.State.RuleConfiguration.PlayerStageSchedulingMode = PlayerStageSchedulingMode.Sequential;
+
+            // 4. 对照：移除麦哲伦的普通玩家标记 -> 多萝西计谋仍正常弹出存牌选择
+            env.Engine.CreateRoot(InfluenceEffectSpecFactory.RemoveInfluence(1, normalCube, "test_remove_normal_cube"));
+            env.Pump();
+            Assert.That(env.OpenRequests.Any(r => r.PromptKey == "operator.dorothy.store"), Is.True,
+                "移除麦哲伦普通玩家标记时，多萝西计谋应正常弹出存牌选择");
+        }
+
+        [Test]
+        public void MagallanRevision_V1B_V3ABC_V5A_V7A_AllSixBalanceChangesWorkEndToEnd()
+        {
+            var entChoices = new Dictionary<int, string>
+            {
+                [1] = "diy.entrepreneur.magallan.ability.V00",
+                [2] = "entrepreneur.ability.A01"
+            };
+
+            // 1. V1B + V3A + V5A + V7A 路径验证
+            using (var env = new BootstrappedDiySession(2, 611, MagallanPackRoot))
+            {
+                var faces = new HashSet<string>
+                {
+                    "diy.entrepreneur.magallan.candidate.V1B",
+                    "diy.entrepreneur.magallan.candidate.V3A",
+                    "diy.entrepreneur.magallan.candidate.V5A",
+                    "diy.entrepreneur.magallan.candidate.V7A"
+                };
+                env.CompleteSetupThroughEntrance(entChoices, faces);
+                AdvanceUntilActionWindow(env, 1, 1, faces);
+
+                // --- 验证 1B·全域测绘：翻开事件牌后按最短路得金券，且追加 1 次 [调度] ---
+                string unexploredLoc = OpenLocations(env.State).First(lid =>
+                    !env.State.ItemZones.Items.Any(i => i.TypeId == "core.resource_point_token" &&
+                        env.State.ItemZones.Zones.Any(z => z.ZoneId == i.ZoneId &&
+                            env.State.ItemZones.Zones.Any(p => p.ZoneId == z.ParentId && p.LocalZoneId == lid))));
+                int goldBefore1B = env.State.FindPlayer(1).Resources.GoldVoucher;
+                string resolveRoot = env.Engine.CreateRoot(EventCardEffectSpecFactory.Resolve(1, EventColor.Green, unexploredLoc, "", "explore"));
+                env.Pump();
+
+                bool sawDispatchMove = false;
+                var seen1B = new List<string>();
+                for (int guard = 0; guard < 30 && env.OpenRequests.Count > 0; guard++)
+                {
+                    var req = env.OpenRequests.First();
+                    seen1B.Add($"{req.InteractionTypeId}@P{req.AnsweringPlayerId}({req.PromptKey})");
+                    if (req.AnsweringPlayerId == 1 &&
+                        (req.PromptKey.StartsWith("effect.influence.move.", StringComparison.Ordinal) ||
+                         req.InteractionTypeId.StartsWith("effect.influence.move", StringComparison.Ordinal)))
+                    {
+                        sawDispatchMove = true;
+                        Assert.That(env.State.FindPlayer(1).Resources.GoldVoucher, Is.GreaterThanOrEqualTo(goldBefore1B),
+                            "V1B 翻开事件牌后应在调度前结算最短路金券收益");
+                    }
+                    if (req.PromptKey == "event_card.choose_option")
+                    {
+                        env.AnswerOption(req, req.CandidateIds[0]);
+                        env.Pump();
+                        continue;
+                    }
+                    Assert.That(env.StepWithPolicy(entChoices, faces), Is.True);
+                    env.Pump();
+                }
+                var rootKids = env.State.EffectRuntime.EffectNodes
+                    .Where(n => n.ParentEffectId == resolveRoot || env.State.EffectRuntime.EffectNodes.Any(p => p.ParentEffectId == resolveRoot && n.ParentEffectId == p.EffectId))
+                    .Select(n => $"{n.EffectTypeId}({n.Status}:{n.FailureReason}:{n.SourceId})").ToList();
+                var p1Infs = env.State.Map.Influences.Where(i => i.PlayerId == 1).Select(i => $"{i.InfluenceId}@{i.LocationId}/{i.RouteId}").ToList();
+                var goldAfter1B = env.State.FindPlayer(1).Resources.GoldVoucher;
+                Assert.That(sawDispatchMove, Is.True,
+                    $"V1B 翻开事件牌后末尾必须追加 1 次 [调度] 交互 | gold={goldBefore1B}->{goldAfter1B} | seen={string.Join(",", seen1B)} | p1Infs={string.Join(",", p1Infs)} | kids={string.Join(",", rootKids)}");
+                Assert.That(env.State.EffectRuntime.EffectNodes.Single(n => n.EffectId == resolveRoot).Status, Is.EqualTo(EffectNodeStatus.Completed));
+
+                // --- 验证 3A·高效制冷：快速行动仅放 1 机（无普通影响力选择与调度），收尾每 2 相邻格得 2 金 ---
+                AdvanceUntilActionWindow(env, 3, 1, faces);
+                var v3aAction = env.Registry.QueryActions(env.State, 1).Single(a =>
+                    a.SourceRef.AuthorizedPlayerId == 1 && a.ActionId == "diy.entrepreneur.magallan.V3A.quick");
+                // 确保场上无人机未满上限以便直接放置
+                string p1Supply = FindZone(env.State, "supply", 1).ZoneId;
+                var infZones = env.State.ItemZones.Zones.Where(z => z.TemplateId == "core.zone.influence_slots").Select(z => z.ZoneId).ToHashSet();
+                foreach (var d in env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)).ToList())
+                    MoveItemForFixture(env.State, d, p1Supply);
+
+                Assert.That(env.Session.Submit(AbilityActionCommand.Create(1, v3aAction)).Succeeded, Is.True);
+                env.Pump();
+                bool sawPlaceSlot = false;
+                bool sawOldChoiceOrMove = false;
+                for (int guard = 0; guard < 15 && env.OpenRequests.Count > 0; guard++)
+                {
+                    var req = env.OpenRequests.First();
+                    if (req.PromptKey == "diy.entrepreneur:magallan.place_choice.prompt" ||
+                        req.PromptKey.StartsWith("effect.influence.move.", StringComparison.Ordinal) ||
+                        req.InteractionTypeId.StartsWith("effect.influence.move", StringComparison.Ordinal))
+                        sawOldChoiceOrMove = true;
+                    if (req.PromptKey.StartsWith("effect.influence.place.", StringComparison.Ordinal) ||
+                        req.InteractionTypeId.StartsWith("effect.influence.place", StringComparison.Ordinal))
+                        sawPlaceSlot = true;
+                    Assert.That(env.StepWithPolicy(entChoices, faces), Is.True);
+                    env.Pump();
+                }
+                Assert.That(sawPlaceSlot, Is.True, "V3A 快速行动应直接进入放置 1 个无人机");
+                Assert.That(sawOldChoiceOrMove, Is.False, "V3A 快速行动不应再弹出普通部署二选一或追加调度");
+
+                // 精确测算 V3A 收尾：只留 1 枚无人机在已知度数 >= 2 的开放资源点，验证收益为 pairs * 2 而非 pairs * 3
+                foreach (var d in env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)).ToList())
+                    MoveItemForFixture(env.State, d, p1Supply);
+                var map = StaticMapDefinitions.Resolve(env.State.MapId);
+                var openSet = OpenLocations(env.State).ToHashSet();
+                string probeLoc = openSet.First(lid =>
+                    map.Routes.Count(r => (r.FromLocationId == lid || r.ToLocationId == lid) && openSet.Contains(r.FromLocationId) && openSet.Contains(r.ToLocationId)) >= 2);
+                int adjOpenRouteCount = map.Routes.Count(r =>
+                    (r.FromLocationId == probeLoc || r.ToLocationId == probeLoc) && openSet.Contains(r.FromLocationId) && openSet.Contains(r.ToLocationId));
+                int expectedV3AGold = (adjOpenRouteCount / 2) * 2;
+                Assert.That(expectedV3AGold, Is.GreaterThanOrEqualTo(2));
+                // 清空该地块槽位并放入 1 枚无人机
+                foreach (var occ in env.State.ItemZones.Items.Where(i => i.SlotId == InfluenceService.GetLocationSlotId(probeLoc, 0)).ToList())
+                    MoveItemForFixture(env.State, occ, !string.IsNullOrEmpty(occ.OriginalSupplyZoneId) ? occ.OriginalSupplyZoneId : FindZone(env.State, "supply", occ.OwnerSubject.PlayerId).ZoneId);
+                PlacePlayerDroneForFixture(env.State, 1, InfluenceService.GetLocationSlotId(probeLoc, 0));
+
+                int goldBeforeV3ACleanup = env.State.FindPlayer(1).Resources.GoldVoucher;
+                env.Registry.Register("fixture.magallan.v3a.cleanup", ctx => EffectStepResult.Completed().AddEvent(
+                    new EffectEventRequest { EventType = "PlayerCleanupStarted", PlayerId = 1, OwnerNodeId = ctx.Node.EffectId, SourceEffectId = ctx.Node.EffectId }));
+                env.Engine.CreateRoot(EffectSpec.Create("fixture.magallan.v3a.cleanup", playerId: 1));
+                env.Pump();
+                Assert.That(env.State.FindPlayer(1).Resources.GoldVoucher - goldBeforeV3ACleanup, Is.EqualTo(expectedV3AGold),
+                    $"V3A 收尾每 2 个相邻格应给 2 金券（相邻={adjOpenRouteCount}，期望={expectedV3AGold}，不应再给 3 金）");
+
+                // --- 验证 5A·绝境调度：盖牌阶段 1 至纯源石 -> 3 腾龙（且与 V00.cover 同窗无 ID 冲突，移除无人机仍进盒） ---
+                AdvanceUntilActionWindow(env, 5, 1, faces);
+                env.State.FindPlayer(1).Resources.PureOriginium = 2;
+                env.State.FindPlayer(1).Resources.GoldVoucher = 10;
+                // 推进至第 6 回合盖牌阶段触发 V00.cover 与 V5A.runtime
+                bool sawV5ACoverPrompt = false;
+                int pureBeforeV5A = -1;
+                int supplyTenglongBeforeCover = -1;
+                bool answeredV5ACover = false;
+                bool answeredV00Cover = false;
+                for (int guard = 0; guard < 1500; guard++)
+                {
+                    if (env.State.Round == 6 && env.State.Phase == GamePhase.ActionRound1)
+                        break;
+                    var v5aReq = env.OpenRequests.FirstOrDefault(r =>
+                        r.AnsweringPlayerId == 1 && r.Presentation?.Prompt?.Key == "diy.entrepreneur:magallan.V5A.cover.condition");
+                    if (v5aReq != null)
+                    {
+                        sawV5ACoverPrompt = true;
+                        if (supplyTenglongBeforeCover < 0)
+                            supplyTenglongBeforeCover = env.State.ItemZones.Items.Count(i => i.ZoneId == p1Supply && i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker");
+                        pureBeforeV5A = env.State.FindPlayer(1).Resources.PureOriginium;
+                        var okCmd = new GameCommand { Kind = GameCommandKind.AnswerInteraction, PlayerId = 1 };
+                        okCmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = v5aReq.GetStableInteractionId();
+                        okCmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] = v5aReq.StateRevision.ToString(CultureInfo.InvariantCulture);
+                        okCmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "true";
+                        Assert.That(env.Session.Submit(okCmd).Succeeded, Is.True);
+                        answeredV5ACover = true;
+                        continue;
+                    }
+                    var v00Req = env.OpenRequests.FirstOrDefault(r =>
+                        r.AnsweringPlayerId == 1 && r.Presentation?.Prompt?.Key == "diy.entrepreneur:magallan.V00.cover.condition");
+                    if (v00Req != null)
+                    {
+                        if (supplyTenglongBeforeCover < 0)
+                            supplyTenglongBeforeCover = env.State.ItemZones.Items.Count(i => i.ZoneId == p1Supply && i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker");
+                        var okCmd = new GameCommand { Kind = GameCommandKind.AnswerInteraction, PlayerId = 1 };
+                        okCmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = v00Req.GetStableInteractionId();
+                        okCmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] = v00Req.StateRevision.ToString(CultureInfo.InvariantCulture);
+                        okCmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "true";
+                        Assert.That(env.Session.Submit(okCmd).Succeeded, Is.True);
+                        answeredV00Cover = true;
+                        continue;
+                    }
+                    var payReq = env.OpenRequests.FirstOrDefault(r => r.AnsweringPlayerId == 1 && r.CandidateIds.Contains("pay"));
+                    if (payReq != null)
+                    {
+                        env.AnswerOption(payReq, "pay");
+                        continue;
+                    }
+                    Assert.That(env.StepWithPolicy(entChoices, faces), Is.True);
+                }
+                Assert.That(sawV5ACoverPrompt && answeredV5ACover, Is.True, "第 6 回合盖牌阶段必须触发 V5A 支付 1 至纯源石换 3 腾龙");
+                Assert.That(env.State.FindPlayer(1).Resources.PureOriginium, Is.EqualTo(pureBeforeV5A - 1), "V5A 应精确扣除 1 至纯源石");
+                int supplyTenglongAfterCover = env.State.ItemZones.Items.Count(i => i.ZoneId == p1Supply && i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker");
+                int expectedGain = answeredV00Cover ? 4 : 3;
+                Assert.That(supplyTenglongAfterCover - supplyTenglongBeforeCover, Is.EqualTo(expectedGain),
+                    "V5A 盖牌支付 1 至纯源石应将 3 个腾龙放入玩家供应区，且与 V00.cover 并存时无实例 ID 冲突");
+
+                // 验证激活 V5A 且本回合触发过盖牌后，被移除的无人机依然回 box_retired（不再改回供应区）
+                string retiredZone = FindZone(env.State, "retired").ZoneId;
+                var infService = new InfluenceService(new MapQueryService(map));
+                var freeSlot = infService.GetLegalPlacementSlotIds(env.State, ItemSubjectRef.Player(1), "entrepreneur.gang_marker").First();
+                string testDrone = PlacePlayerDroneForFixture(env.State, 1, freeSlot);
+                env.Engine.CreateRoot(InfluenceEffectSpecFactory.RemoveInfluence(1, testDrone, "test_v5a_retire"));
+                env.Pump();
+                Assert.That(env.State.ItemZones.Items.Single(i => i.ItemId == testDrone).ZoneId, Is.EqualTo(retiredZone),
+                    "V5A 改版后不再拦截无人机回盒，被移除无人机仍应进入 box_retired");
+
+                // --- 验证 7A·越过群山：删除快速行动与行动槽，解除游戏盒腾龙得分上限 ---
+                AdvanceUntilActionWindow(env, 7, 1, faces);
+                Assert.That(env.Registry.QueryActions(env.State, 1).Any(a => a.ActionId == "diy.entrepreneur.magallan.V7A.quick"), Is.False,
+                    "V7A 改版后必须彻底删除快速行动");
+                Assert.That(env.State.ItemZones.Zones.Any(z => z.LocalZoneId == "track_V7A"), Is.False,
+                    "V7A 改版后不应再创建行动指示槽 track_V7A");
+
+                // 推进至第 8 回合收尾阶段，将场上无人机置为 2 个并将 9 个腾龙放入 box_retired，随后走真实终局计分验证 2 + 3 = 5 VP（打破原 2 VP 上限）
+                bool preparedForFinal = false;
+                for (int guard = 0; guard < 1500; guard++)
+                {
+                    if (env.State.Round == 8 && env.State.Phase == GamePhase.FinalScoring && env.State.FinalScoring?.IsResolved == true)
+                        break;
+                    if (!preparedForFinal && env.State.Round == 8 && env.State.Phase == GamePhase.ActionRound2)
+                    {
+                        foreach (var d in env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)).ToList())
+                            MoveItemForFixture(env.State, d, p1Supply);
+                        var v7aSlots = infService.GetLegalPlacementSlotIds(env.State, ItemSubjectRef.Player(1), "entrepreneur.gang_marker").Take(2).ToList();
+                        Assert.That(v7aSlots, Has.Count.EqualTo(2));
+                        PlacePlayerDroneForFixture(env.State, 1, v7aSlots[0]);
+                        PlacePlayerDroneForFixture(env.State, 1, v7aSlots[1]);
+                        var nonBoardTenglong = env.State.ItemZones.Items
+                            .Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && !infZones.Contains(i.ZoneId))
+                            .ToList();
+                        Assert.That(nonBoardTenglong.Count, Is.GreaterThanOrEqualTo(9));
+                        string reserveZone = FindZone(env.State, "reserve").ZoneId;
+                        for (int i = 0; i < nonBoardTenglong.Count; i++)
+                            MoveItemForFixture(env.State, nonBoardTenglong[i], i < 9 ? retiredZone : reserveZone);
+                        preparedForFinal = true;
+                    }
+                    Assert.That(env.StepWithPolicy(entChoices, faces), Is.True);
+                }
+                Assert.That(preparedForFinal, Is.True, "应进入第 8 回合收尾并布置 V7A 终局计分局面");
+                Assert.That(env.State.FinalScoring?.IsResolved, Is.True, "第 8 回合真实终局计分应顺利完成");
+
+                int finalDrones = env.State.ItemZones.Items.Count(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId));
+                int finalRetired = env.State.ItemZones.Items.Count(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && i.ZoneId == retiredZone);
+                Assert.That(finalRetired, Is.GreaterThanOrEqualTo(9), "终局时游戏盒中应至少有 9 个腾龙以验证突破原 2VP 上限");
+                int expectedV7AScore = finalDrones + (finalRetired / 3);
+                Assert.That(finalRetired / 3, Is.GreaterThanOrEqualTo(3));
+
+                var v7aFinalResolveNode = env.State.EffectRuntime.EffectNodes.Single(n =>
+                    n.EffectTypeId == AbilitySourceEffectExecutor.TypeId &&
+                    Text(n.NormalizedArguments, "abilityId") == "diy.entrepreneur.magallan.V7A.final");
+                var v7aGainNode = env.State.EffectRuntime.EffectNodes.Single(n =>
+                    n.ParentEffectId == v7aFinalResolveNode.EffectId &&
+                    n.EffectTypeId == "effect.score.gain");
+                Assert.That(Value(v7aGainNode.NormalizedArguments, "amount")?.IntegerValue, Is.EqualTo(expectedV7AScore),
+                    $"V7A 真实终局计分：{finalDrones} 无人机 + 游戏盒 {finalRetired} 腾龙 ({finalRetired / 3}VP，无上限) 应合计获得 {expectedV7AScore}VP");
+            }
+
+            // 2. V3B·激光开采：快速行动费用由 4 金上调至 6 金
+            using (var env = new BootstrappedDiySession(2, 612, MagallanPackRoot))
+            {
+                var facesB = new HashSet<string>
+                {
+                    "diy.entrepreneur.magallan.candidate.V1A",
+                    "diy.entrepreneur.magallan.candidate.V3B"
+                };
+                env.CompleteSetupThroughEntrance(entChoices, facesB);
+                AdvanceUntilActionWindow(env, 3, 1, facesB);
+
+                string p1Supply = FindZone(env.State, "supply", 1).ZoneId;
+                var infZones = env.State.ItemZones.Zones.Where(z => z.TemplateId == "core.zone.influence_slots").Select(z => z.ZoneId).ToHashSet();
+                foreach (var d in env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)).ToList())
+                    MoveItemForFixture(env.State, d, p1Supply);
+
+                // 持有 5 金券时应不足以支付 6 金券
+                env.State.FindPlayer(1).Resources.GoldVoucher = 5;
+                var v3bOpt = env.Registry.QueryActions(env.State, 1).Single(a =>
+                    a.SourceRef.AuthorizedPlayerId == 1 && a.ActionId == "diy.entrepreneur.magallan.V3B.quick");
+                Assert.That(env.Session.Submit(AbilityActionCommand.Create(1, v3bOpt)).Succeeded, Is.True);
+                env.Pump();
+                for (int guard = 0; guard < 10 && env.OpenRequests.Count > 0; guard++)
+                {
+                    var req = env.OpenRequests.First();
+                    if (req.Presentation?.Prompt?.Key == "diy.entrepreneur:magallan.V3B.quick.condition")
+                    {
+                        if (req.CandidateIds.Contains("pay"))
+                        {
+                            var payCmd = new GameCommand { Kind = GameCommandKind.AnswerInteraction, PlayerId = 1 };
+                            payCmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = req.GetStableInteractionId();
+                            payCmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] = req.StateRevision.ToString(CultureInfo.InvariantCulture);
+                            payCmd.OptionIds.Add("pay");
+                            Assert.That(env.Session.Submit(payCmd).Succeeded, Is.False, "仅 5 金券时不应允许提交 V3B 6 金支付");
+                        }
+                        if (req.CandidateIds.Contains("decline"))
+                        {
+                            env.AnswerOption(req, "decline");
+                            continue;
+                        }
+                        var decCmd = new GameCommand { Kind = GameCommandKind.AnswerInteraction, PlayerId = 1 };
+                        decCmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = req.GetStableInteractionId();
+                        decCmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] = req.StateRevision.ToString(CultureInfo.InvariantCulture);
+                        decCmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "false";
+                        Assert.That(env.Session.Submit(decCmd).Succeeded, Is.True);
+                        continue;
+                    }
+                    Assert.That(env.StepWithPolicy(entChoices, facesB), Is.True);
+                }
+                Assert.That(env.State.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(5), "仅 5 金券时不应支付成功 V3B 的 6 金快速行动");
+                Assert.That(env.State.ItemZones.Items.Count(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)), Is.EqualTo(0),
+                    "仅 5 金券时不应放置无人机");
+
+                // 推进至第 4 回合重置行动槽，持有 6 金券时应精确扣 6 金并放置 1 无人机
+                AdvanceUntilActionWindow(env, 4, 1, facesB);
+                foreach (var d in env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)).ToList())
+                    MoveItemForFixture(env.State, d, p1Supply);
+                env.State.FindPlayer(1).Resources.GoldVoucher = 6;
+                var v3bOpt2 = env.Registry.QueryActions(env.State, 1).Single(a =>
+                    a.SourceRef.AuthorizedPlayerId == 1 && a.ActionId == "diy.entrepreneur.magallan.V3B.quick");
+                Assert.That(env.Session.Submit(AbilityActionCommand.Create(1, v3bOpt2)).Succeeded, Is.True);
+                env.Pump();
+                for (int guard = 0; guard < 15 && env.OpenRequests.Count > 0; guard++)
+                {
+                    var req = env.OpenRequests.First();
+                    if (req.CandidateIds.Contains("pay"))
+                    {
+                        env.AnswerOption(req, "pay");
+                        continue;
+                    }
+                    if (req.Presentation?.Prompt?.Key == "diy.entrepreneur:magallan.V3B.quick.condition")
+                    {
+                        var okCmd = new GameCommand { Kind = GameCommandKind.AnswerInteraction, PlayerId = 1 };
+                        okCmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = req.GetStableInteractionId();
+                        okCmd.Parameters[AnswerInteractionCommandHandler.ExpectedRevisionParameter] = req.StateRevision.ToString(CultureInfo.InvariantCulture);
+                        okCmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "true";
+                        Assert.That(env.Session.Submit(okCmd).Succeeded, Is.True);
+                        continue;
+                    }
+                    Assert.That(env.StepWithPolicy(entChoices, facesB), Is.True);
+                }
+                Assert.That(env.State.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(0), "V3B 快速行动应精确支付 6 金券");
+                Assert.That(env.State.ItemZones.Items.Count(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)), Is.EqualTo(1),
+                    "支付 6 金券后应放置 1 个无人机");
+            }
+
+            // 3. V3C·武装打击：快速行动不再获得 5 金券，也不再提供普通部署二选一，仅放置 1 无人机
+            using (var env = new BootstrappedDiySession(2, 613, MagallanPackRoot))
+            {
+                var facesC = new HashSet<string>
+                {
+                    "diy.entrepreneur.magallan.candidate.V1A",
+                    "diy.entrepreneur.magallan.candidate.V3C"
+                };
+                env.CompleteSetupThroughEntrance(entChoices, facesC);
+                AdvanceUntilActionWindow(env, 3, 1, facesC);
+
+                string p1Supply = FindZone(env.State, "supply", 1).ZoneId;
+                var infZones = env.State.ItemZones.Zones.Where(z => z.TemplateId == "core.zone.influence_slots").Select(z => z.ZoneId).ToHashSet();
+                foreach (var d in env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)).ToList())
+                    MoveItemForFixture(env.State, d, p1Supply);
+
+                int goldBefore3C = env.State.FindPlayer(1).Resources.GoldVoucher;
+                var v3cOpt = env.Registry.QueryActions(env.State, 1).Single(a =>
+                    a.SourceRef.AuthorizedPlayerId == 1 && a.ActionId == "diy.entrepreneur.magallan.V3C.quick");
+                Assert.That(env.Session.Submit(AbilityActionCommand.Create(1, v3cOpt)).Succeeded, Is.True);
+                env.Pump();
+                bool sawPlaceSlot = false;
+                bool sawOldChoice = false;
+                for (int guard = 0; guard < 15 && env.OpenRequests.Count > 0; guard++)
+                {
+                    var req = env.OpenRequests.First();
+                    if (req.PromptKey == "diy.entrepreneur:magallan.place_choice.prompt") sawOldChoice = true;
+                    if (req.PromptKey.StartsWith("effect.influence.place.", StringComparison.Ordinal) ||
+                        req.InteractionTypeId.StartsWith("effect.influence.place", StringComparison.Ordinal)) sawPlaceSlot = true;
+                    Assert.That(env.StepWithPolicy(entChoices, facesC), Is.True);
+                    env.Pump();
+                }
+                Assert.That(sawPlaceSlot, Is.True, "V3C 快速行动应直接进入放置 1 个无人机");
+                Assert.That(sawOldChoice, Is.False, "V3C 快速行动不应再弹出普通部署二选一");
+                Assert.That(env.State.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(goldBefore3C), "V3C 快速行动不应再额外获得 5 金券");
+                Assert.That(env.State.ItemZones.Items.Count(i => i.DefinitionId == "diy.entrepreneur.magallan.tenglong_marker" && infZones.Contains(i.ZoneId)), Is.EqualTo(1));
+            }
+        }
+
+        [Test]
         public void ClementiaVsMagallan_RoadCrossingExpulsion_ChainRemovalFailureUnderV7A_AndC7AScoring()
         {
             using var env = new BootstrappedDiySession(2, 505, ClementiaPackRoot, MagallanPackRoot);
@@ -755,9 +1418,11 @@ namespace YC.Tests.EditMode
             }
             Assert.That(env.State.Map.RoadRouteIds, Does.Contain(roadRoute.RouteId));
 
-            if (env.State.FindPlayer(2).CityLocationId == acrossRoadLoc)
+            if (env.State.FindPlayer(2).CityLocationId == acrossRoadLoc ||
+                env.State.FindPlayer(2).CityLocationId == destLoc)
             {
-                string safeCityLoc = OpenLocations(env.State).First(l => l != acrossRoadLoc && l != clemCityLoc && l != destLoc);
+                string safeCityLoc = OpenLocations(env.State).First(l =>
+                    l != acrossRoadLoc && l != clemCityLoc && l != destLoc && l != env.State.FindPlayer(1).CityLocationId);
                 MoveMobileCityForFixture(env.State, 2, safeCityLoc);
             }
             var beacons = env.State.ItemZones.Items.Where(i => i.DefinitionId == "diy.entrepreneur.clementia.beacon_token").ToList();
@@ -786,12 +1451,15 @@ namespace YC.Tests.EditMode
 
             // 2. 自然推进至第 7 回合激活真实 C7A 与 V7A，在麦哲伦 V7A 保护下验证链式驱离“移除失败 -> 上游子进入放入失败分支”
             AdvanceUntilActionWindow(env, 7, 1, preferredFaces);
-            MoveMobileCityForFixture(env.State, 1, clemCityLoc);
-            if (env.State.FindPlayer(2).CityLocationId == acrossRoadLoc)
+            if (env.State.FindPlayer(2).CityLocationId == acrossRoadLoc ||
+                env.State.FindPlayer(2).CityLocationId == clemCityLoc ||
+                env.State.FindPlayer(2).CityLocationId == destLoc)
             {
-                string safeCityLoc = OpenLocations(env.State).First(l => l != acrossRoadLoc && l != clemCityLoc && l != destLoc);
+                string safeCityLoc = OpenLocations(env.State).First(l =>
+                    l != acrossRoadLoc && l != clemCityLoc && l != destLoc && l != env.State.FindPlayer(1).CityLocationId);
                 MoveMobileCityForFixture(env.State, 2, safeCityLoc);
             }
+            MoveMobileCityForFixture(env.State, 1, clemCityLoc);
             var extraRoadOnTraversed = env.State.ItemZones.Items.FirstOrDefault(i =>
                 i.TypeId == "core.road_token" &&
                 env.State.ItemZones.Zones.Single(z => z.ZoneId == i.ZoneId).TemplateId == "core.zone.route_road" &&

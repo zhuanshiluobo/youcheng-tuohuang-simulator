@@ -424,7 +424,10 @@ namespace YC.Presentation
                     ids.SequenceEqual(candidates.Select(c => c?.ItemId), StringComparer.Ordinal) &&
                     candidates.Any(c => c != null && c.ItemId == candidateId && c.DefinitionId == definitionId);
             }
-            if (request?.InteractionTypeId != "setup.enterprise.choose" || string.IsNullOrEmpty(definitionId) ||
+            bool allowedChoiceType = request?.InteractionTypeId == "setup.enterprise.choose" ||
+                request?.InteractionTypeId == "lua.choice" ||
+                request?.InteractionTypeId == "effect.choice.execute";
+            if (!allowedChoiceType || string.IsNullOrEmpty(definitionId) ||
                 !GameplayHudFrame.MatchesSummaryRequest(request, view)) return false;
             var current = view.Interactions.Single(value => value.InteractionId == request.InteractionId);
             int index = current.CandidateIds.IndexOf(candidateId);
@@ -704,6 +707,14 @@ namespace YC.Presentation
             var storedCards = current.StorageZoneIds == null || current.StorageZoneIds.Count == 0
                 ? Array.Empty<ItemInstanceState>()
                 : view.ItemZones.Items.Where(i => current.StorageZoneIds.Contains(i.ZoneId) && i.PhysicalKind == ItemPhysicalKind.Card).ToArray();
+            if (storedCards.Length > 1)
+            {
+                var currentState = FindObjectOfType<MobileCityInteractionController>()?.CurrentState;
+                storedCards = FacilityCardDisplayOrder.SortItems(
+                    currentState?.GameId == view.GameId ? currentState : null,
+                    view.ItemZones,
+                    storedCards).ToArray();
+            }
             if (current.EntryKind == PlayerDetailEntryKind.StorageArea || storedCards.Length > 0)
             {
                 cardViewer?.Dismiss();

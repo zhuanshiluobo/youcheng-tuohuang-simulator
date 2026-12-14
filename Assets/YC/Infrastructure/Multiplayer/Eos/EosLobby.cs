@@ -23,9 +23,12 @@ namespace YC.Infrastructure.Multiplayer
         internal HashSet<ProductUserId> Members => roster.Members;
         internal event Action Changed;
         private readonly LobbyInterface api;
+        private const int MaxFindJoinAttempts = 4;
+        private static readonly int[] FindJoinRetryDelaysMs = { 600, 1000, 1500 };
         private ulong membershipNotification;
         private bool membershipEnded;
         private bool closing;
+        private bool refreshingRoster;
         private readonly bool host;
         // 关闭房间时立即结束所有挂起等待，点“返回”无需等满登录/建房/查房超时。
         private readonly TaskCompletionSource<bool> closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -58,7 +61,7 @@ namespace YC.Infrastructure.Multiplayer
             }
             else
             {
-                FindAndJoin(roomId, user, opened);
+                _ = FindAndJoinWithRetryAsync(roomId, user, opened, progress);
             }
             if (await Task.WhenAny(opened.Task, Task.Delay(EosMirrorTransport.LobbyOpenTimeoutMs), closed.Task) != opened.Task)
             {
@@ -174,33 +177,105 @@ namespace YC.Infrastructure.Multiplayer
                 throw new InvalidOperationException("房主与当前客户端的联机版本不兼容，请双方更新到同一版本后重新建房。");
         }
 
-        private void FindAndJoin(string roomId, ProductUserId user, TaskCompletionSource<string> opened)
+        internal static bool IsTransientLobbyFindError(Result code) =>
+            code == Result.NotFound || code == Result.TimedOut || code == Result.NoConnection ||
+            code == Result.TooManyRequests || code == Result.ServiceFailure || code == Result.UnexpectedError ||
+            code == Result.OperationWillRetry;
+
+        private async Task FindAndJoinWithRetryAsync(string roomId, ProductUserId user, TaskCompletionSource<string> opened, Action<string> progress)
+        {
+            for (int attempt = 1; attempt <= MaxFindJoinAttempts; attempt++)
+            {
+                if (closing || opened.Task.IsCompleted) return;
+                if (attempt > 1) progress?.Invoke($"正在重试查找 EOS 房间（第 {attempt}/{MaxFindJoinAttempts} 次）…");
+                var single = new TaskCompletionSource<(Result code, string id, Exception fatal)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                FindAndJoinOnce(roomId, user, single);
+                if (await Task.WhenAny(single.Task, closed.Task) != single.Task)
+                {
+                    opened.TrySetCanceled();
+                    return;
+                }
+                var (code, id, fatal) = await single.Task;
+                if (closing)
+                {
+                    if (code == Result.Success && !string.IsNullOrEmpty(id)) Release(id);
+                    opened.TrySetCanceled();
+                    return;
+                }
+                if (fatal != null) { opened.TrySetException(fatal); return; }
+                if (code == Result.Success)
+                {
+                    CompleteOpen(opened, code, id);
+                    return;
+                }
+                if (attempt < MaxFindJoinAttempts && IsTransientLobbyFindError(code))
+                {
+                    int delay = FindJoinRetryDelaysMs[Math.Min(attempt - 1, FindJoinRetryDelaysMs.Length - 1)];
+                    Debug.LogWarning($"[EOS] 查找/加入房间第 {attempt} 次返回 {code}，{delay}ms 后重试 房间={roomId}");
+                    if (await Task.WhenAny(Task.Delay(delay), closed.Task) == closed.Task)
+                    {
+                        opened.TrySetCanceled();
+                        return;
+                    }
+                    continue;
+                }
+                CompleteOpen(opened, code, id);
+                return;
+            }
+        }
+
+        private void FindAndJoinOnce(string roomId, ProductUserId user, TaskCompletionSource<(Result code, string id, Exception fatal)> single)
         {
             var create = new CreateLobbySearchOptions { MaxResults = 1 };
-            EosGuestSession.Require(api.CreateLobbySearch(ref create, out var search), "创建房间查询");
+            var createResult = api.CreateLobbySearch(ref create, out var search);
+            if (createResult != Result.Success || search == null)
+            {
+                single.TrySetResult((createResult, null, null));
+                return;
+            }
             var byId = new LobbySearchSetLobbyIdOptions { LobbyId = roomId };
-            var result = search.SetLobbyId(ref byId);
-            if (result != Result.Success) { search.Release(); EosGuestSession.Require(result, "设置房间号"); }
+            var setResult = search.SetLobbyId(ref byId);
+            if (setResult != Result.Success)
+            {
+                search.Release();
+                single.TrySetResult((setResult, null, null));
+                return;
+            }
             var find = new LobbySearchFindOptions { LocalUserId = user };
             search.Find(ref find, null, (ref LobbySearchFindCallbackInfo found) =>
             {
                 try
                 {
-                    if (closing) { opened.TrySetCanceled(); return; }
-                    EosGuestSession.Require(found.ResultCode, "查找 EOS 房间");
+                    if (closing) { single.TrySetCanceled(); return; }
+                    if (found.ResultCode != Result.Success)
+                    {
+                        single.TrySetResult((found.ResultCode, null, null));
+                        return;
+                    }
                     var first = new LobbySearchCopySearchResultByIndexOptions { LobbyIndex = 0 };
-                    EosGuestSession.Require(search.CopySearchResultByIndex(ref first, out var details), "按房间号读取 EOS 房间");
+                    var copyResult = search.CopySearchResultByIndex(ref first, out var details);
+                    if (copyResult != Result.Success || details == null)
+                    {
+                        single.TrySetResult((copyResult == Result.Success ? Result.NotFound : copyResult, null, null));
+                        return;
+                    }
                     try
                     {
                         var read = new LobbyDetailsCopyInfoOptions();
-                        EosGuestSession.Require(details.CopyInfo(ref read, out var info), "核验 EOS 房间");
+                        var infoResult = details.CopyInfo(ref read, out var info);
+                        if (infoResult != Result.Success || info == null)
+                        {
+                            single.TrySetResult((infoResult == Result.Success ? Result.NotFound : infoResult, null, null));
+                            return;
+                        }
                         VerifyRoom(roomId, info?.LobbyId, info?.BucketId);
                         var join = new JoinLobbyOptions { LocalUserId = user, LobbyDetailsHandle = details };
-                        api.JoinLobby(ref join, null, (ref JoinLobbyCallbackInfo reply) => CompleteOpen(opened, reply.ResultCode, reply.LobbyId));
+                        api.JoinLobby(ref join, null, (ref JoinLobbyCallbackInfo reply) =>
+                            single.TrySetResult((reply.ResultCode, reply.LobbyId, null)));
                     }
                     finally { details.Release(); }
                 }
-                catch (Exception error) { opened.TrySetException(error); }
+                catch (Exception error) { single.TrySetResult((Result.UnexpectedError, null, error)); }
                 finally { search.Release(); }
             });
         }
@@ -247,32 +322,59 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (closing || membershipEnded || Id == null) return false;
             var options = new CopyLobbyDetailsHandleOptions { LobbyId = Id, LocalUserId = Session.LocalUserId };
-            if (api.CopyLobbyDetailsHandle(ref options, out var details) != Result.Success) return false;
-            try
-            {
-                var infoOptions = new LobbyDetailsCopyInfoOptions();
-                if (details.CopyInfo(ref infoOptions, out var info) != Result.Success || info == null) return false;
-                if ((string)info.Value.BucketId != Bucket || (string)info.Value.LobbyId != Id) return false;
-                var ownerOptions = new LobbyDetailsGetLobbyOwnerOptions();
-                var owner = details.GetLobbyOwner(ref ownerOptions);
-                if (owner == null || (Owner != null && owner != Owner)) return false;
-                var members = new HashSet<ProductUserId>();
-                var countOptions = new LobbyDetailsGetMemberCountOptions();
-                var count = details.GetMemberCount(ref countOptions);
-                for (uint i = 0; i < count; i++)
-                {
-                    var member = new LobbyDetailsGetMemberByIndexOptions { MemberIndex = i };
-                    var user = details.GetMemberByIndex(ref member);
-                    if (user == null || !members.Add(user)) return false;
-                }
-                var previousCount = Members.Count;
-                if (!roster.TryMerge(members, owner, Session.LocalUserId)) return false;
-                Owner = owner;
-                UsesSeatAdmission = info.Value.MaxMembers == AdmissionCapacity;
-                if (Members.Count != previousCount) Changed?.Invoke();
-                return true;
-            }
+            if (api.CopyLobbyDetailsHandle(ref options, out var details) != Result.Success || details == null) return false;
+            try { return MergeDetails(details); }
             finally { details.Release(); }
+        }
+
+        // 当成员加入通知丢失或严重延迟时，向 EOS 服务端主动拉取一次本房间最新成员列表，避免房主本地缓存陈旧导致客人席位确认超时。
+        internal void TryRefreshRosterFromServer()
+        {
+            if (closing || membershipEnded || refreshingRoster || Id == null || Session.Platform == null || Session.LocalUserId == null) return;
+            var create = new CreateLobbySearchOptions { MaxResults = 1 };
+            if (api.CreateLobbySearch(ref create, out var search) != Result.Success || search == null) return;
+            var byId = new LobbySearchSetLobbyIdOptions { LobbyId = Id };
+            if (search.SetLobbyId(ref byId) != Result.Success) { search.Release(); return; }
+            refreshingRoster = true;
+            var find = new LobbySearchFindOptions { LocalUserId = Session.LocalUserId };
+            search.Find(ref find, null, (ref LobbySearchFindCallbackInfo found) =>
+            {
+                refreshingRoster = false;
+                try
+                {
+                    if (closing || membershipEnded || found.ResultCode != Result.Success) return;
+                    var first = new LobbySearchCopySearchResultByIndexOptions { LobbyIndex = 0 };
+                    if (search.CopySearchResultByIndex(ref first, out var details) != Result.Success || details == null) return;
+                    try { MergeDetails(details); }
+                    finally { details.Release(); }
+                }
+                finally { search.Release(); }
+            });
+        }
+
+        private bool MergeDetails(LobbyDetails details)
+        {
+            var infoOptions = new LobbyDetailsCopyInfoOptions();
+            if (details.CopyInfo(ref infoOptions, out var info) != Result.Success || info == null) return false;
+            if ((string)info.Value.BucketId != Bucket || (string)info.Value.LobbyId != Id) return false;
+            var ownerOptions = new LobbyDetailsGetLobbyOwnerOptions();
+            var owner = details.GetLobbyOwner(ref ownerOptions);
+            if (owner == null || (Owner != null && owner != Owner)) return false;
+            var members = new HashSet<ProductUserId>();
+            var countOptions = new LobbyDetailsGetMemberCountOptions();
+            var count = details.GetMemberCount(ref countOptions);
+            for (uint i = 0; i < count; i++)
+            {
+                var member = new LobbyDetailsGetMemberByIndexOptions { MemberIndex = i };
+                var user = details.GetMemberByIndex(ref member);
+                if (user == null || !members.Add(user)) return false;
+            }
+            var previousCount = Members.Count;
+            if (!roster.TryMerge(members, owner, Session.LocalUserId)) return false;
+            Owner = owner;
+            UsesSeatAdmission = info.Value.MaxMembers == AdmissionCapacity;
+            if (Members.Count != previousCount) Changed?.Invoke();
+            return true;
         }
 
         internal void Close()

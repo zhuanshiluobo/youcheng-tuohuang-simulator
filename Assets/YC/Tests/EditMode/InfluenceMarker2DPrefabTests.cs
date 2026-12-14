@@ -142,5 +142,57 @@ namespace YC.Tests.EditMode
                 }
             }
         }
+
+        [Test]
+        public void RenderFixed_UsesWhiteBaseSpriteAndReadableInkWithoutGreenTintLeak()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(Folder + "InfluenceMarker2DNumbered.prefab");
+            Assert.That(prefab, Is.Not.Null);
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+            try
+            {
+                var square = instance.GetComponent(T("InfluenceMarker2DView"));
+                Validate(square);
+                var catalog = Property(square, "Catalog");
+                var fixedBase = (Sprite)Property(catalog, "FixedBase");
+                Assert.That(fixedBase, Is.Not.Null);
+                Assert.That(fixedBase.name, Is.EqualTo("digit-base-white-64"));
+                var greenEntry = catalog.GetType().GetMethod("Find").Invoke(catalog, new[] { Enum.Parse(T("InfluenceMarker2DColor"), "Green") });
+                var greenNumbered = (Sprite)greenEntry.GetType().GetField("numbered").GetValue(greenEntry);
+                Assert.That(fixedBase, Is.Not.SameAs(greenNumbered));
+
+                var image = (Image)Property(square, "Face");
+                var text = (Text)Property(square, "NumberText");
+                var renderFixed = square.GetType().GetMethod("RenderFixed");
+
+                var orange = new Color(251f / 255f, 157f / 255f, 22f / 255f, 1f);
+                renderFixed.Invoke(square, new object[] { orange, 1 });
+                Assert.That(image.sprite, Is.SameAs(fixedBase));
+                Assert.That(image.color, Is.EqualTo(orange));
+                Assert.That(text.text, Is.EqualTo("1"));
+                Assert.That(text.color, Is.EqualTo(Color.black));
+
+                var gray = new Color(142f / 255f, 154f / 255f, 164f / 255f, 1f);
+                renderFixed.Invoke(square, new object[] { gray, 6 });
+                Assert.That(image.sprite, Is.SameAs(fixedBase));
+                Assert.That(image.color, Is.EqualTo(gray));
+                Assert.That(text.text, Is.EqualTo("6"));
+                Assert.That(text.color, Is.EqualTo(Color.black));
+
+                var purple = new Color(160f / 255f, 32f / 255f, 240f / 255f, 1f);
+                renderFixed.Invoke(square, new object[] { purple, 4 });
+                Assert.That(image.sprite, Is.SameAs(fixedBase));
+                Assert.That(image.color, Is.EqualTo(purple));
+                Assert.That(text.text, Is.EqualTo("4"));
+                Assert.That(text.color, Is.EqualTo(Color.white));
+
+                var renderPlayer = square.GetType().GetMethod("RenderPlayer");
+                renderPlayer.Invoke(square, new object[] { YC.Domain.Rules.PlayerColor.Green, 3 });
+                Assert.That(image.sprite, Is.SameAs(greenNumbered));
+                Assert.That(image.color, Is.EqualTo(Color.white));
+                Assert.That(text.text, Is.EqualTo("3"));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(instance); }
+        }
     }
 }

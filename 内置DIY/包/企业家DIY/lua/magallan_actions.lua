@@ -62,27 +62,6 @@ local function onBoardDrones(owner)
   return drones
 end
 
-local function placeDroneSpec(who)
-  return Effect.PlaceInfluence({
-    executingPlayer = who,
-    ownerSubject = who,
-    influenceSource = 'player_supply',
-    itemTypeId = 'entrepreneur.gang_marker',
-    causeKind = 'other_intrinsic_flow'
-  })
-end
-
-local function moveOwnInfluenceSpec(who)
-  return Effect.MoveInfluence({
-    apiVersion = 3,
-    targetMode = 'select',
-    executingPlayer = who,
-    subjectFilter = 'self',
-    count = 1,
-    requiredCount = 0
-  })
-end
-
 local function cooperatingEnterprises(who)
   local ents = {}
   for _, display in ipairs(Global.Content.FindZones({ templateId = 'core.zone.enterprise_display' })) do
@@ -241,14 +220,9 @@ return function(ctx)
     local retiredZone = singleZone({ templateId = 'core.zone.box_retired' })
     local retiredCount = #tenglongInZone(retiredZone, ctx.playerId)
     local boxPts = (retiredCount - (retiredCount % 3)) / 3
-    if boxPts > 2 then boxPts = 2 end
     local total = dronePts + boxPts
     if total <= 0 then return {} end
     return { Effect.GainScore({ recipient = ctx.playerId, amount = total }) }
-  end
-
-  if abilityId == 'diy.entrepreneur.magallan.V7A.quick' then
-    return { placeDroneSpec(ctx.playerId), moveOwnInfluenceSpec(ctx.playerId) }
   end
 
   if abilityId == 'diy.entrepreneur.magallan.V7B.special' then

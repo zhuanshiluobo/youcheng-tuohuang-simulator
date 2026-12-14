@@ -69,6 +69,8 @@ namespace YC.Application.Sessions
         private readonly HashSet<long> publishedWindowSaves = new HashSet<long>();
         private readonly SortedDictionary<long, SimulationPublishedCheckpoint> pendingBoundaryCheckpoints = new SortedDictionary<long, SimulationPublishedCheckpoint>();
         private SimulationPublishedCheckpoint latestPermittedSaveCheckpoint;
+        private long lastPublishedWindowSaveFence = -1;
+        private int lastObservedSaveRound;
         private bool saveTerminalObserved;
         public event Action<SimulationWindowSavePoint> AutomaticSavePointConfirmed;
 
@@ -131,11 +133,11 @@ namespace YC.Application.Sessions
                 pendingBoundaryCheckpoints.Remove(key);
         }
 
-        private void CaptureWindowSaveCandidate(IReadOnlyList<string> closed, bool terminal)
+        private void CaptureWindowSaveCandidate(IReadOnlyList<string> closed, bool terminal, bool roundAdvanced = false)
         {
-            if (LastAppliedSequence <= options.CheckpointGlobalSequence || closed.Count == 0 && !terminal) return;
+            if (LastAppliedSequence <= options.CheckpointGlobalSequence || closed.Count == 0 && !terminal && !roundAdvanced) return;
             long fence = LastAppliedSequence;
-            if (pendingWindowSaves.ContainsKey(fence) || publishedWindowSaves.Contains(fence)) return;
+            if (fence <= lastPublishedWindowSaveFence || pendingWindowSaves.ContainsKey(fence) || publishedWindowSaves.Contains(fence)) return;
             if (!pendingBoundaryCheckpoints.TryGetValue(fence, out var checkpoint))
             {
                 checkpoint = BuildCheckpointAtCurrentApplied(fence);
@@ -147,14 +149,54 @@ namespace YC.Application.Sessions
         }
         private void PublishWindowSavePoints()
         {
-            // Ready可乱序抵达；较新边界先确认时先保留，防止旧点稍后覆盖同局的较新自动档。
+            if (pendingWindowSaves.Count == 0 || permits.Count == 0) return;
+            long maxPermittedFence = permits.Keys.Max();
+            List<string> supersededClosed = null;
+            bool supersededTerminal = false;
+            bool hadSuperseded = false;
+
+            // 按围栏升序发布已全员确认的自动保存点：
+            // 1. 绝不早于全员许可发布；
+            // 2. 严格单调递增（lastPublishedWindowSaveFence），防止迟到的旧许可覆盖同局更新的自动档；
+            // 3. 若旧候选点已被更大的全员确认围栏越过（跳号/并发推进），不再阻塞队头，而是合并提升至最新全员确认检查点发布。
             while (pendingWindowSaves.Count > 0)
             {
                 var next = pendingWindowSaves.First();
-                if (!permits.ContainsKey(next.Key)) return;
-                pendingWindowSaves.Remove(next.Key);
-                if (!publishedWindowSaves.Add(next.Key)) continue;
-                var point = next.Value; point.Confirm(); Emit(() => Deliver(AutomaticSavePointConfirmed, point));
+                long fence = next.Key;
+                if (fence > maxPermittedFence) break;
+                pendingWindowSaves.Remove(fence);
+                if (fence <= lastPublishedWindowSaveFence) continue;
+                if (permits.ContainsKey(fence))
+                {
+                    if (!publishedWindowSaves.Add(fence)) continue;
+                    var point = next.Value;
+                    point.Confirm();
+                    lastPublishedWindowSaveFence = fence;
+                    Emit(() => Deliver(AutomaticSavePointConfirmed, point));
+                    continue;
+                }
+                hadSuperseded = true;
+                supersededTerminal |= next.Value.IsTerminal;
+                if (next.Value.ClosedWindowIds != null && next.Value.ClosedWindowIds.Count > 0)
+                {
+                    supersededClosed ??= new List<string>();
+                    supersededClosed.AddRange(next.Value.ClosedWindowIds);
+                }
+            }
+
+            if (hadSuperseded && maxPermittedFence > lastPublishedWindowSaveFence &&
+                latestPermittedSaveCheckpoint != null &&
+                latestPermittedSaveCheckpoint.ConfirmedSequence == maxPermittedFence &&
+                publishedWindowSaves.Add(maxPermittedFence))
+            {
+                var promoted = new SimulationWindowSavePoint(
+                    latestPermittedSaveCheckpoint,
+                    options,
+                    (IEnumerable<string>)supersededClosed ?? Array.Empty<string>(),
+                    supersededTerminal);
+                promoted.Confirm();
+                lastPublishedWindowSaveFence = maxPermittedFence;
+                Emit(() => Deliver(AutomaticSavePointConfirmed, promoted));
             }
         }
     }

@@ -97,7 +97,9 @@ namespace YC.Domain.Effects
             var destination = state.ItemZones.Zones.Find(z => z.ZoneId == request.Destination?.ZoneId);
             return request.OperationProfileId == "core.cube_storage" && (r == null
                 ? d.SourceEffectId == d.CustodyRootId && destination?.ZoneId == d.OriginalSupplyZoneId
-                : r.AnsweringPlayerId == request.ExecutingPlayerId && destination?.ParentKind == ZoneParentKind.Item && destination.ParentId == r.SourceCardInstanceId);
+                : r.AnsweringPlayerId == request.ExecutingPlayerId && (
+                    destination?.ParentKind == ZoneParentKind.Item && destination.ParentId == r.SourceCardInstanceId ||
+                    destination?.TemplateId == "core.zone.box_retired" || destination?.TemplateId == "core.zone.box_reserve" || destination?.ZoneId == d.OriginalSupplyZoneId));
         }
         public static ItemTransferResult Resolve(EffectExecutionContext context, InfluenceDepartureRecord d, string destination)
         {

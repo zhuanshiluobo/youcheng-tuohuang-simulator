@@ -83,13 +83,33 @@ namespace YC.Domain.State
         }
         private static bool RawValue(JToken token, int depth, ref int count)
         {
-            if (depth >= NormalizedValue.MaxDepth || ++count > NormalizedValue.MaxElements || !(token is JObject value) ||
-                new[] { "Kind", "BooleanValue", "IntegerValue", "StringValue", "ReferenceType", "ReferenceId", "Items", "Properties" }.Any(key => value[key] == null)) return false;
-            if (value["Items"] is JArray items)
+            if (depth > NormalizedValue.MaxDepth || ++count > NormalizedValue.MaxElements || !(token is JObject value) ||
+                value["Kind"]?.Type != JTokenType.Integer) return false;
+            foreach (var prop in value.Properties())
+                if (prop.Name != nameof(NormalizedValue.Kind) && prop.Name != nameof(NormalizedValue.BooleanValue) &&
+                    prop.Name != nameof(NormalizedValue.IntegerValue) && prop.Name != nameof(NormalizedValue.StringValue) &&
+                    prop.Name != nameof(NormalizedValue.ReferenceType) && prop.Name != nameof(NormalizedValue.ReferenceId) &&
+                    prop.Name != nameof(NormalizedValue.Items) && prop.Name != nameof(NormalizedValue.Properties))
+                    return false;
+            int kind = (int)value["Kind"];
+            if (kind == (int)NormalizedValueKind.Null) return true;
+            if (kind == (int)NormalizedValueKind.Boolean) return value["BooleanValue"]?.Type == JTokenType.Boolean;
+            if (kind == (int)NormalizedValueKind.Integer) return value["IntegerValue"]?.Type == JTokenType.Integer;
+            if (kind == (int)NormalizedValueKind.String) return value["StringValue"]?.Type == JTokenType.String;
+            if (kind == (int)NormalizedValueKind.StableReference)
+                return value["ReferenceType"]?.Type == JTokenType.String && value["ReferenceId"]?.Type == JTokenType.String;
+            if (kind == (int)NormalizedValueKind.Array)
+            {
+                if (!(value["Items"] is JArray items)) return false;
                 foreach (var item in items) if (!RawValue(item, depth + 1, ref count)) return false;
-            if (value["Properties"] is JArray properties)
-                foreach (var property in properties)
-                    if (!(property is JObject pair) || pair["Name"]?.Type != JTokenType.String || !RawValue(pair["Value"], depth + 1, ref count)) return false;
+                return true;
+            }
+            if (kind != (int)NormalizedValueKind.Object || !(value["Properties"] is JArray properties)) return false;
+            foreach (var property in properties)
+                if (!(property is JObject pair) ||
+                    pair.Properties().Any(p => p.Name != nameof(NormalizedValueEntry.Name) && p.Name != nameof(NormalizedValueEntry.Value)) ||
+                    pair["Name"]?.Type != JTokenType.String || !RawValue(pair["Value"], depth + 1, ref count))
+                    return false;
             return true;
         }
         private static bool Plain(NormalizedValue value) => value.Kind != NormalizedValueKind.StableReference &&

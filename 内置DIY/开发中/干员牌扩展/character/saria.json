@@ -1,0 +1,171 @@
+{
+  "definitionId": "diy.operator_cards.saria",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "塞雷娅",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/saria.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.saria.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.saria.strategy",
+      "script": "lua/characters/saria.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.saria.strategy.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:saria.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.saria.tactic",
+      "mode": "tactic",
+      "skillType": "persistent",
+      "subscriptionId": "content.diy.operator_cards.saria.tactic",
+      "script": "lua/characters/saria.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:saria.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.saria",
+    "cardId": "diy.operator_cards.saria",
+    "name": "塞雷娅",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.saria.strategy",
+    "tacticAbilityId": "diy.operator_cards.saria.tactic",
+    "strategyName": "药物配置",
+    "tacticName": "屹立不倒",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.saria.tactic",
+        "displayCategory": "PlayerEffect",
+        "activation": "Subscription",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false,
+        "displayName": "塞雷娅",
+        "effectTextRef": {
+          "key": "diy.operator_cards:saria.tactic",
+          "arguments": []
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.saria.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.saria",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.saria.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.saria",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.saria"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.saria.tactic",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.saria.tactic",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.saria.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.saria.cover.observe",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.saria.cover.observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "CharacterCoverCompleted"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.saria.tactic",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.saria.cover.observe",
+      "version": "1.0.0",
+      "script": "lua/characters/saria.tactic.lua",
+      "completionHandlerId": "diy.operator_cards.saria.cover.observe.completed"
+    }
+  ]
+}

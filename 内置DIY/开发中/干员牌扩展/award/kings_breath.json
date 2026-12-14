@@ -1,0 +1,92 @@
+{
+  "definitionId": "diy.operator_cards.kings_breath",
+  "contentType": "award",
+  "version": "1.0.0",
+  "displayName": "诸王之息",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/awards/kings_breath.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.kings_breath.quick",
+      "mode": "quick",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.kings_breath.quick",
+      "script": "lua/characters/kings_breath.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.kings_breath.completed",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:kings_breath",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "instanceTypeId": "core.award_card",
+    "acquisitionRole": "reward_pool",
+    "lifecycle": "held_quick_action",
+    "titleKey": "诸王之息",
+    "descriptionKey": "维娜·维多利亚专属奖励",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.kings_breath.quick",
+        "displayCategory": "QuickAction",
+        "activation": "Held",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false,
+        "displayName": "诸王之息",
+        "effectTextRef": {
+          "key": "diy.operator_cards:kings_breath",
+          "arguments": []
+        }
+      }
+    ],
+    "randomAwardPool": false,
+    "acquisitionPolicy": "content_granted"
+  },
+  "itemTypeId": "core.award_card",
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.kings_breath.quick",
+      "kind": "quick",
+      "handlerRef": "content.diy.operator_cards.kings_breath.quick",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "holder",
+      "effectiveZones": [
+        "core.zone.player_rewards"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.kings_breath.quick",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.kings_breath.quick",
+          "entryKind": "quick",
+          "bodyHandlerRef": "content.diy.operator_cards.kings_breath.quick",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 100,
+          "presentationRef": "diy.operator_cards.kings_breath",
+          "presentation": {
+            "name": {
+              "key": "diy.operator_cards:kings_breath_quick"
+            },
+            "description": {
+              "key": "diy.operator_cards:kings_breath"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

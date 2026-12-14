@@ -1,0 +1,83 @@
+{
+  "format": "nomadcity.diy",
+  "schemaVersion": 1,
+  "packId": "diy.entrepreneur.clementia",
+  "version": "0.1.0",
+  "displayName": "克莱门莎企业家扩展",
+  "author": "天箫殒没",
+  "description": "收录新企业家「克莱门莎」（作者：天箫殒没）。需要企业家模式与感染者扩展。",
+  "contentApiVersion": 1,
+  "requiredCapabilities": [
+    "diy.pack.v1",
+    "diy.rule_bindings.candidate.v1",
+    "diy.rule_bindings.events.v1",
+    "diy.rule_bindings.completed.v1"
+  ],
+  "dependencies": [
+    {
+      "packId": "core",
+      "versionRange": ">=2.2.0 <3.0.0"
+    }
+  ],
+  "expansions": [
+    {
+      "expansionId": "diy.entrepreneur.clementia.agar",
+      "displayName": "克莱门莎",
+      "description": "加入企业家「克莱门莎」（作者：天箫殒没），需要企业家模式与感染者扩展。",
+      "details": "作者：天箫殒没\n新增企业家：克莱门莎\n核心机制：拥有3个信标地图指示物（随机部署于无移动城市的资源点，在盖牌阶段开始、移动城市进入或驱离在此移除影响力时随机跳往相邻可放置资源点）；你的城市移动移除影响力时，改为将经过航道与目的地上的所有影响力依次驱离。包含第1、3、5、7回合共8张抉择指令卡。",
+      "applicableModes": [
+        "entrepreneur"
+      ],
+      "requires": [
+        "infected"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.candidate.v1",
+        "diy.rule_bindings.events.v1",
+        "diy.rule_bindings.completed.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.entrepreneur.clementia.binding.remove_target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.remove.target",
+          "script": "lua/clementia_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.clementia.binding.move_source",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.source",
+          "script": "lua/clementia_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.clementia.binding.place_slot",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.place.slot",
+          "script": "lua/clementia_rules.lua",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ],
+  "definitions": [
+    "component/beacon_token.json",
+    "entrepreneur/round.C.1.json",
+    "entrepreneur/round.C.3.json",
+    "entrepreneur/round.C.5.json",
+    "entrepreneur/round.C.7.json",
+    "entrepreneur/ability.C00.json"
+  ],
+  "setupRecipes": [
+    "recipes/clementia.json"
+  ],
+  "presentation": {
+    "schemaVersion": 1,
+    "texts": [
+      "presentation/zh-CN.json"
+    ],
+    "icons": "presentation/icons.json",
+    "defaults": "presentation/defaults.json"
+  }
+}

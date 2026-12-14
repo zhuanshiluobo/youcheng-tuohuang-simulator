@@ -89,7 +89,7 @@
 
 ## 3. 通用来源的事件白名单与实际触发
 
-通用 abilitySources 接受下表 28 个事件名。**允许声明与实际可响应是两层检查。** 只有存在正式生产者、当前来源有效且该事件允许响应时才调用。
+通用 abilitySources 接受下表 29 个事件名。**允许声明与实际可响应是两层检查。** 只有存在正式生产者、当前来源有效且该事件允许响应时才调用。
 
 | 事件名 | 时点／事实 | 入口和限制 |
 | --- | --- | --- |
@@ -108,6 +108,7 @@
 | `CollectionStarted` | 正常主链采集阶段开始 | 角色／通用来源；不是每次额外采集都重复发布的承诺 |
 | `OperatorDispatchStarting` | 特派读取配置后、抽牌前；此时尚未移动任何候选牌 | 角色持续订阅、通用来源 event、DIY 模式／扩展 ruleBindings；专门返回 `{drawCountDelta=整数}`，无效果子节点或页面 |
 | `InitialEnterprisesConfirmed` | 开局初始企业确认、安装科室与首级升级全部完成后、各玩家入场落城前 | 通用来源 event 与 DIY 模式／扩展 ruleBindings；可配合 `Effect.ReleaseUnselectedEnterprises` 与 `Effect.ActivateEnterpriseBoard` 从剩余企业板中公开挑选并激活额外企业板 |
+| `PlayerEntered` | 开局入场阶段某名玩家选定入场点并落放移动城市后（早于入场绿事件牌翻开） | 通用来源 event 与 DIY 模式／扩展 ruleBindings；payload 含 `player`（稳定玩家引用）、`resourcePoint`（落城资源点 ID）、`initialEntranceRewardApplied` |
 | `PostEntranceHandRetentionStarting` | 入场后生成删牌候选之前，每人一次 | 角色持续订阅、通用来源 event、模式及扩展 ruleBindings 可用 `Effect.ProtectFromEntranceDiscard({itemIds={id1,id2}})` 保护本人的手牌实例 |
 | `enterprise.level.changed` | 某名玩家在某家企业的合作等级实际发生正向升级（每提升 1 级触发一次，直接改级不结算到达奖励时不触发） | 通用来源 event 与 DIY ruleBindings；payload 含 `playerId`（升级玩家整数）、`initiatingPlayerId`、`enterpriseItemId`、`enterpriseDefinitionId`、`oldLevel`、`newLevel`、`abilityId` |
 | `EnterpriseSpecialEffectCompleted` | 某家企业的企业特效正文及子响应结算完成后 | 通用来源 event 与 DIY ruleBindings；payload 含 `playerId`（发动特效玩家整数）、`enterpriseItemId`、`enterpriseDefinitionId`、`abilityId`、`level` |
@@ -186,6 +187,8 @@
 普通 Lua 收到的稳定引用按宿主投影读取，不要强制假定所有引用都和原始 JSON 的字段格式一样。完成续接可用查询确认当前卡位置；已经离场的卡不能仅凭旧引用继续使用。
 
 ### 4.4 城市与设施
+
+`PlayerEntered`：开局入场落城事件，`player` 为落城玩家稳定引用（通用来源亦可读 `triggeringPlayerId` 整数），`resourcePoint` 为落城资源点 ID，`initialEntranceRewardApplied` 为是否已由地图定义发放首次入场奖励。通用来源与 DIY `ruleBindings` 的 `PlayerEntered` 响应优先于入场绿事件牌翻开执行。
 
 `CityMoveCompleted`：`playerId` 是移动玩家整数，`sourceLocationId/targetLocationId` 是起终点 ID，`routeId` 是本次实际经过的航道 ID。通用来源与 DIY `ruleBindings` 的 `CityMoveCompleted` 响应优先于目的地事件牌翻开执行；所有响应（含目的地事件牌）结清后，移动玩家才在起点放置己方影响力。
 

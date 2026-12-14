@@ -118,8 +118,16 @@ namespace YC.Domain.Effects
                 if (row.ItemId != d.ItemId || row.OriginalSupplyZoneId != d.OriginalSupplyZoneId || item?.OriginalSupplyZoneId != row.OriginalSupplyZoneId ||
                     !row.ResponseIds.SequenceEqual(d.ResponseIds) || zone == null || !new[] { "returned", "stored" }.Contains(row.Status)) return false;
                 if (row.Status == "returned" && row.DestinationZoneId != d.OriginalSupplyZoneId) return false;
-                if (row.Status == "stored" && (zone.ParentKind != ZoneParentKind.Item || !row.ResponseIds.Any(id => state.EffectRuntime.DeferredResponses.Any(response =>
-                    response.DeferredResponseId == id && response.DepartureId == d.DepartureId && response.SourceCardInstanceId == zone.ParentId)))) return false;
+                if (row.Status == "stored")
+                {
+                    bool cardStorage = zone.ParentKind == ZoneParentKind.Item && row.ResponseIds.Any(id => state.EffectRuntime.DeferredResponses.Any(response =>
+                        response.DeferredResponseId == id && response.DepartureId == d.DepartureId && response.SourceCardInstanceId == zone.ParentId));
+                    bool ruleDestination = (zone.TemplateId == "core.zone.box_retired" || zone.TemplateId == "core.zone.box_reserve" || zone.ZoneId == d.OriginalSupplyZoneId) &&
+                        row.ResponseIds.Any(id => state.EffectRuntime.DeferredResponses.Any(response =>
+                            response.DeferredResponseId == id && response.DepartureId == d.DepartureId &&
+                            response.Status == DeferredResponseStatus.Stored && response.ResolvedDestinationZoneId == row.DestinationZoneId));
+                    if (!cardStorage && !ruleDestination) return false;
+                }
             }
             if (ItemTransferService.MovementV4Digest(node.NormalizedResult) != ItemTransferService.MovementV4Digest(Result(r))) return false;
             reason = ""; return true;

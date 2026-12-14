@@ -1,0 +1,511 @@
+{
+  "format": "nomadcity.diy",
+  "schemaVersion": 1,
+  "packId": "diy.operator_cards",
+  "version": "0.1.0",
+  "displayName": "干员牌扩展",
+  "author": "游城拓荒 DIY",
+  "description": "收录13张干员牌。需要企业扩展，三个房间模式互斥。部分能力的开发状态见包内开发文档。",
+  "contentApiVersion": 1,
+  "requiredCapabilities": [
+    "diy.pack.v1",
+    "diy.rule_modes.v1",
+    "diy.multi_rule_modes.v1"
+  ],
+  "dependencies": [
+    {
+      "packId": "core",
+      "versionRange": ">=2.2.0 <3.0.0"
+    }
+  ],
+  "expansions": [
+    {
+      "expansionId": "diy.operator_cards.operators",
+      "displayName": "干员牌扩展",
+      "description": "更厚的干员牌堆、角色牌构筑和干员特派共用的干员牌扩展，需要启用企业扩展。",
+      "requires": [
+        "enterprise"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.events.v1",
+        "diy.rule_bindings.completed.v1",
+        "diy.rule_bindings.candidate.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.operator_cards.amiya.strategy.record",
+          "eventType": "CharacterCoverCompleted",
+          "script": "lua/characters/amiya.strategy.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.operator_cards.amiya.strategy.cover_slots",
+          "eventType": "EffectCompleted",
+          "completedEffectTypes": [
+            "character.cover.task",
+            "effect.item.move"
+          ],
+          "script": "lua/characters/amiya.strategy.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.operator_cards.warfarin.use_starting",
+          "eventType": "CharacterUseStarting",
+          "script": "lua/characters/warfarin.strategy.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.operator_cards.warfarin.use_finished",
+          "eventType": "CharacterUseFinished",
+          "script": "lua/characters/warfarin.strategy.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.operator_cards.saria.influence.remove.target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.remove.target",
+          "script": "lua/characters/saria.tactic.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.operator_cards.saria.influence.move.source",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.move.source",
+          "script": "lua/characters/saria.tactic.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.operator_cards.saria.influence.replace.target",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "influence.replace.target",
+          "script": "lua/characters/saria.tactic.lua",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ],
+  "ruleModes": [
+    {
+      "modeId": "diy.operator_cards.rhodes_island",
+      "displayName": "更厚的干员牌堆",
+      "description": "开局将13张扩展干员各一张与原干员牌堆一起洗牌。每次特派抽牌前，超过8张的部分每8张多抽1张，不足8张也计1张。",
+      "requires": [
+        "diy.operator_cards.operators"
+      ],
+      "conflicts": [
+        "diy.operator_cards.character_deckbuilding",
+        "diy.operator_cards.operator_dispatch"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.dispatch.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.operator_cards.thick_deck_draw_bonus",
+          "eventType": "OperatorDispatchStarting",
+          "script": "lua/dispatch_draw_bonus.lua",
+          "version": "1.0.0"
+        }
+      ],
+      "setupRecipeRefs": [
+        {
+          "packId": "core",
+          "recipeId": "standard"
+        }
+      ]
+    },
+    {
+      "modeId": "diy.operator_cards.character_deckbuilding",
+      "displayName": "角色牌构筑",
+      "description": "需要感染者扩展。开局分发企业时，玩家候选和公共随机企业均排除罗德岛。角色牌构筑规则待定。",
+      "requires": [
+        "diy.operator_cards.operators",
+        "infected"
+      ],
+      "conflicts": [
+        "diy.operator_cards.rhodes_island",
+        "diy.operator_cards.operator_dispatch"
+      ],
+      "requiredCapabilities": [
+        "diy.preparation_flow.v1"
+      ],
+      "setupRecipeRefs": [
+        {
+          "packId": "core",
+          "recipeId": "standard"
+        }
+      ],
+      "enterpriseChanges": [
+        {
+          "operation": "disable",
+          "definitionId": "enterprise.rhodes_island"
+        }
+      ]
+    },
+    {
+      "modeId": "diy.operator_cards.operator_dispatch",
+      "displayName": "干员特派",
+      "description": "需要感染者扩展。开局分发企业时，玩家候选和公共随机企业均排除罗德岛。",
+      "requires": [
+        "diy.operator_cards.operators",
+        "infected"
+      ],
+      "conflicts": [
+        "diy.operator_cards.rhodes_island",
+        "diy.operator_cards.character_deckbuilding"
+      ],
+      "requiredCapabilities": [
+        "diy.preparation_flow.v1"
+      ],
+      "setupRecipeRefs": [
+        {
+          "packId": "core",
+          "recipeId": "standard"
+        }
+      ],
+      "enterpriseChanges": [
+        {
+          "operation": "disable",
+          "definitionId": "enterprise.rhodes_island"
+        }
+      ]
+    }
+  ],
+  "definitions": [
+    "character/aak.json",
+    "character/fartooth.json",
+    "character/warfarin.json",
+    "character/logos.json",
+    "character/astgenne.json",
+    "character/vina_victoria.json",
+    "character/silverash_the_reignfrost.json",
+    "character/nasti.json",
+    "character/amiya.json",
+    "character/hoolheyak.json",
+    "character/saria.json",
+    "character/flametail.json",
+    "character/ptilopsis.json",
+    "award/kings_breath.json"
+  ],
+  "setupRecipes": [
+    "recipes/operator_deck.json"
+  ],
+  "presentation": {
+    "schemaVersion": 1,
+    "texts": [
+      "presentation/zh-CN.json"
+    ],
+    "icons": "presentation/icons.json",
+    "defaults": "presentation/defaults.json"
+  },
+  "luaModules": [
+    {
+      "moduleId": "diy.operator_cards.rules",
+      "version": "1.0.0",
+      "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+      "script": "lua/rules.lua"
+    }
+  ],
+  "scriptDependencies": [
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/aak.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/aak.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/amiya.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/astgenne.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/astgenne.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/fartooth.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/fartooth.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/flametail.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/flametail.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/hoolheyak.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/hoolheyak.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/kings_breath.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/nasti.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/nasti.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/ptilopsis.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/ptilopsis.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/saria.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/silverash_the_reignfrost.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/silverash_the_reignfrost.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/vina_victoria.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/vina_victoria.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/warfarin.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/logos.strategy.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/logos.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "script": "lua/characters/saria.tactic.lua",
+      "modules": [
+        {
+          "moduleId": "diy.operator_cards.rules",
+          "version": "1.0.0",
+          "sha256": "3ca66f5edeb08479f16fd9740fdf00d55435f5cb7416d13435d398d38c9d1727",
+          "alias": "Rules"
+        }
+      ]
+    }
+  ]
+}

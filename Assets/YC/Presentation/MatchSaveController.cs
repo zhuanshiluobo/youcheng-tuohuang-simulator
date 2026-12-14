@@ -327,6 +327,11 @@ namespace YC.Presentation
                     {
                         hostMutationVersion++;
                         ClearCompletedOnlineSave();
+                        if (pendingOnlineAutoSave != null)
+                        {
+                            autoSaveFailureCount = 0;
+                            retryAt = 0f;
+                        }
                     }
                 };
                 networkWindowSaved = point =>
@@ -470,22 +475,48 @@ namespace YC.Presentation
 
         private async void LateUpdate()
         {
-            if (!AutomaticSavingEnabled || !CanSave || saving || leaving || Time.unscaledTime < retryAt) return;
+            if (!AutomaticSavingEnabled || saving || leaving || Time.unscaledTime < retryAt) return;
+            if (session == null || context == null) return;
             bool isOnline = context.Mode == LaunchMode.Host || context.Mode == LaunchMode.Client;
-            if (isOnline ? pendingOnlineAutoSave == null : (!localPendingAutoSave && dirty == saved)) return;
+            if (isOnline)
+            {
+                if (pendingOnlineAutoSave == null) return;
+            }
+            else
+            {
+                if (!CanSave || (!localPendingAutoSave && dirty == saved)) return;
+            }
             int epoch = generation;
+            var attemptedOnlinePoint = isOnline ? pendingOnlineAutoSave : null;
             bool ok = isOnline ? await SaveAutomaticWindow() : await SaveCore(-1, true);
             if (!ok && epoch == generation)
             {
+                if (isOnline && !ReferenceEquals(pendingOnlineAutoSave, attemptedOnlinePoint))
+                {
+                    // 写盘期间已有更新的全员确认保存点替换进来，立即下一帧尝试新点，不沿用旧点退避。
+                    autoSaveFailureCount = 0;
+                    retryAt = 0f;
+                    return;
+                }
                 autoSaveFailureCount++;
                 if (autoSaveFailureCount == 1) retryAt = Time.unscaledTime + 2f;
                 else if (autoSaveFailureCount == 2) retryAt = Time.unscaledTime + 6f;
+                else if (autoSaveFailureCount == 3) retryAt = Time.unscaledTime + 15f;
+                else if (autoSaveFailureCount == 4) retryAt = Time.unscaledTime + 30f;
                 else
                 {
                     // 达到有限退避上限，等待下一次新边界产生再恢复自动保存。
-                    pendingOnlineAutoSave = null;
-                    localPendingAutoSave = false;
-                    saved = dirty;
+                    Debug.LogWarning($"[MatchSave] 自动保存连续失败 {autoSaveFailureCount} 次，暂放弃当前保存点（原因：{lastFailure}），等待下一次窗口边界恢复。");
+                    if (isOnline)
+                    {
+                        if (ReferenceEquals(pendingOnlineAutoSave, attemptedOnlinePoint))
+                            pendingOnlineAutoSave = null;
+                    }
+                    else
+                    {
+                        localPendingAutoSave = false;
+                        saved = dirty;
+                    }
                 }
             }
         }
@@ -526,6 +557,8 @@ namespace YC.Presentation
                 weakCancelled = error is OperationCanceledException;
                 MatchSaveTraceScope.Point(trace, error is OperationCanceledException ? "save.cancel" : "save.fail");
                 if (epoch == generation) lastFailure = error.Message;
+                if (!weakCancelled)
+                    Debug.LogWarning($"[MatchSave] 联机自动保存失败（Round={point.Round}, Seq={point.GlobalSequence}, Mode={context?.Mode}）：{error.GetType().Name}: {error.Message}");
                 return false;
             }
             finally
@@ -708,6 +741,8 @@ namespace YC.Presentation
                 weakCancelled = error is OperationCanceledException;
                 MatchSaveTraceScope.Point(trace, error is OperationCanceledException ? "save.cancel" : "save.fail");
                 if (epoch == generation) lastFailure = error.Message;
+                if (!weakCancelled && automatic)
+                    Debug.LogWarning($"[MatchSave] 本地自动保存失败：{error.GetType().Name}: {error.Message}");
                 return false;
             }
             finally

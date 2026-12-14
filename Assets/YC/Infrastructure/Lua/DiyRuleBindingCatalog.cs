@@ -21,6 +21,7 @@ namespace YC.Infrastructure.Lua
             switch (eventType)
             {
                 case YC.Domain.Rules.PreparationWindowFlow.AfterConfirmationEvent:
+                case PlayerEntranceEffectExecutor.EventType:
                 case YC.Domain.Rules.ExpansionSetupFlow.RetentionStartingEvent:
                 case "PlayerCleanupStarted": case "RoundStarted": case "RoundEnded":
                 case "CharacterCoverStarted": case "ActionRoundStarted": case "PlayerActionWindowCompleted":
@@ -136,8 +137,8 @@ namespace YC.Infrastructure.Lua
                     }
                     else
                     {
-                        string route = eventType == CityMoveEventTypeIds.CityMoveCompleted || eventType == EventCardEffectEventTypeIds.Revealed ||
-                            eventType == CityStyleSpecialActionEventTypeIds.SpecialActionCompleted ? "*" : "";
+                        string route = eventType == PlayerEntranceEffectExecutor.EventType || eventType == CityMoveEventTypeIds.CityMoveCompleted ||
+                            eventType == EventCardEffectEventTypeIds.Revealed || eventType == CityStyleSpecialActionEventTypeIds.SpecialActionCompleted ? "*" : "";
                         dispatcher.Register(new LuaHandlerDefinition(subscription, eventType, route, body, EffectHandlerRole.Observer,
                             contentInstanceId: scope, abilityId: id, completionHandlerId: completionId, continuationTarget: completion));
                     }

@@ -299,7 +299,7 @@ namespace YC.Presentation
                 });
                 seats[i].BotButton.onClick.AddListener(() =>
                 {
-                    if (!CanConfigure || !supportsBots || UsesEntrepreneurs(renderedRoom) || !seats[index].BotButton.interactable) return;
+                    if (!CanConfigure || !supportsBots || !seats[index].BotButton.interactable) return;
                     EnsureBotUi();
                     botSettingsDialog?.OpenForAdd(index, BotSeatProfileCatalog.CreateDefault(index));
                 });
@@ -405,8 +405,8 @@ namespace YC.Presentation
             var nonBotCount = room.Seats.Count(seat => !seat.IsBot);
             inviteButton.interactable = CanConfigure && canToggleNetworking && (online || nonBotCount <= 1);
             bool usesEntrepreneurs = UsesEntrepreneurs(room);
-            bool canUseBots = supportsBots && !usesEntrepreneurs;
-            if (usesEntrepreneurs && botSettingsDialog != null && botSettingsDialog.IsVisible) botSettingsDialog.Hide();
+            bool canUseBots = supportsBots;
+            if (!canUseBots && botSettingsDialog != null && botSettingsDialog.IsVisible) botSettingsDialog.Hide();
             for (var i = 0; i < seats.Length; i++)
             {
                 var slot = room.SeatSlots[i];
@@ -556,7 +556,7 @@ namespace YC.Presentation
                         var occupant = renderedRoom.SeatSlots[index]?.Occupant;
                         if (occupant == null || !occupant.IsBot) return;
                         EnsureBotUi();
-                        var readOnly = !CanConfigure || !supportsBots || UsesEntrepreneurs(renderedRoom);
+                        var readOnly = !CanConfigure || !supportsBots;
                         botSettingsDialog?.OpenForEdit(index, occupant.BotProfile, readOnly);
                     });
                     var label = clone.GetComponentInChildren<Text>(true);

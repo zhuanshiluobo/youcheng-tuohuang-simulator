@@ -16,7 +16,7 @@ namespace YC.AI.Persistence
         public string RouteStrategyId = "auto";
         public string DisplayName = string.Empty;
         public Dictionary<string, double> EffectValueOverrides = new Dictionary<string, double>(StringComparer.Ordinal);
-        public string ValueProfileVersion = "yc.value_profile.l3_20261209";
+        public string ValueProfileVersion = "yc.value_profile.l3_20261214";
         public string StrategyVersion = "yc.strategy.v1";
         public int BotRngSeed;
         public ulong RandomState;
@@ -65,7 +65,7 @@ namespace YC.AI.Persistence
                     : (metaLookup != null ? metaLookup(kv.Key).Seed : kv.Key * 1009);
                 string route = cfg != null ? cfg.RouteStrategy.ToString().ToLowerInvariant() : "auto";
                 string displayName = cfg?.DisplayName ?? string.Empty;
-                string profileVersion = (rt.Policy as TacticalDecisionService)?.ValueProfile?.Profile?.ProfileVersion ?? "yc.value_profile.l3_20261209";
+                string profileVersion = (rt.Policy as TacticalDecisionService)?.ValueProfile?.Profile?.ProfileVersion ?? "yc.value_profile.l3_20261214";
                 var overrides = cfg?.EffectValueOverrides != null && cfg.EffectValueOverrides.Count > 0
                     ? new Dictionary<string, double>(cfg.EffectValueOverrides, StringComparer.Ordinal)
                     : new Dictionary<string, double>(StringComparer.Ordinal);

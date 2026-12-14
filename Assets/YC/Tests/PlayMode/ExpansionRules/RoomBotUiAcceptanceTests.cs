@@ -115,10 +115,10 @@ namespace YC.Tests.PlayMode.ExpansionRules
 
             yield return fixture.Capture("01-添加人机弹窗默认", dialog);
 
-            // 2. 选择困难 / 稳健基建 / 恩怨分明，并展开高级设置调整 influence.place
+            // 2. 行动倾向与交互倾向已关闭不展示；选择困难并展开高级设置调整 influence.place
+            Assert.That(FindNamedChild(dialogPanel.transform, "BotRouteStyleSection"), Is.Null);
+            Assert.That(FindNamedChild(dialogPanel.transform, "BotRelationStyleSection"), Is.Null);
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_hard"), "选择困难难度");
-            yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_camp"), "选择稳健基建风格");
-            yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_vindictive"), "选择恩怨分明交互");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "BotAdvancedToggleButton"), "展开高级效果数值设置");
 
             var effectRow = FindNamedChild(dialogPanel.transform, "EffectRow_influence.place");
@@ -137,8 +137,8 @@ namespace YC.Tests.PlayMode.ExpansionRules
             Assert.That(room.SeatSlots[1].Occupant, Is.Not.Null);
             Assert.That(room.SeatSlots[1].Occupant.IsBot, Is.True);
             Assert.That(room.SeatSlots[1].Occupant.BotProfile.DifficultyId, Is.EqualTo("hard"));
-            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RouteStyleId, Is.EqualTo("camp"));
-            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RelationStyleId, Is.EqualTo("vindictive"));
+            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RouteStyleId, Is.EqualTo("auto"));
+            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RelationStyleId, Is.EqualTo("balanced"));
             Assert.That(room.SeatSlots[1].Occupant.BotProfile.EffectValueOverrides["influence.place"], Is.EqualTo(11.0).Within(0.01));
             Assert.That(((Button)GameplayPageAcceptanceFixture.Read(roomPanel, "StartButton")).interactable, Is.True, "1 房主 + 1 人机应可开始");
             Assert.That(((Button)GameplayPageAcceptanceFixture.Read(roomPanel, "NetworkingButton")).interactable, Is.True, "仅 1 真人 + 人机应仍可切换联机");
@@ -160,18 +160,18 @@ namespace YC.Tests.PlayMode.ExpansionRules
             yield return fixture.Capture("04-已添加人机720p", roomPanel);
             yield return fixture.Resolution(new Vector2Int(1920, 1080));
 
-            // 4. 点击“人机设置”编辑并全部恢复默认 + 修改难度与风格
+            // 4. 点击“人机设置”编辑并全部恢复默认 + 修改难度
             yield return fixture.Click(configBtn.gameObject, "打开人机编辑弹窗");
             Assert.That(dialogPanel.activeInHierarchy, Is.True);
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_easy"), "切换简单难度");
-            yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_redzone"), "切换积极拓荒风格");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "BotResetAllEffectsButton"), "全部恢复默认数值");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "RoomSwapAccept"), "保存人机设置");
             yield return Idle(controller);
 
             room = (RoomState)GameplayPageAcceptanceFixture.Read(roomPanel, "DisplayedRoom");
             Assert.That(room.SeatSlots[1].Occupant.BotProfile.DifficultyId, Is.EqualTo("easy"));
-            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RouteStyleId, Is.EqualTo("redzone"));
+            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RouteStyleId, Is.EqualTo("auto"));
+            Assert.That(room.SeatSlots[1].Occupant.BotProfile.RelationStyleId, Is.EqualTo("balanced"));
             Assert.That(room.SeatSlots[1].Occupant.BotProfile.EffectValueOverrides, Is.Empty);
 
             // 5. 房主直接与人机换位
@@ -225,12 +225,11 @@ namespace YC.Tests.PlayMode.ExpansionRules
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "RoomSwapAccept"), "确认添加席位1默认人机");
             yield return Idle(controller);
 
-            // 席位 2 添加稳健基建人机并调整 facility.build
+            // 席位 2 添加人机并调整 influence.move
             yield return fixture.Click(GameplayPageAcceptanceFixture.ButtonObject(seats.GetValue(2), "BotButton"), "添加席位2人机");
-            yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_camp"), "席位2选择稳健基建");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "BotAdvancedToggleButton"), "席位2展开高级设置");
-            var buildRow = FindNamedChild(dialogPanel.transform, "EffectRow_facility.build");
-            yield return fixture.Click(FindNamedChild(buildRow.transform, "PlusButton"), "调整设施建设估值");
+            var moveRow = FindNamedChild(dialogPanel.transform, "EffectRow_influence.move");
+            yield return fixture.Click(FindNamedChild(moveRow.transform, "PlusButton"), "调整调度影响力估值");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "RoomSwapAccept"), "确认添加席位2人机");
             yield return Idle(controller);
 

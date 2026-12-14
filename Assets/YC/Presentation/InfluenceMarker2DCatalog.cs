@@ -55,8 +55,10 @@ namespace YC.Presentation
         }
 
         [SerializeField] private Entry[] entries = Array.Empty<Entry>();
+        [SerializeField] private Sprite fixedBase;
         [SerializeField] private Sprite hoverOverlay, selectedOverlay, focusOverlay;
         public Entry[] Entries => entries;
+        public Sprite FixedBase => fixedBase;
         public Entry Find(InfluenceMarker2DColor color) => Array.Find(entries, entry => entry != null && entry.color == color);
         public Sprite Overlay(InfluenceMarker2DState state) => state == InfluenceMarker2DState.Hover ? hoverOverlay :
             state == InfluenceMarker2DState.Selected ? selectedOverlay : state == InfluenceMarker2DState.Focus ? focusOverlay : null;
@@ -72,6 +74,11 @@ namespace YC.Presentation
                     reason = "二维影响力方块贴图不完整：" + color;
                     return false;
                 }
+            }
+            if (fixedBase == null)
+            {
+                reason = "二维影响力方块固定色白底贴图缺失。";
+                return false;
             }
             reason = hoverOverlay != null && selectedOverlay != null && focusOverlay != null
                 ? string.Empty : "二维影响力方块状态叠层不完整。";

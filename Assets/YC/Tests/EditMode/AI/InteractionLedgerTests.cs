@@ -17,7 +17,8 @@ namespace YC.Tests.EditMode.AI
         private static TacticalDecisionService CreateTactical()
         {
             var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
-            return new TacticalDecisionService(new MapQueryService(map), ValueProfileFactory.CreateDefault(), new TacticalScoringOptions
+            // 使用固定参考基线隔离环境曲线与 FormulaTuning 偏移，专注验证关系账本公式本身
+            return new TacticalDecisionService(new MapQueryService(map), ValueProfileFactory.CreateFixedReferenceBaseline(), new TacticalScoringOptions
             {
                 EnableRelationBonus = true,
                 RelationLambda = 5.0,

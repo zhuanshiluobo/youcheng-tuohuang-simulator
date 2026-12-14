@@ -471,8 +471,10 @@ namespace YC.Domain.Effects
         private static bool CanCancelPlacement(EffectExecutionContext context)
         {
             var parent = PlacementParent(context);
-            return parent != null && parent.EffectTypeId == MainActionEffectExecutor.TypeId &&
-                   parent.ChildEffectIds.Count == 1 && context.Node.ChildEffectIds.Count == 0;
+            if (parent == null || context.Node.ChildEffectIds.Count != 0) return false;
+            if (parent.EffectTypeId == MainActionEffectExecutor.TypeId)
+                return parent.ChildEffectIds.Count == 1;
+            return parent.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction;
         }
 
         private static EffectInteractionSpec CreatePlacementInteraction(
@@ -1004,8 +1006,12 @@ namespace YC.Domain.Effects
         {
             var node = context.Node;
             var owner = context.State.EffectRuntime.EffectNodes.FindLast(candidate => candidate.EffectId == node.ParentEffectId);
+            bool validDispatchChildCount = owner != null &&
+                (owner.ChildEffectIds.Count == 2 ||
+                 (owner.FlowStage == "first_move" && owner.ChildEffectIds.Count == 1 &&
+                  ItemTransferEffectExecutor.Value(owner.NormalizedArguments, "consumeMainAction")?.BooleanValue == false));
             if (owner == null || owner.EffectTypeId != InfluenceDispatchActionEffectExecutor.TypeId ||
-                owner.PlayerId != node.PlayerId || owner.ChildEffectIds.Count != 2 ||
+                owner.PlayerId != node.PlayerId || !validDispatchChildCount ||
                 !TryPlayer(node.NormalizedArguments, "executingPlayer", out var playerId) || playerId != node.PlayerId ||
                 ItemTransferEffectExecutor.Text(node.NormalizedArguments, "subjectFilter") != "self" ||
                 !ItemZoneLegacyProjection.IsActive(context.State))

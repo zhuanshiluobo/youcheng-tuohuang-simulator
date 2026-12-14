@@ -783,13 +783,19 @@ namespace YC.Tests.EditMode.ExpansionRules
         [Test]
         public void CeobeStrategyRestrictsBudgetWhileDiceAllowsSpecialAndEmptyHandRecipient()
         {
-            var state=State();StartCard(state,"ceobe","strategy");
+            var state=State();DockFixtureCity(state,1);StartCard(state,"ceobe","strategy");
             Assert.That(Open(state).InteractionTypeId,Is.EqualTo("action.decline_effect"));Answer(state,"continue");
-            Assert.That(Open(state),Is.Null);Assert.That(state.FindPlayer(1).Resources.OriginiumShard,Is.EqualTo(19));
-            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes,Is.EquivalentTo(new[]{"deploy","dispatch","explore","move_city","build"}));Drain(state);
+            Assert.That(state.FindPlayer(1).Resources.OriginiumShard,Is.EqualTo(19));
+            Assert.That(Open(state).InteractionTypeId,Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(Open(state).CandidateIds,Is.EquivalentTo(new[]{"deploy","dispatch","explore","move_city","build"}));
+            Answer(state,"deploy");Answer(state,Open(state).CandidateIds.First());Drain(state);
+
             state=State();DockFixtureCity(state,1);foreach(var item in state.ItemZones.Items.Where(i=>i.ZoneId==FindZone(state,"hand",2).ZoneId).ToList())SetFixturePosition(state,item,FindZone(state,"discard",2).ZoneId);
-            diceFace=5;StartCard(state,"ceobe","tactic");Assert.That(Open(state).PromptKey,Is.EqualTo("core:interaction.ceobe.transfer.choose"));
-            Assert.That(new MainActionBudgetService().ValidateCanSpendSpecial(state,1).IsValid,Is.True);state=Restore(state);Answer(state,"2");Drain(state);Assert.That(state.FindPlayer(2).HandCardIds,Is.EqualTo(new[]{Card(state,"ceobe").ItemId}));
+            diceFace=5;StartCard(state,"ceobe","tactic");
+            Assert.That(Open(state).InteractionTypeId,Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Answer(state,"deploy");Answer(state,Open(state).CandidateIds.First());
+            Assert.That(Open(state).PromptKey,Is.EqualTo("core:interaction.ceobe.transfer.choose"));
+            state=Restore(state);Answer(state,"2");Drain(state);Assert.That(state.FindPlayer(2).HandCardIds,Is.EqualTo(new[]{Card(state,"ceobe").ItemId}));
         }
 
         [Test]

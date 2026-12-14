@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using YC.Application.Sessions;
 using YC.Domain.Cards;
+using YC.Domain.Commands;
 using YC.Domain.Effects;
 using YC.Domain.Facilities;
 using YC.Domain.Items;
@@ -113,6 +115,25 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(request, Is.Not.Null);
             Assert.That(request.CandidateIds, Does.Not.Contain(directCard));
             string normalCard = request.CandidateIds[0];
+
+            // 验证并发请求合同（联机盖放提交路径）不会因非主盖放槽的直接盖牌误报 cover_already_completed。
+            var coverCommand = new GameCommand
+            {
+                CommandId = "main-cover-direct-coexist-1",
+                Kind = GameCommandKind.AnswerInteraction,
+                PlayerId = 1,
+                OptionIds = new List<string> { normalCard },
+                Parameters = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["interactionId"] = request.GetStableInteractionId(),
+                    ["expectedRevision"] = request.StateRevision.ToString(CultureInfo.InvariantCulture)
+                }
+            };
+            Assert.That(InteractionRequestValidity.TryReadRequestAuthority(fixture.State, coverCommand, out var authority, out var authorityValidation),
+                Is.True, authorityValidation.Reason);
+            Assert.That(InteractionRequestValidity.TryValidateAnswer(fixture.State, coverCommand, authority.Digest, out var answerValidation),
+                Is.True, answerValidation.Reason);
+
             fixture.Submit(request, new[] { normalCard });
 
             var coveredAfter = fixture.State.ItemZones.Items

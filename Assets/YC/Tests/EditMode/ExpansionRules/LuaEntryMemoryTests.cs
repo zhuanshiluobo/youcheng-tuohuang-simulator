@@ -261,6 +261,73 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(recovered.Succeeded,Is.False);Assert.That(recovered.Diagnostic,Does.Contain("lua_memory_raw_fields_missing"));
         }
 
+        [Test] public void CompactAndLegacyFullNormalizedValueMemoryFormatsBothRecoverAndRejectInvalidRawShape()
+        {
+            State(); var registry=Registry();
+            string hash=Definition(Shared).ContentHash;
+            var rich=NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+            {
+                new NormalizedValueEntry { Name="count", Value=NormalizedValue.CreateInteger(42) },
+                new NormalizedValueEntry { Name="empty", Value=NormalizedValue.CreateNull() },
+                new NormalizedValueEntry { Name="flag", Value=NormalizedValue.CreateBoolean(true) },
+                new NormalizedValueEntry { Name="label", Value=NormalizedValue.CreateString("E-01") },
+                new NormalizedValueEntry { Name="list", Value=NormalizedValue.CreateArray(new List<NormalizedValue> {
+                    NormalizedValue.CreateInteger(1), NormalizedValue.CreateInteger(2), NormalizedValue.CreateInteger(3)
+                }) },
+                new NormalizedValueEntry { Name="nested", Value=ItemTransferEffectExecutor.Object("ok", NormalizedValue.CreateBoolean(false)) }
+            });
+            LuaEntryMemoryStore.Replace(state.EffectRuntime, Entry, "", hash, rich);
+            string before=RuleStateDigestService.Compute(state);
+
+            // 1. 精简序列化格式（NormalizedValueJsonConverter 现行输出）必须完整恢复。
+            string compactJson=HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(state));
+            var compactRaw=JObject.Parse(compactJson);
+            var compactValue=(JObject)compactRaw["Snapshot"]["State"]["EffectRuntime"]["LuaMemories"][0]["Value"];
+            Assert.That(compactValue["BooleanValue"], Is.Null, "现行归档应输出精简 NormalizedValue");
+            var compactRecovered=HostRecoveryService.RecoverJson(compactJson, registry);
+            Assert.That(compactRecovered.Succeeded, Is.True, compactRecovered.Diagnostic);
+            Assert.That(RuleStateDigestService.Compute(compactRecovered.State), Is.EqualTo(before));
+
+            // 2. 旧版完整 8 字段格式必须继续兼容恢复。
+            JObject ExpandFull(JObject node)
+            {
+                var full=new JObject
+                {
+                    ["Kind"]=node["Kind"].DeepClone(),
+                    ["BooleanValue"]=node["BooleanValue"]?.DeepClone() ?? new JValue(false),
+                    ["IntegerValue"]=node["IntegerValue"]?.DeepClone() ?? new JValue(0L),
+                    ["StringValue"]=node["StringValue"]?.DeepClone() ?? new JValue(string.Empty),
+                    ["ReferenceType"]=node["ReferenceType"]?.DeepClone() ?? new JValue(string.Empty),
+                    ["ReferenceId"]=node["ReferenceId"]?.DeepClone() ?? new JValue(string.Empty),
+                    ["Items"]=new JArray((node["Items"] as JArray ?? new JArray()).OfType<JObject>().Select(ExpandFull)),
+                    ["Properties"]=new JArray((node["Properties"] as JArray ?? new JArray()).OfType<JObject>().Select(p =>
+                        new JObject { ["Name"]=p["Name"].DeepClone(), ["Value"]=ExpandFull((JObject)p["Value"]) }))
+                };
+                return full;
+            }
+            var legacyRaw=(JObject)compactRaw.DeepClone();
+            var legacyEntry=(JObject)legacyRaw["Snapshot"]["State"]["EffectRuntime"]["LuaMemories"][0];
+            legacyEntry["Value"]=ExpandFull((JObject)legacyEntry["Value"]);
+            var legacyRecovered=HostRecoveryService.RecoverJson(legacyRaw.ToString(Formatting.None), registry);
+            Assert.That(legacyRecovered.Succeeded, Is.True, legacyRecovered.Diagnostic);
+            Assert.That(RuleStateDigestService.Compute(legacyRecovered.State), Is.EqualTo(before));
+
+            // 3. 精简格式缺失各 Kind 必需字段或带未知属性必须被拒绝。
+            void AssertRejected(Action<JObject> mutate, string caseName)
+            {
+                var broken=(JObject)compactRaw.DeepClone();
+                mutate((JObject)broken["Snapshot"]["State"]["EffectRuntime"]["LuaMemories"][0]["Value"]);
+                var res=HostRecoveryService.RecoverJson(broken.ToString(Formatting.None), registry);
+                Assert.That(res.Succeeded, Is.False, caseName);
+                Assert.That(res.Diagnostic, Does.Contain("lua_memory_raw_fields_missing"), caseName);
+            }
+            AssertRejected(v => ((JObject)v["Properties"].First(p => (string)p["Name"]=="flag")["Value"]).Remove("BooleanValue"), "missing_bool");
+            AssertRejected(v => ((JObject)v["Properties"].First(p => (string)p["Name"]=="label")["Value"]).Remove("StringValue"), "missing_string");
+            AssertRejected(v => ((JObject)v["Properties"].First(p => (string)p["Name"]=="list")["Value"]).Remove("Items"), "missing_items");
+            AssertRejected(v => v.Remove("Properties"), "missing_properties");
+            AssertRejected(v => v["UnexpectedField"]=1, "unknown_field");
+        }
+
         [Test] public void EntryCostPreviewWithoutExecutionOwnerDoesNotCommitMemory()
         {
             State();var registry=Registry();

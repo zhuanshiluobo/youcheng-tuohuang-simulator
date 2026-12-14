@@ -624,13 +624,13 @@ namespace YC.Presentation
 
         private async void Confirm()
         {
-            if (busy || selected < 0) return;
+            if (busy) return;
             if (mode == Mode.Seats)
             {
                 seatPresenter?.Confirm();
                 return;
             }
-            if (selected >= displayEntries.Count) return;
+            if (selected < 0 || selected >= displayEntries.Count) return;
             var entry = displayEntries[selected];
             if (mode == Mode.Load)
             {

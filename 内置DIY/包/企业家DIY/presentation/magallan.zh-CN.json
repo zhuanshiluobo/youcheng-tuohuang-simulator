@@ -62,11 +62,11 @@
     },
     "diy.entrepreneur:magallan.V1B.event.detail": {
       "parameters": {},
-      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你翻开事件牌后：[/b]每个无人机到该资源点的最短路径上，除该无人机所在位置外每有1个航道或资源点，获得1[icon:core:resource.gold_voucher]。"
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]你翻开事件牌后：[/b]每个无人机到该资源点的最短路径上，除该无人机所在位置外每有1个航道或资源点，获得1[icon:core:resource.gold_voucher]。之后[icon:core:rule.dispatch]。"
     },
     "diy.entrepreneur:magallan.V3A.cleanup.detail": {
       "parameters": {},
-      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段：[/b]每有2个与无人机相邻的航道或资源点，获得3[icon:core:resource.gold_voucher]。"
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]收尾阶段：[/b]每有2个与无人机相邻的航道或资源点，获得2[icon:core:resource.gold_voucher]。"
     },
     "diy.entrepreneur:magallan.V3A.action.name": {
       "parameters": {},
@@ -74,7 +74,7 @@
     },
     "diy.entrepreneur:magallan.V3A.action.description": {
       "parameters": {},
-      "template": "放置1个无人机或[icon:core:rule.deploy]，[icon:core:rule.dispatch]。"
+      "template": "放置1个无人机。"
     },
     "diy.entrepreneur:magallan.V3B.restrict.detail": {
       "parameters": {},
@@ -90,11 +90,11 @@
     },
     "diy.entrepreneur:magallan.V3B.action.description": {
       "parameters": {},
-      "template": "支付4[icon:core:resource.gold_voucher][icon:core:syntax.condition]放置1个无人机。"
+      "template": "支付6[icon:core:resource.gold_voucher][icon:core:syntax.condition]放置1个无人机。"
     },
     "diy.entrepreneur:magallan.V3B.quick.condition": {
       "parameters": {},
-      "template": "支付4[icon:core:resource.gold_voucher][icon:core:syntax.condition]放置1个无人机。"
+      "template": "支付6[icon:core:resource.gold_voucher][icon:core:syntax.condition]放置1个无人机。"
     },
     "diy.entrepreneur:magallan.V3C.restrict.detail": {
       "parameters": {},
@@ -110,19 +110,7 @@
     },
     "diy.entrepreneur:magallan.V3C.action.description": {
       "parameters": {},
-      "template": "获得5[icon:core:resource.gold_voucher]，放置1个无人机或[icon:core:rule.deploy]。"
-    },
-    "diy.entrepreneur:magallan.place_choice.prompt": {
-      "parameters": {},
-      "template": "选择放置1个无人机或普通影响力"
-    },
-    "diy.entrepreneur:magallan.place_choice.drone": {
-      "parameters": {},
-      "template": "放置1个无人机"
-    },
-    "diy.entrepreneur:magallan.place_choice.normal": {
-      "parameters": {},
-      "template": "[icon:core:rule.deploy]"
+      "template": "放置1个无人机。"
     },
     "diy.entrepreneur:magallan.V5A.immediate.detail": {
       "parameters": {},
@@ -134,11 +122,11 @@
     },
     "diy.entrepreneur:magallan.V5A.cover.detail": {
       "parameters": {},
-      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每角色牌盖放阶段一次：[/b]支付5[icon:core:resource.gold_voucher][icon:core:syntax.condition]本回合被移除或替换的无人机改为放回玩家供应区。"
+      "template": "[icon:core:timing.remaining_game][icon:core:rule.persistent_marker][b]每角色牌盖放阶段一次：[/b]支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]获得3个腾龙，放入玩家供应区。"
     },
     "diy.entrepreneur:magallan.V5A.cover.condition": {
       "parameters": {},
-      "template": "支付5[icon:core:resource.gold_voucher][icon:core:syntax.condition]本回合被移除或替换的无人机改为放回玩家供应区。"
+      "template": "支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]获得3个腾龙，放入玩家供应区。"
     },
     "diy.entrepreneur:magallan.V5A.move_all.prompt": {
       "parameters": {},
@@ -183,15 +171,7 @@
     },
     "diy.entrepreneur:magallan.V7A.final.detail": {
       "parameters": {},
-      "template": "[icon:core:timing.score_settlement]每有1个无人机，获得[icon:core:resource.score|value=1]；游戏盒中每有3个腾龙，获得[icon:core:resource.score|value=1]，至多[icon:core:resource.score|value=2]。"
-    },
-    "diy.entrepreneur:magallan.V7A.action.name": {
-      "parameters": {},
-      "template": "7A·越过群山"
-    },
-    "diy.entrepreneur:magallan.V7A.action.description": {
-      "parameters": {},
-      "template": "放置1个无人机，[icon:core:rule.dispatch]。"
+      "template": "[icon:core:timing.score_settlement]每有1个无人机，获得[icon:core:resource.score|value=1]；游戏盒中每有3个腾龙，获得[icon:core:resource.score|value=1]。"
     },
     "diy.entrepreneur:magallan.V7B.action.name": {
       "parameters": {},

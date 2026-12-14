@@ -101,6 +101,20 @@ namespace YC.Domain.Effects
             string retired = RetiredMarkerContractReason(type, args); if (retired.Length > 0) return retired;
             if (type == StoreRemoved && Value(args, "apiVersion")?.Kind == NormalizedValueKind.Integer && Number(args, "apiVersion") == 2)
             { var copy = args.Clone(); copy.Properties.Single(p => p.Name == "apiVersion").Value = NormalizedValue.CreateInteger(1); return ValidateContentFlow(type, copy); }
+            if (type == StoreRemoved && Value(args, "apiVersion")?.Kind == NormalizedValueKind.Integer && Number(args, "apiVersion") == 3)
+            {
+                string[] v3Fields = { "apiVersion", "player", "influenceItemId", "destinationZoneId", "kind", "effectTypeId" };
+                if (args?.Kind != NormalizedValueKind.Object || args.Properties.Any(entry => !v3Fields.Contains(entry.Name)) ||
+                    !int.TryParse(Text(args, "player"), NumberStyles.None, CultureInfo.InvariantCulture, out int v3Player) || v3Player < 1)
+                    return "content_flow_arguments_invalid";
+                foreach (string key in new[] { "influenceItemId", "destinationZoneId" })
+                {
+                    var value = Value(args, key);
+                    if (value == null) return "content_flow_arguments_incomplete";
+                    if (value.Kind != NormalizedValueKind.String || value.StringValue.Length == 0) return "content_flow_reference_invalid";
+                }
+                return "";
+            }
             if (!ContentFlowTypeIds.Contains(type) || args?.Kind != NormalizedValueKind.Object ||
                 args.Properties.Any(entry => !ContentFlowFields(type).Concat(new[] { "kind", "effectTypeId" }).Contains(entry.Name)) ||
                 Value(args, "apiVersion")?.Kind != NormalizedValueKind.Integer || Number(args, "apiVersion") != 1 ||
@@ -174,7 +188,7 @@ namespace YC.Domain.Effects
             {
                 var spec = pending.Pop(); reason=AllocationEffects.ValidateSavedSpec(spec);if(reason.Length>0)return false; reason = RetiredMarkerContractReason(spec.EffectTypeId, spec.NormalizedArguments);
                 // 当前真实存放分支的待执行规格也要完整校验，不能等选中后才发现离场实例缺失。
-                if (reason.Length == 0 && spec.EffectTypeId == StoreRemoved && Number(spec.NormalizedArguments, "apiVersion") == 2)
+                if (reason.Length == 0 && spec.EffectTypeId == StoreRemoved && (Number(spec.NormalizedArguments, "apiVersion") == 2 || Number(spec.NormalizedArguments, "apiVersion") == 3))
                     reason = ValidateContentFlow(spec.EffectTypeId, spec.NormalizedArguments);
                 if (reason.Length == 0) reason = ItemMovementV4.ValidateSavedVersion(spec.EffectTypeId, spec.NormalizedArguments, spec.DefinitionVersion);
                 if (reason.Length == 0 && !ItemMoveInputNormalization.TryValidate(spec.EffectTypeId,spec.NormalizedArguments,spec.ItemMoveInput,out reason)) return false;
@@ -325,6 +339,24 @@ namespace YC.Domain.Effects
         }
         private static EffectStepResult StoreRemovedCube(EffectExecutionContext context)
         {
+            if (Number(context.Node.NormalizedArguments, "apiVersion") == 3)
+            {
+                var cube = context.State.ItemZones.Items.Find(value => value.ItemId == Text(context.Node.NormalizedArguments, "influenceItemId"));
+                var dest = context.State.ItemZones.Zones.Find(z => z.ZoneId == Text(context.Node.NormalizedArguments, "destinationZoneId"));
+                if (cube?.PhysicalKind != ItemPhysicalKind.Cube || dest == null) return EffectStepResult.Failed("departure_destination_invalid");
+                var dep = InfluenceDepartureProtocol.Current(context.State, cube.ItemId, context.Node.EffectId);
+                var claim = InfluenceDepartureProtocol.Response(context.State, context.Node.EffectId);
+                if (dep == null || claim?.Kind != "destination" || claim.DepartureId != dep.DepartureId || claim.AnsweringPlayerId != context.Node.PlayerId)
+                    return EffectStepResult.Failed("departure_claim_permission_denied");
+                var decl = context.Registry.SelectSingleOrDefaultAbilityDeclaration(a => a.AbilityId == claim.AbilityId);
+                if (decl == null || !decl.ResponseKinds.Contains("response.required_effect"))
+                    return EffectStepResult.Failed("departure_destination_permission_denied");
+                bool allowedZone = dest.TemplateId == "core.zone.box_retired" || dest.TemplateId == "core.zone.box_reserve" || dest.ZoneId == dep.OriginalSupplyZoneId;
+                if (!allowedZone || !new ItemZoneQuery().Accepts(dest, cube))
+                    return EffectStepResult.Failed("departure_destination_rejected");
+                var movedV3 = InfluenceDepartureProtocol.Resolve(context, dep, dest.ZoneId);
+                return EffectStepResult.Completed(Object("changed", NormalizedValue.CreateBoolean(movedV3.Changed), "movedCount", NormalizedValue.CreateInteger(movedV3.MovedCount), "movedItemIds", Strings(movedV3.MovedItemIds)));
+            }
             var target = RequireCardZone(context); var item = context.State.ItemZones.Items.Find(value => value.ItemId == Text(context.Node.NormalizedArguments, "influenceItemId"));
             bool v2 = Number(context.Node.NormalizedArguments, "apiVersion") == 2;
             if (target == null || !v2 && target.Configuration?.EntryPolicyId != "core.removed_owned_influence" || item?.PhysicalKind != ItemPhysicalKind.Cube ||

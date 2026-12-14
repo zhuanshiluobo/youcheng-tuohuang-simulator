@@ -104,6 +104,31 @@ namespace YC.Infrastructure.Multiplayer
         private readonly Queue<int> pendingServerDisconnects = new Queue<int>();
         private readonly HashSet<int> publishedServerConnections = new HashSet<int>();
         private readonly HashSet<int> disconnectingServerConnections = new HashSet<int>();
+        internal const float ClientHeartbeatTimeoutSeconds = 15f;
+        internal const float EosClientHeartbeatTimeoutSeconds = 28f;
+        internal const float ClientLinkStaleForReconnectSeconds = 4f;
+        internal const float ServerClientHeartbeatTimeoutSeconds = 18f;
+        internal const float EosServerClientHeartbeatTimeoutSeconds = 32f;
+        internal const float ClientReconnectAttemptTimeoutSeconds = 10f;
+        internal const float EosClientReconnectAttemptTimeoutSeconds = 22f;
+        private const float MaxHeartbeatDeltaSeconds = 0.25f;
+        private readonly struct PeerHeartbeatState
+        {
+            internal readonly NetworkConnectionToClient Connection;
+            internal readonly float LastMessageTime;
+            internal readonly float SilentSeconds;
+            internal PeerHeartbeatState(NetworkConnectionToClient connection, float lastMessageTime, float silentSeconds)
+            {
+                Connection = connection;
+                LastMessageTime = lastMessageTime;
+                SilentSeconds = silentSeconds;
+            }
+        }
+        private readonly Dictionary<int, PeerHeartbeatState> serverClientHeartbeats = new Dictionary<int, PeerHeartbeatState>();
+        private readonly List<int> staleServerHeartbeatIds = new List<int>();
+        private NetworkConnection trackedClientConnection;
+        private float lastObservedClientMessageTime;
+        private float clientSilentSeconds;
         private bool mirrorCallbacksSubscribed;
         private bool localClientConnectedPublished;
         private bool localClientDisconnectedPublished;
@@ -113,6 +138,8 @@ namespace YC.Infrastructure.Multiplayer
         private bool reconnectWaitingForRetry;
         private float nextLocalReconnectTime;
         private float localReconnectDeadline;
+        private float localReconnectAttemptStarted;
+        private float localReconnectAttemptDeadline;
         private int localReconnectAttempts;
         private bool networkShutdownRequested;
         private bool serverIdentityRetryPending;
@@ -133,6 +160,8 @@ namespace YC.Infrastructure.Multiplayer
         public bool IsClientReconnectWaitingForRetry => reconnectWaitingForRetry;
         public bool IsReconnectingLocalClient => IsReconnectingClient;
         public bool IsClientTransportConnected => !NetworkServer.active && NetworkClient.isConnected;
+        internal float ClientSilentSeconds => clientSilentSeconds;
+        internal bool IsClientLinkSuspectedDead => IsClientTransportConnected && clientSilentSeconds >= ClientLinkStaleForReconnectSeconds;
         public bool HasLocalClientIdentityTicket { get { lock (localIdentityLock) return !string.IsNullOrEmpty(localClientIdentityTicket); } }
         public bool HasClientReconnectIdentity => !networkShutdownRequested && (IsLocalTestMode ? HasLocalClientIdentityTicket :
             verifyEosReconnectMembership != null ? verifyEosReconnectMembership() :
@@ -330,6 +359,15 @@ namespace YC.Infrastructure.Multiplayer
                 if (TryValidateReconnectIdentity(out var connectedFailure)) OnLocalNetworkConnected();
                 else FailClientReconnect(connectedFailure);
             }
+            MonitorHeartbeats(Mathf.Min(Math.Max(0f, Time.unscaledDeltaTime), MaxHeartbeatDeltaSeconds));
+            if (reconnectLocalClient && !NetworkClient.isConnected && NetworkClient.isConnecting &&
+                localReconnectAttemptDeadline > 0f && Time.unscaledTime >= localReconnectAttemptDeadline &&
+                Time.unscaledTime < localReconnectDeadline)
+            {
+                Debug.LogWarning("[ClientReconnectLifecycle] 单次回连拨号超时，中止挂起尝试并准备下次重试。");
+                AbortInFlightReconnectAttempt();
+                nextLocalReconnectTime = Time.unscaledTime + 1f;
+            }
             if (reconnectLocalClient && Time.unscaledTime >= nextLocalReconnectTime)
             {
                 if (Time.unscaledTime >= localReconnectDeadline)
@@ -340,7 +378,10 @@ namespace YC.Infrastructure.Multiplayer
                 else if (!NetworkClient.isConnected && !NetworkClient.isConnecting && NetworkClient.connection == null)
                 {
                     if (!TryValidateReconnectIdentity(out var failure)) { FailClientReconnect(failure); return; }
-                    nextLocalReconnectTime = Time.unscaledTime + 3f;
+                    float now = Time.unscaledTime;
+                    nextLocalReconnectTime = now + 3f;
+                    localReconnectAttemptStarted = now;
+                    localReconnectAttemptDeadline = now + ResolveClientReconnectAttemptTimeoutSeconds();
                     localReconnectAttempts++;
                     Debug.Log("[LocalMirrorLifecycle] 本地回连尝试=" + localReconnectAttempts + "，地址=" + Manager.networkAddress);
                     UnsubscribeMirrorCallbacks();
@@ -350,6 +391,158 @@ namespace YC.Infrastructure.Multiplayer
                     else StartClient(steamReconnectHostId);
                     LocalClientRestarted?.Invoke();
                 }
+            }
+        }
+
+        internal void MonitorHeartbeats(float step)
+        {
+            MonitorClientHeartbeat(step);
+            MonitorServerHeartbeats(step);
+        }
+
+        internal float ResolveClientHeartbeatTimeoutSeconds()
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            if (IsEosClientTransportActive()) return EosClientHeartbeatTimeoutSeconds;
+#endif
+            return ClientHeartbeatTimeoutSeconds;
+        }
+
+        internal float ResolveServerClientHeartbeatTimeoutSeconds(int connectionId)
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            if (IsEosServerPeer(connectionId)) return EosServerClientHeartbeatTimeoutSeconds;
+#endif
+            return ServerClientHeartbeatTimeoutSeconds;
+        }
+
+        internal float ResolveClientReconnectAttemptTimeoutSeconds()
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+            if (verifyEosReconnectMembership != null || IsEosClientTransportActive())
+                return EosClientReconnectAttemptTimeoutSeconds;
+#endif
+            return ClientReconnectAttemptTimeoutSeconds;
+        }
+
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+        private bool IsEosClientTransportActive() => eosTransport != null && ActiveTransport == eosTransport;
+
+        private bool IsEosServerPeer(int connectionId)
+        {
+            if (eosTransport != null && ActiveTransport == eosTransport) return true;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (dual != null && ActiveTransport == dual) return !SteamPeer(connectionId);
+#endif
+            return false;
+        }
+#endif
+
+        private void MonitorClientHeartbeat(float step)
+        {
+            if (networkShutdownRequested || NetworkServer.active || !NetworkClient.isConnected ||
+                NetworkClient.connection == null || NetworkClient.connection is LocalConnectionToServer)
+            {
+                ResetClientHeartbeatTracking();
+                return;
+            }
+            var connection = NetworkClient.connection;
+            if (!ReferenceEquals(trackedClientConnection, connection) ||
+                !Mathf.Approximately(lastObservedClientMessageTime, connection.lastMessageTime))
+            {
+                trackedClientConnection = connection;
+                lastObservedClientMessageTime = connection.lastMessageTime;
+                clientSilentSeconds = 0f;
+                return;
+            }
+            clientSilentSeconds += step;
+            float timeout = ResolveClientHeartbeatTimeoutSeconds();
+            if (clientSilentSeconds < timeout) return;
+            float silent = clientSilentSeconds;
+            NetworkExecutionObservation.Event("connection.client.heartbeat_timeout", ObservationContext(),
+                NetworkExecutionObservation.Enabled ? "silent_seconds=" + silent.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) : null);
+            Debug.LogWarning($"[ClientReconnectLifecycle] 客户端连续 {silent:F1}s 未收到房主响应（阈值 {timeout:F0}s），判定连接已断开。");
+            DisconnectStaleClient("client_heartbeat_timeout");
+        }
+
+        private void MonitorServerHeartbeats(float step)
+        {
+            if (networkShutdownRequested || !NetworkServer.active)
+            {
+                serverClientHeartbeats.Clear();
+                return;
+            }
+            staleServerHeartbeatIds.Clear();
+            foreach (var id in serverClientHeartbeats.Keys)
+                if (!NetworkServer.connections.ContainsKey(id)) staleServerHeartbeatIds.Add(id);
+            for (int i = 0; i < staleServerHeartbeatIds.Count; i++)
+                serverClientHeartbeats.Remove(staleServerHeartbeatIds[i]);
+
+            foreach (var pair in NetworkServer.connections)
+            {
+                var connection = pair.Value;
+                if (connection == null || connection is LocalConnectionToClient || disconnectingServerConnections.Contains(pair.Key))
+                    continue;
+                if (!serverClientHeartbeats.TryGetValue(pair.Key, out var state) ||
+                    !ReferenceEquals(state.Connection, connection) ||
+                    !Mathf.Approximately(state.LastMessageTime, connection.lastMessageTime))
+                {
+                    serverClientHeartbeats[pair.Key] = new PeerHeartbeatState(connection, connection.lastMessageTime, 0f);
+                    continue;
+                }
+                float silent = state.SilentSeconds + step;
+                float timeout = ResolveServerClientHeartbeatTimeoutSeconds(pair.Key);
+                if (silent >= timeout)
+                {
+                    serverClientHeartbeats.Remove(pair.Key);
+                    NetworkExecutionObservation.Event("connection.server.heartbeat_timeout", ObservationContext(),
+                        NetworkExecutionObservation.Enabled ? $"connection={pair.Key};silent_seconds={silent:F1}" : null);
+                    Debug.LogWarning($"[ClientReconnectLifecycle] 房主连续 {silent:F1}s 未收到远端连接 {pair.Key} 响应（阈值 {timeout:F0}s），主动断开失效连接。");
+                    RequestServerDisconnect(pair.Key);
+                }
+                else
+                {
+                    serverClientHeartbeats[pair.Key] = new PeerHeartbeatState(connection, state.LastMessageTime, silent);
+                }
+            }
+        }
+
+        private void ResetClientHeartbeatTracking()
+        {
+            trackedClientConnection = null;
+            lastObservedClientMessageTime = 0f;
+            clientSilentSeconds = 0f;
+        }
+
+        private void DisconnectStaleClient(string reason)
+        {
+            ResetClientHeartbeatTracking();
+            localReconnectAttemptStarted = 0f;
+            localReconnectAttemptDeadline = 0f;
+            if (NetworkClient.active || NetworkClient.connection != null)
+            {
+                if (Mirror.Transport.active != null) NetworkClient.Disconnect();
+                // 部分传输在异常或半开状态下调用 ClientDisconnect 时不会同步回调 OnClientDisconnected；兜底触发标准清理。
+                if (NetworkClient.active || NetworkClient.connection != null)
+                    (Mirror.Transport.active ?? ActiveTransport)?.OnClientDisconnected?.Invoke();
+            }
+            if (!localClientDisconnectedPublished) OnLocalNetworkDisconnected();
+            Debug.LogWarning("[ClientReconnectLifecycle] 已关闭失效客户端连接，原因=" + reason);
+        }
+
+        private void AbortInFlightReconnectAttempt()
+        {
+            localReconnectAttemptStarted = 0f;
+            localReconnectAttemptDeadline = 0f;
+            if (NetworkClient.active || NetworkClient.connection != null)
+            {
+                if (Mirror.Transport.active != null)
+                {
+                    if (Manager != null && NetworkClient.active) Manager.StopClient();
+                    else NetworkClient.Disconnect();
+                }
+                if (NetworkClient.active || NetworkClient.connection != null)
+                    (Mirror.Transport.active ?? ActiveTransport)?.OnClientDisconnected?.Invoke();
             }
         }
 
@@ -370,6 +563,9 @@ namespace YC.Infrastructure.Multiplayer
             if (reconnectLocalClient)
             {
                 if (!HasClientReconnectIdentity || !TryValidateReconnectIdentity(out _)) return false;
+                if (!NetworkClient.isConnected && NetworkClient.isConnecting &&
+                    localReconnectAttemptStarted > 0f && Time.unscaledTime >= localReconnectAttemptStarted + 3f)
+                    AbortInFlightReconnectAttempt();
                 if (!NetworkClient.isConnected && !NetworkClient.isConnecting) nextLocalReconnectTime = Time.unscaledTime;
                 return true;
             }
@@ -379,12 +575,21 @@ namespace YC.Infrastructure.Multiplayer
             return true;
         }
 
+        // 仅当链路已持续静默失联时允许跳过协商直接断开并进入重连；健康链路必须走房主安全边界暂停。
+        internal bool TryForceDisconnectStaleClientForReconnect()
+        {
+            if (networkShutdownRequested || NetworkServer.active || !NetworkClient.isConnected || reconnectLocalClient ||
+                !IsClientLinkSuspectedDead || !TryBeginClientReconnect()) return false;
+            DisconnectStaleClient("manual_stale_reconnect");
+            nextLocalReconnectTime = Time.unscaledTime;
+            return true;
+        }
+
         // 只由已认证 Host 的安全边界许可调用；普通按钮不能直接切断连接。
         internal bool TryReconnectAfterHostPause()
         {
             if (networkShutdownRequested || NetworkServer.active || !NetworkClient.isConnected || reconnectLocalClient || !TryBeginClientReconnect()) return false;
-            NetworkClient.Disconnect();
-            OnLocalNetworkDisconnected();
+            DisconnectStaleClient("coordinated_host_pause");
             return true;
         }
 
@@ -407,10 +612,21 @@ namespace YC.Infrastructure.Multiplayer
         {
             reconnectLocalClient = false;
             reconnectWaitingForRetry = true;
+            localReconnectAttemptStarted = 0f;
+            localReconnectAttemptDeadline = 0f;
             NetworkExecutionObservation.Event("connection.reconnect.waiting_for_retry", ObservationContext(), "physical_deadline_seconds=60");
             Debug.LogWarning("[ClientReconnectLifecycle] 本轮自动回连超时，保留原房间身份以便手动重试。");
             // 在 Update 中停止尚未完成的传输，避免继续占用连接；断线回调不得终结原会话。
-            if (NetworkClient.active) Manager.StopClient();
+            if (NetworkClient.active || NetworkClient.connection != null)
+            {
+                if (Mirror.Transport.active != null || NetworkClient.connection == null)
+                {
+                    if (Manager != null && NetworkClient.active) Manager.StopClient();
+                    else NetworkClient.Disconnect();
+                }
+                if (NetworkClient.active || NetworkClient.connection != null)
+                    (Mirror.Transport.active ?? ActiveTransport)?.OnClientDisconnected?.Invoke();
+            }
         }
 
         public void ConfigureSteamClientReconnect(ulong lobbyId, ulong hostSteamId, ulong localSteamId, string gameId)
@@ -659,6 +875,10 @@ namespace YC.Infrastructure.Multiplayer
             publishedServerConnections.Clear();
             roomIdentities.Clear();
             disconnectingServerConnections.Clear();
+            serverClientHeartbeats.Clear();
+            ResetClientHeartbeatTracking();
+            localReconnectAttemptStarted = 0f;
+            localReconnectAttemptDeadline = 0f;
             localClientConnectedPublished = false;
             localClientDisconnectedPublished = false;
             lock (localIdentityLock)
@@ -729,6 +949,7 @@ namespace YC.Infrastructure.Multiplayer
             roomIdentities.Remove(connection.connectionId);
             publishedServerConnections.Remove(connection.connectionId);
             disconnectingServerConnections.Remove(connection.connectionId);
+            serverClientHeartbeats.Remove(connection.connectionId);
             ServerClientDisconnected?.Invoke(connection.connectionId);
         }
 
@@ -737,6 +958,9 @@ namespace YC.Infrastructure.Multiplayer
             if (networkShutdownRequested || reconnectWaitingForRetry || !IsLocalTestMode && steamReconnectCancelled || localClientConnectedPublished) return;
             NetworkExecutionObservation.Event("connection.client.connected_callback", ObservationContext());
             if (reconnectLocalClient && !TryValidateReconnectIdentity(out var failure)) { FailClientReconnect(failure); return; }
+            ResetClientHeartbeatTracking();
+            localReconnectAttemptStarted = 0f;
+            localReconnectAttemptDeadline = 0f;
             localClientConnectedPublished = true;
             localClientDisconnectedPublished = false;
             bool wasReconnecting = reconnectLocalClient;
@@ -752,6 +976,9 @@ namespace YC.Infrastructure.Multiplayer
         {
             if (networkShutdownRequested || localClientDisconnectedPublished) return;
             NetworkExecutionObservation.Event("connection.client.disconnected_callback", ObservationContext());
+            ResetClientHeartbeatTracking();
+            localReconnectAttemptStarted = 0f;
+            localReconnectAttemptDeadline = 0f;
             localClientDisconnectedPublished = true;
             localClientConnectedPublished = false;
             LocalClientDisconnected?.Invoke();
@@ -785,6 +1012,8 @@ namespace YC.Infrastructure.Multiplayer
             steamReconnectCancelled = false;
             publishedServerConnections.Clear();
             disconnectingServerConnections.Clear();
+            serverClientHeartbeats.Clear();
+            ResetClientHeartbeatTracking();
             localClientConnectedPublished = false;
             localClientDisconnectedPublished = false;
             NetworkClient.RegisterHandler<WaitingRoomStateMessage>(OnWaitingRoomState, false);

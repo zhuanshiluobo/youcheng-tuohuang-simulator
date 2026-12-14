@@ -215,15 +215,19 @@ namespace YC.Tests.EditMode
             var fixture = CreateFixture();
             var state = fixture.Context.State;
             var registry = new EffectRegistry();
-            GenericLuaEffectExecutor.Register(registry);
+            CityStyleSpecialActionEffectExecutor.RegisterPrimitives(registry);
             var engine = new EffectTreeExecutor(state, registry);
-            NormalizedValue Arguments(params string[] allowed) => ItemTransferEffectExecutor.Object(
-                "player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
-                "allowedActionTypes", ItemTransferEffectExecutor.Strings(allowed));
-            engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
-                Arguments("deploy", "dispatch", "explore", "move_city", "build"), 1));
-            engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
-                Arguments("deploy", "dispatch", "explore", "move_city", "build", "special"), 1));
+            engine.CreateRoot(EffectSpec.Create(CityStyleSpecialActionEffectTypeIds.GrantMainActions,
+                ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateString("1"),
+                    "amount", NormalizedValue.CreateInteger(1),
+                    "lockCharacterCard", NormalizedValue.CreateBoolean(false),
+                    "allowedActionTypes", ItemTransferEffectExecutor.Strings(new[] { "deploy", "dispatch", "explore", "move_city", "build" })), 1));
+            engine.CreateRoot(EffectSpec.Create(CityStyleSpecialActionEffectTypeIds.GrantMainActions,
+                ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateString("1"),
+                    "amount", NormalizedValue.CreateInteger(1),
+                    "lockCharacterCard", NormalizedValue.CreateBoolean(false)), 1));
             Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
             Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(3));
             Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(1));
@@ -239,6 +243,48 @@ namespace YC.Tests.EditMode
             Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
             Assert.That(fixture.Presenter.BuildActionPanelViewModel().CanUseSpecialAction, Is.True);
             Assert.That(fixture.Presenter.ActionPanelPresenter.CanStartQuickAction(), Is.True);
+        }
+
+        [Test]
+        public void PendingImmediateMainActionEntryLocksQuickActionsAndHighlightsAllowedMainEntries()
+        {
+            var fixture = CreateFixture();
+            var state = fixture.Context.State;
+            state.FindPlayer(1).CoveredCharacterCardId = "card-1";
+            state.FindPlayer(1).UsedCharacterThisRound = false;
+            var registry = new EffectRegistry();
+            GenericLuaEffectExecutor.Register(registry);
+            var engine = new EffectTreeExecutor(state, registry);
+            engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
+                ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateString("1"),
+                    "executionMode", NormalizedValue.CreateString("immediate"),
+                    "allowedActionTypes", ItemTransferEffectExecutor.Strings(new[] { "deploy", "dispatch", "explore", "move_city", "build" })), 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+
+            var open = state.EffectRuntime.InteractionRequests.Single(q => q.Status == "open");
+            Assert.That(open.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+
+            fixture.Presenter.ActionPanelPresenter.HasUsableSpecialAction = () => true;
+            var panel = fixture.Presenter.BuildActionPanelViewModel();
+            Assert.That(panel.CanDeploy && panel.CanDispatch && panel.CanExplore && panel.CanMoveCity && panel.CanBuild, Is.True);
+            Assert.That(panel.CanUseSpecialAction, Is.False);
+            Assert.That(panel.CanUseCharacter, Is.False);
+            Assert.That(panel.CanDeclareCityStyle, Is.False);
+            Assert.That(panel.CanEndAction, Is.True);
+            Assert.That(panel.IsWaitingForOtherPlayers, Is.False);
+            Assert.That(TurnActionPanelPresenter.HasCommittedSettlementContext(state, null, 1), Is.True);
+
+            // 验证无弹窗入口渲染器能接管该请求并刷新提示
+            string capturedPrompt = string.Empty;
+            bool cleared = false;
+            var router = new InteractionRequestRouter();
+            router.Register(new MainActionEntryInteractionUiCoordinator(() => 1, () => cleared = true, text => capturedPrompt = text));
+            Assert.That(router.RouteOpen(state.EffectRuntime.InteractionRequests, 1), Is.True);
+            Assert.That(router.CurrentRequest?.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(cleared, Is.True);
+            Assert.That(capturedPrompt, Is.Not.Empty);
         }
 
         [Test]

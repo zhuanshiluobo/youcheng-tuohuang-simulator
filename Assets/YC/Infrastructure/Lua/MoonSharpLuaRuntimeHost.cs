@@ -1386,7 +1386,12 @@ namespace YC.Infrastructure.Lua
                 return new HashSet<string>(StringComparer.Ordinal) { "player", "options", "minSelections", "maxSelections", "promptKey", "branches", "interactionType" };
             if (effectTypeId == SetLocationsOpenEffectType)
                 return new HashSet<string>(StringComparer.Ordinal) { "locations", "isOpen", "reasonId" };
-            if (ContentPrimitiveEffectExecutor.ContentFlowTypeIds.Contains(effectTypeId)) return new HashSet<string>(ContentPrimitiveEffectExecutor.ContentFlowFields(effectTypeId), StringComparer.Ordinal);
+            if (ContentPrimitiveEffectExecutor.ContentFlowTypeIds.Contains(effectTypeId))
+            {
+                var fields = new HashSet<string>(ContentPrimitiveEffectExecutor.ContentFlowFields(effectTypeId), StringComparer.Ordinal);
+                if (effectTypeId == ContentPrimitiveEffectExecutor.StoreRemoved) fields.Add("destinationZoneId");
+                return fields;
+            }
             if (effectTypeId == ItemTransferEffectExecutor.RefillTypeId || effectTypeId == ItemTransferEffectExecutor.RefreshTypeId) return new HashSet<string>(StringComparer.Ordinal) { "apiVersion", "player", "slotZoneId" };
             if (effectTypeId == CityStyleSpecialActionEffectTypeIds.GrantMainActions)
                 return new HashSet<string>(StringComparer.Ordinal) { "player", "amount", "lockCharacterCard", "allowedActionTypes" };

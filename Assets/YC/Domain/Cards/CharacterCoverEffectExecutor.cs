@@ -146,10 +146,25 @@ namespace YC.Domain.Cards
                 return false;
             }
 
+            bool itemWorld = ItemZoneLegacyProjection.IsActive(state);
             for (int i = 0; i < state.EffectRuntime.PlayerOrderSnapshot.Count; i++)
             {
-                PlayerState player = state.FindPlayer(state.EffectRuntime.PlayerOrderSnapshot[i]);
-                if (player == null || string.IsNullOrEmpty(player.CoveredCharacterCardId))
+                int playerId = state.EffectRuntime.PlayerOrderSnapshot[i];
+                PlayerState player = state.FindPlayer(playerId);
+                if (player == null)
+                {
+                    return false;
+                }
+                if (itemWorld)
+                {
+                    var coverZone = state.ItemZones.Zones.Find(z => z.LocalZoneId == "covered" &&
+                        z.TemplateId == "core.zone.character_covered" && z.OwnerPlayerId == playerId);
+                    if (coverZone == null || string.IsNullOrEmpty(CharacterLifecycleService.FindOccupiedPrimaryCoverItemId(state, playerId, coverZone.ZoneId)))
+                    {
+                        return false;
+                    }
+                }
+                else if (string.IsNullOrEmpty(player.CoveredCharacterCardId))
                 {
                     return false;
                 }

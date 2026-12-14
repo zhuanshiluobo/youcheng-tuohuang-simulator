@@ -64,7 +64,7 @@ namespace YC.Presentation
             number = Mathf.Max(0, count); opacity = 1f; Refresh();
         }
 
-        /// <summary>固定色只作用于现有通用绿版face；数字及状态仍由各自组件显示。</summary>
+        /// <summary>固定色作用于白底可染色face，避免与绿底叠乘导致中心偏绿；数字按明度自动选黑白墨色。</summary>
         public void RenderFixed(Color tint, int count)
         {
             color = InfluenceMarker2DColor.Green; flatRegion = false; showNumber = true;
@@ -72,11 +72,16 @@ namespace YC.Presentation
             number = Mathf.Max(0, count); Refresh();
         }
 
+        private static Color FixedNumberInk(Color tint) =>
+            tint.r * 0.299f + tint.g * 0.587f + tint.b * 0.114f < 0.45f ? Color.white : Color.black;
+
         public void Refresh()
         {
             var entry = catalog == null ? null : catalog.Find(color);
             if (face == null || entry == null) return;
-            face.sprite = flatRegion && entry.flat != null ? entry.flat : showNumber ? entry.numbered : entry.plain;
+            face.sprite = useFixedTint && catalog.FixedBase != null
+                ? catalog.FixedBase
+                : flatRegion && entry.flat != null ? entry.flat : showNumber ? entry.numbered : entry.plain;
             face.type = Image.Type.Simple;
             face.preserveAspect = true;
             face.color = useFixedTint ? new Color(fixedTint.r, fixedTint.g, fixedTint.b, opacity) : new Color(1, 1, 1, opacity);
@@ -84,7 +89,8 @@ namespace YC.Presentation
             {
                 numberText.gameObject.SetActive(showNumber);
                 numberText.text = number.ToString();
-                var ink = entry.numberInk; ink.a *= opacity;
+                var ink = useFixedTint ? FixedNumberInk(fixedTint) : entry.numberInk;
+                ink.a *= opacity;
                 numberText.color = ink;
             }
             if (stateOverlay != null)

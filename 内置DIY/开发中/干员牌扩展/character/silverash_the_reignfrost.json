@@ -1,0 +1,242 @@
+{
+  "definitionId": "diy.operator_cards.silverash_the_reignfrost",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "凛御银灰",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/silverash_the_reignfrost.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [
+    {
+      "localZoneId": "markers",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.card_payment",
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "carrierExitPolicyId": "core.return_contents_before_exit",
+      "displayAnchorId": "markers",
+      "emptyExitPolicyId": "",
+      "paymentPolicyId": "",
+      "maxMarkersPerPayment": 0
+    }
+  ],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.silverash_the_reignfrost.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.silverash_the_reignfrost.strategy",
+      "script": "lua/characters/silverash_the_reignfrost.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.silverash_the_reignfrost.strategy.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:silverash_the_reignfrost.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.silverash_the_reignfrost.tactic",
+      "mode": "tactic",
+      "skillType": "persistent",
+      "subscriptionId": "content.diy.operator_cards.silverash_the_reignfrost.tactic",
+      "script": "lua/characters/silverash_the_reignfrost.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "lua/characters/silverash_the_reignfrost.tactic.lua",
+      "hasSpecialZone": true,
+      "specialZoneId": "markers",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:silverash_the_reignfrost.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.silverash_the_reignfrost",
+    "cardId": "diy.operator_cards.silverash_the_reignfrost",
+    "name": "凛御银灰",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.silverash_the_reignfrost.strategy",
+    "tacticAbilityId": "diy.operator_cards.silverash_the_reignfrost.tactic",
+    "strategyName": "变革已至",
+    "tacticName": "御敌锋锐",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.silverash_the_reignfrost.tactic",
+        "displayCategory": "PlayerEffect",
+        "activation": "Subscription",
+        "storageLocalZoneIds": [
+          "markers"
+        ],
+        "includeCoverSlots": false,
+        "displayName": "凛御银灰",
+        "effectTextRef": {
+          "key": "diy.operator_cards:silverash_the_reignfrost.tactic",
+          "arguments": []
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.silverash_the_reignfrost.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.silverash_the_reignfrost",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.silverash_the_reignfrost.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.silverash_the_reignfrost",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.silverash_the_reignfrost"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.silverash_the_reignfrost.tactic",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.silverash_the_reignfrost.tactic",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [
+        "carrier.load:diy.operator_cards.silverash_the_reignfrost:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.silverash_the_reignfrost:markers:core.player_marker"
+      ],
+      "presentationRef": "diy.operator_cards.silverash_the_reignfrost.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.silverash_the_reignfrost.strategy",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.silverash_the_reignfrost.strategy",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [
+        "carrier.load:operator.passenger:markers:core.player_marker",
+        "carrier.load:infected.character.lin:markers:core.player_marker",
+        "carrier.load:infected.character.swire:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.fartooth:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.vina_victoria:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.warfarin:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.silverash_the_reignfrost:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.ptilopsis:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.astgenne:markers:core.player_marker",
+        "carrier.transfer.original_supply:operator.passenger:markers:core.player_marker",
+        "carrier.transfer.original_supply:infected.character.lin:markers:core.player_marker",
+        "carrier.transfer.original_supply:infected.character.swire:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.fartooth:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.vina_victoria:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.warfarin:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.silverash_the_reignfrost:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.ptilopsis:markers:core.player_marker",
+        "carrier.transfer.original_supply:diy.operator_cards.astgenne:markers:core.player_marker"
+      ],
+      "presentationRef": "diy.operator_cards.silverash_the_reignfrost.strategy",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.silverash_the_reignfrost.threshold",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.silverash_the_reignfrost.threshold",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "EffectCompleted",
+        "InfluenceRemoved",
+        "InfluenceReplaced"
+      ],
+      "completedEffectTypes": [
+        "effect.item.move"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [
+        "carrier.transfer.original_supply:diy.operator_cards.silverash_the_reignfrost:markers:core.player_marker",
+        "carrier.load:diy.operator_cards.silverash_the_reignfrost:markers:core.player_marker"
+      ],
+      "presentationRef": "diy.operator_cards.silverash_the_reignfrost.tactic",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.silverash_the_reignfrost.threshold",
+      "version": "1.0.0",
+      "script": "lua/characters/silverash_the_reignfrost.tactic.lua",
+      "completionHandlerId": "diy.operator_cards.silverash_the_reignfrost.threshold.completed"
+    }
+  ]
+}

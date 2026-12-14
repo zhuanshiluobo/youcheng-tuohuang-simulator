@@ -155,7 +155,7 @@ internal sealed class GameContentBridge
         "CandidateSetBuilding" => "diy.rule_bindings.candidate.v1",
         "EffectCompleted" => "diy.rule_bindings.completed.v1",
         "OperatorDispatchStarting" => "diy.rule_bindings.dispatch.v1",
-        "InitialEnterprisesConfirmed" or "PostEntranceHandRetentionStarting" or "RoundStarted" or "RoundEnded" or
+        "InitialEnterprisesConfirmed" or "PlayerEntered" or "PostEntranceHandRetentionStarting" or "RoundStarted" or "RoundEnded" or
         "CharacterCoverStarted" or "ActionRoundStarted" or "PlayerActionWindowCompleted" or
         "CharacterCardCovered" or "CharacterCoverCompleted" or "CharacterUseStarting" or "CharacterUseFinished" or
         "CollectionStarted" or "CityMoveCompleted" or "EventCardRevealed" or

@@ -1,0 +1,212 @@
+{
+  "definitionId": "diy.operator_cards.logos",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "逻各斯",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/logos.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [
+    {
+      "localZoneId": "inspected",
+      "zoneTemplateId": "core.zone.card_facility_storage",
+      "acceptedItemKinds": [
+        "Card"
+      ],
+      "acceptedTypeIds": [
+        "core.facility_card"
+      ],
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.owner_items",
+      "carrierExitPolicyId": "core.return_contents_before_exit",
+      "displayAnchorId": "inspected",
+      "emptyExitPolicyId": "",
+      "paymentPolicyId": "",
+      "maxMarkersPerPayment": 0
+    }
+  ],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.logos.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.logos.strategy",
+      "script": "lua/characters/logos.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.logos.strategy.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:logos.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.logos.tactic",
+      "mode": "tactic",
+      "skillType": "persistent",
+      "subscriptionId": "content.diy.operator_cards.logos.tactic",
+      "script": "lua/characters/logos.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:logos.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.logos",
+    "cardId": "diy.operator_cards.logos",
+    "name": "逻各斯",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.logos.strategy",
+    "tacticAbilityId": "diy.operator_cards.logos.tactic",
+    "strategyName": "提笔落喻",
+    "tacticName": "延异视阈",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.logos.tactic",
+        "displayCategory": "PlayerEffect",
+        "activation": "Subscription",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false,
+        "displayName": "逻各斯",
+        "effectTextRef": {
+          "key": "diy.operator_cards:logos.tactic",
+          "arguments": []
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.logos.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.logos",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.logos.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.logos",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.logos"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.logos.tactic",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.logos.tactic",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.logos.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.logos.rotate",
+      "kind": "quick",
+      "handlerRef": "diy.operator_cards.logos.rotate",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.logos.tactic",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.logos.rotate",
+          "entryKind": "quick",
+          "bodyHandlerRef": "diy.operator_cards.logos.rotate",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 100,
+          "presentationRef": "diy.operator_cards.logos.tactic",
+          "presentation": {
+            "name": {
+              "key": "diy.operator_cards:logos_quick"
+            },
+            "description": {
+              "key": "diy.operator_cards:logos.tactic"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.logos.rotate",
+      "version": "1.0.0",
+      "script": "lua/characters/logos.tactic.lua",
+      "completionHandlerId": "diy.operator_cards.logos.rotate.completed"
+    }
+  ]
+}

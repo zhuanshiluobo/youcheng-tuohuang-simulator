@@ -284,10 +284,18 @@ return function(ctx)
 
   if abilityId == 'diy.entrepreneur.clementia.C00.beacons' then
     local W = buildBeaconMap()
-    if ctx.eventType == 'RoundStarted' then
+    if ctx.eventType == 'InitialEnterprisesConfirmed' or ctx.eventType == 'RoundStarted' then
       if #W.reserveBeacons == 0 then return {} end
       mem.mode = 'init'
       mem.queue = copyArr(W.reserveBeacons)
+      return stepBatchBeacons(S.owner, W, mem)
+    end
+    if ctx.eventType == 'PlayerEntered' then
+      local destLoc = type(p.resourcePoint) == 'string' and p.resourcePoint or ''
+      local bid = (destLoc ~= '') and W.beaconAtLoc[destLoc] or nil
+      if not bid then return {} end
+      mem.mode = 'enter'
+      mem.queue = { bid }
       return stepBatchBeacons(S.owner, W, mem)
     end
     if ctx.eventType == 'CharacterCoverStarted' then

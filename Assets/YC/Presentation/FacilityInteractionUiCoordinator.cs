@@ -218,20 +218,26 @@ namespace YC.Presentation
             var title = !isBuild ? dialog.Copy.FacilitySelectionTitle : supply?.BooleanValue == true
                 ? dialog.Copy.BuildCandidateSupplyTitle : dialog.Copy.BuildCandidateAlternateTitle;
             var visible = GetVisibleState?.Invoke() ?? ExpansionUi?.VisibleView();
+            string ResolveDefinition(InteractionRequestProjection source, string id)
+            {
+                var declared = GameplayExpansionUi.CandidateDefinition(source, id);
+                return !string.IsNullOrEmpty(declared) ? declared : visible?.ItemZones?.Items.Find(item => item.ItemId == id)?.DefinitionId ?? id;
+            }
+            var displayRequest = FacilityCardDisplayOrder.ForDisplay(
+                getState(),
+                visible?.ItemZones,
+                request,
+                id => ResolveDefinition(request, id));
             var specification = new EffectDialogSelectionSpec
             {
-                Request = request,
+                Request = displayRequest,
                 ExecuteImmediately = executeImmediately,
                 SelectedIds = selectedCandidates,
                 Players = PlayerSelectionRequestAdapter.Build(request, getState(), getLocalPlayerId(), selectedCandidates, visible),
                 PlayerSelectionChanged = ids =>
                 { selectedCandidates.Clear(); foreach (var id in PlayerSelectionRequestAdapter.CandidateIds(request,ids)) selectedCandidates.Add(id); },
-                Label = candidateId => FormatCandidateLabel(candidateId, request),
-                ResolveCardDefinition = id =>
-                {
-                    var declared = GameplayExpansionUi.CandidateDefinition(request, id);
-                    return !string.IsNullOrEmpty(declared) ? declared : visible?.ItemZones?.Items.Find(item => item.ItemId == id)?.DefinitionId ?? id;
-                },
+                Label = candidateId => FormatCandidateLabel(candidateId, displayRequest),
+                ResolveCardDefinition = id => ResolveDefinition(displayRequest, id),
                 OptionNamePrefix = "Option ",
                 IsCurrent = Current,
                 Select = candidateId =>

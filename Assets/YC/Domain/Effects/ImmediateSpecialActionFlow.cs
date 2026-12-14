@@ -106,7 +106,11 @@ namespace YC.Domain.Effects
                 var sources = Sources(context.State, context.Registry, node.PlayerId).OrderBy(s => s.SortOrder).ThenBy(s => s.OptionId, StringComparer.Ordinal).ToList();
                 if (sources.Count == 0) return EffectStepResult.Completed(Object("changed", NormalizedValue.CreateBoolean(false),
                     "outcome", NormalizedValue.CreateString("no_legal_target"))).WithFlowStage("empty");
-                var choice = Build(node.PlayerId, sources); choice.StableKey = "special-sources";
+                var parent = string.IsNullOrEmpty(node.ParentEffectId)
+                    ? null
+                    : context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == node.ParentEffectId);
+                bool allowDecline = parent != null && parent.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction;
+                var choice = Build(node.PlayerId, sources, allowDecline: allowDecline); choice.StableKey = "special-sources";
                 return EffectStepResult.Continue("executing").AddChild(choice);
             }
             if (node.FlowStage != "executing") return EffectStepResult.Failed("immediate_special_stage_invalid");
@@ -114,8 +118,15 @@ namespace YC.Domain.Effects
             if (children.Count != 1 || children[0].EffectTypeId != LuaDomainEffectTypeIds.Choice) return EffectStepResult.Failed("immediate_special_child_invalid");
             var child = children[0];
             if (child.Status != EffectNodeStatus.Completed && child.Status != EffectNodeStatus.Failed) return EffectStepResult.NoProgress("等待所选特殊行动及响应完成。");
-            var result = Object("outcome", NormalizedValue.CreateString(child.Status == EffectNodeStatus.Completed ? "completed" : "failed"),
-                "choiceEffectId", NormalizedValue.CreateString(child.EffectId));
+            bool choiceAllowsDecline = Value(child.NormalizedArguments, "minSelections")?.IntegerValue == 0;
+            bool declined = choiceAllowsDecline && child.Status == EffectNodeStatus.Completed &&
+                (child.NormalizedResult == null || child.NormalizedResult.Kind == NormalizedValueKind.Null);
+            var result = declined
+                ? Object("changed", NormalizedValue.CreateBoolean(false),
+                    "outcome", NormalizedValue.CreateString("player_declined"),
+                    "choiceEffectId", NormalizedValue.CreateString(child.EffectId))
+                : Object("outcome", NormalizedValue.CreateString(child.Status == EffectNodeStatus.Completed ? "completed" : "failed"),
+                    "choiceEffectId", NormalizedValue.CreateString(child.EffectId));
             return (child.Status == EffectNodeStatus.Failed ? EffectStepResult.Failed(child.FailureReason, result) : EffectStepResult.Completed(result)).WithFlowStage("finished");
         }
 

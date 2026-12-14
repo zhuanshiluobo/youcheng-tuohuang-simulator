@@ -230,5 +230,21 @@ namespace YC.Tests.EditMode
             Assert.That(confirm.GetComponentInChildren<Text>(true).text, Is.EqualTo("策略"));
             Assert.That(cancel.GetComponentInChildren<Text>(true).text, Is.EqualTo("取消"));
         }
+
+        [Test]
+        public void SecondModeTitleOverridesAndResetsOnSubsequentUseOpen()
+        {
+            var title = viewer.GetType().GetField("title", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(viewer) as Text;
+            string secondTitle = Get<string>("SecondModeTitle");
+            Assert.That(secondTitle, Is.Not.Empty);
+
+            Use(false, true, () => true, () => { });
+            string defaultTitle = title.text;
+            Call("SetTitleText", secondTitle);
+            Assert.That(title.text, Is.EqualTo(secondTitle));
+
+            Use(true, true, () => true, () => { });
+            Assert.That(title.text, Is.EqualTo(defaultTitle));
+        }
     }
 }

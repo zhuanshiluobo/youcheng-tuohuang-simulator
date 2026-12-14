@@ -386,33 +386,39 @@ namespace YC.Presentation
                     RefreshUiState();
                 });
 
-            // 行动风格区
-            BuildOptionSection(
-                "BotRouteStyleSection",
-                Text.RouteStyleSectionLabel,
-                BotSeatProfileCatalog.RouteStyleOptions,
-                routeButtons,
-                out routeDescText,
-                id =>
-                {
-                    if (isReadOnly) return;
-                    workingProfile.RouteStyleId = id;
-                    RefreshUiState();
-                });
+            // 行动风格区（当前关闭，固定使用自动搭配/本批训练参数）
+            if (BotSeatProfileCatalog.RouteStyleSelectable)
+            {
+                BuildOptionSection(
+                    "BotRouteStyleSection",
+                    Text.RouteStyleSectionLabel,
+                    BotSeatProfileCatalog.RouteStyleOptions,
+                    routeButtons,
+                    out routeDescText,
+                    id =>
+                    {
+                        if (isReadOnly) return;
+                        workingProfile.RouteStyleId = id;
+                        RefreshUiState();
+                    });
+            }
 
-            // 交互倾向区
-            BuildOptionSection(
-                "BotRelationStyleSection",
-                Text.RelationStyleSectionLabel,
-                BotSeatProfileCatalog.RelationStyleOptions,
-                relationButtons,
-                out relationDescText,
-                id =>
-                {
-                    if (isReadOnly) return;
-                    workingProfile.RelationStyleId = id;
-                    RefreshUiState();
-                });
+            // 交互倾向区（当前关闭，固定使用本批训练的默认关系权重）
+            if (BotSeatProfileCatalog.RelationStyleSelectable)
+            {
+                BuildOptionSection(
+                    "BotRelationStyleSection",
+                    Text.RelationStyleSectionLabel,
+                    BotSeatProfileCatalog.RelationStyleOptions,
+                    relationButtons,
+                    out relationDescText,
+                    id =>
+                    {
+                        if (isReadOnly) return;
+                        workingProfile.RelationStyleId = id;
+                        RefreshUiState();
+                    });
+            }
 
             // 高级设置折叠栏
             var toggleRow = CreateUiObject("BotAdvancedHeaderRow", contentRect);

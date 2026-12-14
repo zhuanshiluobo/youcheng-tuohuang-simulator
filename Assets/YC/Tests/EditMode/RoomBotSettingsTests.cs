@@ -160,7 +160,9 @@ namespace YC.Tests.EditMode
         public void BotProfileCatalog_NormalizesAndRejectsInternalTermsOrOutOfRangeValues()
         {
             Assert.That(BotSeatProfileCatalog.DifficultyOptions.Count, Is.GreaterThanOrEqualTo(3));
-            Assert.That(BotSeatProfileCatalog.AdvancedEffectOptions.Count, Is.EqualTo(12));
+            Assert.That(
+                BotSeatProfileCatalog.AdvancedEffectOptions.Select(o => o.Key).ToArray(),
+                Is.EqualTo(new[] { "influence.place", "influence.remove", "influence.move", "influence.replace" }));
             foreach (var route in BotSeatProfileCatalog.RouteStyleOptions)
             {
                 Assert.That(route.DisplayName, Does.Not.Contain("蹲坑"));
@@ -175,20 +177,29 @@ namespace YC.Tests.EditMode
                 DisplayName = "  铁面军师  ",
                 EffectValueOverrides = new Dictionary<string, double>
                 {
-                    ["facility.build"] = 30.0, // 默认值应自动折叠剔除
+                    ["influence.remove"] = 9.0, // 默认值应自动折叠剔除
                     ["influence.place"] = 14.5
                 }
             };
 
             Assert.That(BotSeatProfileCatalog.TryNormalize(raw, 1, out var normalized, out var err), Is.True, err);
+            Assert.That(BotSeatProfileCatalog.RouteStyleSelectable, Is.False);
+            Assert.That(BotSeatProfileCatalog.RelationStyleSelectable, Is.False);
+            Assert.That(normalized.RouteStyleId, Is.EqualTo(BotSeatProfileCatalog.DefaultRouteStyleId));
+            Assert.That(normalized.RelationStyleId, Is.EqualTo(BotSeatProfileCatalog.DefaultRelationStyleId));
             Assert.That(normalized.DisplayName, Is.EqualTo("铁面军师"));
-            Assert.That(normalized.EffectValueOverrides.ContainsKey("facility.build"), Is.False);
+            Assert.That(normalized.EffectValueOverrides.ContainsKey("influence.remove"), Is.False);
             Assert.That(normalized.EffectValueOverrides["influence.place"], Is.EqualTo(14.5).Within(0.01));
-            Assert.That(BotSeatProfileCatalog.FormatSummary(normalized), Does.Contain("困难").And.Contain("稳健基建").And.Contain("自定义1项"));
+            Assert.That(BotSeatProfileCatalog.FormatSummary(normalized), Does.Contain("困难").And.Contain("自定义1项"));
 
             var outOfRange = raw.Clone();
             outOfRange.EffectValueOverrides["influence.place"] = -5.0;
             Assert.That(BotSeatProfileCatalog.TryNormalize(outOfRange, 1, out _, out _), Is.False);
+
+            var disallowedKey = raw.Clone();
+            disallowedKey.EffectValueOverrides["facility.build"] = 35.0;
+            Assert.That(BotSeatProfileCatalog.TryNormalize(disallowedKey, 1, out _, out _), Is.False);
+            Assert.That(BotSeatProfileCatalog.TryValidate(disallowedKey, out _), Is.False);
 
             var unknownKey = raw.Clone();
             unknownKey.EffectValueOverrides["unknown.effect"] = 12.0;
@@ -210,7 +221,7 @@ namespace YC.Tests.EditMode
                 RouteStyleId = "redzone",
                 RelationStyleId = "neutral",
                 DisplayName = "先锋人机",
-                EffectValueOverrides = new Dictionary<string, double> { ["event.red"] = 24.0 }
+                EffectValueOverrides = new Dictionary<string, double> { ["influence.replace"] = 21.0 }
             };
 
             var addResult = service.AddBotPlayer(room, addReq);
@@ -224,7 +235,7 @@ namespace YC.Tests.EditMode
             var serialized = RoomStateSerializer.Serialize(room);
             Assert.That(RoomStateSerializer.TryDeserialize(serialized, out var roundTripped, out var rtReason), Is.True, rtReason);
             Assert.That(roundTripped.SeatSlots[1].Occupant.IsBot, Is.True);
-            Assert.That(roundTripped.SeatSlots[1].Occupant.BotProfile.EffectValueOverrides["event.red"], Is.EqualTo(24.0).Within(0.01));
+            Assert.That(roundTripped.SeatSlots[1].Occupant.BotProfile.EffectValueOverrides["influence.replace"], Is.EqualTo(21.0).Within(0.01));
 
             // 配置变更后人机自动更新哈希并保持就绪
             var cfgReq = MakeRequest<ChangeRoomConfigurationRequest>(room);
@@ -491,23 +502,19 @@ namespace YC.Tests.EditMode
                 var controller = (YC.AI.Coordination.BotMatchController)driverType.GetProperty("BotController").GetValue(driver);
                 Assert.That(controller, Is.Not.Null);
 
-                // 两位“自动搭配”人机均保留 Auto 与第三层动态路线姿态（不再被旧 3:1 静态拆分覆盖）
-                foreach (var pid in new[] { 2, 3 })
+                // 行动倾向与交互倾向关闭后，所有人机均固定使用 Auto 动态路线与 Balanced(1.0x 训练关系权重)
+                foreach (var pid in new[] { 2, 3, 4 })
                 {
                     Assert.That(controller.TryGetSeatConfiguration(pid, out var cfg), Is.True);
                     Assert.That(cfg.RouteStrategy, Is.EqualTo(YC.AI.Config.BotRouteStrategyId.Auto));
+                    Assert.That(cfg.Style, Is.EqualTo(YC.AI.Config.BotRelationStyleId.Balanced));
                     var policy = controller.Coordinator.Seats[pid].Policy as YC.AI.Tactical.TacticalDecisionService;
                     Assert.That(policy, Is.Not.Null);
                     Assert.That(policy.Options.EnableDynamicRouteStance, Is.True);
+                    Assert.That(policy.Options.FixedRouteStance, Is.EqualTo(YC.AI.Contracts.StrategicRouteStance.Undecided));
+                    Assert.That(policy.Options.EnableRelationBonus, Is.True);
+                    Assert.That(policy.Options.RelationLambda, Is.EqualTo(5.0).Within(1e-6));
                 }
-
-                // 显式选择“稳健基建”的 4 号人机保留 Camp 与对应第三层 FixedRouteStance
-                Assert.That(controller.TryGetSeatConfiguration(4, out var campCfg), Is.True);
-                Assert.That(campCfg.RouteStrategy, Is.EqualTo(YC.AI.Config.BotRouteStrategyId.Camp));
-                var campPolicy = controller.Coordinator.Seats[4].Policy as YC.AI.Tactical.TacticalDecisionService;
-                Assert.That(campPolicy, Is.Not.Null);
-                Assert.That(campPolicy.Options.EnableDynamicRouteStance, Is.False);
-                Assert.That(campPolicy.Options.FixedRouteStance, Is.EqualTo(YC.AI.Contracts.StrategicRouteStance.Camp));
             }
             finally
             {
@@ -516,7 +523,7 @@ namespace YC.Tests.EditMode
         }
 
         [Test]
-        public void EntrepreneurMode_ForbidsAddingOrLaunchingBots_AndClearsExistingBotsOnModeSwitch()
+        public void EntrepreneurMode_AllowsPreservingAddingUpdatingAndLaunchingBots()
         {
             var content = new TestContentProvider();
             var service = new RoomConfigurationService(content, localPlayers: false);
@@ -533,7 +540,7 @@ namespace YC.Tests.EditMode
             Assert.That(room.PlayerCount, Is.EqualTo(3));
             Assert.That(room.Seats.Count(s => s.IsBot), Is.EqualTo(2));
 
-            // 2. 切换至企业家模式：自动清理全部人机座位并重算人数与哈希
+            // 2. 切换至企业家模式：保留全部人机座位并保持人数与哈希同步
             var switchToEntrepreneur = MakeRequest<ChangeRoomConfigurationRequest>(room);
             switchToEntrepreneur.MapId = StaticMapDefinitions.ThreePlayerMapId;
             switchToEntrepreneur.RuleModeId = "entrepreneur";
@@ -541,62 +548,53 @@ namespace YC.Tests.EditMode
             var switchResult = service.ChangeConfiguration(room, switchToEntrepreneur);
             Assert.That(switchResult.Success, Is.True, switchResult.ReasonCode);
             Assert.That(room.Configuration.RuleModeId, Is.EqualTo("entrepreneur"));
-            Assert.That(room.Seats.Any(s => s.IsBot), Is.False);
-            Assert.That(room.PlayerCount, Is.EqualTo(1));
-            Assert.That(room.SeatSlots[1].Status, Is.EqualTo("open"));
-            Assert.That(room.SeatSlots[2].Status, Is.EqualTo("open"));
+            Assert.That(service.AllowsBots(room.Configuration), Is.True);
+            Assert.That(room.Seats.Count(s => s.IsBot), Is.EqualTo(2));
+            Assert.That(room.PlayerCount, Is.EqualTo(3));
 
-            // 3. 企业家模式下尝试添加人机必须被拒绝
-            var rejectedAdd = MakeRequest<AddBotRoomPlayerRequest>(room);
-            rejectedAdd.SeatIndex = 1;
-            rejectedAdd.BotProfile = BotSeatProfileCatalog.CreateDefault(1);
-            var rejectedResult = service.AddBotPlayer(room, rejectedAdd);
-            Assert.That(rejectedResult.Success, Is.False);
-            Assert.That(rejectedResult.ReasonCode, Is.EqualTo(RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode));
-            Assert.That(YC.Domain.Presentation.LocalizedErrorCatalog.ResolveRoomReason(rejectedResult.ReasonCode), Does.Contain("企业家模式不支持人机"));
-            Assert.That(room.Seats.Any(s => s.IsBot), Is.False);
+            // 3. 企业家模式下允许新增与编辑人机（4 人时自动切换到 4 人图）
+            var addThirdBot = MakeRequest<AddBotRoomPlayerRequest>(room);
+            addThirdBot.SeatIndex = 3;
+            addThirdBot.BotProfile = BotSeatProfileCatalog.CreateDefault(3);
+            var addResult = service.AddBotPlayer(room, addThirdBot);
+            Assert.That(addResult.Success, Is.True, addResult.ReasonCode);
+            Assert.That(room.PlayerCount, Is.EqualTo(4));
+            Assert.That(room.Seats.Count(s => s.IsBot), Is.EqualTo(3));
 
-            // 4. 即便快照被篡改塞入人机，TryValidateLaunch 与 RoomReadinessPolicy.TryValidateStart 均必须拦截
-            room.SeatSlots[1].Status = "occupied";
-            room.SeatSlots[1].Occupant = new PlayerSeat
+            var updateBot = MakeRequest<UpdateBotRoomPlayerRequest>(room);
+            updateBot.SeatIndex = 1;
+            updateBot.BotProfile = new BotSeatProfile
             {
-                PlayerId = 2,
-                PlayerName = "非法塞入人机",
-                Color = PlayerColor.Yellow,
-                LobbyMemberPresent = true,
-                IsReady = true,
-                IsBot = true,
-                BotProfile = BotSeatProfileCatalog.CreateDefault(1),
-                ContentPackHash = "bot-test-content:2:map-three-players:core,enterprise,infected:entrepreneur",
-                RuleContractVersion = room.Configuration.RuleContractVersion
+                DifficultyId = "hard",
+                RouteStyleId = "camp",
+                RelationStyleId = "balanced",
+                DisplayName = "企业家测试人机"
             };
-            room.Configuration.PlayerCount = 2;
-            room.Configuration.ContentPackHash = content.GetContentPackHash(room.Configuration);
-            room.SeatSlots[0].Occupant.ContentPackHash = room.Configuration.ContentPackHash;
-            room.SeatSlots[1].Occupant.ContentPackHash = room.Configuration.ContentPackHash;
+            var updateResult = service.UpdateBotPlayer(room, updateBot);
+            Assert.That(updateResult.Success, Is.True, updateResult.ReasonCode);
+            Assert.That(room.SeatSlots[1].Occupant.PlayerName, Is.EqualTo("企业家测试人机"));
 
-            Assert.That(service.TryValidateLaunch(room, out var launchReason), Is.False);
-            Assert.That(launchReason, Is.EqualTo(RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode));
-            Assert.That(RoomReadinessPolicy.TryValidateStart(room, out var readinessReason), Is.False);
-            Assert.That(readinessReason, Is.EqualTo(RoomServiceAvailability.EntrepreneurBotsUnsupportedReasonCode));
+            // 4. TryValidateLaunch 与 RoomReadinessPolicy.TryValidateStart 均允许企业家模式带人机开局
+            Assert.That(service.TryValidateLaunch(room, out var launchReason), Is.True, launchReason);
+            Assert.That(RoomReadinessPolicy.TryValidateStart(room, out var readinessReason), Is.True, readinessReason);
 
-            // 5. GameplayBotDriver 在企业家模式下同样不启用人机驱动
+            // 5. GameplayBotDriver 在企业家模式下正常启用人机驱动
             var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
             var mapQuery = new MapQueryService(map);
             var launchType = Type.GetType("YC.Presentation.GameLaunchContext, Assembly-CSharp");
             var driverType = Type.GetType("YC.Presentation.GameplayBotDriver, Assembly-CSharp");
-            var go = new UnityEngine.GameObject("EntrepreneurBotGuardTest");
+            var go = new UnityEngine.GameObject("EntrepreneurBotEnabledTest");
             try
             {
                 var launch = go.AddComponent(launchType);
                 launchType.GetField("Mode").SetValue(launch, LaunchMode.Local);
-                launchType.GetField("GameId").SetValue(launch, "entrepreneur-no-bot");
+                launchType.GetField("GameId").SetValue(launch, "entrepreneur-with-bots");
                 launchType.GetField("RuleConfiguration").SetValue(launch, room.Configuration.Clone());
                 launchType.GetField("Players").SetValue(launch, room.Seats.Select(s => s.Clone()).ToList());
                 var ctor = driverType.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)[0];
                 using var driver = (IDisposable)ctor.Invoke(new object[] { null, launch, mapQuery, null, null, null, null, 0.25f, null });
-                Assert.That((bool)driverType.GetProperty("IsEnabled").GetValue(driver), Is.False);
-                Assert.That((int)driverType.GetProperty("BotCount").GetValue(driver), Is.Zero);
+                Assert.That((bool)driverType.GetProperty("IsEnabled").GetValue(driver), Is.True);
+                Assert.That((int)driverType.GetProperty("BotCount").GetValue(driver), Is.EqualTo(3));
             }
             finally
             {

@@ -176,27 +176,6 @@ local function moveOwnInfluenceSpec(who)
   })
 end
 
-local function placeDroneOrNormalChoice(S)
-  local who = S.owner
-  local supplyZone = playerZone('core.zone.player_supply', who)
-  local supplyTenglong = tenglongInZone(supplyZone, who)
-  local drones = onBoardDrones(who)
-  local cap = S.faces.V5B and 4 or 3
-  local canPlaceDrone = (#supplyTenglong > 0 and #drones < cap)
-  if not canPlaceDrone then
-    return placeNormalSpec(who)
-  end
-  local branches = {
-    { id = 'place_drone', effects = { placeDroneSpec(who) } },
-    { id = 'place_normal', effects = { placeNormalSpec(who) } }
-  }
-  local opts = {
-    { candidateId = 'place_drone', label = tref('place_choice.drone') },
-    { candidateId = 'place_normal', label = tref('place_choice.normal') }
-  }
-  return choiceExec(who, 'place_choice.prompt', nil, branches, opts)
-end
-
 local function v1aOptionalRetireToDeploy(who)
   local supplyZone = playerZone('core.zone.player_supply', who)
   local retiredZone = singleZone({ templateId = 'core.zone.box_retired' })
@@ -212,27 +191,6 @@ local function v1aOptionalRetireToDeploy(who)
     }),
     { started = pr, interaction = { prompt = pr } }
   )
-end
-
-local function retireDepartedDrones(who, normalizedResult)
-  if type(normalizedResult) ~= 'table' or type(normalizedResult.removedItemIds) ~= 'table' then return {} end
-  local supplyZone = playerZone('core.zone.player_supply', who)
-  local retiredZone = singleZone({ templateId = 'core.zone.box_retired' })
-  if not supplyZone or not retiredZone then return {} end
-  local toRetire = {}
-  local seen = {}
-  for _, id in ipairs(normalizedResult.removedItemIds) do
-    if type(id) == 'string' and not seen[id] then
-      seen[id] = true
-      local inst = Global.Content.GetInstance(id)
-      if inst and inst.definitionId == TENGLONG_DEF and inst.ownerSubject == who and inst.zoneId == supplyZone then
-        toRetire[#toRetire + 1] = id
-      end
-    end
-  end
-  if #toRetire == 0 then return {} end
-  table.sort(toRetire)
-  return { directMove(who, toRetire, supplyZone, retiredZone, #toRetire) }
 end
 
 local function continueMoveAllDrones(who, movedList)
@@ -320,6 +278,19 @@ return function(ctx)
     local saved = p.continuationContext
     local st = saved.stage
 
+    if st == 'v1a_build_flipped' then
+      local rawMoved = (type(p.normalizedResult) == 'table' and type(p.normalizedResult.movedItemIds) == 'table')
+        and p.normalizedResult.movedItemIds or {}
+      local movedIds = {}
+      for i = 1, #rawMoved do
+        if type(rawMoved[i]) == 'string' and rawMoved[i] ~= '' then
+          movedIds[#movedIds + 1] = rawMoved[i]
+        end
+      end
+      mem['v1a_flipped_' .. ctx.playerId] = movedIds
+      return { effects = {}, memory = mem }
+    end
+
     if st == 'v1a_peek_loaded' then
       local deckZone = singleZone({ localZoneId = 'facility_deck' })
       local peekZone = saved.peekZone
@@ -362,9 +333,17 @@ return function(ctx)
     end
 
     if st == 'v5a_cover_paid' then
-      if p.outcome == 'completed' then
-        mem['keep_supply_round_' .. ctx.playerId] = GameData.GetRound()
-        return { effects = {}, memory = mem }
+      local res = type(p.normalizedResult) == 'table' and p.normalizedResult or nil
+      if p.outcome == 'completed' and res and (res.outcome == 'condition_met' or res.conditionMet == true) then
+        local reserveZone = singleZone({ templateId = 'core.zone.box_reserve' })
+        local supplyZone = playerZone('core.zone.player_supply', ctx.playerId)
+        local reserveIds = tenglongInZone(reserveZone, ctx.playerId)
+        if reserveZone and supplyZone and #reserveIds > 0 then
+          local take = {}
+          local n = #reserveIds >= 3 and 3 or #reserveIds
+          for i = 1, n do take[#take + 1] = reserveIds[i] end
+          return { directMove(ctx.playerId, take, reserveZone, supplyZone, #take) }
+        end
       end
       return {}
     end
@@ -412,14 +391,30 @@ return function(ctx)
     }
   end
 
-  -- V00 Departure: retire removed/replaced drone to box_retired (yields to V5A.runtime when V5A is active)
-  if abilityId == 'diy.entrepreneur.magallan.V00.departure' and ctx.eventType == 'EffectCompleted' then
+  -- V00 Departure: force removed/replaced drone to box_retired
+  if abilityId == 'diy.entrepreneur.magallan.V00.departure' and ctx.eventType == 'InfluenceRemoved' then
+    if p.eventProtocolVersion ~= 2 then return {} end
+    local myNum = tonumber(string.match(ctx.playerId or '', '^p(%d+)$'))
+    if not myNum or p.ownerPlayerId ~= myNum or p.itemTypeId ~= 'entrepreneur.gang_marker' then return {} end
+    local infId = p.influenceId or p.influenceItemId or ''
+    if infId == '' then return {} end
+    local inst = Global.Content.GetInstance(infId)
+    if inst and inst.definitionId ~= TENGLONG_DEF then return {} end
     local S = findMagallan()
-    if not S or S.owner ~= ctx.playerId or S.faces.V5A then return {} end
-    return retireDepartedDrones(ctx.playerId, p.normalizedResult)
+    if not S or S.owner ~= ctx.playerId then return {} end
+    local targetZone = singleZone({ templateId = 'core.zone.box_retired' })
+    if not targetZone then return {} end
+    return {
+      Effect.StoreRemovedInfluence({
+        apiVersion = 3,
+        player = ctx.playerId,
+        influenceItemId = infId,
+        destinationZoneId = targetZone
+      })
+    }
   end
 
-  -- V1A Build Flow: flip top 2 facilities on build start, return remaining in chosen order on placed/ended
+  -- V1A Build Flow: flip top 2 facilities on build start; restore original order on cancel; choose order only after actual build if 2 remain
   if abilityId == 'diy.entrepreneur.magallan.V1A.build_flow' then
     local revZone = singleZone({ parentId = p.sourceItemId, localZoneId = 'revealed_facilities' })
     local deckZones = Global.Content.FindZones({ localZoneId = 'facility_deck' })
@@ -433,30 +428,74 @@ return function(ctx)
       if #existing > 0 or deck.itemCount <= 0 then return {} end
       local drawCount = deck.itemCount >= 2 and 2 or 1
       return {
-        Effect.MoveItem({
-          apiVersion = 4,
-          player = ctx.playerId,
-          operation = 'transfer',
-          selector = { mode = 'top', zoneId = deck.id, count = drawCount, itemTypeId = 'core.facility_card' },
-          destination = { zoneId = revZone },
-          insertion = { kind = 'unordered' },
-          operationProfileId = 'core.facility_card_transfer',
-          requiredCount = 0
-        })
+        Effect.WithContext(
+          Effect.MoveItem({
+            apiVersion = 4,
+            player = ctx.playerId,
+            operation = 'transfer',
+            selector = { mode = 'top', zoneId = deck.id, count = drawCount, itemTypeId = 'core.facility_card' },
+            destination = { zoneId = revZone },
+            insertion = { kind = 'unordered' },
+            operationProfileId = 'core.facility_card_transfer',
+            requiredCount = 0
+          }),
+          { stage = 'v1a_build_flipped', revZone = revZone }
+        )
       }
     end
 
-    if ctx.eventType == 'FacilityPlaced' or ctx.eventType == 'FacilityBuildEnded' then
+    if ctx.eventType == 'FacilityBuildEnded' then
       local actorNum = p.builderId or p.playerId
       if type(actorNum) == 'number' and ('p' .. tostring(actorNum)) ~= ctx.playerId then return {} end
+      local currentSet = {}
+      local fallback = {}
+      for _, item in ipairs(Global.Content.FindInstances({ zoneId = revZone, contentType = 'facility' })) do
+        currentSet[item.id] = true
+        fallback[#fallback + 1] = item.id
+      end
+      local flipKey = 'v1a_flipped_' .. ctx.playerId
+      local savedOrder = mem[flipKey]
+      mem[flipKey] = nil
+      if #fallback == 0 then return { effects = {}, memory = mem } end
+      table.sort(fallback)
+      local ordered = {}
+      local used = {}
+      if type(savedOrder) == 'table' then
+        for i = 1, #savedOrder do
+          local cid = savedOrder[i]
+          if currentSet[cid] and not used[cid] then
+            used[cid] = true
+            ordered[#ordered + 1] = cid
+          end
+        end
+      end
+      for i = 1, #fallback do
+        local cid = fallback[i]
+        if not used[cid] then
+          used[cid] = true
+          ordered[#ordered + 1] = cid
+        end
+      end
+      local effects = {}
+      for i = #ordered, 1, -1 do
+        effects[#effects + 1] = moveFacilityToDeckTop(ctx.playerId, ordered[i], revZone, deck.id)
+      end
+      return { effects = effects, memory = mem }
+    end
+
+    if ctx.eventType == 'FacilityPlaced' then
+      local actorNum = p.builderId or p.playerId
+      if type(actorNum) == 'number' and ('p' .. tostring(actorNum)) ~= ctx.playerId then return {} end
+      local flipKey = 'v1a_flipped_' .. ctx.playerId
+      mem[flipKey] = nil
       local cards = {}
       for _, item in ipairs(Global.Content.FindInstances({ zoneId = revZone, contentType = 'facility' })) do
         cards[#cards + 1] = item.id
       end
       table.sort(cards)
-      if #cards == 0 then return {} end
+      if #cards == 0 then return { effects = {}, memory = mem } end
       if #cards == 1 then
-        return { moveFacilityToDeckTop(ctx.playerId, cards[1], revZone, deck.id) }
+        return { effects = { moveFacilityToDeckTop(ctx.playerId, cards[1], revZone, deck.id) }, memory = mem }
       end
       local c1, c2 = cards[1], cards[2]
       local branches = {
@@ -479,7 +518,7 @@ return function(ctx)
         { candidateId = 'order_1_top', label = tref('V1A.return_order.option', { topCard = Text.Item(c1), secondCard = Text.Item(c2) }) },
         { candidateId = 'order_2_top', label = tref('V1A.return_order.option', { topCard = Text.Item(c2), secondCard = Text.Item(c1) }) }
       }
-      return { choiceExec(ctx.playerId, 'V1A.return_order.prompt', nil, branches, opts) }
+      return { effects = { choiceExec(ctx.playerId, 'V1A.return_order.prompt', nil, branches, opts) }, memory = mem }
     end
   end
 
@@ -516,16 +555,18 @@ return function(ctx)
 
   if abilityId == 'diy.entrepreneur.magallan.V1B.event_reveal' and ctx.eventType == 'EventCardRevealed' then
     if type(p.playerId) == 'number' and ('p' .. tostring(p.playerId)) ~= ctx.playerId then return {} end
+    local effects = {}
     local gold = shortestDistanceSumFromDrones(ctx.playerId, p.targetLocationId or '')
-    if gold <= 0 then return {} end
-    return { Effect.GainResource({ recipient = ctx.playerId, resourceType = 'gold_voucher', amount = gold }) }
+    if gold > 0 then
+      effects[#effects + 1] = Effect.GainResource({ recipient = ctx.playerId, resourceType = 'gold_voucher', amount = gold })
+    end
+    effects[#effects + 1] = moveOwnInfluenceSpec(ctx.playerId)
+    return effects
   end
 
   -- V3A Quick
   if abilityId == 'diy.entrepreneur.magallan.V3A.quick' then
-    local S = findMagallan()
-    if not S then return {} end
-    return { placeDroneOrNormalChoice(S), moveOwnInfluenceSpec(ctx.playerId) }
+    return { placeDroneSpec(ctx.playerId) }
   end
 
   -- V3B Collection & Quick
@@ -553,7 +594,7 @@ return function(ctx)
         Effect.Condition({
           decisionPlayer = ctx.playerId,
           allowDecline = true,
-          leftEffects = { Effect.PayResource({ player = ctx.playerId, cost = { GoldVoucher = 4 } }) },
+          leftEffects = { Effect.PayResource({ player = ctx.playerId, cost = { GoldVoucher = 6 } }) },
           rightEffects = { placeDroneSpec(ctx.playerId) }
         }),
         { started = pr, interaction = { prompt = pr } }
@@ -563,12 +604,7 @@ return function(ctx)
 
   -- V3C Quick
   if abilityId == 'diy.entrepreneur.magallan.V3C.quick' then
-    local S = findMagallan()
-    if not S then return {} end
-    return {
-      Effect.GainResource({ recipient = ctx.playerId, resourceType = 'gold_voucher', amount = 5 }),
-      placeDroneOrNormalChoice(S)
-    }
+    return { placeDroneSpec(ctx.playerId) }
   end
 
   -- V5A Immediate & Runtime
@@ -584,6 +620,10 @@ return function(ctx)
       if type(p.playerId) == 'number' and ('p' .. tostring(p.playerId)) ~= ctx.playerId then return {} end
       local coverKey = 'v5a_cover_' .. ctx.playerId
       if mem[coverKey] == round then return {} end
+      local reserveZone = singleZone({ templateId = 'core.zone.box_reserve' })
+      local supplyZone = playerZone('core.zone.player_supply', ctx.playerId)
+      local reserveIds = tenglongInZone(reserveZone, ctx.playerId)
+      if not reserveZone or not supplyZone or #reserveIds == 0 then return {} end
       mem[coverKey] = round
       local pr = tref('V5A.cover.condition')
       return {
@@ -593,7 +633,7 @@ return function(ctx)
               Effect.Condition({
                 decisionPlayer = ctx.playerId,
                 allowDecline = true,
-                leftEffects = { Effect.PayResource({ player = ctx.playerId, cost = { GoldVoucher = 5 } }) },
+                leftEffects = { Effect.PayResource({ player = ctx.playerId, cost = { PureOriginium = 1 } }) },
                 rightEffects = {}
               }),
               { started = pr, interaction = { prompt = pr } }
@@ -618,10 +658,6 @@ return function(ctx)
         end
       end
       if not hasOwnDroneRemoved then return {} end
-      local effects = {}
-      if mem['keep_supply_round_' .. ctx.playerId] ~= round then
-        effects = retireDepartedDrones(ctx.playerId, res)
-      end
       local ar = GameData.GetActionRound()
       if ar == 1 or ar == 2 then
         local arKey = tostring(round) .. ':' .. tostring(ar)
@@ -629,7 +665,7 @@ return function(ctx)
           mem['pending_ar_' .. ctx.playerId] = arKey
         end
       end
-      return { effects = effects, memory = mem }
+      return { effects = {}, memory = mem }
     end
 
     if ctx.eventType == 'PlayerActionWindowCompleted' then

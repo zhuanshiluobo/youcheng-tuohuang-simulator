@@ -42,6 +42,7 @@ namespace YC.Domain.Effects
         public const string SwitchDepartment = "effect.enterprise.switch_department";
         public const string OverrideNextStartPlayer = "effect.round.override_start_player";
         public const string ExecuteMainAction = "effect.main_action.execute";
+        public const string MainActionEntrySelectionInteraction = "effect.main_action.select_entry";
         public const string OpenPlayerTaskGroup = "effect.task_group.open";
         public const string MainActionDeploy = "effect.main_action.deploy";
         public const string MainActionDispatch = "effect.main_action.dispatch";
@@ -59,7 +60,7 @@ namespace YC.Domain.Effects
             hasExecutableBranches && (string.IsNullOrEmpty(requested) || requested == "lua.choice")
                 ? LuaDomainEffectTypeIds.ChoiceExecutionInteraction
                 : string.IsNullOrEmpty(requested) ? "lua.choice" : requested;
-        public const string ImmediateMainActionVersion = "2.0.0";
+        public const string ImmediateMainActionVersion = "3.0.0";
         public static string ValidateSavedMainActionVersion(string version, bool runtimeNode = false) =>
             version == ImmediateMainActionVersion || !runtimeNode && string.IsNullOrEmpty(version) ? "" : "immediate_main_action_version_unsupported";
         private readonly string effectTypeId;
@@ -117,7 +118,7 @@ namespace YC.Domain.Effects
                 registry.Register(new EffectRegistration(
                     effectTypeIds[i],
                     executor.Execute,
-                    effectTypeIds[i] == LuaDomainEffectTypeIds.Choice
+                    effectTypeIds[i] == LuaDomainEffectTypeIds.Choice || effectTypeIds[i] == LuaDomainEffectTypeIds.ExecuteMainAction
                         ? EffectExecutorKind.IntrinsicFlow : EffectExecutorKind.Atomic,
                     effectTypeIds[i] == LuaDomainEffectTypeIds.ExecuteMainAction ? ImmediateMainActionVersion : effectTypeIds[i]==LuaDomainEffectTypeIds.Choice ? ChoiceDefinitionVersion : "1.0.0")
                 {
@@ -291,7 +292,11 @@ namespace YC.Domain.Effects
             };
             interaction.CandidateIds.AddRange(candidates);
             if (interaction.InteractionTypeId == LuaDomainEffectTypeIds.ChoiceExecutionInteraction || interaction.InteractionTypeId == "character.ability.choice.reward")
+            {
                 interaction.PromptParameters = ItemTransferEffectExecutor.Object("choiceIntent", NormalizedValue.CreateString("choice_execute"));
+                if (interaction.InteractionTypeId == LuaDomainEffectTypeIds.ChoiceExecutionInteraction)
+                    AttachAuthorizedCandidateMetadata(context.State, interaction, candidates);
+            }
             else if (interaction.InteractionTypeId == LuaDomainEffectTypeIds.CharacterCardModeInteraction)
             {
                 var entries = new List<NormalizedValueEntry>
@@ -489,16 +494,271 @@ namespace YC.Domain.Effects
                 return EffectStepResult.Failed("invalid_player");
 
             var allowed = ReadStringArray(context.Node.NormalizedArguments, "allowedActionTypes");
-            // 包含全部六种行动时就是标准额度；否则保留实际允许的类型。
-            var restriction = allowed.Count == 6 ? Array.Empty<string>() : allowed.ToArray();
-            new MainActionBudgetService().GrantAdditionalMainActions(context.State, playerId, 1, restriction);
-            // 保留结果字段，但不能把授予额度冒充已经执行了主要行动。
-            return EffectStepResult.Completed(ItemTransferEffectExecutor.Object(
-                "outcome", NormalizedValue.CreateString("completed"),
-                "executed", NormalizedValue.CreateBoolean(false),
-                "actionType", NormalizedValue.CreateString(string.Empty),
-                "actionEffectId", NormalizedValue.CreateString(string.Empty),
-                "actionResult", NormalizedValue.CreateNull()));
+            string stage = context.Node.FlowStage ?? string.Empty;
+            int attemptIndex = ReadInteger(context.Node.ContinuationData, "attemptIndex", 0);
+            var recentCancelled = ReadStringArray(context.Node.ContinuationData, "recentCancelledActionTypes");
+
+            if (stage.Length == 0)
+            {
+                var candidates = ResolveImmediateMainActionEntryCandidates(context.State, context.Registry, playerId, allowed);
+                if (candidates.Count == 0)
+                {
+                    return EffectStepResult.Completed(MainActionResult("no_legal_target", false, string.Empty, string.Empty, NormalizedValue.CreateNull()))
+                        .WithFlowStage("declined");
+                }
+                return EffectStepResult.Continue("choosing_action")
+                    .AddInteraction(CreateMainActionEntryInteraction(context.Node, playerId, allowed, candidates, attemptIndex, recentCancelled));
+            }
+
+            if (stage == "choosing_action")
+            {
+                NormalizedValue answer = context.GetLatestInteractionAnswer();
+                if (answer == null) return EffectStepResult.NoProgress("等待选择主要行动入口。");
+                if (answer.Kind == NormalizedValueKind.Boolean && !answer.BooleanValue)
+                {
+                    return EffectStepResult.Completed(MainActionResult("declined", false, string.Empty, string.Empty, NormalizedValue.CreateNull()))
+                        .WithFlowStage("declined");
+                }
+                if (answer.Kind == NormalizedValueKind.Array && answer.Items.Count == 1) answer = answer.Items[0];
+                string selectedActionType = answer.Kind == NormalizedValueKind.String
+                    ? answer.StringValue
+                    : answer.Kind == NormalizedValueKind.StableReference ? answer.ReferenceId : string.Empty;
+                if (string.IsNullOrEmpty(selectedActionType) || !allowed.Contains(selectedActionType))
+                    return EffectStepResult.Failed("main_action_selection_invalid");
+
+                var child = BuildImmediateMainActionChild(playerId, selectedActionType, context.Node.SourceId);
+                if (child == null) return EffectStepResult.Failed("main_action_selection_invalid");
+                child.StableKey = "immediate-main-action:" + attemptIndex.ToString(CultureInfo.InvariantCulture) + ":" + selectedActionType;
+
+                context.Node.ContinuationData = ItemTransferEffectExecutor.Object(
+                    "attemptIndex", NormalizedValue.CreateInteger(attemptIndex),
+                    "selectedActionType", NormalizedValue.CreateString(selectedActionType),
+                    "recentCancelledActionTypes", NormalizedValue.CreateArray(recentCancelled.Select(NormalizedValue.CreateString).ToList()));
+                return EffectStepResult.Continue("executing").AddChild(child);
+            }
+
+            if (stage == "executing")
+            {
+                var ownChildren = OwnImmediateMainActionChildren(context.State, context.Node);
+                if (ownChildren.Count == 0) return EffectStepResult.Failed("main_action_child_missing");
+                var child = ownChildren[ownChildren.Count - 1];
+                if (child.Status != EffectNodeStatus.Completed && child.Status != EffectNodeStatus.Failed && child.Status != EffectNodeStatus.Faulted)
+                    return EffectStepResult.NoProgress("等待即时主要行动子节点完成。");
+
+                string selectedActionType = ReadString(context.Node.ContinuationData, "selectedActionType", string.Empty);
+                if (IsCancelledOrEmptyImmediateMainAction(context.State, selectedActionType, child))
+                {
+                    int nextAttempt = checked(attemptIndex + 1);
+                    if (!string.IsNullOrEmpty(selectedActionType) && !recentCancelled.Contains(selectedActionType))
+                        recentCancelled.Add(selectedActionType);
+                    context.Node.ContinuationData = ItemTransferEffectExecutor.Object(
+                        "attemptIndex", NormalizedValue.CreateInteger(nextAttempt),
+                        "selectedActionType", NormalizedValue.CreateString(string.Empty),
+                        "recentCancelledActionTypes", NormalizedValue.CreateArray(recentCancelled.Select(NormalizedValue.CreateString).ToList()));
+                    var candidates = ResolveImmediateMainActionEntryCandidates(context.State, context.Registry, playerId, allowed);
+                    if (candidates.Count == 0)
+                    {
+                        return EffectStepResult.Completed(MainActionResult("no_legal_target", false, string.Empty, string.Empty, NormalizedValue.CreateNull()))
+                            .WithFlowStage("declined");
+                    }
+                    return EffectStepResult.Continue("choosing_action")
+                        .AddInteraction(CreateMainActionEntryInteraction(context.Node, playerId, allowed, candidates, nextAttempt, recentCancelled));
+                }
+
+                if (child.Status == EffectNodeStatus.Completed)
+                {
+                    return EffectStepResult.Completed(MainActionResult(
+                        "completed",
+                        true,
+                        selectedActionType,
+                        child.EffectId,
+                        child.NormalizedResult == null ? NormalizedValue.CreateNull() : child.NormalizedResult.Clone()))
+                        .WithFlowStage("completed");
+                }
+
+                return EffectStepResult.Failed(
+                    string.IsNullOrEmpty(child.FailureReason) ? "main_action_child_failed" : child.FailureReason,
+                    MainActionResult(
+                        "failed",
+                        false,
+                        selectedActionType,
+                        child.EffectId,
+                        child.NormalizedResult == null ? NormalizedValue.CreateNull() : child.NormalizedResult.Clone()))
+                    .WithFlowStage("failed");
+            }
+
+            return EffectStepResult.Failed("main_action_stage_invalid");
+        }
+
+        private static List<string> ResolveImmediateMainActionEntryCandidates(
+            GameState state,
+            EffectRegistry registry,
+            int playerId,
+            IReadOnlyList<string> allowed)
+        {
+            var candidates = new List<string>(allowed.Count);
+            for (int i = 0; i < allowed.Count; i++)
+            {
+                string actionType = allowed[i];
+                if (actionType == "special" &&
+                    (registry == null || !ImmediateSpecialActionFlow.Sources(state, registry, playerId).Any()))
+                {
+                    continue;
+                }
+                candidates.Add(actionType);
+            }
+            return candidates;
+        }
+
+        private static EffectInteractionSpec CreateMainActionEntryInteraction(
+            EffectNodeRuntimeState node,
+            int playerId,
+            IReadOnlyList<string> allowed,
+            IReadOnlyList<string> candidates,
+            int attemptIndex,
+            IReadOnlyList<string> recentCancelled)
+        {
+            var interaction = new EffectInteractionSpec
+            {
+                SourceNodeId = node.EffectId,
+                InteractionTypeId = LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction,
+                Visibility = GameStateVisibilityPolicy.Owner,
+                PromptKey = LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction,
+                AnsweringPlayerId = playerId,
+                MinSelections = 1,
+                MaxSelections = 1,
+                AnswerSchema = "candidate_id",
+                AllowDecline = true,
+                PromptParameters = ItemTransferEffectExecutor.Object(
+                    "allowedActionTypes", NormalizedValue.CreateArray(allowed.Select(NormalizedValue.CreateString).ToList()),
+                    "attemptIndex", NormalizedValue.CreateInteger(attemptIndex),
+                    "ownerEffectId", NormalizedValue.CreateString(node.EffectId),
+                    "recentCancelledActionTypes", NormalizedValue.CreateArray(recentCancelled.Select(NormalizedValue.CreateString).ToList())),
+                Presentation = new GameplayInteractionPresentation
+                {
+                    Prompt = new GameplayTextRef("core:interaction.main_action.select_entry")
+                }
+            };
+            interaction.CandidateIds.AddRange(candidates);
+            return interaction;
+        }
+
+        private static EffectSpec BuildImmediateMainActionChild(int playerId, string actionType, string sourceId)
+        {
+            switch (actionType)
+            {
+                case "deploy":
+                    return InfluenceEffectSpecFactory.PlaceInfluence(playerId, string.Empty, sourceId);
+                case "dispatch":
+                    return InfluenceDispatchActionEffectExecutor.Create(playerId, consumeMainAction: false);
+                case "explore":
+                    return ExplorationContract.Select(playerId, consumeMainAction: false, sourceId: sourceId ?? string.Empty);
+                case "move_city":
+                    return CityMoveEffectSpecFactory.Move(playerId, string.Empty, waiveBaseCost: false, consumeMainAction: false, sourceId: sourceId ?? string.Empty);
+                case "build":
+                {
+                    var spec = FacilityBuildContract.Select(playerId, "supply", "auto", consumeMainAction: false, allowDecline: true);
+                    spec.SourceId = sourceId ?? string.Empty;
+                    return spec;
+                }
+                case "special":
+                {
+                    var spec = EffectSpec.Create(ImmediateSpecialActionFlow.TypeId, playerId: playerId);
+                    spec.SourceId = sourceId ?? string.Empty;
+                    return spec;
+                }
+                default:
+                    return null;
+            }
+        }
+
+        private static List<EffectNodeRuntimeState> OwnImmediateMainActionChildren(GameState state, EffectNodeRuntimeState node) =>
+            node.ChildEffectIds
+                .Where(id => !state.EffectRuntime.DispatchReceipts.Any(r => r.Succeeded && r.AttachedEffectIds.Contains(id)))
+                .Select(id => state.EffectRuntime.EffectNodes.SingleOrDefault(n => n.EffectId == id))
+                .Where(n => n != null)
+                .ToList();
+
+        private static bool IsCancelledOrEmptyImmediateMainAction(GameState state, string actionType, EffectNodeRuntimeState child)
+        {
+            if (child == null) return false;
+            switch (actionType)
+            {
+                case "deploy":
+                    if (child.Status == EffectNodeStatus.Failed && child.FailureReason == "player_cancelled") return true;
+                    return child.Status == EffectNodeStatus.Completed && !ItemTransferEffectExecutor.Flag(child.NormalizedResult, "changed");
+                case "dispatch":
+                    return (child.Status == EffectNodeStatus.Completed || child.Status == EffectNodeStatus.Failed) &&
+                           !ItemTransferEffectExecutor.Flag(child.NormalizedResult, "changed");
+                case "explore":
+                {
+                    if (child.Status != EffectNodeStatus.Completed) return false;
+                    string outcome = ItemTransferEffectExecutor.Text(child.NormalizedResult, "outcome");
+                    return outcome == "cancelled" || outcome == "no_legal_target";
+                }
+                case "move_city":
+                {
+                    if (child.Status != EffectNodeStatus.Failed) return false;
+                    if (child.FailureReason != "player_cancelled" &&
+                        child.FailureReason != "player_declined" &&
+                        child.FailureReason != "city_move_no_target")
+                        return false;
+                    bool committed = state.EffectRuntime.EffectNodes.Any(n =>
+                        n.ParentEffectId == child.EffectId &&
+                        n.EffectTypeId == CityMoveEffectTypeIds.CommitPosition &&
+                        n.Status == EffectNodeStatus.Completed);
+                    return !committed;
+                }
+                case "build":
+                {
+                    if (child.Status != EffectNodeStatus.Completed) return false;
+                    string outcome = ItemTransferEffectExecutor.Text(child.NormalizedResult, "outcome");
+                    return outcome == "player_declined" || outcome == "no_legal_target";
+                }
+                case "special":
+                {
+                    if (child.Status == EffectNodeStatus.Completed)
+                    {
+                        string outcome = ItemTransferEffectExecutor.Text(child.NormalizedResult, "outcome");
+                        return outcome == "player_declined" || outcome == "no_legal_target";
+                    }
+                    return child.Status == EffectNodeStatus.Failed &&
+                           (child.FailureReason == "player_declined" || child.FailureReason == "player_cancelled");
+                }
+                default:
+                    return false;
+            }
+        }
+
+        private static NormalizedValue MainActionResult(
+            string outcome,
+            bool executed,
+            string actionType,
+            string actionEffectId,
+            NormalizedValue actionResult) =>
+            ItemTransferEffectExecutor.Object(
+                "outcome", NormalizedValue.CreateString(outcome),
+                "executed", NormalizedValue.CreateBoolean(executed),
+                "actionType", NormalizedValue.CreateString(actionType ?? string.Empty),
+                "actionEffectId", NormalizedValue.CreateString(actionEffectId ?? string.Empty),
+                "actionResult", actionResult ?? NormalizedValue.CreateNull());
+
+        public static bool ValidateSavedImmediateMainAction(GameState state, EffectNodeRuntimeState node)
+        {
+            if (node?.EffectTypeId != LuaDomainEffectTypeIds.ExecuteMainAction) return true;
+            if (node.DefinitionVersion != ImmediateMainActionVersion ||
+                ValidateMainActionArguments(node.NormalizedArguments).Length > 0 ||
+                state?.FindPlayer(node.PlayerId) == null)
+                return false;
+            string stage = node.FlowStage ?? string.Empty;
+            if (!new[] { "", "choosing_action", "executing", "completed", "declined", "failed" }.Contains(stage))
+                return false;
+            if (node.ChildEffectIds.Distinct().Count() != node.ChildEffectIds.Count ||
+                node.ChildEffectIds.Any(id => !state.EffectRuntime.EffectNodes.Any(n => n.EffectId == id && n.ParentEffectId == node.EffectId)))
+                return false;
+            var ownChildren = OwnImmediateMainActionChildren(state, node);
+            if (stage == "executing" && ownChildren.Count == 0) return false;
+            return true;
         }
 
         public static string ValidateMainActionArguments(NormalizedValue args)

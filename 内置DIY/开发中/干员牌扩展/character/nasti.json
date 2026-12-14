@@ -1,0 +1,171 @@
+{
+  "definitionId": "diy.operator_cards.nasti",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "娜斯提",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/nasti.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [
+    {
+      "localZoneId": "construction",
+      "zoneTemplateId": "core.zone.card_cube_storage",
+      "acceptedItemKinds": [
+        "Cube"
+      ],
+      "acceptedTypeIds": [
+        "core.player_marker"
+      ],
+      "entryPolicyId": "core.explicit_transfer",
+      "exitPolicyId": "core.explicit_transfer",
+      "capacityPolicy": "unbounded",
+      "orderingKind": "Unordered",
+      "visibilityPolicyId": "core.public_items",
+      "carrierExitPolicyId": "core.preserve_contents",
+      "displayAnchorId": "construction",
+      "emptyExitPolicyId": "",
+      "paymentPolicyId": "",
+      "maxMarkersPerPayment": 0
+    }
+  ],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.nasti.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.nasti.strategy",
+      "script": "lua/characters/nasti.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.nasti.strategy.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:nasti.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.nasti.tactic",
+      "mode": "tactic",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.nasti.tactic",
+      "script": "lua/characters/nasti.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "content.diy.operator_cards.nasti.tactic.completed",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:nasti.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.nasti",
+    "cardId": "diy.operator_cards.nasti",
+    "name": "娜斯提",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.nasti.strategy",
+    "tacticAbilityId": "diy.operator_cards.nasti.tactic",
+    "strategyName": "前方施工",
+    "tacticName": "质检专员"
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.nasti.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.nasti",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.nasti.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.nasti",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.nasti"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.nasti.site.observe",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.nasti.site.observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_hand",
+        "core.zone.character_discard",
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "EffectCompleted",
+        "FacilityPlaced"
+      ],
+      "completedEffectTypes": [
+        "effect.item.move",
+        "effect.facility.move_card",
+        "effect.facility.refresh_supply",
+        "effect.facility.refill_slot",
+        "effect.facility.build"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.nasti.strategy",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.nasti.site.observe",
+      "version": "1.0.0",
+      "script": "lua/characters/nasti.strategy.lua",
+      "completionHandlerId": "diy.operator_cards.nasti.site.observe.completed"
+    }
+  ]
+}

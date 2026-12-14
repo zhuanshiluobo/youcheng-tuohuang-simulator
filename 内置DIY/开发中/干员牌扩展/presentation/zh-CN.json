@@ -1,0 +1,406 @@
+{
+  "schemaVersion": 2,
+  "locale": "zh-CN",
+  "messages": {
+    "diy.operator_cards:enterprise": {
+      "parameters": {},
+      "template": "选择1家企业"
+    },
+    "diy.operator_cards:retire": {
+      "parameters": {},
+      "template": "选择你的手牌或弃牌区的1张角色牌放回游戏盒"
+    },
+    "diy.operator_cards:voucher": {
+      "parameters": {},
+      "template": "支付16[icon:core:resource.gold_voucher]"
+    },
+    "diy.operator_cards:pure": {
+      "parameters": {},
+      "template": "支付1[icon:core:resource.pure_originium]"
+    },
+    "diy.operator_cards:payment": {
+      "parameters": {},
+      "template": "选择文献顾问的费用"
+    },
+    "diy.operator_cards:hoolheyak_menu": {
+      "parameters": {},
+      "template": "选择博览风云的效果"
+    },
+    "diy.operator_cards:remove_move": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove]，移动2个其他玩家的影响力。"
+    },
+    "diy.operator_cards:pure_upgrade": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]，选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:place": {
+      "parameters": {},
+      "template": "[icon:core:rule.deploy]"
+    },
+    "diy.operator_cards:remove": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove]"
+    },
+    "diy.operator_cards:ten": {
+      "parameters": {},
+      "template": "获得10[icon:core:resource.gold_voucher]"
+    },
+    "diy.operator_cards:flametail_menu": {
+      "parameters": {},
+      "template": "选择迅敏直觉的效果"
+    },
+    "diy.operator_cards:three": {
+      "parameters": {},
+      "template": "获得合计3个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]"
+    },
+    "diy.operator_cards:upgrade": {
+      "parameters": {},
+      "template": "选择1家企业，[icon:core:rule.enterprise_upgrade]"
+    },
+    "diy.operator_cards:kings_menu": {
+      "parameters": {},
+      "template": "选择诸王之息的效果"
+    },
+    "diy.operator_cards:silverash_the_reignfrost_load": {
+      "parameters": {},
+      "template": "是否在[b]凛御银灰[/b]上放置2个玩家标记？"
+    },
+    "diy.operator_cards:load_two": {
+      "parameters": {},
+      "template": "放置2个玩家标记"
+    },
+    "diy.operator_cards:silverash_the_reignfrost_discard": {
+      "parameters": {},
+      "template": "是否将[b]凛御银灰[/b]移至弃牌区？"
+    },
+    "diy.operator_cards:discard": {
+      "parameters": {},
+      "template": "移至弃牌区"
+    },
+    "diy.operator_cards:ptilopsis_targets": {
+      "parameters": {},
+      "template": "选择要放置玩家标记的持续角色牌，每张至多1个"
+    },
+    "diy.operator_cards:take": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "从{card}取下1个玩家标记"
+    },
+    "diy.operator_cards:put": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "在{card}上放置1个玩家标记"
+    },
+    "diy.operator_cards:fartooth.tactic": {
+      "parameters": {},
+      "template": "在此牌上放置至多2个玩家标记。\n[b]当前城市面板上空位最多的玩家执行[/b][icon:core:rule.city_move]/[icon:core:rule.remove][b]或[/b][icon:core:rule.replace][b]时：[/b]可在此牌上放置1个玩家标记。\n[b]收尾阶段任意次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:warfarin_replace": {
+      "parameters": {},
+      "template": "应急血疗：选择代付数量"
+    },
+    "diy.operator_cards:warfarin_amount": {
+      "parameters": {
+        "card": "item",
+        "count": "integer"
+      },
+      "template": "从华法琳移 {count} 个标记到{card}"
+    },
+    "diy.operator_cards:warfarin_range": {
+      "parameters": {
+        "card": "item",
+        "minimum": "integer",
+        "maximum": "integer"
+      },
+      "template": "为{card}选择 {minimum} 至 {maximum} 个"
+    },
+    "diy.operator_cards:warfarin.tactic": {
+      "parameters": {},
+      "template": "在此牌上放置至多5个玩家标记。\n[b]每次移除其他角色牌上的标记时：[/b]可移除此牌上标记代替[b]等量[/b]标记。\n[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.replace]。\n（此牌上没有标记时，将其放回游戏盒）"
+    },
+    "diy.operator_cards:logos.tactic": {
+      "parameters": {},
+      "template": "[b]每玩家行动阶段一次：[/b]选择1张未旋转的设施卡，将该设施卡旋转180°，根据其颜色触发效果：\n[b]蓝色：[/b]选择2家不同企业，[icon:core:rule.enterprise_upgrade]。[b]红色：[/b][icon:core:rule.deploy][icon:core:rule.deploy]。\n[b]黄色：[/b]获得合计6个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。\n[b]彩色：[/b]选择1家企业，[icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:astgenne.tactic": {
+      "parameters": {},
+      "template": "[b]你触发企业特效时：[/b]可在此牌上放置1个玩家标记。\n[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition]获得[icon:core:resource.score|value=2]。"
+    },
+    "diy.operator_cards:vina_victoria.tactic": {
+      "parameters": {},
+      "template": "在此牌上放置至多8个玩家标记。\n[b]每回合一次：你放置、移除或替换影响力时：[/b][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:silverash_the_reignfrost.tactic": {
+      "parameters": {},
+      "template": "[b]你使用其他角色牌触发移除或替换影响力时：[/b]可在此牌上放置1个玩家标记。当此牌上有5个标记时，立即5[icon:core:rule.remove_card_marker]，移除所有[b]颜色[/b]各1个影响力，[icon:core:rule.deploy]，之后可将此牌移至弃牌区。\n[b]每收尾阶段一次：[/b]可在此牌上放置2个玩家标记。"
+    },
+    "diy.operator_cards:saria.tactic": {
+      "parameters": {},
+      "template": "[b]每角色牌盖放阶段一次：[/b]支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]本回合，你在资源点上的影响力不能被[icon:core:rule.city_move]以外的效果[b]移动[/b]、[b]移除[/b]或[b]替换[/b]。"
+    },
+    "diy.operator_cards:flametail.tactic": {
+      "parameters": {},
+      "template": "获得[icon:core:resource.score|value=1]。\n[b]你使用角色牌后：[/b]获得3[icon:core:resource.gold_voucher][icon:core:rule.dispatch]。"
+    },
+    "diy.operator_cards:ptilopsis.tactic": {
+      "parameters": {},
+      "template": "在此牌上放置至多1个玩家标记。\n[b]每收尾阶段一次：[/b]在你持续留在场上且可放置玩家标记的角色牌上各放置至多1个玩家标记。\n[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:kings_breath": {
+      "parameters": {},
+      "template": "[icon:core:timing.quick_action][b]每回合一次：[/b][icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得2[icon:core:resource.gold_voucher]，从以下选项中选择1项执行：\n·[icon:core:rule.remove]。\n·获得合计3个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。\n·选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:aak.strategy": {
+      "parameters": {},
+      "template": "[icon:core:rule.replace]。\n[icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]。\n[icon:core:rule.remove_own_influence][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_upgrade]。\n[icon:core:rule.remove_own_influence][icon:core:rule.remove_own_influence][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:fartooth.strategy": {
+      "parameters": {},
+      "template": "[icon:core:rule.deploy]。\n[b]本回合其他玩家的影响力被移除或替换时：[/b]支付12[icon:core:resource.gold_voucher][icon:core:syntax.condition]获得[icon:core:resource.score|value=1]，该玩家获得3[icon:core:resource.gold_voucher]。"
+    },
+    "diy.operator_cards:warfarin.strategy": {
+      "parameters": {},
+      "template": "[b]下个回合使用角色牌时：[/b]按照希望的顺序，依次连续使用角色牌的策略和计谋。"
+    },
+    "diy.operator_cards:logos.strategy": {
+      "parameters": {},
+      "template": "指定1种设施颜色，从设施卡牌堆中[b]建设[/b]第一张该颜色设施卡，查看设施卡牌堆中在该设施卡上的其他设施卡，每查看1张设施卡，本次建设可减免合计1个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。"
+    },
+    "diy.operator_cards:astgenne.strategy": {
+      "parameters": {},
+      "template": "选择1家企业，若合作等级低于5级，则[icon:core:rule.enterprise_upgrade]并触发合作等级最低的企业特效，若合作等级为5级，则[icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:vina_victoria.strategy": {
+      "parameters": {},
+      "template": "[icon:core:rule.deploy][icon:core:rule.deploy]。\n失去[icon:core:resource.score|value=1][icon:core:syntax.condition]获得[b]诸王之息[/b]。"
+    },
+    "diy.operator_cards:silverash_the_reignfrost.strategy": {
+      "parameters": {},
+      "template": "获得3[icon:core:resource.iron]1[icon:core:resource.pure_originium]。\n将你的角色牌上任意数量的你的玩家标记放置到你的角色牌上。"
+    },
+    "diy.operator_cards:nasti.strategy": {
+      "parameters": {},
+      "template": "选择1家企业，[icon:core:rule.enterprise_upgrade]。\n在设施供应区的1张设施卡上放置1个玩家标记。\n[b]该设施卡被移出设施供应区后：[/b]移除该标记，[icon:core:rule.deploy]，在你的角色牌上放置至多2个玩家标记。"
+    },
+    "diy.operator_cards:amiya.strategy": {
+      "parameters": {},
+      "template": "将你的手牌和弃牌区中[b]上回合角色牌盖放阶段[/b]盖放的角色牌盖放。"
+    },
+    "diy.operator_cards:hoolheyak.strategy": {
+      "parameters": {},
+      "template": "支付16[icon:core:resource.gold_voucher]或1[icon:core:resource.pure_originium][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_special][icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:saria.strategy": {
+      "parameters": {},
+      "template": "支付3[icon:core:resource.originium_shard][icon:core:syntax.condition][icon:core:rule.deploy][icon:core:rule.deploy]。\n选择1家企业，触发合作等级最低的企业特效。\n[icon:core:rule.remove_own_influence][icon:core:rule.remove_own_influence][icon:core:syntax.condition]选择1家不同企业，[icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:flametail.strategy": {
+      "parameters": {},
+      "template": "[b]本回合至多3次：你的影响力被移除或替换时：[/b]从以下选项中选择1项执行：\n·[icon:core:rule.deploy]。\n·[icon:core:rule.remove]。\n·获得10[icon:core:resource.gold_voucher]。"
+    },
+    "diy.operator_cards:ptilopsis.strategy": {
+      "parameters": {},
+      "template": "选择1家企业，[icon:core:rule.enterprise_upgrade]，触发当前合作等级或合作等级最低的企业特效。"
+    },
+    "diy.operator_cards:aak.tactic": {
+      "parameters": {},
+      "template": "选择你的手牌或弃牌区的1张角色牌放回游戏盒[icon:core:syntax.condition][icon:core:rule.deploy][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:nasti.tactic": {
+      "parameters": {},
+      "template": "取出莱茵生命科室板放在地图旁备用。\n选择2张当前未激活的莱茵生命科室板，获得对应你当前最低企业合作等级的奖励。"
+    },
+    "diy.operator_cards:amiya.tactic": {
+      "parameters": {},
+      "template": "记录你当前拥有的[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron][icon:core:resource.pure_originium][icon:core:resource.gold_voucher]。\n[b]本回合结束时：[/b]将你的[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron][icon:core:resource.pure_originium][icon:core:resource.gold_voucher]改为记录的数量。"
+    },
+    "diy.operator_cards:hoolheyak.tactic": {
+      "parameters": {},
+      "template": "从以下选项中选择1项执行：\n·[icon:core:rule.remove]，移动2个其他玩家的影响力。\n·[icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]，选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:vina_victoria_reward": {
+      "parameters": {},
+      "template": "失去[icon:core:resource.score|value=1][icon:core:syntax.condition]获得[b]诸王之息[/b]。"
+    },
+    "diy.operator_cards:fartooth_spend": {
+      "parameters": {
+        "times": "integer"
+      },
+      "template": "共升级{times}次（含本次已支付的升级）"
+    },
+    "diy.operator_cards:department_first": {
+      "parameters": {},
+      "template": "选择第1张未激活的莱茵生命科室板"
+    },
+    "diy.operator_cards:department_second": {
+      "parameters": {},
+      "template": "选择另1张未激活的莱茵生命科室板"
+    },
+    "diy.operator_cards:inspect_color": {
+      "parameters": {},
+      "template": "选择要从设施卡牌堆寻找的颜色"
+    },
+    "diy.operator_cards:inspect_blue": {
+      "parameters": {},
+      "template": "蓝色"
+    },
+    "diy.operator_cards:inspect_red": {
+      "parameters": {},
+      "template": "红色"
+    },
+    "diy.operator_cards:inspect_yellow": {
+      "parameters": {},
+      "template": "黄色"
+    },
+    "diy.operator_cards:inspect_rainbow": {
+      "parameters": {},
+      "template": "彩色"
+    },
+    "diy.operator_cards:logos_rotate": {
+      "parameters": {},
+      "template": "选择1张未旋转的设施卡"
+    },
+    "diy.operator_cards:logos_quick": {
+      "parameters": {},
+      "template": "延异视阈"
+    },
+    "diy.operator_cards:logos_discount": {
+      "parameters": {},
+      "template": "提笔落喻"
+    },
+    "diy.operator_cards:logos_discount_description": {
+      "parameters": {},
+      "template": "每查看1张未命中的设施卡，本次建设可减免合计1个[icon:core:resource.orirock][icon:core:resource.originium_shard][icon:core:resource.iron]。"
+    },
+    "diy.operator_cards:nasti_site": {
+      "parameters": {},
+      "template": "选择设施供应区的1张设施卡，放置1个玩家标记"
+    },
+    "diy.operator_cards:nasti_load": {
+      "parameters": {},
+      "template": "选择放置玩家标记的角色牌"
+    },
+    "diy.operator_cards:flametail.tactic.detail": {
+      "parameters": {},
+      "template": "[b]你使用角色牌后：[/b]获得3[icon:core:resource.gold_voucher][icon:core:rule.dispatch]。"
+    },
+    "diy.operator_cards:fartooth.tactic.detail": {
+      "parameters": {},
+      "template": "[b]当前城市面板上空位最多的玩家执行[/b][icon:core:rule.city_move]／[icon:core:rule.remove][b]或[/b][icon:core:rule.replace][b]时：[/b]可在此牌上放置1个玩家标记。[b]收尾阶段任意次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:ptilopsis.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每收尾阶段一次：[/b]在你持续留在场上且可放置玩家标记的角色牌上各放置至多1个玩家标记。[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:vina_victoria.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每回合一次：你放置、移除或替换影响力时：[/b][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:warfarin.tactic.detail": {
+      "parameters": {},
+      "template": "[b]每次移除其他角色牌上的标记时：[/b]可移除此牌上标记代替[b]等量[/b]标记。[b]每收尾阶段一次：[/b][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.replace]。"
+    },
+    "diy.operator_cards:kings_breath_quick": {
+      "parameters": {},
+      "template": "诸王之息"
+    },
+    "diy.operator_cards:silverash_the_reignfrost_pick_markers": {
+      "parameters": {},
+      "template": "选择要转移到其他持久角色牌的玩家标记"
+    },
+    "diy.operator_cards:condition.aak_strategy_voucher": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得10[icon:core:resource.gold_voucher]。"
+    },
+    "diy.operator_cards:condition.aak_strategy_upgrade": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:condition.aak_strategy_special": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:rule.remove_own_influence][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:condition.aak_tactic": {
+      "parameters": {},
+      "template": "选择你的手牌或弃牌区的1张角色牌放回游戏盒[icon:core:syntax.condition][icon:core:rule.deploy][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:condition.fartooth_strategy": {
+      "parameters": {},
+      "template": "支付12[icon:core:resource.gold_voucher][icon:core:syntax.condition]获得[icon:core:resource.score|value=1]，该玩家获得3[icon:core:resource.gold_voucher]。"
+    },
+    "diy.operator_cards:condition.fartooth_tactic": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:condition.hoolheyak_strategy_voucher": {
+      "parameters": {},
+      "template": "支付16[icon:core:resource.gold_voucher][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_special][icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:condition.hoolheyak_strategy_pure": {
+      "parameters": {},
+      "template": "支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]选择1家企业，[icon:core:rule.enterprise_special][icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:condition.hoolheyak_tactic": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得1[icon:core:resource.pure_originium]，选择1家企业，[icon:core:rule.enterprise_upgrade]。"
+    },
+    "diy.operator_cards:condition.kings_breath": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:syntax.condition]获得2[icon:core:resource.gold_voucher]，从以下选项中选择1项执行。"
+    },
+    "diy.operator_cards:condition.saria_strategy_place": {
+      "parameters": {},
+      "template": "支付3[icon:core:resource.originium_shard][icon:core:syntax.condition][icon:core:rule.deploy][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:condition.saria_strategy_special": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_own_influence][icon:core:rule.remove_own_influence][icon:core:syntax.condition]选择1家不同企业，[icon:core:rule.enterprise_special]。"
+    },
+    "diy.operator_cards:condition.saria_tactic": {
+      "parameters": {},
+      "template": "支付1[icon:core:resource.pure_originium][icon:core:syntax.condition]本回合，你在资源点上的影响力不能被[icon:core:rule.city_move]以外的效果[b]移动[/b]、[b]移除[/b]或[b]替换[/b]。"
+    },
+    "diy.operator_cards:condition.vina_victoria_tactic": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:condition.astgenne_tactic": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition]获得[icon:core:resource.score|value=2]。"
+    },
+    "diy.operator_cards:condition.warfarin_tactic": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.replace]。"
+    },
+    "diy.operator_cards:condition.ptilopsis_tactic": {
+      "parameters": {},
+      "template": "[icon:core:rule.remove_card_marker][icon:core:rule.remove_card_marker][icon:core:syntax.condition][icon:core:rule.deploy]。"
+    },
+    "diy.operator_cards:load_markers_prompt": {
+      "parameters": {
+        "card": "item",
+        "count": "integer"
+      },
+      "template": "选择要在{card}上放置的玩家标记数量（至多{count}个）"
+    },
+    "diy.operator_cards:load_markers_count": {
+      "parameters": {
+        "count": "integer"
+      },
+      "template": "放置{count}个玩家标记"
+    },
+    "diy.operator_cards:silverash_the_reignfrost_put_marker": {
+      "parameters": {
+        "card": "item"
+      },
+      "template": "选择要将来自{card}的1个玩家标记移至哪张持续角色牌"
+    },
+    "diy.operator_cards:fartooth_choose_times": {
+      "parameters": {},
+      "template": "选择本次收尾阶段「光羽箭」连续升级企业的总次数"
+    }
+  }
+}

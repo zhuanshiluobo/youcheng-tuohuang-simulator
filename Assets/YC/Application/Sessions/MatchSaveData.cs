@@ -268,9 +268,11 @@ namespace YC.Application.Sessions
             finally { validation?.Point("save.checkpoint.end"); }
             return await Task.Run(() =>
             {
-                validation?.Source(checkpoint.Archive.Snapshot.State.EffectRuntime?.StateRevision ?? 0);
+                var checkpointState = checkpoint.Archive.Snapshot.State;
+                validation?.Source(checkpointState.EffectRuntime?.StateRevision ?? 0);
                 using var marker = validation?.BeginStage("save.prepare.snapshot");
-                data.GameId = snapshot.GameId; data.ContentHash = snapshot.ContentHash; data.MapId = snapshot.MapId; data.Round = snapshot.Round;
+                data.GameId = checkpointState.GameId; data.ContentHash = checkpointState.ContentPackHash;
+                data.MapId = checkpointState.MapId; data.Round = checkpointState.Round;
                 if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
                 data.Preview = CreatePreviewFromState(checkpoint.Archive.Snapshot.State);
                 data.ArchiveJson = HostRecoveryService.SerializeArchive(checkpoint.Archive);
@@ -300,9 +302,11 @@ namespace YC.Application.Sessions
             finally { validation?.Point("save.checkpoint.end"); }
             return await Task.Run(() =>
             {
-                validation?.Source(checkpoint.Archive.Snapshot.State.EffectRuntime?.StateRevision ?? 0);
+                var checkpointState = checkpoint.Archive.Snapshot.State;
+                validation?.Source(checkpointState.EffectRuntime?.StateRevision ?? 0);
                 using var marker = validation?.BeginStage("save.prepare.snapshot");
-                data.GameId = snapshot.GameId; data.ContentHash = snapshot.ContentHash; data.MapId = snapshot.MapId; data.Round = snapshot.Round;
+                data.GameId = checkpointState.GameId; data.ContentHash = checkpointState.ContentPackHash;
+                data.MapId = checkpointState.MapId; data.Round = checkpointState.Round;
                 if (data.SavedUtcTicks <= 0) data.SavedUtcTicks = DateTime.UtcNow.Ticks;
                 data.Preview = CreatePreviewFromState(checkpoint.Archive.Snapshot.State);
                 data.ArchiveJson = HostRecoveryService.SerializeArchive(checkpoint.Archive);

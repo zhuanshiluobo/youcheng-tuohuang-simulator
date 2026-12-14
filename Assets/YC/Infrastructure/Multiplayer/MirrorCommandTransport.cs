@@ -94,6 +94,8 @@ namespace YC.Infrastructure.Multiplayer
         private bool confirmedRecoveryRequestPending;
         private bool localConnectionRecoveryPending;
         private string coordinatedReconnectRequest = string.Empty;
+        private float coordinatedReconnectDeadline;
+        internal const float CoordinatedReconnectResponseTimeoutSeconds = 12f;
         private CoordinatedReconnectMessage approvedCoordinatedReconnect;
         public bool IsCoordinatedReconnectPending => !string.IsNullOrEmpty(coordinatedReconnectRequest);
         private string localConnectionRecoveryGameId;
@@ -314,8 +316,35 @@ namespace YC.Infrastructure.Multiplayer
                 if (approved.RequestId == coordinatedReconnectRequest)
                 {
                     coordinatedReconnectRequest = string.Empty;
+                    coordinatedReconnectDeadline = 0f;
                     if (!(MirrorNetworkRuntime.Instance?.TryReconnectAfterHostPause() ?? false))
                         SendSimulationClient("coordinated-reconnect-cancel", approved);
+                }
+            }
+            if (mode == LaunchMode.Client && IsCoordinatedReconnectPending)
+            {
+                var runtime = MirrorNetworkRuntime.Instance;
+                if (runtime != null && runtime.IsClientLinkSuspectedDead)
+                {
+                    coordinatedReconnectRequest = string.Empty;
+                    coordinatedReconnectDeadline = 0f;
+                    if (!runtime.TryForceDisconnectStaleClientForReconnect())
+                        Debug.LogWarning("[ClientReconnectLifecycle] 协商重连等待期间检测到链路静默失联，等待传输断线接管。");
+                }
+                else if (coordinatedReconnectDeadline > 0f && ReadUnscaledTime() >= coordinatedReconnectDeadline)
+                {
+                    string expired = coordinatedReconnectRequest;
+                    coordinatedReconnectRequest = string.Empty;
+                    coordinatedReconnectDeadline = 0f;
+                    SendSimulationClient("coordinated-reconnect-cancel", new CoordinatedReconnectMessage
+                    {
+                        GameId = simulationOptions.GameId,
+                        SimulationEpoch = simulationOptions.SimulationEpoch,
+                        MembershipVersion = simulationOptions.MembershipVersion,
+                        RequestingPlayerId = localPlayerId,
+                        RequestId = expired
+                    });
+                    Debug.LogWarning("[ClientReconnectLifecycle] 等待房主安全边界暂停超时，已取消协商请求以便重试。");
                 }
             }
             if (mode == LaunchMode.Host) RefreshPendingLocalBindings();
@@ -374,6 +403,7 @@ namespace YC.Infrastructure.Multiplayer
         public void Shutdown()
         {
             coordinatedReconnectRequest = string.Empty;
+            coordinatedReconnectDeadline = 0f;
             approvedCoordinatedReconnect = null;
             InitialLoadingFailure = null;
             NetworkExecutionObservation.Event("simulation.shutdown", ReadObservationContext());
@@ -593,6 +623,7 @@ namespace YC.Infrastructure.Multiplayer
         private void OnCheckpointClientDisconnected()
         {
             coordinatedReconnectRequest = string.Empty;
+            coordinatedReconnectDeadline = 0f;
             approvedCoordinatedReconnect = null;
             NetworkExecutionObservation.Event("recovery.connection_lost_callback", ReadObservationContext());
             checkpointHostConnection = null; checkpointInstallationSent = false;
@@ -650,9 +681,10 @@ namespace YC.Infrastructure.Multiplayer
                     (runtime.IsLocalTestMode || runtime.ClientReconnectGameId == simulationOptions.GameId) &&
                     (fault == null || fault.FaultCode == "simulation_connection_lost") &&
                     (runtime.IsReconnectingClient || !NetworkClient.isConnected && !NetworkClient.isConnecting ||
+                        runtime.IsClientLinkSuspectedDead ||
                         NetworkClient.isConnected && !IsRecoveringConfirmedPrefix && !IsCoordinatedReconnectPending &&
                         checkpointInstallationSent && IsBoundCheckpointHost(clientConnectionToken) && !simulationCoordinator.IsStopped) &&
-                    (!IsRecoveringConfirmedPrefix || runtime.IsReconnectingClient ||
+                    (!IsRecoveringConfirmedPrefix || runtime.IsReconnectingClient || runtime.IsClientLinkSuspectedDead ||
                         runtime.IsClientReconnectWaitingForRetry && !NetworkClient.isConnected && !NetworkClient.isConnecting);
             }
         }
@@ -662,7 +694,14 @@ namespace YC.Infrastructure.Multiplayer
             if (!CanRequestLocalConnectionRecovery) return false;
             var runtime = MirrorNetworkRuntime.Instance;
             if (runtime.IsReconnectingClient || !NetworkClient.isConnected) return runtime.TryRequestClientReconnect();
+            if (runtime.IsClientLinkSuspectedDead)
+            {
+                coordinatedReconnectRequest = string.Empty;
+                coordinatedReconnectDeadline = 0f;
+                return runtime.TryForceDisconnectStaleClientForReconnect();
+            }
             coordinatedReconnectRequest = Guid.NewGuid().ToString("N");
+            coordinatedReconnectDeadline = ReadUnscaledTime() + CoordinatedReconnectResponseTimeoutSeconds;
             SendSimulationClient("coordinated-reconnect-request", new CoordinatedReconnectMessage { GameId = simulationOptions.GameId,
                 SimulationEpoch = simulationOptions.SimulationEpoch, MembershipVersion = simulationOptions.MembershipVersion,
                 RequestingPlayerId = localPlayerId, RequestId = coordinatedReconnectRequest });
@@ -1436,7 +1475,11 @@ namespace YC.Infrastructure.Multiplayer
                         var reconnectNotice = JsonConvert.DeserializeObject<CoordinatedReconnectMessage>(json);
                         if (!ValidCoordinatedReconnect(reconnectNotice) || reconnectNotice.RequestingPlayerId != localPlayerId ||
                             reconnectNotice.WindowOwnerPlayerId != 0 || !string.IsNullOrEmpty(reconnectNotice.GrantId) || reconnectNotice.RequestId != coordinatedReconnectRequest) break;
-                        if (part.Purpose == "coordinated-reconnect-refused") coordinatedReconnectRequest = string.Empty;
+                        if (part.Purpose == "coordinated-reconnect-refused")
+                        {
+                            coordinatedReconnectRequest = string.Empty;
+                            coordinatedReconnectDeadline = 0f;
+                        }
                         else approvedCoordinatedReconnect = reconnectNotice;
                         break;
                     case "stream-grant": simulationCoordinator.ReceiveWindowExecutionGrant(JsonConvert.DeserializeObject<WindowExecutionGrant>(json)); break;

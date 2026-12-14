@@ -1,0 +1,73 @@
+{
+  "format": "nomadcity.diy",
+  "schemaVersion": 1,
+  "packId": "diy.entrepreneur.emma",
+  "version": "0.1.0",
+  "displayName": "艾玛企业家扩展",
+  "author": "nicol",
+  "description": "收录新企业家「艾玛·霍普金斯」（作者：nicol）。需要企业家模式与感染者扩展。",
+  "contentApiVersion": 1,
+  "requiredCapabilities": [
+    "diy.pack.v1",
+    "diy.rule_bindings.candidate.v1",
+    "diy.rule_bindings.cleanup.v1"
+  ],
+  "dependencies": [
+    {
+      "packId": "core",
+      "versionRange": ">=2.2.0 <3.0.0"
+    }
+  ],
+  "expansions": [
+    {
+      "expansionId": "diy.entrepreneur.emma.hopkins",
+      "displayName": "艾玛·霍普金斯",
+      "description": "加入企业家「艾玛·霍普金斯」（作者：nicol），需要企业家模式与感染者扩展。",
+      "details": "作者：nicol\n新增企业家：艾玛·霍普金斯\n核心机制：决定初始企业后从剩余合作企业板中选择1张作为专属合作企业并放置0级标记；对局中可向玩家发放企业合作标记，实现收尾阶段资源与企业升级协同以及第7回合企业特效交叉授权。包含第1、3、5、7回合共8张抉择指令卡。",
+      "applicableModes": [
+        "entrepreneur"
+      ],
+      "requires": [
+        "infected"
+      ],
+      "requiredCapabilities": [
+        "diy.rule_bindings.candidate.v1",
+        "diy.rule_bindings.cleanup.v1"
+      ],
+      "ruleBindings": [
+        {
+          "bindingId": "diy.entrepreneur.emma.binding.special_candidates",
+          "eventType": "CandidateSetBuilding",
+          "candidateKind": "enterprise.special",
+          "script": "lua/emma_rules.lua",
+          "version": "1.0.0"
+        },
+        {
+          "bindingId": "diy.entrepreneur.emma.binding.cleanup",
+          "eventType": "PlayerCleanupStarted",
+          "script": "lua/emma_rules.lua",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  ],
+  "definitions": [
+    "award/cooperation_token.json",
+    "entrepreneur/round.E.1.json",
+    "entrepreneur/round.E.3.json",
+    "entrepreneur/round.E.5.json",
+    "entrepreneur/round.E.7.json",
+    "entrepreneur/ability.E00.json"
+  ],
+  "setupRecipes": [
+    "recipes/emma.json"
+  ],
+  "presentation": {
+    "schemaVersion": 1,
+    "texts": [
+      "presentation/zh-CN.json"
+    ],
+    "icons": "presentation/icons.json",
+    "defaults": "presentation/defaults.json"
+  }
+}

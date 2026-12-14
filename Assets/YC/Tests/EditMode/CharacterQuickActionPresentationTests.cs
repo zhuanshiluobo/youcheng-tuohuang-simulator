@@ -10,7 +10,9 @@ using UnityEngine;
 using UnityEngine.UI;
 using YC.Application.Sessions;
 using YC.Domain.Cards;
+using YC.Domain.Commands;
 using YC.Domain.Effects;
+using YC.Domain.Interactions;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
 using YC.Domain.State;
@@ -253,6 +255,93 @@ namespace YC.Tests.EditMode
             Assert.That(model.ResolveDefinitionId(model.CoveredCardId), Is.EqualTo(definitionId));
             Assert.That(model.CoveredCards.Single(card => card.CardId == model.CoveredCardId).DisplayName,
                 Is.EqualTo(state.ContentDefinitions.Characters.Single(card => card.TemplateId == definitionId).Name));
+        }
+
+        [Test]
+        public void SecondModeSubmissionReleasesUseSelectionImmediatelyAndRecoversAfterRejection()
+        {
+            DestroyRuntimeHudCopy();
+            var state = BeginCharacterChoice("liskarm", 1);
+            var modeReq = state.EffectRuntime.InteractionRequests.Single(r => r.Status == "open");
+            modeReq.InteractionTypeId = CharacterLifecycleService.SecondModeInteractionTypeId;
+            modeReq.CandidateIds = new List<string> { "strategy", CharacterLifecycleService.FinishChoiceId };
+
+            var coordinatorType = AppDomain.CurrentDomain.GetAssemblies()
+                .First(a => a.GetName().Name == "Assembly-CSharp")
+                .GetType("YC.Presentation.CharacterAbilityInteractionUiCoordinator", true);
+            var dialogType = AppDomain.CurrentDomain.GetAssemblies()
+                .First(a => a.GetName().Name == "Assembly-CSharp")
+                .GetType("YC.Presentation.CharacterCardEffectChoiceDialog", true);
+            var dialogRegistryType = AppDomain.CurrentDomain.GetAssemblies()
+                .First(a => a.GetName().Name == "Assembly-CSharp")
+                .GetType("YC.Presentation.GameplayDialogRegistry", true);
+
+            var host = new GameObject("SecondModeTestHost", typeof(RectTransform), typeof(Canvas));
+            try
+            {
+                var hudPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                    "Assets/YC/Presentation/Prefabs/Gameplay/GameplayInteractionHud.prefab");
+                Assert.That(hudPrefab, Is.Not.Null);
+                var dialogRegistry = hudPrefab.GetComponentInChildren(dialogRegistryType, true);
+                Assert.That(dialogRegistry, Is.Not.Null);
+                var dialog = Activator.CreateInstance(
+                    dialogType,
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null,
+                    new object[] { dialogRegistry, host.transform as RectTransform },
+                    null);
+                var submitted = new List<GameCommand>();
+                int renderCount = 0;
+                int clearCount = 0;
+
+                var coordinator = Activator.CreateInstance(
+                    coordinatorType,
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null,
+                    new object[]
+                    {
+                        (Func<GameState>)(() => state),
+                        (Func<int>)(() => 1),
+                        dialog,
+                        (Action<IReadOnlyList<WorkflowHighlight>>)(_ => { }),
+                        (Action)(() => { }),
+                        (Action<GameCommand>)(cmd => submitted.Add(cmd)),
+                        (Action<string>)(_ => { })
+                    },
+                    null);
+
+                coordinatorType.GetProperty("RenderUseSelection").SetValue(coordinator,
+                    (Func<InteractionRequestProjection, bool>)(_ => { renderCount++; return true; }));
+                coordinatorType.GetProperty("ClearUseSelection").SetValue(coordinator,
+                    (Action)(() => { clearCount++; }));
+
+                var renderer = (IInteractionRequestRenderer)coordinator;
+                var projected = InteractionRequestProjector.ProjectForPlayer(modeReq, 1);
+                Assert.That(renderer.CanRender(projected), Is.True);
+                renderer.Render(projected);
+                Assert.That(renderCount, Is.EqualTo(1));
+
+                var trySubmit = coordinatorType.GetMethod("TrySubmitUseSelection");
+                Assert.That((bool)trySubmit.Invoke(coordinator, new object[] { projected, "strategy" }), Is.True);
+                Assert.That(submitted.Count, Is.EqualTo(1));
+                Assert.That(clearCount, Is.EqualTo(1), "提交第二技能后应立即释放原卡面页面，避免残留遮挡。");
+
+                // 命令飞行中刷新不得重复打开选技能卡面（防闪烁重弹）
+                renderer.Render(projected);
+                Assert.That(renderCount, Is.EqualTo(1));
+
+                // 命令被拒绝后应解除飞行锁并可重新弹出，不能卡死
+                coordinatorType.GetMethod("NotifyInteractionCommandResolved").Invoke(coordinator,
+                    new object[] { state.GameId, submitted[0].CommandId, false, CommandErrorCode.UnknownCommand });
+                renderer.Render(projected);
+                Assert.That(renderCount, Is.EqualTo(2));
+                Assert.That((bool)trySubmit.Invoke(coordinator, new object[] { projected, CharacterLifecycleService.FinishChoiceId }), Is.True);
+                Assert.That(submitted.Count, Is.EqualTo(2));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+            }
         }
 
         private GameState CoverActualCard(string definitionId)

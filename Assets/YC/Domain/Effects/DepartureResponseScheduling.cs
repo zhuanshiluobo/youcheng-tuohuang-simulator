@@ -60,7 +60,10 @@ namespace YC.Domain.Effects
             string id = StableIdFactory.Create("departure_response", identity, card, ability, sourceKey);
             if (work.EffectRuntime.DeferredResponses.Any(r => r.DeferredResponseId == id)) return;
             if (spec.PlayerId < 1 || !work.ItemZones.Items.Any(i => i.ItemId == card && i.ControllerSubject.PlayerId == spec.PlayerId)) throw new InvalidOperationException("departure_response_source_invalid");
-            bool bypass = work.RuleConfiguration.PlayerStageSchedulingMode == PlayerStageSchedulingMode.Concurrent &&
+            bool requiredDestination = kind == "destination" &&
+                registry.ContainsAbilityDeclaration(a => a.AbilityId == ability && a.ResponseKinds.Contains("response.required_effect"));
+            bool bypass = !requiredDestination &&
+                work.RuleConfiguration.PlayerStageSchedulingMode == PlayerStageSchedulingMode.Concurrent &&
                 OperationWindowService.TryResolveSingleMainWindowOnWorking(work, e, out _) &&
                 (handler.AttachmentKind == EventResponseAttachmentKind.DeferredPlayerResponse ||
                  registry.ContainsAbilityDeclaration(a => a.AbilityId == ability && a.ResponseKinds.Contains("response.self")));
@@ -85,7 +88,25 @@ namespace YC.Domain.Effects
             response.SourceRef = sourceKey.Length > 0 ? GameStateCloneService.DeepClone(registry.QuerySources(work, spec.PlayerId).Single(s => s.SourceKey == sourceKey)) : null;
             response.VersionRef = new AbilityVersionRef { ContentPackHash = registry.ContentPackHash, DefinitionVersion = response.SourceRef?.DeclarationVersion ?? handler.DefinitionVersion, HandlerHash = sourceKey.Length > 0 ? registry.HandlerHash(registry.SelectSingleAbilityDeclaration(a => a.AbilityId == ability).HandlerRef) : handler.ContentHash, ExecutorVersion = InfluenceDepartureProtocol.Version };
             work.EffectRuntime.DeferredResponses.Add(response);
-            if (kind == "destination") d.ResponseIds.Add(id);
+            if (kind == "destination")
+            {
+                if (requiredDestination)
+                {
+                    int insertAt = d.ResponseIds.Count;
+                    for (int i = d.CurrentIndex; i < d.ResponseIds.Count; i++)
+                    {
+                        var existing = work.EffectRuntime.DeferredResponses.SingleOrDefault(r => r.DeferredResponseId == d.ResponseIds[i]);
+                        bool existingRequired = existing != null &&
+                            registry.ContainsAbilityDeclaration(a => a.AbilityId == existing.AbilityId && a.ResponseKinds.Contains("response.required_effect"));
+                        if (!existingRequired) { insertAt = i; break; }
+                    }
+                    d.ResponseIds.Insert(insertAt, id);
+                }
+                else
+                {
+                    d.ResponseIds.Add(id);
+                }
+            }
             attached.Add(rootId); responseIds.Add(id);
             entries.Add(new RuleJournalEntry { Kind = RuleJournalEntryKind.DomainState, EntityId = id, Detail = "departure_response_queued" });
         }

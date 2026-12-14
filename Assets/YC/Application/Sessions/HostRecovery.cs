@@ -1757,6 +1757,7 @@ namespace YC.Application.Sessions
                 if (!ResourcePaymentInsertionService.ValidateItemSelectionSaved(state, node)) { diagnostic = "payment_insertion_item_choice_invalid"; return false; }
                 if (!OrdinarySpecialActionChoice.ValidateSaved(state, node)) { diagnostic = "ordinary_special_choice_state_invalid"; return false; }
                 if (!ImmediateSpecialActionFlow.ValidateSaved(state, node)) { diagnostic = "immediate_special_state_invalid"; return false; }
+                if (!GenericLuaEffectExecutor.ValidateSavedImmediateMainAction(state, node)) { diagnostic = "immediate_main_action_state_invalid"; return false; }
                 if (!CarrierTokenPairReturnChoice.ValidateSaved(state, node)) { diagnostic = "carrier_pair_choice_state_invalid"; return false; }
                 if (!TransferCountChoiceFlow.TryValidateSaved(state, node)) { diagnostic = "transfer_count_state_invalid"; return false; }
                 if (node.EffectTypeId == ResourceExchangeFlow.TypeId && !ResourceExchangeFlow.ValidateSaved(state, node, out diagnostic)) return false;

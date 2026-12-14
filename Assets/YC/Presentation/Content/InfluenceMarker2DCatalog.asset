@@ -157,6 +157,7 @@ MonoBehaviour:
     numbered: {fileID: 21300000, guid: 9cb1059b2f3b4cf1b0f58a3823401951, type: 3}
     flat: {fileID: 21300000, guid: e36aa7cf5e9b4aca85809df8ce8a44fa, type: 3}
     numberInk: {r: 0, g: 0, b: 0, a: 1}
+  fixedBase: {fileID: 21300000, guid: f4c8e2a17b394d6ea51c90823d6f4b1a, type: 3}
   hoverOverlay: {fileID: 21300000, guid: 9bb0ac483a5147c0a557ad911a12cc73, type: 3}
   selectedOverlay: {fileID: 21300000, guid: fecbdd738d43473282358211c64ff13b, type: 3}
   focusOverlay: {fileID: 21300000, guid: b9a92ea3bd884858a73ca3467e9e13f9, type: 3}

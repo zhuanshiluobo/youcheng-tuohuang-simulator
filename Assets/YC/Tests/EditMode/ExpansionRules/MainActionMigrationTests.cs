@@ -44,29 +44,139 @@ namespace YC.Tests.EditMode.ExpansionRules
             }, EffectExecutorKind.IntrinsicFlow));
             return new EffectTreeExecutor(state, Registry).CreateRoot(EffectSpec.Create("api18.isolated.sequence", playerId: 1));
         }
-        [TestCase("build")][TestCase("deploy")][TestCase("dispatch")][TestCase("special")]
-        public void MainActionEffectGrantsOneAllowedActionWithoutOpeningASelection(string action)
+
+        private void DeclineOpen(GameState state)
+        {
+            var open = Open(state);
+            Assert.That(open, Is.Not.Null, "缺少待放弃的开放交互。");
+            var engine = new EffectTreeExecutor(state, Registry);
+            Assert.That(engine.TrySubmitInteraction(open.GetStableInteractionId(), open.AnsweringPlayerId, open.StateRevision,
+                NormalizedValue.CreateBoolean(false), out string reason), Is.True, reason);
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+        }
+
+        [Test]
+        public void ImmediateMainActionOpensEntrySelectionCancelsBackToEntryAndExecutesNestedDeploy()
+        {
+            var state = State();
+            int before = state.FindPlayer(1).RemainingMainActionsThisTurn;
+            int supplyBefore = state.FindPlayer(1).InfluenceSupply;
+            var engine = new EffectTreeExecutor(state, Registry);
+            string root = engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
+                Object("player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
+                    "allowedActionTypes", Strings(new[] { "deploy", "build", "dispatch", "move_city" })), 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+
+            var entry = Open(state);
+            Assert.That(entry, Is.Not.Null);
+            Assert.That(entry.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(entry.AllowDecline, Is.True);
+            Assert.That(entry.CandidateIds, Is.EquivalentTo(new[] { "deploy", "build", "dispatch", "move_city" }));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before));
+
+            // 1) 点进部署后取消 -> 自动退回主页入口选择
+            Answer(state, "deploy");
+            var placeReq = Open(state);
+            Assert.That(placeReq.InteractionTypeId, Is.EqualTo("effect.influence.place.target"));
+            Assert.That(placeReq.AllowDecline, Is.True);
+            DeclineOpen(state);
+
+            var returnedAfterDeploy = Open(state);
+            Assert.That(returnedAfterDeploy, Is.Not.Null);
+            Assert.That(returnedAfterDeploy.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(state.FindPlayer(1).InfluenceSupply, Is.EqualTo(supplyBefore));
+
+            // 2) 供应区为空时点进建设 -> 无合法目标自动退回主页入口选择
+            Answer(state, "build");
+            var returnedAfterEmptyBuild = Open(state);
+            Assert.That(returnedAfterEmptyBuild, Is.Not.Null);
+            Assert.That(returnedAfterEmptyBuild.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+
+            // 3) 地图上无自己影响力时点进调度 -> 自动退回主页入口选择
+            Answer(state, "dispatch");
+            var returnedAfterEmptyDispatch = Open(state);
+            Assert.That(returnedAfterEmptyDispatch, Is.Not.Null);
+            Assert.That(returnedAfterEmptyDispatch.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+
+            // 4) 跨存读档恢复后再选择部署并完成
+            state = Recover(state, "即时主要行动取消后退回入口");
+            Answer(state, "deploy");
+            var target = Open(state).CandidateIds.First();
+            Answer(state, target);
+
+            var node = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root);
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("completed"));
+            Assert.That(Value(node.NormalizedResult, "executed").BooleanValue, Is.True);
+            Assert.That(Text(node.NormalizedResult, "actionType"), Is.EqualTo("deploy"));
+            Assert.That(state.FindPlayer(1).InfluenceSupply, Is.EqualTo(supplyBefore - 1));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before));
+            Assert.That(state.EffectRuntime.InteractionRequests.Any(i => i.Status == "open"), Is.False);
+        }
+
+        [Test]
+        public void ImmediateMainActionBuildAndDispatchCancelReturnToEntryWithoutConsumingBudget()
+        {
+            var state = State();
+            // 预先放 1 张设施卡到公共设施供应格，并在地图放 1 枚玩家 1 的影响力，确保 build 与 dispatch 均打开交互
+            var deckFacility = state.ItemZones.Items.First(i => i.TypeId == "core.facility_card");
+            Transfer(state, Leg(state, deckFacility.ItemId, FindZone(state, "facility_supply_0").ZoneId, insertion: "top"));
+            OwnInfluence(state);
+
+            int before = state.FindPlayer(1).RemainingMainActionsThisTurn;
+            var engine = new EffectTreeExecutor(state, Registry);
+            string root = engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
+                Object("player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
+                    "allowedActionTypes", Strings(new[] { "build", "dispatch", "deploy" })), 1));
+            Assert.That(engine.RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+
+            // 1) 点进建设 -> 打开 facility.build.normal -> 取消 -> 自动退回主页入口
+            Answer(state, "build");
+            var buildReq = Open(state);
+            Assert.That(buildReq.InteractionTypeId, Is.EqualTo(FacilitySelectionEffectExecutor.NormalBuildInteractionType));
+            Assert.That(buildReq.AllowDecline, Is.True);
+            DeclineOpen(state);
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+
+            // 2) 点进调度 -> 打开 effect.influence.move.source -> 首次移动直接取消 -> 一步自动退回主页入口
+            Answer(state, "dispatch");
+            var dispatchReq = Open(state);
+            Assert.That(dispatchReq.InteractionTypeId, Is.EqualTo(InfluenceDispatchActionEffectExecutor.SourceInteractionTypeId));
+            Assert.That(dispatchReq.AllowDecline, Is.True);
+            DeclineOpen(state);
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+
+            // 3) 放弃本次即时主要行动 -> 正常收口，不扣回合预算
+            DeclineOpen(state);
+            var node = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root);
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("declined"));
+            Assert.That(Value(node.NormalizedResult, "executed").BooleanValue, Is.False);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before));
+        }
+
+        [Test]
+        public void ImmediateMainActionCanBeDeclinedAtEntryWithoutConsumingBudget()
         {
             var state = State();
             int before = state.FindPlayer(1).RemainingMainActionsThisTurn;
             var engine = new EffectTreeExecutor(state, Registry);
             string root = engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
                 Object("player", NormalizedValue.CreateString("1"), "executionMode", NormalizedValue.CreateString("immediate"),
-                    "allowedActionTypes", Strings(new[] { action })), 1));
+                    "allowedActionTypes", Strings(new[] { "deploy", "build" })), 1));
             Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
+            Assert.That(Open(state).InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+
+            DeclineOpen(state);
             var node = state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root);
-            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("completed"));
+            Assert.That(node.Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(Text(node.NormalizedResult, "outcome"), Is.EqualTo("declined"));
             Assert.That(Value(node.NormalizedResult, "executed").BooleanValue, Is.False);
-            Assert.That(node.ChildEffectIds, Is.Empty);
-            Assert.That(state.EffectRuntime.InteractionRequests.Any(q => q.Status == "open"), Is.False);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before + 1));
-            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes, Is.EqualTo(new[] { action }));
-            state = Recover(state, "主要行动额度已授予_" + action);
-            Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Faulted, Is.False);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before + 1));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(before));
         }
-        [Test]
-        public void EarlierImmediateExecutorCannotResumeUnderTheNewResultContract()
+
+        [TestCase("1.0.0")][TestCase("2.0.0")]
+        public void EarlierImmediateExecutorCannotResumeUnderTheNewResultContract(string legacyVersion)
         {
             var state = State(); var engine = new EffectTreeExecutor(state, Registry);
             string root = engine.CreateRoot(EffectSpec.Create(LuaDomainEffectTypeIds.ExecuteMainAction,
@@ -74,37 +184,65 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(engine.RunUntilQuiescent().Faulted, Is.False);
             var raw = JObject.Parse(HostRecoveryService.SerializeArchive(HostRecoveryService.CreateArchive(state)));
             var node = raw["Snapshot"]["State"]["EffectRuntime"]["EffectNodes"].Single(n => (string)n["EffectId"] == root);
-            node["DefinitionVersion"] = "1.0.0"; string before = raw.ToString();
+            node["DefinitionVersion"] = legacyVersion; string before = raw.ToString();
             var result = HostRecoveryService.RecoverJson(before, Registry);
             Assert.That(result.Succeeded, Is.False); Assert.That(result.Diagnostic, Does.Contain("immediate_main_action_version_unsupported")); Assert.That(raw.ToString(), Is.EqualTo(before));
-            artifacts.WriteLabeledText("旧即时执行版本明确拒绝", result.Diagnostic);
+            artifacts.WriteLabeledText("旧即时执行版本明确拒绝_" + legacyVersion, result.Diagnostic);
         }
-        [TestCase(false)][TestCase(true)]
-        public void FormalGrantsCompleteBeforeRewardKeepFalseLockAndRecoverOnce(bool restricted)
+
+        [Test]
+        public void SourceStoneIndustrialHubStillGrantsMainActionBudgetAndRecovers()
         {
             var state = State(); state.FindPlayer(1).RemainingMainActionsThisTurn = 1;
             CityStyleSpecialActionEffectExecutor.RegisterPrimitives(Registry);
-            string path = restricted ? "lua/city_styles/city_style_pioneer_command_hub.special.lua" : "lua/city_styles/source_stone_industrial_hub.lua";
-            string root = Body(state, Formal(path, state)); var engine = new EffectTreeExecutor(state, Registry);
+            string root = Body(state, Formal("lua/city_styles/source_stone_industrial_hub.lua", state));
+            var engine = new EffectTreeExecutor(state, Registry);
             for (int i = 0; i < 80 && !state.EffectRuntime.EffectNodes.Any(n => n.EffectTypeId == CityStyleSpecialActionEffectTypeIds.GrantMainActions && n.Status == EffectNodeStatus.Completed); i++)
                 Assert.That(engine.Advance(), Is.True, engine.LastDiagnostic);
             var grant = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == CityStyleSpecialActionEffectTypeIds.GrantMainActions);
-            Assert.That(grant.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(grant.NormalizedResult.IntegerValue, Is.EqualTo(restricted ? 1 : 2));
+            Assert.That(grant.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(grant.NormalizedResult.IntegerValue, Is.EqualTo(2));
             Assert.That(state.FindPlayer(1).Score, Is.Zero); Assert.That(state.EffectRuntime.InteractionRequests, Is.Empty);
-            state = Recover(state, "正式额度已发后续未执行");
+            state = Recover(state, "源石工业枢纽额度已发后续未执行");
             Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Completed, Is.True);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(restricted ? 2 : 3));
-            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.EqualTo(restricted ? 1 : 0));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(3));
+            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
             Assert.That(state.FindPlayer(1).CharacterCardLockedThisTurn, Is.False); Assert.That(state.FindPlayer(1).Score, Is.EqualTo(1));
-            Assert.That(state.CharacterActionRoundPermissions.Count, Is.EqualTo(restricted ? 1 : 0));
-            if (restricted) Assert.That(state.CharacterActionRoundPermissions.Single().ExpiresActionRoundSequence, Is.EqualTo(1));
             Assert.That(state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root).Status, Is.EqualTo(EffectNodeStatus.Completed));
-            state = Recover(state, "正式额度正文全部完成"); Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Completed, Is.True);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(restricted ? 2 : 3)); Assert.That(state.FindPlayer(1).Score, Is.EqualTo(1));
-            new YC.Domain.Rules.MainActionBudgetService().EndActionTurn(state, 1);
-            new YC.Domain.Rules.MainActionBudgetService().ResetForNewActionTurn(state, 1);
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1)); Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
         }
+
+        [Test]
+        public void FormalPioneerCommandHubGrantsDoubleUseThenExecutesImmediateNonSpecialActionBeforeLaterEffects()
+        {
+            var state = State(); state.FindPlayer(1).RemainingMainActionsThisTurn = 1;
+            CityStyleSpecialActionEffectExecutor.RegisterPrimitives(Registry);
+            string root = Body(state, Formal("lua/city_styles/city_style_pioneer_command_hub.special.lua", state));
+            Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
+
+            // 应已先赋予双效规则，并停在即时非特殊主要行动入口选择，尚未执行后续探针加分
+            Assert.That(state.CharacterActionRoundPermissions.Count, Is.EqualTo(1));
+            Assert.That(state.CharacterActionRoundPermissions.Single().ExpiresActionRoundSequence, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).Score, Is.Zero);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.EffectRuntime.EffectNodes.Any(n => n.EffectTypeId == CityStyleSpecialActionEffectTypeIds.GrantMainActions), Is.False);
+
+            var entry = Open(state);
+            Assert.That(entry, Is.Not.Null);
+            Assert.That(entry.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(entry.CandidateIds, Is.EquivalentTo(new[] { "deploy", "dispatch", "explore", "move_city", "build" }));
+
+            state = Recover(state, "拓荒指挥中枢待选即时主要行动");
+            Answer(state, "deploy");
+            Answer(state, Open(state).CandidateIds.First());
+
+            Assert.That(state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root).Status, Is.EqualTo(EffectNodeStatus.Completed));
+            Assert.That(state.FindPlayer(1).Score, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).CharacterCardLockedThisTurn, Is.False);
+            var action = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction);
+            Assert.That(Text(action.NormalizedResult, "outcome"), Is.EqualTo("completed"));
+            Assert.That(Value(action.NormalizedResult, "executed").BooleanValue, Is.True);
+        }
+
         [Test]
         public void GrantBatchesPreserveAllowedTypesAcrossRecoveryAndSpendMostRestrictedMatch()
         {
@@ -152,8 +290,9 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(CityStyleSpecialActionEffectExecutor.ValidateGrantArguments(Object("amount", NormalizedValue.CreateInteger(1),
                 "allowedActionTypes", Strings(new[] { "deploy", "bogus" }))), Is.EqualTo("main_action_restriction_invalid"));
         }
+
         [Test]
-        public void FormalCommercialRewardThenGrantsRestrictedActionBeforeLaterEffects()
+        public void FormalCommercialRewardThenExecutesImmediateRestrictedActionBeforeLaterEffects()
         {
             var state = State(); state.FindPlayer(1).RemainingMainActionsThisTurn = 1;
             int gold = state.FindPlayer(1).Resources.GoldVoucher;
@@ -161,20 +300,28 @@ namespace YC.Tests.EditMode.ExpansionRules
             Assert.That(new EffectTreeExecutor(state, Registry).RunUntilQuiescent().Faulted, Is.False, state.EffectRuntime.LastFaultMessage);
             Assert.That(Open(state).CandidateIds, Is.EquivalentTo(new[] { "GoldVoucher", "Originium", "Iron", "OriginiumShard" })); Answer(state, "GoldVoucher");
             Assert.That(state.FindPlayer(1).Resources.GoldVoucher, Is.EqualTo(gold + 4));
+
+            // 应进入即时主要行动选择，后续探针加分尚未执行，也不增加额外回合预算
+            Assert.That(state.FindPlayer(1).Score, Is.Zero);
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+            var entry = Open(state);
+            Assert.That(entry, Is.Not.Null);
+            Assert.That(entry.InteractionTypeId, Is.EqualTo(LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction));
+            Assert.That(entry.CandidateIds, Is.EquivalentTo(new[] { "deploy", "dispatch", "explore", "move_city", "build" }));
+
+            state = Recover(state, "商业区奖励已获待执行即时主要行动");
+            Answer(state, "deploy");
+            Answer(state, Open(state).CandidateIds.First());
+
             Assert.That(state.EffectRuntime.InteractionRequests.Any(q => q.Status == "open"), Is.False);
             Assert.That(state.EffectRuntime.EffectNodes.Single(n => n.EffectId == root).Status, Is.EqualTo(EffectNodeStatus.Completed));
             Assert.That(state.FindPlayer(1).Score, Is.EqualTo(1));
             var probe = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == ResourceEffectTypeIds.GainScore);
             Assert.That(probe.Status, Is.EqualTo(EffectNodeStatus.Completed)); Assert.That(Number(probe.NormalizedResult, "amount"), Is.EqualTo(1));
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2)); Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
-            Assert.That(state.FindPlayer(1).MainActionBudgetBatches.Last().AllowedActionTypes, Is.EquivalentTo(new[] { "deploy", "dispatch", "explore", "move_city", "build" }));
+            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(1));
+            Assert.That(state.FindPlayer(1).CompletedMainActionsThisTurn, Is.Zero);
             var action = state.EffectRuntime.EffectNodes.Single(n => n.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction);
-            Assert.That(Text(action.NormalizedResult, "outcome"), Is.EqualTo("completed")); Assert.That(Value(action.NormalizedResult, "executed").BooleanValue, Is.False);
-            state = Recover(state, "商业区额度已授予");
-            Assert.That(state.FindPlayer(1).RemainingMainActionsThisTurn, Is.EqualTo(2));
-            new MainActionBudgetService().SpendCompletedMainAction(state, 1, "build");
-            Assert.That(state.FindPlayer(1).RestrictedMainActionsThisTurn, Is.Zero);
-            Assert.That(new MainActionBudgetService().ValidateCanSpendSpecial(state, 1).IsValid, Is.True);
+            Assert.That(Text(action.NormalizedResult, "outcome"), Is.EqualTo("completed")); Assert.That(Value(action.NormalizedResult, "executed").BooleanValue, Is.True);
         }
     }
 }

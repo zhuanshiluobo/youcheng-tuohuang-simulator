@@ -313,13 +313,35 @@ namespace YC.Presentation
                     stackObject.GetComponent<FacilitySupplyStackLayout>().Configure(cards, artwork == null ? 0f : artwork.rect.width, supplySlotTemplate.rect.width);
                 }
             }
-            else foreach (var option in model.Options)
+            else foreach (var option in FacilityCardDisplayOrder.SortOptions(definitionState, visibleItems, model.Options))
             {
                 var id = option.FacilityId;
                 var slot = Instantiate(supplySlotTemplate, candidates, false); slot.gameObject.SetActive(true);
                 generated.Add(slot.gameObject);
-                var card = Card(id, option.DefinitionId, slot, !placing && id == selectedId, placing ? (Action)null : () => selectCard(id));
-                YC.PlayerJourney.PlayerAutomationId.Attach(card.Button.gameObject, "build.candidate." + id);
+                var layers = ResolveSupplyLayers(option);
+                if (layers.Length > 1)
+                {
+                    var stackObject = new GameObject("FacilitySupplyLayers", typeof(RectTransform), typeof(FacilitySupplyStackLayout));
+                    stackObject.transform.SetParent(slot, false); generated.Add(stackObject);
+                    var cards = new List<FacilityEffectCardView>(layers.Length);
+                    foreach (var layer in layers)
+                    {
+                        bool top = layer.ItemId == id;
+                        cards.Add(Card(layer.ItemId, layer.DefinitionId, stackObject.transform, top && !placing && id == selectedId,
+                            !top || placing ? (Action)null : () => selectCard(id)));
+                    }
+                    foreach (var card in cards.AsEnumerable().Reverse())
+                    {
+                        card.transform.SetAsLastSibling();
+                        YC.PlayerJourney.PlayerAutomationId.Attach(card.Button.gameObject, "build.candidate." +
+                            layers[cards.IndexOf(card)].ItemId);
+                    }
+                    var artwork = catalog.GetFacility(layers[0].DefinitionId);
+                    stackObject.GetComponent<FacilitySupplyStackLayout>().Configure(cards, artwork == null ? 0f : artwork.rect.width, supplySlotTemplate.rect.width);
+                    continue;
+                }
+                var cardView = Card(id, option.DefinitionId, slot, !placing && id == selectedId, placing ? (Action)null : () => selectCard(id));
+                YC.PlayerJourney.PlayerAutomationId.Attach(cardView.Button.gameObject, "build.candidate." + id);
             }
             for (var i = 0; i < citySlots.Length; i++)
             {
@@ -420,6 +442,25 @@ namespace YC.Presentation
             var frame = GameplayHudFrame.Active;
             if (frame != null) frame.ReleasePage(gameObject);
             gameObject.SetActive(false);
+        }
+
+        private ItemInstanceState[] ResolveSupplyLayers(BuildFacilityOptionQueryResult option)
+        {
+            if (option == null || visibleItems?.Zones == null || visibleItems.Orders == null || visibleItems.Items == null)
+                return Array.Empty<ItemInstanceState>();
+            var zoneId = option.SourceZoneId;
+            if (string.IsNullOrEmpty(zoneId))
+                zoneId = visibleItems.Items.FirstOrDefault(value => value != null && value.ItemId == option.FacilityId)?.ZoneId;
+            if (string.IsNullOrEmpty(zoneId)) return Array.Empty<ItemInstanceState>();
+            var zone = visibleItems.Zones.Find(value => value?.Zone?.ZoneId == zoneId)?.Zone;
+            if (zone == null || zone.TemplateId != FacilityLayerQuery.SupplyTemplate) return Array.Empty<ItemInstanceState>();
+            var order = visibleItems.Orders.FirstOrDefault(value => value != null && value.ZoneId == zone.ZoneId);
+            if (order?.ItemIds == null || order.ItemIds.Count == 0 || order.ItemIds[0] != option.FacilityId)
+                return Array.Empty<ItemInstanceState>();
+            return order.ItemIds
+                .Select(itemId => visibleItems.Items.FirstOrDefault(value => value != null && value.ItemId == itemId && value.ZoneId == zone.ZoneId))
+                .Where(value => value != null)
+                .ToArray();
         }
 
         private static bool CanUseBuildPayment(BuildFacilityDraftViewModel model, string mode)

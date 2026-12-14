@@ -326,7 +326,7 @@ return function(ctx)
       end
       local pairsCount = (adjCount - (adjCount % 2)) / 2
       if pairsCount > 0 then
-        return { Effect.GainResource({ recipient = { playerId = S.owner }, resourceType = 'gold_voucher', amount = pairsCount * 3 }) }
+        return { Effect.GainResource({ recipient = { playerId = S.owner }, resourceType = 'gold_voucher', amount = pairsCount * 2 }) }
       end
       return {}
     end

@@ -1,0 +1,178 @@
+{
+  "definitionId": "diy.operator_cards.flametail",
+  "contentType": "character",
+  "version": "1.0.0",
+  "displayName": "焰尾",
+  "expansionId": "diy.operator_cards.operators",
+  "replaces": null,
+  "artwork": "artwork/characters/flametail.png",
+  "tags": [],
+  "playerMarkerZones": [],
+  "itemTypeId": "core.operator_card",
+  "cardZones": [],
+  "abilities": [
+    {
+      "abilityId": "diy.operator_cards.flametail.strategy",
+      "mode": "strategy",
+      "skillType": "normal",
+      "subscriptionId": "content.diy.operator_cards.flametail.strategy",
+      "script": "lua/characters/flametail.strategy.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:flametail.strategy",
+          "arguments": []
+        }
+      }
+    },
+    {
+      "abilityId": "diy.operator_cards.flametail.tactic",
+      "mode": "tactic",
+      "skillType": "persistent",
+      "subscriptionId": "content.diy.operator_cards.flametail.tactic",
+      "script": "lua/characters/flametail.tactic.lua",
+      "version": "1.0.0",
+      "completionHandlerId": "",
+      "cleanupScript": "",
+      "hasSpecialZone": false,
+      "specialZoneId": "",
+      "observedEvents": [
+        "CharacterUseFinished"
+      ],
+      "observerSubjectPolicy": "self",
+      "presentation": {
+        "description": {
+          "key": "diy.operator_cards:flametail.tactic",
+          "arguments": []
+        }
+      }
+    }
+  ],
+  "data": {
+    "templateId": "diy.operator_cards.flametail",
+    "cardId": "diy.operator_cards.flametail",
+    "name": "焰尾",
+    "acquisitionRole": "operator_deck",
+    "instanceTypeId": "core.operator_card",
+    "strategyAbilityId": "diy.operator_cards.flametail.strategy",
+    "tacticAbilityId": "diy.operator_cards.flametail.tactic",
+    "strategyName": "迅敏直觉",
+    "tacticName": "红松骑士团",
+    "playerDetails": [
+      {
+        "abilityId": "diy.operator_cards.flametail.tactic",
+        "displayCategory": "PlayerEffect",
+        "activation": "Subscription",
+        "storageLocalZoneIds": [],
+        "includeCoverSlots": false,
+        "displayName": "焰尾",
+        "effectTextRef": {
+          "key": "diy.operator_cards:flametail.tactic.detail"
+        }
+      }
+    ]
+  },
+  "abilitySources": [
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.flametail.use",
+      "kind": "quick",
+      "handlerRef": "host.character.use",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_covered",
+      "effectiveZones": [
+        "core.zone.character_covered"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.flametail",
+      "actions": [
+        {
+          "actionId": "diy.operator_cards.flametail.use",
+          "entryKind": "quick",
+          "bodyHandlerRef": "host.character.use",
+          "entryCostRef": "",
+          "entryAfterEffectsRef": "",
+          "usageTrackId": "",
+          "lifecyclePolicy": "position",
+          "lockPolicy": "none",
+          "sortOrder": 0,
+          "presentationRef": "diy.operator_cards.flametail",
+          "presentation": {
+            "name": {
+              "key": "core:action.character.use.name",
+              "arguments": [
+                {
+                  "name": "card",
+                  "kind": "definition",
+                  "value": {
+                    "kind": "stable_reference",
+                    "referenceType": "definition",
+                    "referenceId": "diy.operator_cards.flametail"
+                  }
+                }
+              ]
+            },
+            "description": {
+              "key": "core:action.character.use.description"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.flametail.tactic",
+      "kind": "event",
+      "handlerRef": "content.diy.operator_cards.flametail.tactic",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "character_subscription",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_persistent"
+      ],
+      "activeFaceId": "",
+      "observedEvents": [],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.flametail.tactic",
+      "actions": []
+    },
+    {
+      "protocolVersion": 1,
+      "abilityId": "diy.operator_cards.flametail.strategy.observe",
+      "kind": "event",
+      "handlerRef": "diy.operator_cards.flametail.strategy.observe",
+      "declarationVersion": "1.0.0",
+      "authorizationPolicy": "controller",
+      "effectiveZones": [
+        "core.zone.character_covered",
+        "core.zone.character_hand",
+        "core.zone.character_discard",
+        "core.zone.character_persistent"
+      ],
+      "observedEvents": [
+        "InfluenceRemoved",
+        "InfluenceReplaced"
+      ],
+      "queryKinds": [],
+      "allowedOperations": [],
+      "presentationRef": "diy.operator_cards.flametail.strategy",
+      "actions": []
+    }
+  ],
+  "abilityHandlers": [
+    {
+      "handlerId": "diy.operator_cards.flametail.strategy.observe",
+      "version": "1.0.0",
+      "script": "lua/characters/flametail.strategy.lua",
+      "completionHandlerId": "diy.operator_cards.flametail.strategy.observe.completed"
+    }
+  ]
+}

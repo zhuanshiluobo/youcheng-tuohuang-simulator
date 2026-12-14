@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "recipeId": "diy.operator_cards.thick_deck",
+  "expansionId": "diy.operator_cards.operators",
+  "applicableModes": [
+    "diy.operator_cards.rhodes_island"
+  ],
+  "entries": [
+    {
+      "entryId": "diy.operator_cards.deck.aak",
+      "definitionId": "diy.operator_cards.aak",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.fartooth",
+      "definitionId": "diy.operator_cards.fartooth",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.warfarin",
+      "definitionId": "diy.operator_cards.warfarin",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.logos",
+      "definitionId": "diy.operator_cards.logos",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.astgenne",
+      "definitionId": "diy.operator_cards.astgenne",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.vina_victoria",
+      "definitionId": "diy.operator_cards.vina_victoria",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.silverash_the_reignfrost",
+      "definitionId": "diy.operator_cards.silverash_the_reignfrost",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.nasti",
+      "definitionId": "diy.operator_cards.nasti",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.amiya",
+      "definitionId": "diy.operator_cards.amiya",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.hoolheyak",
+      "definitionId": "diy.operator_cards.hoolheyak",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.saria",
+      "definitionId": "diy.operator_cards.saria",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.flametail",
+      "definitionId": "diy.operator_cards.flametail",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    },
+    {
+      "entryId": "diy.operator_cards.deck.ptilopsis",
+      "definitionId": "diy.operator_cards.ptilopsis",
+      "quantity": 1,
+      "initialZoneRole": "operator_deck"
+    }
+  ]
+}

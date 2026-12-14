@@ -232,7 +232,7 @@
         "faceId": "V5A",
         "sourceId": "V5A",
         "artwork": "artwork/magallan/entrepreneurs/V5A.png",
-        "artworkSha256": "e0aea5949393b308a7cf65fb335a435455b17eaf1992603daf2a13e69032a058",
+        "artworkSha256": "995556c3a5fe407934312f229f2d365f5c992e6311faf972384525ef52639d7f",
         "displayOrder": 0,
         "ruleRefs": [
           "diy.entrepreneur.magallan.face.V5A"

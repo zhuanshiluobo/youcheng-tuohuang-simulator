@@ -48,6 +48,10 @@
       "parameters": {},
       "template": "选择高亮航道。"
     },
+    "core:interaction.main_action.select_entry": {
+      "parameters": {},
+      "template": "请点击右侧行动按钮选择要执行的主要行动，或点击结束行动放弃。"
+    },
     "core:interaction.effect.optional": {
       "parameters": {},
       "template": "选择是否执行本次效果。"

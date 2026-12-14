@@ -156,6 +156,9 @@ namespace YC.Domain.Effects
             if (stage == "awaiting_target")
             {
                 var answer = context.GetLatestInteractionAnswer();
+                if (CanCancelTarget(context) && answer != null &&
+                    answer.Kind == NormalizedValueKind.Boolean && !answer.BooleanValue)
+                    return EffectStepResult.Failed("player_cancelled");
                 if (answer != null && answer.Kind == NormalizedValueKind.Array && answer.Items.Count == 1) answer = answer.Items[0];
                 targetLocationId = answer == null ? "" : answer.Kind == NormalizedValueKind.StableReference ? answer.ReferenceId : answer.StringValue;
                 if (!QueryTargets(context, waiveBaseCost, policy).Contains(targetLocationId))
@@ -174,6 +177,7 @@ namespace YC.Domain.Effects
                     InteractionTypeId = TargetInteractionTypeId, AnsweringPlayerId = context.Node.PlayerId,
                     Visibility = "owner", PromptKey = "city_move.choose_target", MinSelections = 1, MaxSelections = 1,
                     AnswerSchema = "candidate_id",
+                    AllowDecline = CanCancelTarget(context),
                     Presentation = new GameplayInteractionPresentation { Prompt = new GameplayTextRef("core:interaction.map.city_move") }
                 };
                 interaction.CandidateIds.AddRange(targets);
@@ -427,6 +431,13 @@ namespace YC.Domain.Effects
             if (!context.TryAttachDeferredResponseDependenciesOnWorking(dependencies))
                 throw new KernelException("city_move_response_dependency_invalid", "城市移动无法等待已登记的响应。");
             return true;
+        }
+
+        private static bool CanCancelTarget(EffectExecutionContext context)
+        {
+            if (context?.Node == null || string.IsNullOrEmpty(context.Node.ParentEffectId)) return false;
+            var parent = context.State.EffectRuntime.EffectNodes.Find(n => n.EffectId == context.Node.ParentEffectId);
+            return parent != null && parent.EffectTypeId == LuaDomainEffectTypeIds.ExecuteMainAction;
         }
 
         private ValidationResult Validate(GameState state, int playerId, string targetLocationId, bool waiveBaseCost, string sourceEffectId = "", string destinationPurpose = "")
