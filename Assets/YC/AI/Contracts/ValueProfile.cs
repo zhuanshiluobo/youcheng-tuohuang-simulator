@@ -95,6 +95,44 @@ namespace YC.AI.Contracts
         public TacticalFormulaParams FormulaTuning = new TacticalFormulaParams();
         /// <summary>当前生效的企业家第三层专属调节参数（仅企业家模式运行时解析赋值；DIY 企业家自动回退 default）。</summary>
         public EntrepreneurLayer3Params ActiveEntrepreneurTuning;
+        /// <summary>当前规则环境激活的按企业策略调节字典与企业双留协同矩阵（DIY 企业自动回退 default / 0）。</summary>
+        public Dictionary<string, EnterpriseStrategyOverlay> ActiveEnterpriseProfiles;
+        public Dictionary<string, double> ActiveEnterprisePairSynergies;
+        /// <summary>当前规则环境激活的按城市样式策略调节字典（DIY 城市样式自动回退 default）。</summary>
+        public Dictionary<string, CityStyleStrategyOverlay> ActiveCityStyleProfiles;
+        /// <summary>当前席位已合成的企业策略加权叠加摘要（无企业时为 null）。</summary>
+        public EnterpriseStrategyOverlay ActiveSeatEnterpriseOverlay;
+        /// <summary>当前席位已合成的主攻城市样式策略叠加摘要（无主攻样式时为 null）。</summary>
+        public CityStyleStrategyOverlay ActiveSeatCityStyleOverlay;
+
+        public EnterpriseStrategyOverlay ResolveEnterpriseOverlay(string enterpriseDefId)
+        {
+            var dict = ActiveEnterpriseProfiles;
+            if (dict == null || dict.Count == 0) return null;
+            if (!string.IsNullOrEmpty(enterpriseDefId) && dict.TryGetValue(enterpriseDefId, out var ov))
+                return ov;
+            dict.TryGetValue("default", out var defOv);
+            return defOv;
+        }
+
+        public double ResolveEnterprisePairSynergy(string defA, string defB)
+        {
+            if (ActiveEnterprisePairSynergies == null || string.IsNullOrEmpty(defA) || string.IsNullOrEmpty(defB) ||
+                string.Equals(defA, defB, StringComparison.Ordinal))
+                return 0.0;
+            string key = string.CompareOrdinal(defA, defB) < 0 ? (defA + "|" + defB) : (defB + "|" + defA);
+            return ActiveEnterprisePairSynergies.TryGetValue(key, out double syn) ? syn : 0.0;
+        }
+
+        public CityStyleStrategyOverlay ResolveCityStyleOverlay(string cityStyleId)
+        {
+            var dict = ActiveCityStyleProfiles;
+            if (dict == null || dict.Count == 0) return null;
+            if (!string.IsNullOrEmpty(cityStyleId) && dict.TryGetValue(cityStyleId, out var ov))
+                return ov;
+            dict.TryGetValue("default", out var defOv);
+            return defOv;
+        }
         /// <summary>
         /// 按规则环境分流的参数叠加层（键：core / enterprise / infected / entrepreneur）。
         /// 仅覆盖二/三层动态曲线、姿态与策略参数，100% 共享第一层静态 ReferencePrices 与 EffectReferenceValues。
@@ -284,6 +322,8 @@ namespace YC.AI.Contracts
         public double FacilityDirectVpSlotBonus = 4.50;
         public double ZeroVpSlotScarcityPenalty = 5.50;
         public double ExcessGoldBuildLiquidationScale = 1.00;
+        public double GoldToScoreOutletCostRatio = 0.62;
+        public double EnterpriseEmptyLv1LookaheadBoost = 4.50;
 
         public TacticalFormulaParams Clone() => (TacticalFormulaParams)MemberwiseClone();
     }
@@ -307,6 +347,41 @@ namespace YC.AI.Contracts
         public RouteOverlaySpec CampOverlay;
         public StrategicTuningParams StrategicTuning;
         public TacticalFormulaParams FormulaTuning;
+        /// <summary>按企业 definitionId 调整选企、升级重心、特效倍率、后期金券/矿产曲线、建设驱动、路线与变现激进度的条件策略层（DIY 回退 default）。</summary>
+        public Dictionary<string, EnterpriseStrategyOverlay> EnterpriseStrategyProfiles = new Dictionary<string, EnterpriseStrategyOverlay>(StringComparer.Ordinal);
+        /// <summary>企业双留开局与双轨协同加值矩阵（键按字典序 "defA|defB" 存储，未命中默认 0）。</summary>
+        public Dictionary<string, double> EnterprisePairSynergies = new Dictionary<string, double>(StringComparer.Ordinal);
+        /// <summary>按城市样式 cityStyleId 调整主攻锁定优先级、宣告紧迫度、样式特殊行动权重、摆图节奏与路线倾向的条件策略层（DIY 回退 default）。</summary>
+        public Dictionary<string, CityStyleStrategyOverlay> CityStyleStrategyProfiles = new Dictionary<string, CityStyleStrategyOverlay>(StringComparer.Ordinal);
+    }
+
+    [Serializable]
+    public sealed class EnterpriseStrategyOverlay
+    {
+        public string EnterpriseId = string.Empty;
+        public double DraftPreferenceBias = 0.0;
+        public double UpgradeFocusBias = 0.0;
+        public double SpecialPriorityMult = 1.0;
+        public double LateGoldCurveDelta = 0.0;
+        public double BasicResourceCurveDelta = 0.0;
+        public double FacilityBuildDriveDelta = 0.0;
+        public double RouteRedZoneBiasDelta = 0.0;
+        public double SaleAggressionMult = 1.0;
+
+        public EnterpriseStrategyOverlay Clone() => (EnterpriseStrategyOverlay)MemberwiseClone();
+    }
+
+    [Serializable]
+    public sealed class CityStyleStrategyOverlay
+    {
+        public string CityStyleId = string.Empty;
+        public double TargetPlanPriorityBias = 0.0;
+        public double DeclarationUrgencyMult = 1.0;
+        public double SpecialActionPriorityMult = 1.0;
+        public double BoardBuildTempoDelta = 0.0;
+        public double RouteRedZoneBiasDelta = 0.0;
+
+        public CityStyleStrategyOverlay Clone() => (CityStyleStrategyOverlay)MemberwiseClone();
     }
 
     /// <summary>

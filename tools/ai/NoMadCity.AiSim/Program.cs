@@ -779,15 +779,36 @@ namespace NoMadCity.AiSim
                     var entProj = YC.Domain.Rules.EntrepreneurContent.Project(st, GameStateViewer.Spectator);
                     var entByPlayer = (entProj?.Players ?? new List<YC.Domain.Rules.EntrepreneurPlayerView>())
                         .ToDictionary(p => p.PlayerId, p => p.DefinitionId ?? string.Empty);
+                    var specView = GameStateViewProjector.ProjectForSpectator(st);
+                    if (specView?.ItemZones?.Zones != null && specView.ItemZones.Items != null)
+                    {
+                        var dispZoneIds = new HashSet<string>(
+                            specView.ItemZones.Zones
+                                .Where(z => z?.Zone != null && z.Zone.TemplateId == "core.zone.enterprise_display")
+                                .Select(z => z.Zone.ZoneId),
+                            StringComparer.Ordinal);
+                        gameOut.PublicEnterprises = specView.ItemZones.Items
+                            .Where(it => it != null && dispZoneIds.Contains(it.ZoneId) && !string.IsNullOrEmpty(it.DefinitionId))
+                            .Select(it => it.DefinitionId)
+                            .Distinct(StringComparer.Ordinal)
+                            .OrderBy(x => x, StringComparer.Ordinal)
+                            .ToList();
+                    }
 
                     foreach (var pl in st.Players)
                     {
                         var fs = st.FinalScoring?.PlayerScores?.FirstOrDefault(x => x.PlayerId == pl.PlayerId);
                         entByPlayer.TryGetValue(pl.PlayerId, out string entId);
+                        var seatEnts = specView != null
+                            ? YC.AI.Valuation.EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(specView, pl.PlayerId)
+                                .Select(e => $"{e.DefId}:{e.Level}")
+                                .ToList()
+                            : new List<string>();
                         gameOut.Players.Add(new SeatScoreBreakdown
                         {
                             PlayerId = pl.PlayerId,
                             EntrepreneurId = entId ?? string.Empty,
+                            Enterprises = seatEnts,
                             TotalScore = fs != null ? fs.TotalScore : pl.Score,
                             BaseScore = fs?.BaseScore ?? 0,
                             RegionScore = fs?.RegionScore ?? 0,
@@ -1944,6 +1965,7 @@ namespace NoMadCity.AiSim
         {
             public int PlayerId;
             public string EntrepreneurId = string.Empty;
+            public List<string> Enterprises = new List<string>();
             public int TotalScore;
             public int BaseScore;
             public int RegionScore;
@@ -1969,6 +1991,7 @@ namespace NoMadCity.AiSim
             public int UncoveredValuations;
             public int FallbackCount;
             public List<int> WinnerPlayerIds = new List<int>();
+            public List<string> PublicEnterprises = new List<string>();
             public List<SeatScoreBreakdown> Players = new List<SeatScoreBreakdown>();
         }
 

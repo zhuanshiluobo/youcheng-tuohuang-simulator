@@ -383,6 +383,23 @@ namespace YC.AI.Valuation
                     includeActionBudget: summary.IncludesWholeActionBudget);
                 result.BaseNetValue = assetVal.BaseNetValue;
                 result.ConversionDelta = assetVal.ConversionDelta;
+
+                // 大额金券直兑分数出口（如约翰老妈 Lv4 支付 25G 换 3VP）：消耗的是超出建房刚需的溢出/专项金券池，按 GoldToScoreOutletCostRatio 封顶机会成本，避免高金券预期反过来否决兑分本身
+                if (useConversionCurve &&
+                    summary.SelfDelta.GoldVoucher <= -15 &&
+                    (summary.SelfDelta.Score > 0 || summary.SelfDelta.PureOriginium > 0) &&
+                    summary.SelfDelta.BuildFacilityCount <= 0)
+                {
+                    int paidGold = -summary.SelfDelta.GoldVoucher;
+                    double effGoldUnit = effectiveProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, r);
+                    double baseGoldUnit = effectiveProfile.GetBaseUnitPrice(AssetValueKind.GoldVoucher);
+                    double outletRatio = effectiveProfile.Profile?.FormulaTuning?.GoldToScoreOutletCostRatio ?? 0.62;
+                    double cappedOutletGoldUnit = Math.Min(effGoldUnit, baseGoldUnit * outletRatio);
+                    if (effGoldUnit > cappedOutletGoldUnit)
+                    {
+                        result.ConversionDelta += paidGold * (effGoldUnit - cappedOutletGoldUnit);
+                    }
+                }
             }
 
             // EvaluateDelta 默认不计行动预算；统一将效果内净补出来的动数按长期规划溢出动数用途的实际价值估算。

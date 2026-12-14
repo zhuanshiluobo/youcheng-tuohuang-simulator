@@ -376,6 +376,11 @@ namespace YC.AI.Valuation
             {
                 score += ScoreEntrepreneurEnterpriseComboSynergy(entFeat, inspectedFeat);
             }
+            var entOv = effVp.Profile?.ResolveEnterpriseOverlay(entDefId);
+            if (entOv != null)
+            {
+                score += entOv.DraftPreferenceBias;
+            }
             return score;
         }
 

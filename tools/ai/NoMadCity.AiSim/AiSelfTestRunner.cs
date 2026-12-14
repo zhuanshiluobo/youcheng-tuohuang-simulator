@@ -81,6 +81,7 @@ namespace NoMadCity.AiSim
             RunCase("layer3_all_entrepreneurs_independent_rhythm_plans", TestLayer3AllEntrepreneursIndependentRhythmPlans);
             RunCase("layer2_facility_entry_valuation_fixes", TestLayer2FacilityEntryValuationFixes);
             RunCase("entrepreneur_layer2_valuation_and_guards", TestEntrepreneurLayer2ValuationAndGuards);
+            RunCase("pure_originium_city_occupation_and_entry_unavailability_guards", TestPureOriginiumCityOccupationAndEntryUnavailabilityGuards);
 
             var payload = new
             {
@@ -4872,6 +4873,152 @@ return function(ctx) return {} end");
             var m13Cands = m13Adapter.EnumerateCandidates(m13BotObs, valueProfileService: vp);
             AssertTrue(!m13Cands.Any(c => c.Category == "build_facility" && c.EffectSummary != null && c.EffectSummary.IsOverlayBuild),
                 "Expected M13 overlay guard to skip overlay build candidates when player has 0 own influences on map");
+        }
+
+        private static void TestPureOriginiumCityOccupationAndEntryUnavailabilityGuards()
+        {
+            // 1. 验证嵌套设施入场良性不可执行状态递归放行，而 real_entry_failure 严格保留报错合同
+            var runtimeState = new GameState
+            {
+                GameId = "self-test-entry-unavailability",
+                EffectRuntime = new EffectRuntimeState
+                {
+                    EffectNodes = new List<EffectNodeRuntimeState>
+                    {
+                        new EffectNodeRuntimeState
+                        {
+                            EffectId = "leaf-benign",
+                            Status = EffectNodeStatus.Failed,
+                            FailureReason = "insufficient_items"
+                        },
+                        new EffectNodeRuntimeState
+                        {
+                            EffectId = "wrap-benign-1",
+                            Status = EffectNodeStatus.Failed,
+                            FailureReason = "facility_entry_child_failed",
+                            ChildEffectIds = new List<string> { "leaf-benign" }
+                        },
+                        new EffectNodeRuntimeState
+                        {
+                            EffectId = "wrap-benign-2",
+                            Status = EffectNodeStatus.Failed,
+                            FailureReason = "build_child_failed",
+                            ChildEffectIds = new List<string> { "wrap-benign-1" }
+                        },
+                        new EffectNodeRuntimeState
+                        {
+                            EffectId = "leaf-real-fault",
+                            Status = EffectNodeStatus.Failed,
+                            FailureReason = "real_entry_failure"
+                        },
+                        new EffectNodeRuntimeState
+                        {
+                            EffectId = "wrap-real-fault",
+                            Status = EffectNodeStatus.Failed,
+                            FailureReason = "build_child_failed",
+                            ChildEffectIds = new List<string> { "leaf-real-fault" }
+                        }
+                    }
+                }
+            };
+            AssertTrue(FacilityEntryEffectExecutor.IsBenignEntrySubtreeFailure(runtimeState, runtimeState.EffectRuntime.EffectNodes[2]),
+                "Nested benign entry unavailability (build_child_failed -> facility_entry_child_failed -> insufficient_items) must be treated as benign.");
+            AssertTrue(!FacilityEntryEffectExecutor.IsBenignEntrySubtreeFailure(runtimeState, runtimeState.EffectRuntime.EffectNodes[3]),
+                "Direct real_entry_failure must NEVER be treated as benign.");
+            AssertTrue(!FacilityEntryEffectExecutor.IsBenignEntrySubtreeFailure(runtimeState, runtimeState.EffectRuntime.EffectNodes[4]),
+                "Wrapped real_entry_failure must NEVER be treated as benign.");
+
+            // 2. 验证移动城市占领/锁死至纯源石矿点、禁止无脑驶离至纯源石矿点、禁止驻城脚下虚增采集收益
+            var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var mapQuery = new MapQueryService(map);
+            var spatial = new SpatialValuationService(mapQuery);
+            var vp = new ValueProfileService(ValueProfileFactory.CreateDefault("enterprise"));
+
+            // 场景 A：P1 城市在 E-02（普通 2 源石），相邻 E-03 已翻开至纯源石且有 P2/P3 两家对手落子分矿 -> 驶入 E-03 碾子锁矿应获得极高正空间收益
+            var viewOccupy = new GameStateView
+            {
+                GameId = "self-test-pure-occupy",
+                Round = 4,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "E-02", InfluenceSupply = 8, Resources = new ResourceSet { OriginiumShard = 4 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "D-02", InfluenceSupply = 8, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 3, CityLocationId = "C-03", InfluenceSupply = 8, Resources = new ResourceSet() },
+                    new PlayerStateView { PlayerId = 4, CityLocationId = "A-03", InfluenceSupply = 8, Resources = new ResourceSet() }
+                },
+                Map = new PublicMapStateView
+                {
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "E-02", ResourceType = ResourceType.Originium, Amount = 2 },
+                        new ResourceTokenView { LocationId = "E-03", ResourceType = ResourceType.PureOriginium, Amount = 1 }
+                    },
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "inf-p2", PlayerId = 2, LocationId = "E-03", SlotId = "location:E-03:0" },
+                        new InfluencePlacementView { InfluenceId = "inf-p3", PlayerId = 3, LocationId = "E-03", SlotId = "location:E-03:1" }
+                    }
+                }
+            };
+            var obsOccupy = new BotObservation
+            {
+                GameId = viewOccupy.GameId,
+                SeatPlayerId = 1,
+                Round = 4,
+                View = viewOccupy,
+                Self = viewOccupy.Players[0]
+            };
+            double moveOntoPure = spatial.EvaluateCandidateSpatialDelta(
+                obsOccupy,
+                new BotCandidate { CandidateId = "move_city:E-03", Category = "move_city", TargetId = "E-03" },
+                vp);
+            double moveOutToOuter = spatial.EvaluateCandidateSpatialDelta(
+                obsOccupy,
+                new BotCandidate { CandidateId = "move_city:C-03", Category = "move_city", TargetId = "C-03" },
+                vp);
+            AssertTrue(moveOntoPure > 35.0 && moveOntoPure > moveOutToOuter + 25.0,
+                $"Moving Mobile City onto opponent-farmed PureOriginium E-03 should strongly dominate (got E-03={moveOntoPure:F2}, C-03={moveOutToOuter:F2})");
+
+            // 场景 B：P1 城市已经驻扎在至纯源石矿点 E-03 上 -> 驶离至纯源石矿点去相邻未翻开黄区 C-03 或普通红区 E-02 应为显著负收益；且在自己驻城脚下部署影响力不应获得虚假采集分
+            var viewParked = new GameStateView
+            {
+                GameId = "self-test-pure-parked",
+                Round = 5,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "E-03", InfluenceSupply = 8, Resources = new ResourceSet { OriginiumShard = 4 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "C-03", InfluenceSupply = 8, Resources = new ResourceSet() }
+                },
+                Map = new PublicMapStateView
+                {
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "E-03", ResourceType = ResourceType.PureOriginium, Amount = 1 }
+                    },
+                    Influences = new List<InfluencePlacementView>()
+                }
+            };
+            var obsParked = new BotObservation
+            {
+                GameId = viewParked.GameId,
+                SeatPlayerId = 1,
+                Round = 5,
+                View = viewParked,
+                Self = viewParked.Players[0]
+            };
+            double leavePureToUnrevealedRed = spatial.EvaluateCandidateSpatialDelta(
+                obsParked,
+                new BotCandidate { CandidateId = "move_city:F-02", Category = "move_city", TargetId = "F-02" },
+                vp);
+            AssertTrue(leavePureToUnrevealedRed < -5.0,
+                $"Driving Mobile City OFF an active PureOriginium mine to unrevealed tile must be negative, got {leavePureToUnrevealedRed:F2}");
+
+            double deployUnderOwnCity = spatial.EvaluateCandidateSpatialDelta(
+                obsParked,
+                new BotCandidate { CandidateId = "deploy:E-03:0", Category = "deploy_influence", TargetId = "location:E-03:0" },
+                vp);
+            AssertTrue(deployUnderOwnCity < -5.0,
+                $"Deploying influence cube under own parked Mobile City on PureOriginium must have 0 incremental harvest and negative net spatial delta, got {deployUnderOwnCity:F2}");
         }
     }
 }

@@ -567,7 +567,8 @@ namespace YC.AI.Strategic
 
                 double effectiveMissing = Math.Max(0.0, match.Missing - Math.Min(match.Missing, wildcardExpected) * 0.45);
                 double highStyleBonus = (wildcardReshape && def.Score >= 4) ? tuning.WildcardHighStyleBonus : 0.0;
-                double styleScore = def.Score * scoreUnit + feat.DeclarationRewardValue + engineLifetimeVal - effectiveMissing * cellPenalty + highStyleBonus;
+                double styleOvBias = ActiveProfile.Profile?.ResolveCityStyleOverlay(def.CityStyleId)?.TargetPlanPriorityBias ?? 0.0;
+                double styleScore = def.Score * scoreUnit + feat.DeclarationRewardValue + engineLifetimeVal - effectiveMissing * cellPenalty + highStyleBonus + styleOvBias;
 
                 ranked.Add((id, styleScore, match, feat));
             }
@@ -1172,6 +1173,21 @@ namespace YC.AI.Strategic
                 {
                     trackScore += 6.5;
                 }
+                var entOvFocus = ActiveProfile.Profile?.ResolveEnterpriseOverlay(st.DefId);
+                if (entOvFocus != null)
+                {
+                    trackScore += entOvFocus.UpgradeFocusBias;
+                }
+                if (ActiveProfile.Profile != null && states.Count >= 2)
+                {
+                    foreach (var otherSt in states)
+                    {
+                        if (!string.IsNullOrEmpty(otherSt.DefId) && !string.Equals(otherSt.DefId, st.DefId, StringComparison.Ordinal))
+                        {
+                            trackScore += 0.35 * ActiveProfile.Profile.ResolveEnterprisePairSynergy(st.DefId, otherSt.DefId);
+                        }
+                    }
+                }
 
                 plan.EnterpriseTrackScores[st.DefId] = Math.Round(trackScore, 2);
                 if (st.Level < 5)
@@ -1319,10 +1335,22 @@ namespace YC.AI.Strategic
                 }
             }
 
+            double maxSaleMult = 1.0;
+            foreach (var st in entStates)
+            {
+                if (!string.IsNullOrEmpty(st.DefId))
+                {
+                    double sm = ActiveProfile.Profile?.ResolveEnterpriseOverlay(st.DefId)?.SaleAggressionMult ?? 1.0;
+                    if (sm > maxSaleMult) maxSaleMult = sm;
+                }
+            }
+            double seatSaleMult = ActiveProfile.Profile?.ActiveSeatEnterpriseOverlay?.SaleAggressionMult ?? maxSaleMult;
+            double effectiveSaleMult = Math.Max(0.35, Math.Max(maxSaleMult, seatSaleMult));
+
             exp.HasGoldToScoreOutlet = hasHighGoldConvertCard || hasGoldToScoreEnt;
             exp.HasBasicToScoreOutlet = hasBasicToScoreEnt;
-            if (hasHighGoldConvertCard) exp.GoldReserveTarget = Math.Max(25, finisherGoldTarget);
-            else if (hasGoldToScoreEnt) exp.GoldReserveTarget = 25;
+            if (hasHighGoldConvertCard) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(Math.Max(25, finisherGoldTarget) * Math.Max(1.0, effectiveSaleMult * 0.85)));
+            else if (hasGoldToScoreEnt) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(30.0 * effectiveSaleMult));
             else exp.GoldReserveTarget = 18;
 
             var tracker = ctx.CardTracker;
@@ -1383,7 +1411,7 @@ namespace YC.AI.Strategic
                 }
             }
             var tuningCons = ActiveTuning;
-            exp.ExcessBasicLiquidationPressure = Math.Round(Math.Min(1.5, pressure * tuningCons.LiquidationPressureScale), 3);
+            exp.ExcessBasicLiquidationPressure = Math.Round(Math.Min(2.2, pressure * tuningCons.LiquidationPressureScale * effectiveSaleMult), 3);
             exp.ScoreConversionBoost = round >= 5
                 ? Math.Round((2.5 + pressure * 5.5 + (exp.HasGoldToScoreOutlet && gold >= 25 ? 2.5 : 0.0)) * tuningCons.ScoreConversionScale, 2)
                 : 0.0;

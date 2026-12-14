@@ -420,6 +420,11 @@ namespace YC.AI.Valuation
                             {
                                 specVal += Math.Max(0.0, overflowVal * 0.65);
                             }
+                            var entOvSpec = vp?.Profile?.ResolveEnterpriseOverlay(st.DefId);
+                            if (entOvSpec != null && Math.Abs(entOvSpec.SpecialPriorityMult - 1.0) > 1e-6)
+                            {
+                                specVal *= Math.Max(0.20, entOvSpec.SpecialPriorityMult);
+                            }
                             if (specVal <= 0.0) continue;
                             analyzed = true;
                         }
@@ -469,13 +474,20 @@ namespace YC.AI.Valuation
             double baseFutureTriggers = Math.Max(0.45, Math.Min(2.0, (9 - round) * futSlope));
 
             double raw = 0.0;
+            bool lv1Empty = false;
+            bool hasHighUpperPayoff = false;
             for (int lv = curLevel + 1; lv <= 5; lv++)
             {
                 int dist = lv - curLevel;
                 double v = EvaluateEnterpriseLevelDetails(
                     previewState, view, playerId, entItemId, entDefId, lv, vp,
                     out bool isSpec, out bool isRew, out bool isExtraActionSpecial, overflowActionValue);
-                if (!isSpec && !isRew) continue;
+                if (!isSpec && !isRew)
+                {
+                    if (lv == 1) lv1Empty = true;
+                    continue;
+                }
+                if (lv >= 3 && v >= 12.0) hasHighUpperPayoff = true;
 
                 double milestoneVal = 0.0;
                 if (isRew)
@@ -484,25 +496,39 @@ namespace YC.AI.Valuation
                 }
                 else if (isSpec)
                 {
+                    var entOvLv = vp?.Profile?.ResolveEnterpriseOverlay(entDefId);
+                    double effV = (entOvLv != null && Math.Abs(entOvLv.SpecialPriorityMult - 1.0) > 1e-6)
+                        ? v * Math.Max(0.25, entOvLv.SpecialPriorityMult)
+                        : v;
                     double delayedTriggers = Math.Max(0.35, baseFutureTriggers - (dist - 1) * 0.25);
                     if (hasOfficeSpecialSynergy && isExtraActionSpecial)
                     {
                         delayedTriggers += 0.45;
                     }
-                    double specialGain = Math.Max(0.0, v - curBestSpecial);
-                    milestoneVal = Math.Min(48.0, specialGain * delayedTriggers + v * 0.15);
+                    double specialGain = Math.Max(0.0, effV - curBestSpecial);
+                    milestoneVal = Math.Min(52.0, specialGain * delayedTriggers + effV * 0.18);
                 }
 
                 double stepWeight = dist == 1 ? 1.00
                     : dist == 2 ? d2
                     : dist == 3 ? d3
-                    : dist == 4 ? d3 * 0.62
-                    : d3 * 0.38;
+                    : dist == 4 ? d3 * 0.68
+                    : d3 * 0.45;
                 if (dist > maxReachableSteps)
                 {
                     stepWeight *= 0.25;
                 }
                 raw += milestoneVal * stepWeight;
+            }
+
+            if (curLevel == 0 && lv1Empty && hasHighUpperPayoff && round <= 5)
+            {
+                raw += ft?.EnterpriseEmptyLv1LookaheadBoost ?? 4.50;
+            }
+            var entOvUpg = vp?.Profile?.ResolveEnterpriseOverlay(entDefId);
+            if (entOvUpg != null && round <= 7)
+            {
+                raw = Math.Max(0.0, raw + entOvUpg.UpgradeFocusBias * (round <= 4 ? 1.0 : 0.65));
             }
             return raw;
         }

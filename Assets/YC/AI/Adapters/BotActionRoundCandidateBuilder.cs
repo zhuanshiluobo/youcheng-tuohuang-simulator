@@ -626,6 +626,12 @@ namespace YC.AI.Adapters
                 {
                     declStratBonus += 5.0;
                 }
+                var styleOvDecl = ctx.ValueProfile.Profile?.ResolveCityStyleOverlay(def.CityStyleId);
+                if (styleOvDecl != null && Math.Abs(styleOvDecl.DeclarationUrgencyMult - 1.0) > 1e-6)
+                {
+                    double baseDeclVal = def.Score * ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score) + Math.Max(0.0, declStratBonus);
+                    declStratBonus += (Math.Max(0.20, styleOvDecl.DeclarationUrgencyMult) - 1.0) * baseDeclVal;
+                }
 
                 output.Add(new BotCandidate
                 {
@@ -1424,6 +1430,17 @@ namespace YC.AI.Adapters
                         if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
                         {
                             summary.MechanismScoreBonus -= 60.0;
+                        }
+                        else if (matchedSpecial != null && !string.IsNullOrEmpty(matchedSpecial.CityStyleId))
+                        {
+                            var stOvAct = ctx.ValueProfile.Profile?.ResolveCityStyleOverlay(matchedSpecial.CityStyleId);
+                            if (stOvAct != null && Math.Abs(stOvAct.SpecialActionPriorityMult - 1.0) > 1e-6)
+                            {
+                                double baseActVal = Math.Max(4.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                                    summary, ctx.ValueProfile, view, playerId, ctx.Round,
+                                    ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0));
+                                summary.MechanismScoreBonus += (Math.Max(0.20, stOvAct.SpecialActionPriorityMult) - 1.0) * baseActVal;
+                            }
                         }
                         if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
                         {

@@ -19,6 +19,7 @@ namespace YC.AI.Tactical
     {
         private readonly IMapQueryService mapQuery;
         private readonly Dictionary<string, int> redZoneDistances;
+        private readonly Dictionary<string, Dictionary<string, int>> allPairsDistances;
         private static readonly TacticalFormulaParams DefaultFormula = new TacticalFormulaParams();
 
         private static TacticalFormulaParams FT(ValueProfileService vp) => vp?.Profile?.FormulaTuning ?? DefaultFormula;
@@ -27,6 +28,46 @@ namespace YC.AI.Tactical
         {
             this.mapQuery = mapQuery ?? throw new ArgumentNullException(nameof(mapQuery));
             redZoneDistances = ComputeRedZoneDistances(this.mapQuery);
+            allPairsDistances = ComputeAllPairsDistances(this.mapQuery);
+        }
+
+        private static Dictionary<string, Dictionary<string, int>> ComputeAllPairsDistances(IMapQueryService mq)
+        {
+            var table = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+            if (mq?.Map?.Locations == null) return table;
+            foreach (var src in mq.Map.Locations)
+            {
+                if (src == null || string.IsNullOrEmpty(src.LocationId) || table.ContainsKey(src.LocationId)) continue;
+                var dist = new Dictionary<string, int>(StringComparer.Ordinal) { [src.LocationId] = 0 };
+                var q = new Queue<string>();
+                q.Enqueue(src.LocationId);
+                while (q.Count > 0)
+                {
+                    string cur = q.Dequeue();
+                    int d = dist[cur];
+                    try
+                    {
+                        foreach (var adj in mq.GetAdjacentLocations(cur))
+                        {
+                            if (adj != null && !string.IsNullOrEmpty(adj.LocationId) && !dist.ContainsKey(adj.LocationId))
+                            {
+                                dist[adj.LocationId] = d + 1;
+                                q.Enqueue(adj.LocationId);
+                            }
+                        }
+                    }
+                    catch (ArgumentException) { }
+                }
+                table[src.LocationId] = dist;
+            }
+            return table;
+        }
+
+        private int GetHopDistance(string fromLocId, string toLocId)
+        {
+            if (string.IsNullOrEmpty(fromLocId) || string.IsNullOrEmpty(toLocId)) return 99;
+            if (string.Equals(fromLocId, toLocId, StringComparison.Ordinal)) return 0;
+            return allPairsDistances.TryGetValue(fromLocId, out var row) && row.TryGetValue(toLocId, out int d) ? d : 99;
         }
 
         private static Dictionary<string, int> ComputeRedZoneDistances(IMapQueryService mq)
@@ -97,9 +138,19 @@ namespace YC.AI.Tactical
                     return 0.0;
 
                 default:
-                    if (candidate.RequestKind == "entrance.location" || candidate.RequestKind == "effect.city.move.target")
+                    if (candidate.RequestKind == "entrance.location")
                     {
                         string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
+                        return EvaluateCityDestinationValue(view, observation.SeatPlayerId, locId, remainingHarvestRounds, valueProfile, round);
+                    }
+
+                    if (candidate.RequestKind == "effect.city.move.target")
+                    {
+                        string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
+                        if (!string.IsNullOrEmpty(observation.Self?.CityLocationId))
+                        {
+                            return EvaluateCityMoveNetValue(view, observation.SeatPlayerId, locId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        }
                         return EvaluateCityDestinationValue(view, observation.SeatPlayerId, locId, remainingHarvestRounds, valueProfile, round);
                     }
 
@@ -321,18 +372,22 @@ namespace YC.AI.Tactical
                 if (parts.Length >= 2)
                 {
                     string locationId = parts[1];
-                    score += EvaluateLocationHarvestValue(view, locationId, remainingHarvestRounds, valueProfile, round);
-
-                    // 若自己城脚下已有自己都市且无免费全采需求，避免浪费影响力在脚下或重复点（区控收益仍在外部单独计入）
+                    // 规则：每个资源点在每次采集中对同一玩家最多结算 1 次（无论凭移动城市还是 1~N 枚影响力）。
+                    // 因此若己方移动城市已驻扎该点，或己方在该点已有影响力，新增落子的边际采集增量为 0（区控净收益在外部单独计入）。
                     var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
-                    if (self != null && self.CityLocationId == locationId)
+                    bool hasOwnCityHere = self != null && self.CityLocationId == locationId;
+                    int ownCubesHere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && i.LocationId == locationId) ?? 0;
+                    if (hasOwnCityHere)
                     {
                         score -= ft.SlotOwnCityFootPenalty;
                     }
-                    bool alreadyHasOwnHere = view.Map?.Influences?.Any(i => i.PlayerId == playerId && i.LocationId == locationId) == true;
-                    if (alreadyHasOwnHere)
+                    else if (ownCubesHere > 0)
                     {
                         score -= ft.SlotDuplicateOwnPenalty;
+                    }
+                    else
+                    {
+                        score += EvaluateLocationHarvestValue(view, locationId, remainingHarvestRounds, valueProfile, round);
                     }
                 }
             }
@@ -359,7 +414,13 @@ namespace YC.AI.Tactical
         {
             if (existing == null) return 0.0;
             if (!string.IsNullOrEmpty(existing.LocationId))
-                return EvaluateLocationHarvestValue(view, existing.LocationId, remainingHarvestRounds, valueProfile, round);
+            {
+                bool hasCityThere = view.Players?.Any(p => p != null && p.PlayerId == playerId && p.CityLocationId == existing.LocationId) == true;
+                if (hasCityThere) return 0.0;
+                int cubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && i.LocationId == existing.LocationId) ?? 0;
+                double fullHarvest = EvaluateLocationHarvestValue(view, existing.LocationId, remainingHarvestRounds, valueProfile, round);
+                return cubesThere > 1 ? fullHarvest * 0.12 : fullHarvest;
+            }
             if (!string.IsNullOrEmpty(existing.RouteId))
                 return EvaluateRouteControlValue(view, playerId, existing.RouteId, remainingHarvestRounds, valueProfile);
             return 0.0;
@@ -382,20 +443,25 @@ namespace YC.AI.Tactical
             var ft = FT(valueProfile);
             if (targetInf.PlayerId == selfPlayerId)
             {
-                // 移除己方影响力为负面代价：若被迫自拆，优先拆已放弃区/溢出安全区/重复格（区控损失接近 0）
+                // 移除己方影响力为负面代价：若被迫自拆，优先拆驻城脚下冗余子、已放弃区/溢出安全区/重复格（采集与区控损失接近 0）
                 double harvestLoss = EvaluateInfluenceHarvestOrRouteValue(view, selfPlayerId, targetInf, remainingHarvestRounds, valueProfile, round) * ft.RemoveOwnHarvestLossRatio;
                 double regionLoss = region != null
                     ? -EvaluateShallowRegionControlDelta(view, region, selfPlayerId, selfDelta: -1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots)
                     : 0.0;
-                bool duplicateHere = !string.IsNullOrEmpty(targetInf.LocationId) &&
-                    view.Map.Influences.Count(i => i.PlayerId == selfPlayerId && i.LocationId == targetInf.LocationId) > 1;
+                bool hasOwnCityThere = !string.IsNullOrEmpty(targetInf.LocationId) &&
+                    view.Players?.Any(p => p != null && p.PlayerId == selfPlayerId && p.CityLocationId == targetInf.LocationId) == true;
+                bool duplicateHere = hasOwnCityThere || (!string.IsNullOrEmpty(targetInf.LocationId) &&
+                    view.Map.Influences.Count(i => i.PlayerId == selfPlayerId && i.LocationId == targetInf.LocationId) > 1);
                 return -(harvestLoss + regionLoss + (duplicateHere ? ft.RemoveOwnDuplicatePenalty : ft.RemoveOwnBasePenalty));
             }
 
             double val = ft.RemoveOppBaseBonus;
             if (!string.IsNullOrEmpty(targetInf.LocationId))
             {
-                val += EvaluateLocationResourceValue(view, targetInf.LocationId, valueProfile, round) * ft.RemoveOppLocResourceScale;
+                bool oppCityThere = view.Players?.Any(p => p != null && p.PlayerId == targetInf.PlayerId && p.CityLocationId == targetInf.LocationId) == true;
+                int oppCubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == targetInf.PlayerId && i.LocationId == targetInf.LocationId) ?? 1;
+                double anchorScale = oppCityThere ? 0.0 : (oppCubesThere > 1 ? 0.25 : 1.0);
+                val += EvaluateLocationResourceValue(view, targetInf.LocationId, valueProfile, round) * ft.RemoveOppLocResourceScale * anchorScale;
             }
             else if (!string.IsNullOrEmpty(targetInf.RouteId))
             {
@@ -441,10 +507,11 @@ namespace YC.AI.Tactical
                         : loc.EventColor == EventColor.Yellow ? "event.yellow"
                         : "event.green";
                     baseVal += valueProfile.GetEffectValue(evKey, round);
-                    // 翻开新资源点后带来的剩余回合采集潜力
-                    double unitRes = valueProfile.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(loc.ResourceType), round);
+                    // 翻开新资源点后带来的剩余回合采集潜力（按真实事件牌堆颜色分布估算，禁止误读底图占位 ResourceType）
+                    double unitRes = EstimateUnrevealedLocationResourceValue(view, loc, valueProfile, round);
                     double zoneMult = loc.IsRedZone ? ft.RedZoneLocationHarvestMult : ft.OuterZoneLocationHarvestMult;
-                    baseVal += unitRes * zoneMult * ft.ExploreFutureYieldScale * Math.Min(3.0, remainingHarvestRounds * ft.ExploreFutureYieldScale);
+                    double harvestFactor = Math.Min(ft.HarvestHorizonCap, ft.HarvestBaseOffset + remainingHarvestRounds * ft.HarvestPerRoundSlope);
+                    baseVal += unitRes * zoneMult * Math.Max(ft.HarvestSlotScale, ft.ExploreFutureYieldScale) * harvestFactor * valueProfile.Profile.HarvestSpatialScale;
                 }
             }
             catch (ArgumentException) { }
@@ -871,14 +938,17 @@ namespace YC.AI.Tactical
             Dictionary<string, RegionControlObservation> regionSnapshots = null)
         {
             var ft = FT(valueProfile);
+            var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
+            bool hasSpareSupply = (self?.InfluenceSupply ?? 0) > 0;
             double destVal = EvaluateCityDestinationValue(view, playerId, destinationId, remainingHarvestRounds, valueProfile, round);
             string curLocId = fromLocationId ?? string.Empty;
             double curVal = !string.IsNullOrEmpty(curLocId)
                 ? EvaluateCityDestinationValue(view, playerId, curLocId, remainingHarvestRounds, valueProfile, round)
                 : 0.0;
 
-            // 规则：离开起点时会留下一枚己方影响力（保留起点采集通道），因此不会损失 100% 原地采集价值，仅扣减都市中心与单子采集的差额
-            double harvestNet = destVal - curVal * ft.CityDepartureRetentionRatio;
+            // 规则：离开起点时若供应区仍有影响力则会留下 1 枚（保留单子采集通道），否则无法留子将损失 100% 起点采集
+            double departureLossRatio = hasSpareSupply ? ft.CityDepartureRetentionRatio : 1.0;
+            double harvestNet = destVal - curVal * departureLossRatio;
 
             // 规则精确语义：只有驶入尚未翻开事件/资源的地块才会触发对应颜色事件并生成新资源点；已翻开地块不触发事件
             double eventAndRevealBonus = 0.0;
@@ -895,13 +965,118 @@ namespace YC.AI.Tactical
                 eventAndRevealBonus += valueProfile.GetEffectValue(evKey, round) * valueProfile.Profile.UnrevealedCityMoveEventScale;
             }
 
+            // 移动城市占矿/清子断供与锁矿封锁净收益：
+            // 1) 驶入已翻开高价值矿点（如至纯源石）：清除全部对手现存影响力断绝其多轮采集，并以移动城市独占封锁、免除自身每轮采集路费与被拔子/被碾风险；
+            // 2) 驶离已占领的高价值矿点：解除城市封锁会让对手趁虚而入落子分矿甚至移城碾掉留下的单子，必须计入与事件收益同量纲的封锁丧失代价；
+            // 3) 若 2~3 步内存在无人驻城封锁的已翻开高价值矿点，按最短路径缩短步数提供逼近势能。
+            double strongholdAndDenialNet = 0.0;
+            double scoreUnit = Math.Max(6.0, valueProfile.GetEffectiveUnitPrice(AssetValueKind.Score, round));
+            double effHorizon = Math.Min(4.4, 0.75 + remainingHarvestRounds * 0.75);
+
+            double destActualRes = !isUnrevealed ? EvaluateLocationResourceValue(view, destinationId, valueProfile, round) : 0.0;
+            double destHighRatio = Math.Max(0.0, (destActualRes - scoreUnit * 0.45) / scoreUnit);
+            if (destActualRes > 1e-6)
+            {
+                int ownCubesOnDest = 0;
+                int totalCubesOnDest = 0;
+                var oppPlayersOnDest = new HashSet<int>();
+                if (view.Map?.Influences != null)
+                {
+                    foreach (var inf in view.Map.Influences)
+                    {
+                        if (inf == null || inf.LocationId != destinationId) continue;
+                        totalCubesOnDest++;
+                        if (inf.PlayerId == playerId) ownCubesOnDest++;
+                        else if (inf.PlayerId > 0) oppPlayersOnDest.Add(inf.PlayerId);
+                    }
+                }
+
+                if (destHighRatio > 0.0)
+                {
+                    int slotCap = destLoc?.InfluenceSlotCount ?? 2;
+                    bool slotsFullForDeploy = ownCubesOnDest == 0 && totalCubesOnDest >= slotCap;
+                    double strongholdMult = ownCubesOnDest == 0 ? (0.65 + (slotsFullForDeploy ? 0.25 : 0.0)) : 0.48;
+                    strongholdAndDenialNet += destActualRes * effHorizon * strongholdMult * Math.Min(1.35, 0.65 + destHighRatio);
+                }
+
+                if (oppPlayersOnDest.Count > 0)
+                {
+                    double denialWeight = 0.40 + 0.50 * Math.Max(0.0, valueProfile.Profile.OpponentHarmWeight);
+                    double oppCountFactor = Math.Min(2.3, oppPlayersOnDest.Count == 1 ? 1.0 : 1.0 + 0.75 * (oppPlayersOnDest.Count - 1));
+                    strongholdAndDenialNet += destActualRes * effHorizon * denialWeight * oppCountFactor;
+                }
+            }
+
+            int oppPlayerCount = view.Players?.Count(p => p != null && p.PlayerId != playerId) ?? 0;
+            double curActualRes = !string.IsNullOrEmpty(curLocId) ? EvaluateLocationResourceValue(view, curLocId, valueProfile, round) : 0.0;
+            double curHighRatio = Math.Max(0.0, (curActualRes - scoreUnit * 0.45) / scoreUnit);
+            if (curHighRatio > 0.0 && oppPlayerCount > 0)
+            {
+                bool oppCityAdjacentToCur = false;
+                if (view.Players != null && !string.IsNullOrEmpty(curLocId))
+                {
+                    try
+                    {
+                        var curNeighbors = mapQuery.GetAdjacentLocations(curLocId);
+                        foreach (var p in view.Players)
+                        {
+                            if (p == null || p.PlayerId == playerId || string.IsNullOrEmpty(p.CityLocationId)) continue;
+                            if (curNeighbors.Any(n => n != null && n.LocationId == p.CityLocationId))
+                            {
+                                oppCityAdjacentToCur = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch (ArgumentException) { }
+                }
+                double realCurRes = Math.Min(curActualRes, scoreUnit * 2.5);
+                double holdHorizon = Math.Min(4.6, 1.15 + remainingHarvestRounds * 0.75);
+                double threatMult = oppCityAdjacentToCur ? 1.35 : 1.10;
+                strongholdAndDenialNet -= realCurRes * holdHorizon * Math.Min(1.35, 0.65 + curHighRatio) * threatMult;
+            }
+            else if (curHighRatio <= 0.0 && destHighRatio <= 0.0 && round >= 4 && remainingHarvestRounds >= 2 && destLoc != null && view?.Map?.ResourceTokens != null)
+            {
+                double bestPullBonus = 0.0;
+                var seenMineLocs = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var tok in view.Map.ResourceTokens)
+                {
+                    if (tok == null || string.IsNullOrEmpty(tok.LocationId) || !seenMineLocs.Add(tok.LocationId)) continue;
+                    if (tok.LocationId == curLocId || tok.LocationId == destinationId) continue;
+                    bool occupiedByAnyCity = view.Players?.Any(p => p != null && p.CityLocationId == tok.LocationId) == true;
+                    if (occupiedByAnyCity) continue;
+                    MapLocationDefinition mineDef = null;
+                    try { mineDef = mapQuery.GetLocation(tok.LocationId); } catch (ArgumentException) { }
+                    if (mineDef == null || !mineDef.CanDockCity) continue;
+                    double mineRes = EvaluateLocationResourceValue(view, tok.LocationId, valueProfile, round);
+                    if (mineRes < scoreUnit * 0.70) continue;
+
+                    int curHops = !string.IsNullOrEmpty(curLocId) ? GetHopDistance(curLocId, tok.LocationId) : 99;
+                    int destHops = GetHopDistance(destinationId, tok.LocationId);
+                    if (destHops < curHops)
+                    {
+                        double hopPull = 0.0;
+                        if (destHops == 1)
+                        {
+                            hopPull = 0.45 * mineRes * Math.Min(3.2, (remainingHarvestRounds - 1) * 0.80);
+                        }
+                        else if (destHops == 2 && remainingHarvestRounds >= 3)
+                        {
+                            hopPull = 0.28 * mineRes * Math.Min(2.6, (remainingHarvestRounds - 2) * 0.75);
+                        }
+                        if (hopPull > bestPullBonus) bestPullBonus = hopPull;
+                    }
+                }
+                strongholdAndDenialNet += bestPullBonus;
+            }
+
             // 浅区控净变化（含离开原地 -2 城市 +1 留子、驶入目标 +2 城市及清掉目标格对手/己方影响力）
             // 蹲坑路线与红区路线均共享此项：即使在蹲坑路线下，动数溢出或翻盘关键区控时也会自然选择移城
             double regionDelta = EvaluateCityMoveRegionControlDelta(view, playerId, curLocId, destinationId, valueProfile, round, regionSnapshots);
 
             // 通用地图拓扑势能：
             // 1) R1-R3 向红区（IsRedZone）缩短 BFS 步数的定位势能
-            // 2) R4-R6 开放后驶入红区（或继续在未翻开红区开矿）的进红区势能，均由离线训练校准
+            // 2) R4-R6 开放后驶入红区（或继续在未翻开红区开矿）的进红区势能，均由离线训练校准（已驻扎高价值矿点时不鼓励弃矿漫游）
             double redZoneBonus = 0.0;
             double approachWeight = valueProfile.Profile.RedZoneApproachPotential;
             if (round <= 3 && Math.Abs(approachWeight) > 1e-6 &&
@@ -914,7 +1089,7 @@ namespace YC.AI.Tactical
             }
 
             double entryWeight = valueProfile.Profile.RedZoneEntryBonus;
-            if (round >= 4 && round <= 6 && Math.Abs(entryWeight) > 1e-6 && destLoc != null && destLoc.IsRedZone)
+            if (curHighRatio <= 0.0 && round >= 4 && round <= 6 && Math.Abs(entryWeight) > 1e-6 && destLoc != null && destLoc.IsRedZone)
             {
                 bool enteringFromOutside = curLoc == null || !curLoc.IsRedZone;
                 if (enteringFromOutside)
@@ -927,7 +1102,71 @@ namespace YC.AI.Tactical
                 }
             }
 
-            return harvestNet + eventAndRevealBonus + regionDelta + redZoneBonus + valueProfile.Profile.CityMoveBaseBonus;
+            return harvestNet + eventAndRevealBonus + strongholdAndDenialNet + regionDelta + redZoneBonus + valueProfile.Profile.CityMoveBaseBonus;
+        }
+
+        private double EstimateUnrevealedLocationResourceValue(
+            GameStateView view,
+            MapLocationDefinition loc,
+            ValueProfileService valueProfile,
+            int round)
+        {
+            if (loc == null || valueProfile == null) return 0.0;
+            var ft = FT(valueProfile);
+            double oriUnit = valueProfile.GetEffectiveUnitPrice(AssetValueKind.Originium, round);
+            double shardUnit = valueProfile.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, round);
+            double ironUnit = valueProfile.GetEffectiveUnitPrice(AssetValueKind.Iron, round);
+            double avgBasicUnit = (oriUnit + shardUnit + ironUnit) / 3.0;
+
+            bool isRedEvent = loc.IsRedZone || loc.EventColor == EventColor.Red;
+            if (!isRedEvent)
+            {
+                double outerMult = loc.EventColor == EventColor.Yellow
+                    ? Math.Min(1.45, Math.Max(0.80, ft.UnrevealedYellowExpectedUnits * 0.60))
+                    : Math.Min(1.35, Math.Max(0.75, ft.UnrevealedGreenExpectedUnits * 0.65));
+                return avgBasicUnit * outerMult;
+            }
+
+            double pureUnit = valueProfile.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, round);
+            double pureProb = 0.50;
+            if (mapQuery?.Map?.Locations != null && view?.Map?.ResourceTokens != null)
+            {
+                int totalRedLocs = 0;
+                int revealedRedLocs = 0;
+                int revealedRedPure = 0;
+                foreach (var mLoc in mapQuery.Map.Locations)
+                {
+                    if (mLoc == null || (!mLoc.IsRedZone && mLoc.EventColor != EventColor.Red)) continue;
+                    totalRedLocs++;
+                    bool hasTok = false;
+                    bool hasPure = false;
+                    foreach (var tok in view.Map.ResourceTokens)
+                    {
+                        if (tok == null || tok.LocationId != mLoc.LocationId) continue;
+                        hasTok = true;
+                        if (tok.ResourceType == ResourceType.PureOriginium) hasPure = true;
+                    }
+                    if (hasTok) revealedRedLocs++;
+                    if (hasPure) revealedRedPure++;
+                }
+                if (totalRedLocs >= 5 && totalRedLocs <= 6)
+                {
+                    if (revealedRedPure >= 3)
+                    {
+                        pureProb = 0.05;
+                    }
+                    else
+                    {
+                        int remCards = Math.Max(1, 6 - revealedRedLocs);
+                        int remPure = Math.Max(0, 3 - revealedRedPure);
+                        pureProb = Math.Max(0.05, Math.Min(0.95, (double)remPure / remCards));
+                    }
+                }
+            }
+
+            double nonPureRedAvg = (4.0 * oriUnit + 1.0 * ironUnit) / 3.0;
+            double redScale = Math.Min(1.15, Math.Max(0.75, ft.UnrevealedRedExpectedUnits * 0.45));
+            return (pureProb * pureUnit + (1.0 - pureProb) * nonPureRedAvg) * redScale;
         }
 
         private double EvaluateExpectedLocationResourceValue(
@@ -941,15 +1180,12 @@ namespace YC.AI.Tactical
             double zoneMult = isRed ? ft.RedZoneLocationHarvestMult : ft.OuterZoneLocationHarvestMult;
             double actual = EvaluateLocationResourceValue(view, locationId, valueProfile, round);
             if (actual > 1e-6) return actual * zoneMult;
-            // 未揭开地块当前地图尚无资源标记：按该地块公开底图资源类型估算翻开后的期望产出，避免把未揭开黄/红区当成 0 资源荒漠
+            // 未揭开地块当前地图尚无资源标记：按该地块真实事件颜色牌堆的期望产出估算，禁止误用底图占位 ResourceType
             try
             {
                 var loc = mapQuery.GetLocation(locationId);
-                double expectedUnits = loc.IsRedZone ? ft.UnrevealedRedExpectedUnits
-                    : loc.EventColor == EventColor.Yellow ? ft.UnrevealedYellowExpectedUnits
-                    : ft.UnrevealedGreenExpectedUnits;
                 double locZoneMult = loc.IsRedZone ? ft.RedZoneLocationHarvestMult : ft.OuterZoneLocationHarvestMult;
-                return expectedUnits * locZoneMult * valueProfile.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(loc.ResourceType), round);
+                return EstimateUnrevealedLocationResourceValue(view, loc, valueProfile, round) * locZoneMult;
             }
             catch (ArgumentException)
             {

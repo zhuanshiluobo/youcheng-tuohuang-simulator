@@ -297,14 +297,74 @@ namespace YC.Domain.Effects
             for (int i = 0; i < children.Count; i++)
             {
                 // 设施已经付款建成：入场效果子链若因合法放弃条件费用或盘面无合法目标/资源不足而终止（Status == Failed），
+                // 包括经由额外建设、复制相邻入场、企业特效、Flow 包装或探索/移城子链冒泡的同类良性不可执行状态，
                 // 不能将已建成的设施升级为建设故障；真实规则/技术故障与 Faulted 仍原样保留报错。
                 if (children[i].Status == EffectNodeStatus.Failed &&
-                    IsBenignGameplayEntryUnavailability(children[i].FailureReason))
+                    IsBenignEntrySubtreeFailure(context.State, children[i]))
                     continue;
                 if (children[i].Status == EffectNodeStatus.Failed || children[i].Status == EffectNodeStatus.Faulted) return true;
             }
 
             return false;
+        }
+
+        public static bool IsBenignEntrySubtreeFailure(GameState state, EffectNodeRuntimeState node, int depth = 0)
+        {
+            if (node == null || depth > 32 || node.Status == EffectNodeStatus.Faulted) return false;
+            if (node.Status != EffectNodeStatus.Failed) return true;
+            if (IsBenignGameplayEntryUnavailability(node.FailureReason)) return true;
+            if (!IsCompositeChildFailureWrapperReason(node.FailureReason)) return false;
+
+            var allNodes = state?.EffectRuntime?.EffectNodes;
+            if (allNodes == null || node.ChildEffectIds == null || node.ChildEffectIds.Count == 0) return false;
+
+            bool sawFailedChild = false;
+            for (int i = 0; i < node.ChildEffectIds.Count; i++)
+            {
+                string childId = node.ChildEffectIds[i];
+                EffectNodeRuntimeState child = null;
+                for (int j = 0; j < allNodes.Count; j++)
+                {
+                    if (allNodes[j] != null && allNodes[j].EffectId == childId)
+                    {
+                        child = allNodes[j];
+                        break;
+                    }
+                }
+                if (child == null || child.Status == EffectNodeStatus.Faulted) return false;
+                if (child.Status == EffectNodeStatus.Failed)
+                {
+                    sawFailedChild = true;
+                    if (!IsBenignEntrySubtreeFailure(state, child, depth + 1)) return false;
+                }
+            }
+
+            return sawFailedChild;
+        }
+
+        private static bool IsCompositeChildFailureWrapperReason(string failureReason)
+        {
+            switch (failureReason)
+            {
+                case "build_child_failed":
+                case "additional_build_entry_failed":
+                case "facility_entry_child_failed":
+                case "facility_entry_response_failed":
+                case "content_flow_child_failed":
+                case "exploration_child_failed":
+                case "before_city_move_response_failed":
+                case "movement_child_failed":
+                case "enterprise_upgrade_failed":
+                case "enterprise_player_upgrade_failed":
+                case "dispatch_child_failed":
+                case "special_action_failed":
+                case "special_action_child_failed":
+                case "authorized_style_action_failed":
+                case "reward_effect_failed":
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static bool IsBenignGameplayEntryUnavailability(string failureReason)
@@ -314,16 +374,38 @@ namespace YC.Domain.Effects
                 case "player_declined":
                 case "player_cancelled":
                 case "insufficient_resource":
+                case "insufficient_resources":
+                case "sale_insufficient_resources":
                 case "insufficient_supply":
+                case "insufficient_items":
+                case "insufficient_influence_targets":
                 case "no_candidates":
+                case "lua_choice_no_candidates":
+                case "lua_choice_amount_unavailable":
                 case "no_legal_target":
                 case "no_legal_movement_destination":
                 case "city_move_no_target":
                 case "city_move_route_invalid":
+                case "city_move_target_invalid":
+                case "city_move_target_policy_invalid":
+                case "invalid_target":
                 case "invalid_influence_target":
+                case "invalid_placement_target":
+                case "invalid_movement_destination":
                 case "target_excluded":
                 case "place_failed":
                 case "remove_failed":
+                case "event_deck_empty":
+                case "source_zone_changed":
+                case "payment_preparation_source_changed":
+                case "invalid_build_slot":
+                case "unique_facility_changed":
+                case "facility_cost_above_limit":
+                case "main_action_budget_unavailable":
+                case "enterprise_special_not_unlocked":
+                case "enterprise_special_no_longer_legal":
+                case "enterprise_upgrade_target_excluded":
+                case "incomplete_effect_skipped":
                 case "InvalidTarget":
                 case "InsufficientResources":
                     return true;
@@ -601,8 +683,13 @@ namespace YC.Domain.Effects
             var queries = context.Registry.FacilityBuildQueries;
             var service = BuildFacilityService.CreateForEffectTree().UseQueries(queries);
             if (node.PendingOutcome != EffectPendingOutcome.None) return EffectStepResult.Completed(node.NormalizedResult);
-            if (context.ChildNodes.Any(child => child.Status == EffectNodeStatus.Failed))
-                throw new InvalidOperationException("entity_build_child_failed");
+            var failedBuildChild = context.ChildNodes.FirstOrDefault(child =>
+                child.Status == EffectNodeStatus.Failed &&
+                !(node.FlowStage == "awaiting_entry" &&
+                  child.EffectTypeId != FacilityEntryEffectTypeIds.Activate &&
+                  FacilityEntryEffectExecutor.IsBenignEntrySubtreeFailure(state, child)));
+            if (failedBuildChild != null)
+                throw new InvalidOperationException("entity_build_child_failed:" + failedBuildChild.EffectTypeId + ":" + failedBuildChild.FailureReason);
             var query = new ItemZoneQuery();
             string stage = node.FlowStage;
             int slot = Number(node.NormalizedArguments, "cityBoardSlotIndex", -1);

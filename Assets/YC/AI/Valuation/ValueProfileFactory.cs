@@ -212,6 +212,7 @@ namespace YC.AI.Valuation
             enterpriseEnv.CampOverlay.BuildFacilityBoardProgressBonus = 9.5000;
             enterpriseEnv.CampOverlay.CityStyleGapScale = 1.6500;
             enterpriseEnv.CampOverlay.SpecialActionScale = 1.1500;
+            PopulateDefaultEnterpriseAndStyleOverlays(enterpriseEnv);
             profile.EnvironmentProfiles["enterprise"] = enterpriseEnv;
 
             // infected 已回填 2026-12-11 329 维（含 T1 开局选企 9 维参数）全零无偏起点 36 代正交蛇形对偶 ES 优胜包（1,032 局 0 硬报错，24 局独立同局对抗上一轮 321 维基线 32.96 vs 30.85 净胜 +2.10 VP / 夺冠份额 62.5%，24 局自对弈盲测 32.15、余金降至 8.96）
@@ -399,6 +400,66 @@ namespace YC.AI.Valuation
             }
         }
 
+        public static readonly string[] OfficialEnterpriseIds =
+        {
+            "enterprise.blacksteel",
+            "enterprise.fussen_bank",
+            "enterprise.hyde_brothers",
+            "enterprise.mama_johns",
+            "enterprise.raythean",
+            "enterprise.rhine_lab",
+            "enterprise.rhodes_island",
+            "enterprise.rim_billiton"
+        };
+
+        public static readonly string[] OfficialEnterpriseModeCityStyleIds =
+        {
+            "city_style_city_construction_frontier",
+            "city_style_composite_power_system",
+            "city_style_core_commercial_area",
+            "city_style_efficient_mobile_management_system",
+            "city_style_large_enterprise_park",
+            "city_style_material_relay_station",
+            "city_style_military_industrial_area",
+            "city_style_mobilization_support_system",
+            "city_style_pioneer_command_hub",
+            "city_style_pioneer_outpost",
+            "city_style_security_district",
+            "city_style_source_stone_industrial_hub"
+        };
+
+        private static void PopulateDefaultEnterpriseAndStyleOverlays(RuleEnvironmentProfile env)
+        {
+            if (env == null) return;
+            env.EnterpriseStrategyProfiles["default"] = new EnterpriseStrategyOverlay { EnterpriseId = "default" };
+            foreach (string id in OfficialEnterpriseIds)
+            {
+                env.EnterpriseStrategyProfiles[id] = new EnterpriseStrategyOverlay { EnterpriseId = id };
+            }
+            // 为约翰老妈提供合理的经济出口初始先验（训练器可在宽边界内自由重塑或推翻）
+            if (env.EnterpriseStrategyProfiles.TryGetValue("enterprise.mama_johns", out var mj))
+            {
+                mj.UpgradeFocusBias = 5.0;
+                mj.SpecialPriorityMult = 1.25;
+                mj.LateGoldCurveDelta = 0.65;
+                mj.SaleAggressionMult = 1.65;
+            }
+            for (int i = 0; i < OfficialEnterpriseIds.Length; i++)
+            {
+                for (int j = i + 1; j < OfficialEnterpriseIds.Length; j++)
+                {
+                    string key = OfficialEnterpriseIds[i] + "|" + OfficialEnterpriseIds[j];
+                    env.EnterprisePairSynergies[key] = 0.0;
+                }
+            }
+
+            env.CityStyleStrategyProfiles["default"] = new CityStyleStrategyOverlay { CityStyleId = "default" };
+            foreach (string sid in OfficialEnterpriseModeCityStyleIds)
+            {
+                env.CityStyleStrategyProfiles[sid] = new CityStyleStrategyOverlay { CityStyleId = sid };
+            }
+        }
+
         /// <summary>
         /// 按本局公开规则配置自动判定规则环境键（core / enterprise / infected / entrepreneur），不写死房间名，兼容 DIY。
         /// </summary>
@@ -446,7 +507,10 @@ namespace YC.AI.Valuation
             string envKey,
             string entrepreneurId,
             bool useRouteOverlay = false,
-            bool useCampOverlay = false)
+            bool useCampOverlay = false,
+            string primaryEnterpriseId = "",
+            string secondaryEnterpriseId = "",
+            string primaryCityStyleId = "")
         {
             if (routeBaseProfile == null) throw new ArgumentNullException(nameof(routeBaseProfile));
 
@@ -560,8 +624,77 @@ namespace YC.AI.Valuation
                 StrategicTuning = tuning,
                 FormulaTuning = formula,
                 EnvironmentProfiles = routeBaseProfile.EnvironmentProfiles,
-                EntrepreneurProfiles = routeBaseProfile.EntrepreneurProfiles
+                EntrepreneurProfiles = routeBaseProfile.EntrepreneurProfiles,
+                ActiveEnterpriseProfiles = envProfile?.EnterpriseStrategyProfiles,
+                ActiveEnterprisePairSynergies = envProfile?.EnterprisePairSynergies,
+                ActiveCityStyleProfiles = envProfile?.CityStyleStrategyProfiles
             };
+
+            // 2b. 叠加当前席位激活的企业与主攻城市样式动态策略偏移（DIY 自动回退 default 中性值）
+            if (envProfile != null && envProfile.EnterpriseStrategyProfiles != null && envProfile.EnterpriseStrategyProfiles.Count > 0 &&
+                (!string.IsNullOrEmpty(primaryEnterpriseId) || !string.IsNullOrEmpty(secondaryEnterpriseId)))
+            {
+                var ov1 = composed.ResolveEnterpriseOverlay(primaryEnterpriseId);
+                var ov2 = !string.IsNullOrEmpty(secondaryEnterpriseId) && !string.Equals(secondaryEnterpriseId, primaryEnterpriseId, StringComparison.Ordinal)
+                    ? composed.ResolveEnterpriseOverlay(secondaryEnterpriseId)
+                    : null;
+                if (ov1 != null || ov2 != null)
+                {
+                    double w1 = (ov1 != null && ov2 != null) ? 0.65 : (ov1 != null ? 1.0 : 0.0);
+                    double w2 = (ov1 != null && ov2 != null) ? 0.35 : (ov2 != null ? 1.0 : 0.0);
+                    var blended = new EnterpriseStrategyOverlay
+                    {
+                        EnterpriseId = !string.IsNullOrEmpty(primaryEnterpriseId) ? primaryEnterpriseId : secondaryEnterpriseId,
+                        DraftPreferenceBias = (ov1?.DraftPreferenceBias ?? 0.0) * w1 + (ov2?.DraftPreferenceBias ?? 0.0) * w2,
+                        UpgradeFocusBias = (ov1?.UpgradeFocusBias ?? 0.0) * w1 + (ov2?.UpgradeFocusBias ?? 0.0) * w2,
+                        SpecialPriorityMult = (ov1?.SpecialPriorityMult ?? 1.0) * w1 + (ov2?.SpecialPriorityMult ?? 1.0) * w2,
+                        LateGoldCurveDelta = (ov1?.LateGoldCurveDelta ?? 0.0) * w1 + (ov2?.LateGoldCurveDelta ?? 0.0) * w2,
+                        BasicResourceCurveDelta = (ov1?.BasicResourceCurveDelta ?? 0.0) * w1 + (ov2?.BasicResourceCurveDelta ?? 0.0) * w2,
+                        FacilityBuildDriveDelta = (ov1?.FacilityBuildDriveDelta ?? 0.0) * w1 + (ov2?.FacilityBuildDriveDelta ?? 0.0) * w2,
+                        RouteRedZoneBiasDelta = (ov1?.RouteRedZoneBiasDelta ?? 0.0) * w1 + (ov2?.RouteRedZoneBiasDelta ?? 0.0) * w2,
+                        SaleAggressionMult = (ov1?.SaleAggressionMult ?? 1.0) * w1 + (ov2?.SaleAggressionMult ?? 1.0) * w2
+                    };
+                    composed.ActiveSeatEnterpriseOverlay = blended;
+                    composed.BuildFacilityBoardProgressBonus += blended.FacilityBuildDriveDelta;
+                    tuning.RouteStanceRedZoneBias += blended.RouteRedZoneBiasDelta;
+
+                    if (Math.Abs(blended.LateGoldCurveDelta) > 1e-6 && curves.TryGetValue(AssetValueKind.GoldVoucher, out var goldCurve))
+                    {
+                        // R4-R8 逐步注入后期金券用途修正（R4 取 50%，R5-R8 全额，下界钳制 >= -0.98 保证非负价格）
+                        goldCurve[3] = Math.Max(-0.98, goldCurve[3] + blended.LateGoldCurveDelta * 0.50);
+                        for (int rIdx = 4; rIdx < 8; rIdx++)
+                        {
+                            goldCurve[rIdx] = Math.Max(-0.98, goldCurve[rIdx] + blended.LateGoldCurveDelta);
+                        }
+                    }
+                    if (Math.Abs(blended.BasicResourceCurveDelta) > 1e-6)
+                    {
+                        AssetValueKind[] basicKinds = { AssetValueKind.Originium, AssetValueKind.OriginiumShard, AssetValueKind.Iron };
+                        foreach (var bk in basicKinds)
+                        {
+                            if (!curves.TryGetValue(bk, out var bCurve)) continue;
+                            for (int rIdx = 0; rIdx < 6; rIdx++)
+                            {
+                                double fade = rIdx <= 3 ? 1.0 : (rIdx == 4 ? 0.70 : 0.40);
+                                bCurve[rIdx] = Math.Max(-0.95, bCurve[rIdx] + blended.BasicResourceCurveDelta * fade);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (envProfile != null && envProfile.CityStyleStrategyProfiles != null && envProfile.CityStyleStrategyProfiles.Count > 0 &&
+                !string.IsNullOrEmpty(primaryCityStyleId))
+            {
+                var stOv = composed.ResolveCityStyleOverlay(primaryCityStyleId);
+                if (stOv != null)
+                {
+                    composed.ActiveSeatCityStyleOverlay = stOv.Clone();
+                    composed.BuildFacilityBoardProgressBonus += stOv.BoardBuildTempoDelta;
+                    composed.CityStyleGapScale = Math.Max(0.15, composed.CityStyleGapScale * Math.Max(0.25, 1.0 + stOv.BoardBuildTempoDelta * 0.03));
+                    tuning.RouteStanceRedZoneBias += stOv.RouteRedZoneBiasDelta;
+                }
+            }
 
             // 3. 叠加单个企业家的第三层专属参数（全 8 回合直接叠加，无任何插值或安全带夹紧）
             if (string.Equals(envKey, "entrepreneur", StringComparison.OrdinalIgnoreCase) &&

@@ -1058,13 +1058,28 @@ namespace YC.AI.Adapters
                             if (entFeaturesByCid != null && combo.Count >= 2)
                             {
                                 var selectedFeats = new List<EnterpriseCapabilityFeatures>(combo.Count);
+                                var selectedDefs = new List<string>(combo.Count);
                                 foreach (string itemCid in combo)
                                 {
                                     if (entFeaturesByCid.TryGetValue(itemCid, out var ef) && ef != null)
                                         selectedFeats.Add(ef);
+                                    string cDef = CandidateEvaluationContext.ResolveCandidateDefinitionId(view, request, itemCid);
+                                    if (!string.IsNullOrEmpty(cDef))
+                                        selectedDefs.Add(cDef);
                                 }
                                 totalBonus += ContentCapabilityInspector.ScoreEnterpriseMultiKeepSynergy(
                                     selectedFeats, ctx.ValueProfile.Profile?.FormulaTuning);
+                                var profForPairs = ctx.ValueProfile.Profile;
+                                if (profForPairs != null && selectedDefs.Count >= 2)
+                                {
+                                    for (int pi = 0; pi < selectedDefs.Count; pi++)
+                                    {
+                                        for (int pj = pi + 1; pj < selectedDefs.Count; pj++)
+                                        {
+                                            totalBonus += profForPairs.ResolveEnterprisePairSynergy(selectedDefs[pi], selectedDefs[pj]);
+                                        }
+                                    }
+                                }
                             }
                             comboSummary.MechanismScoreBonus = totalBonus;
                             if (allFull) comboSummary.CoverageLevel = ValuationCoverageLevel.Full;
@@ -1557,6 +1572,13 @@ namespace YC.AI.Adapters
                         (summary.SelfDelta.GoldVoucher < 0 || summary.SelfDelta.Originium < 0 || summary.SelfDelta.Iron < 0 || summary.SelfDelta.OriginiumShard < 0))
                     {
                         summary.MechanismScoreBonus += consSpec.ScoreConversionBoost;
+                    }
+                    string specEntDefId = CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
+                    var entOvPick = vp?.Profile?.ResolveEnterpriseOverlay(specEntDefId);
+                    if (entOvPick != null && Math.Abs(entOvPick.SpecialPriorityMult - 1.0) > 1e-6)
+                    {
+                        double baseNet = Math.Max(0.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(summary, vp, view, playerId, ctx.Round, overflowVal));
+                        summary.MechanismScoreBonus += (entOvPick.SpecialPriorityMult - 1.0) * baseNet;
                     }
                 }
                 summary.CoverageLevel = ValuationCoverageLevel.Full;

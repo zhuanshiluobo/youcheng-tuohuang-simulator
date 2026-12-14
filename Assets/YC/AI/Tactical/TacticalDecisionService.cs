@@ -223,14 +223,26 @@ namespace YC.AI.Tactical
                 return routeBaseSvc;
             }
 
-            string cacheKey = $"{envKey}|{stanceKey}|{entId}";
+            string primEntId = strategicContext?.EnterpriseFocus?.PrimaryEnterpriseDefId ?? string.Empty;
+            string secEntId = strategicContext?.EnterpriseFocus?.SecondaryEnterpriseDefId ?? string.Empty;
+            string primStyleId = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
+
+            string cacheKey = $"{envKey}|{stanceKey}|{entId}|{primEntId}|{secEntId}|{primStyleId}";
             lock (profileCacheLock)
             {
                 if (effectiveProfileCache.TryGetValue(cacheKey, out var cached))
                     return cached;
 
                 bool useCamp = effectiveStance == StrategicRouteStance.Camp;
-                var composed = ValueProfileFactory.ComposeEffectiveProfile(routeBase, envKey, entId, useRouteOverlay: useRoute, useCampOverlay: useCamp);
+                var composed = ValueProfileFactory.ComposeEffectiveProfile(
+                    routeBase,
+                    envKey,
+                    entId,
+                    useRouteOverlay: useRoute,
+                    useCampOverlay: useCamp,
+                    primaryEnterpriseId: primEntId,
+                    secondaryEnterpriseId: secEntId,
+                    primaryCityStyleId: primStyleId);
                 var svc = new ValueProfileService(composed);
                 effectiveProfileCache[cacheKey] = svc;
                 return svc;
