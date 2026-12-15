@@ -89,6 +89,7 @@ namespace YC.Infrastructure.Lua
                         ability.Version, cleanupSource, LuaContentHasher.ComputeSha256(cleanupSource), pack.GetScriptEntryId(ability.CleanupScript));
                     var handler = new LuaHandlerDefinition(cleanupId, "PlayerCleanupStarted", "*", cleanupScript,
                         EffectHandlerRole.Observer, 0, ContentInstanceId, ability.AbilityId);
+                    registry.CharacterCleanupPreviewHandlers[ability.AbilityId] = context => dispatcher.Invoke(handler, context);
                     if (ability.SkillType == "persistent")
                         CharacterLifecycleService.RegisterPersistentObserver(registry, ability.AbilityId, "PlayerCleanupStarted", cleanupScript.DefinitionVersion,
                             cleanupScript.ContentHash, context => ability.Settlement?.EntryKind == SettlementEntryService.CleanupOrder

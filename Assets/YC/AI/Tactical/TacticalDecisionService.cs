@@ -220,7 +220,9 @@ namespace YC.AI.Tactical
 
             if (!hasEnvOverride && !hasEntOverride)
             {
-                return routeBaseSvc;
+                return options.EnableConversionCurve
+                    ? DynamicMarginalPricingService.BindObservation(routeBaseSvc, observation, strategicContext)
+                    : routeBaseSvc;
             }
 
             string primEntId = strategicContext?.EnterpriseFocus?.PrimaryEnterpriseDefId ?? string.Empty;
@@ -228,25 +230,29 @@ namespace YC.AI.Tactical
             string primStyleId = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
 
             string cacheKey = $"{envKey}|{stanceKey}|{entId}|{primEntId}|{secEntId}|{primStyleId}";
+            ValueProfileService staticComposedSvc;
             lock (profileCacheLock)
             {
-                if (effectiveProfileCache.TryGetValue(cacheKey, out var cached))
-                    return cached;
-
-                bool useCamp = effectiveStance == StrategicRouteStance.Camp;
-                var composed = ValueProfileFactory.ComposeEffectiveProfile(
-                    routeBase,
-                    envKey,
-                    entId,
-                    useRouteOverlay: useRoute,
-                    useCampOverlay: useCamp,
-                    primaryEnterpriseId: primEntId,
-                    secondaryEnterpriseId: secEntId,
-                    primaryCityStyleId: primStyleId);
-                var svc = new ValueProfileService(composed);
-                effectiveProfileCache[cacheKey] = svc;
-                return svc;
+                if (!effectiveProfileCache.TryGetValue(cacheKey, out staticComposedSvc))
+                {
+                    bool useCamp = effectiveStance == StrategicRouteStance.Camp;
+                    var composed = ValueProfileFactory.ComposeEffectiveProfile(
+                        routeBase,
+                        envKey,
+                        entId,
+                        useRouteOverlay: useRoute,
+                        useCampOverlay: useCamp,
+                        primaryEnterpriseId: primEntId,
+                        secondaryEnterpriseId: secEntId,
+                        primaryCityStyleId: primStyleId);
+                    staticComposedSvc = new ValueProfileService(composed);
+                    effectiveProfileCache[cacheKey] = staticComposedSvc;
+                }
             }
+
+            return options.EnableConversionCurve
+                ? DynamicMarginalPricingService.BindObservation(staticComposedSvc, observation, strategicContext)
+                : staticComposedSvc;
         }
 
         private ValueProfileService ResolveRouteProfile(StrategicContext strategicContext)
@@ -477,7 +483,12 @@ namespace YC.AI.Tactical
                 // 每次真实发生的移除己方影响力按第三层动态修饰补偿收益
                 int totalRemOwn = Math.Max(0, summary.SelfDelta.RemoveOwnInfluenceCount) +
                                   Math.Max(0, summary.SelfDelta.DelayedRemoveOwnInfluenceCount);
-                if (totalRemOwn > 0 && strategicContext.ComboSynergy != null && strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse > 0.0)
+                if (totalRemOwn > 0 && routeProfileSvc.DynamicPricing != null && routeProfileSvc.DynamicPricing.RemoveOwnTriggerBonusPerUse > 0.0)
+                {
+                    // 已由 routeProfileSvc.EvaluateDelta 在一二层全链路统一计入动态自拆返利，此处仅记录诊断标签，不重复累加
+                    breakdown.Sources.Add("strategic:remove_own_trigger_synergy");
+                }
+                else if (totalRemOwn > 0 && strategicContext.ComboSynergy != null && strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse > 0.0)
                 {
                     breakdown.StrategicBonus += totalRemOwn * strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse;
                     breakdown.Sources.Add("strategic:remove_own_trigger_synergy");

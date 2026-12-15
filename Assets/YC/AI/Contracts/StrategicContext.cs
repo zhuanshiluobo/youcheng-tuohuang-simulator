@@ -254,6 +254,42 @@ namespace YC.AI.Contracts
     }
 
     [Serializable]
+    public sealed class DynamicResourceOutletSpec
+    {
+        public string SourceId = string.Empty;
+        public AssetValueKind ResourceKind;
+        public int CapacityUnits;
+        public double DeliverableGrossValue;
+        public double ReservationUnitFloor;
+        public bool IsCleanupOrQuickOutlet;
+    }
+
+    [Serializable]
+    public sealed class CustomResourceScoringEntry
+    {
+        public AssetValueKind ResourceKind;
+        public int UnitsPerBatch;
+        public int PointsPerBatch;
+    }
+
+    [Serializable]
+    public sealed class DynamicBoardEnginePlan
+    {
+        public string BoardSignature = string.Empty;
+        public bool HasActivePersistentDoubleUse;
+        public double ActiveRemoveOwnTriggerBonusPerUse;
+        public int SubstituteBasicTokenCount;
+        public List<string> PaymentSubstitutionCardDefIds = new List<string>();
+        public List<DynamicResourceOutletSpec> ResourceOutlets = new List<DynamicResourceOutletSpec>();
+        public bool HasCustomResourceScoringProfile;
+        public List<CustomResourceScoringEntry> CustomResourceScoringEntries = new List<CustomResourceScoringEntry>();
+        public int NearBuildOriginiumTarget;
+        public int NearBuildShardTarget;
+        public int NearBuildIronTarget;
+        public bool HasRedZoneShardDemand;
+    }
+
+    [Serializable]
     public sealed class StrategicContext
     {
         public string StrategyVersion = "yc.strategy.v6";
@@ -263,6 +299,7 @@ namespace YC.AI.Contracts
         public int LastUpdatedRevision = -1;
         public int LastOwnFacilityInstanceCount = -1;
         public int LastOwnDeclaredStyleCount = -1;
+        public string LastOwnBoardEngineSignature = string.Empty;
         public bool Dirty;
         public bool EndgameModeActive;
         public StrategicRouteStance RouteStance = StrategicRouteStance.Undecided;
@@ -280,6 +317,7 @@ namespace YC.AI.Contracts
         public TempoVariationPlan TempoVariation;
         public CityStyleBoardPlan StyleBoardPlan;
         public PublicCardTracker CardTracker;
+        public DynamicBoardEnginePlan DynamicBoardEngines;
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;
         public StyleDirectionPlan BackupStyleDirection;

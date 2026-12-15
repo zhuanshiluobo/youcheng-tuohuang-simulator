@@ -524,8 +524,9 @@ namespace YC.Domain.Effects
                 }
             }
 
+            CharacterCleanupPreviewHandlers.TryGetValue(abilityId, out var directCleanupPreview);
             var cleanupReg = FindEventHandler(subscriptionId + ".cleanup");
-            if (cleanupReg != null)
+            if (directCleanupPreview != null || cleanupReg != null)
             {
                 var cleanEv = new RuleEvent
                 {
@@ -535,14 +536,21 @@ namespace YC.Domain.Effects
                     PlayerId = playerId,
                     OwnerNodeId = ownerNode.EffectId,
                     SourceEffectId = ownerNode.EffectId,
+                    Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                    {
+                        new NormalizedValueEntry { Name = "abilityId", Value = NormalizedValue.CreateString(abilityId) },
+                        new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) },
+                        new NormalizedValueEntry { Name = "sourceItemId", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) }
+                    }),
                     HostOnlyPayload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
                     {
                         new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) }
                     })
                 };
-                if (InvokeWithLuaMemoryGuard(previewState,
-                    () => cleanupReg.Handler(new EffectEventHandlerContext(previewState, cleanEv, ownerNode, cleanupReg)),
-                    out var cln))
+                Func<IList<EffectSpec>> invokeCleanup = directCleanupPreview != null
+                    ? (Func<IList<EffectSpec>>)(() => directCleanupPreview(new EffectEventHandlerContext(previewState, cleanEv, ownerNode, cleanupReg)))
+                    : (() => cleanupReg.Handler(new EffectEventHandlerContext(previewState, cleanEv, ownerNode, cleanupReg)));
+                if (InvokeWithLuaMemoryGuard(previewState, invokeCleanup, out var cln))
                 {
                     cleanupSpecs = cln;
                     ok = true;
@@ -551,6 +559,169 @@ namespace YC.Domain.Effects
 
             StoreCachedPreview(cacheKey, ok, immediateSpecs, cleanupSpecs, contract: contract);
             return ok;
+        }
+
+        public bool HasCharacterPersistentEventObserver(string abilityId, string eventType)
+        {
+            if (string.IsNullOrEmpty(abilityId) || string.IsNullOrEmpty(eventType))
+                return false;
+            if (HasEventHandler(abilityId + ".persistent." + eventType))
+                return true;
+            if (!CharacterActivationSubscriptions.TryGetValue(abilityId, out var subscriptionId) ||
+                string.IsNullOrEmpty(subscriptionId))
+            {
+                return false;
+            }
+            return FindEventHandler(subscriptionId + ".observe." + eventType) != null;
+        }
+
+        public bool TryPreviewResourceScoringModifiers(
+            GameState previewState,
+            int playerId,
+            out List<(string ResourceType, int Units, int Points)> entries)
+        {
+            entries = null;
+            if (previewState?.EffectRuntime == null || playerId <= 0)
+                return false;
+
+            string resPerm = YC.Domain.Scoring.ScoringModifierProtocol.Permission(YC.Domain.Scoring.ScoringModifierProtocol.Resources);
+            if (!ContainsAbilityDeclaration(d => d != null && d.Kind == "ruleQuery" && d.AllowedOperations != null && d.AllowedOperations.Contains(resPerm)))
+                return false;
+
+            YC.Domain.Scoring.ScoringModifierQueryService.Register(this);
+
+            List<AbilitySourceRef> sources;
+            try
+            {
+                sources = QuerySources(previewState, playerId, "ruleQuery", queryKind: YC.Domain.Scoring.ScoringModifierProtocol.QueryKind)
+                    .Where(s => s != null && s.AuthorizedPlayerId == playerId)
+                    .OrderBy(s => s.SourceKey, StringComparer.Ordinal)
+                    .ToList();
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (sources.Count == 0)
+                return false;
+
+            var resourceSources = new List<AbilitySourceRef>();
+            foreach (var src in sources)
+            {
+                var decl = abilityDeclarations?.FirstOrDefault(d => d != null && string.Equals(d.AbilityId, src.AbilityId, StringComparison.Ordinal));
+                if (decl?.AllowedOperations != null &&
+                    decl.AllowedOperations.Contains(YC.Domain.Scoring.ScoringModifierProtocol.Permission(YC.Domain.Scoring.ScoringModifierProtocol.Resources)))
+                {
+                    resourceSources.Add(src);
+                }
+            }
+
+            if (resourceSources.Count == 0)
+                return false;
+
+            var player = previewState.FindPlayer(playerId);
+            if (player == null)
+                return false;
+
+            var runtime = previewState.EffectRuntime;
+            int prevVersion = runtime.LuaMemoryProtocolVersion;
+            bool hadMemories = runtime.LuaMemories != null && runtime.LuaMemories.Count > 0;
+            List<LuaEntryMemoryState> prevMemories = hadMemories
+                ? runtime.LuaMemories.Select(m => m == null ? null : new LuaEntryMemoryState
+                {
+                    EntryId = m.EntryId,
+                    EntryPoint = m.EntryPoint,
+                    ContentHash = m.ContentHash,
+                    Value = m.Value?.Clone()
+                }).ToList()
+                : null;
+
+            try
+            {
+                ExecutionWorkRetentionScope.NoteExternalStateCallback(previewState);
+                using var queryScope = ReadOnlyStateQueryScope.Begin(previewState);
+
+                var resValues = Enum.GetNames(typeof(YC.Domain.Rules.ResourceType))
+                    .Select(name => new NormalizedValueEntry
+                    {
+                        Name = name,
+                        Value = NormalizedValue.CreateInteger(player.Resources != null
+                            ? player.Resources.Get((YC.Domain.Rules.ResourceType)Enum.Parse(typeof(YC.Domain.Rules.ResourceType), name))
+                            : 0)
+                    })
+                    .ToList();
+
+                var facts = ItemTransferEffectExecutor.Object(
+                    "pass", NormalizedValue.CreateString(YC.Domain.Scoring.ScoringModifierProtocol.Resources),
+                    "regionId", NormalizedValue.CreateString(string.Empty),
+                    "playerId", NormalizedValue.CreateInteger(playerId),
+                    "mapId", NormalizedValue.CreateString(previewState.MapId ?? string.Empty),
+                    "resources", NormalizedValue.CreateObject(resValues));
+
+                foreach (var src in resourceSources)
+                {
+                    var qCtx = new AbilityQueryContext
+                    {
+                        QueryKind = YC.Domain.Scoring.ScoringModifierProtocol.QueryKind,
+                        Purpose = YC.Domain.Scoring.ScoringModifierProtocol.Resources,
+                        QueryId = "ai-scoring-res-" + playerId + "-" + src.SourceKey,
+                        FactsDigest = "ai-preview",
+                        MapId = previewState.MapId ?? string.Empty,
+                        ContentVersion = ContentPackHash,
+                        StateRevision = runtime.StateRevision,
+                        SubjectPlayerId = playerId,
+                        SourceRef = src,
+                        Facts = facts
+                    };
+
+                    foreach (var row in QueryRules(previewState, qCtx))
+                    {
+                        if (row?.Items?.Items == null) continue;
+                        foreach (var item in row.Items.Items)
+                        {
+                            if (ItemTransferEffectExecutor.Text(item, "kind") != YC.Domain.Scoring.ScoringModifierProtocol.Resources)
+                                continue;
+                            if (ItemTransferEffectExecutor.Number(item, "playerId", -1) != playerId)
+                                continue;
+
+                            var parsed = new List<(string ResourceType, int Units, int Points)>();
+                            var rawEntries = ItemTransferEffectExecutor.Value(item, "entries");
+                            if (rawEntries?.Items != null)
+                            {
+                                foreach (var entry in rawEntries.Items)
+                                {
+                                    string rType = ItemTransferEffectExecutor.Text(entry, "resourceType");
+                                    int units = ItemTransferEffectExecutor.Number(entry, "units", 0);
+                                    int pts = ItemTransferEffectExecutor.Number(entry, "points", 0);
+                                    if (!string.IsNullOrEmpty(rType) && units > 0 && pts > 0)
+                                        parsed.Add((rType, units, pts));
+                                }
+                            }
+                            entries = parsed;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            catch
+            {
+                entries = null;
+                return false;
+            }
+            finally
+            {
+                runtime.LuaMemoryProtocolVersion = prevVersion;
+                if (hadMemories)
+                {
+                    runtime.LuaMemories = prevMemories;
+                }
+                else if (runtime.LuaMemories != null && runtime.LuaMemories.Count > 0)
+                {
+                    runtime.LuaMemories.Clear();
+                }
+            }
         }
 
         public bool TryPreviewEnterpriseAbilitySpecs(

@@ -304,6 +304,7 @@ namespace YC.AI.Adapters
                 intent,
                 allowOptionalInsertions);
             EnsureLightweightCustomRegionControl(ctx);
+            ctx.EnsureDynamicPricingBound();
 
             var view = ctx.View;
             var result = new List<BotCandidate>();

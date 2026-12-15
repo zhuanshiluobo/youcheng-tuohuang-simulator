@@ -452,13 +452,23 @@ namespace YC.AI.Tactical
                     view.Players?.Any(p => p != null && p.PlayerId == selfPlayerId && p.CityLocationId == targetInf.LocationId) == true;
                 bool duplicateHere = hasOwnCityThere || (!string.IsNullOrEmpty(targetInf.LocationId) &&
                     view.Map.Influences.Count(i => i.PlayerId == selfPlayerId && i.LocationId == targetInf.LocationId) > 1);
-                return -(harvestLoss + regionLoss + (duplicateHere ? ft.RemoveOwnDuplicatePenalty : ft.RemoveOwnBasePenalty));
+                double remTriggerBonus = valueProfile?.DynamicPricing?.RemoveOwnTriggerBonusPerUse ?? 0.0;
+                double presencePenalty = duplicateHere
+                    ? (hasOwnCityThere && remTriggerBonus > 0.0 ? ft.RemoveOwnDuplicatePenalty * 0.45 : ft.RemoveOwnDuplicatePenalty)
+                    : ft.RemoveOwnBasePenalty;
+                double baseSelfLoss = -(harvestLoss + regionLoss + presencePenalty);
+                return baseSelfLoss + remTriggerBonus;
             }
 
             double val = ft.RemoveOppBaseBonus;
             if (!string.IsNullOrEmpty(targetInf.LocationId))
             {
                 bool oppCityThere = view.Players?.Any(p => p != null && p.PlayerId == targetInf.PlayerId && p.CityLocationId == targetInf.LocationId) == true;
+                if (oppCityThere)
+                {
+                    // 对手驻城脚下的滞留冗余子本身无增量采集且释放回对手供应堆，基础破坏收益折半
+                    val *= 0.55;
+                }
                 int oppCubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == targetInf.PlayerId && i.LocationId == targetInf.LocationId) ?? 1;
                 double anchorScale = oppCityThere ? 0.0 : (oppCubesThere > 1 ? 0.25 : 1.0);
                 val += EvaluateLocationResourceValue(view, targetInf.LocationId, valueProfile, round) * ft.RemoveOppLocResourceScale * anchorScale;
@@ -1453,10 +1463,12 @@ namespace YC.AI.Tactical
             if (summary.SelfDelta.RemoveInfluenceCount > 0 && view.Map?.Influences != null)
             {
                 double removeRef = valueProfile.GetEffectValue("influence.remove", round);
+                bool canBenefitFromSelfRem = (valueProfile?.DynamicPricing?.RemoveOwnTriggerBonusPerUse ?? 0.0) > 0.0;
                 var remScores = new List<double>();
                 foreach (var inf in view.Map.Influences)
                 {
-                    if (inf == null || inf.PlayerId <= 0 || inf.PlayerId == playerId || inf.OwnerSubject?.SubjectType == "company") continue;
+                    if (inf == null || inf.PlayerId <= 0 || inf.OwnerSubject?.SubjectType == "company") continue;
+                    if (inf.PlayerId == playerId && !canBenefitFromSelfRem) continue;
                     double rv = EvaluateInfluenceRemovalValue(view, playerId, inf.InfluenceId ?? inf.SlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                     if (rv > 0.0) remScores.Add(rv);
                 }

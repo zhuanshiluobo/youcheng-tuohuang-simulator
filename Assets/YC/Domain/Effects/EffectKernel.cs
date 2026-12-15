@@ -756,6 +756,7 @@ namespace YC.Domain.Effects
         public GameRuleConfiguration LaunchConfiguration { get; set; }
         public Dictionary<string, string> CharacterActivationSubscriptions { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
         public Dictionary<string, YC.Domain.Cards.CharacterModeContract> CharacterAbilityContracts { get; } = new Dictionary<string, YC.Domain.Cards.CharacterModeContract>(StringComparer.Ordinal);
+        public Dictionary<string, Func<EffectEventHandlerContext, IList<EffectSpec>>> CharacterCleanupPreviewHandlers { get; } = new Dictionary<string, Func<EffectEventHandlerContext, IList<EffectSpec>>>(StringComparer.Ordinal);
 
         private readonly Dictionary<string, EffectRegistration> effects = new Dictionary<string, EffectRegistration>(StringComparer.Ordinal);
         private readonly List<EffectEventHandlerRegistration> eventHandlers = new List<EffectEventHandlerRegistration>();

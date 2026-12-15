@@ -40,8 +40,50 @@ namespace YC.AI.Adapters
         public EffectRegistry EffectRegistry { get; }
         public IReadOnlyDictionary<string, (EventCardDefinition Card, EventCardChoice Choice, int Index)> EventOptionIndex { get; }
 
-        public ValueProfileService ValueProfile { get; }
+        public ValueProfileService ValueProfile { get; private set; }
         public StrategicContext StrategicContext { get; }
+
+        public void EnsureDynamicPricingBound()
+        {
+            if (ValueProfile == null || Observation?.View == null || Self == null)
+                return;
+            if (ValueProfile.Profile?.ProfileVersion != null &&
+                ValueProfile.Profile.ProfileVersion.EndsWith(":fixed_ref", StringComparison.Ordinal))
+            {
+                return;
+            }
+            if (ValueProfile.DynamicPricing != null &&
+                ValueProfile.DynamicPricing.SeatPlayerId == PlayerId &&
+                ValueProfile.DynamicPricing.Round == Math.Max(1, Round))
+            {
+                // 若尚未提取盘面引擎缓存且本处持有 EffectRegistry，顺手预热缓存供无 StrategicContext 的二层独立调用复用
+                if (StrategicContext?.DynamicBoardEngines == null && EffectRegistry != null &&
+                    View.Phase != GamePhase.Setup &&
+                    View.Phase != GamePhase.Entrance &&
+                    !DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(View, PlayerId, ValueProfile, out _))
+                {
+                    var warmed = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                        PreviewStateOrNull, View, PlayerId, Round, EffectRegistry, PublicDefinitions, SpecAnalyzer, ValueProfile, StrategicContext);
+                    ValueProfile = ValueProfile.WithDynamicPricing(
+                        DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(ValueProfile, Observation, StrategicContext, warmed));
+                }
+                return;
+            }
+
+            var boardPlan = StrategicContext?.DynamicBoardEngines;
+            if (boardPlan == null &&
+                !DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(View, PlayerId, ValueProfile, out boardPlan) &&
+                EffectRegistry != null &&
+                View.Phase != GamePhase.Setup &&
+                View.Phase != GamePhase.Entrance)
+            {
+                boardPlan = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                    PreviewStateOrNull, View, PlayerId, Round, EffectRegistry, PublicDefinitions, SpecAnalyzer, ValueProfile, StrategicContext);
+            }
+
+            var snapshot = DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(ValueProfile, Observation, StrategicContext, boardPlan);
+            ValueProfile = ValueProfile.WithDynamicPricing(snapshot);
+        }
         public CurrentOperationIntent Intent { get; }
         public bool AllowOptionalInsertions { get; }
 

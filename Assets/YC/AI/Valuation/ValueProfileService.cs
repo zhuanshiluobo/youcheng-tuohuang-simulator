@@ -28,11 +28,30 @@ namespace YC.AI.Valuation
     public sealed class ValueProfileService
     {
         public ValueProfile Profile { get; }
+        public SeatDynamicPricingSnapshot DynamicPricing { get; }
 
         public ValueProfileService(ValueProfile profile = null)
         {
             Profile = profile ?? ValueProfileFactory.CreateDefault();
             ValueProfileFactory.ValidateProfile(Profile);
+        }
+
+        private ValueProfileService(ValueProfile validatedProfile, SeatDynamicPricingSnapshot dynamicPricing)
+        {
+            Profile = validatedProfile;
+            DynamicPricing = dynamicPricing;
+        }
+
+        public ValueProfileService WithDynamicPricing(SeatDynamicPricingSnapshot snapshot)
+        {
+            if (ReferenceEquals(DynamicPricing, snapshot)) return this;
+            return new ValueProfileService(Profile, snapshot);
+        }
+
+        public ValueProfileService WithoutDynamicPricing()
+        {
+            if (DynamicPricing == null) return this;
+            return new ValueProfileService(Profile, null);
         }
 
         public static int ClampRoundIndex(int round)
@@ -158,6 +177,21 @@ namespace YC.AI.Valuation
             {
                 if (qty == 0) return;
                 double b = GetBaseUnitPrice(kind);
+                if (DynamicPricing != null)
+                {
+                    double dynTotal = DynamicPricing.EvaluateResourceDelta(kind, qty, this, round);
+                    if (isExchange)
+                    {
+                        result.BaseNetValue += qty * b;
+                        result.ConversionDelta += dynTotal - (qty * b);
+                    }
+                    else
+                    {
+                        result.BaseNetValue += dynTotal;
+                    }
+                    return;
+                }
+
                 double u = GetUnitConversionValue(kind, round);
                 if (isExchange)
                 {
@@ -187,6 +221,7 @@ namespace YC.AI.Valuation
                 int place = delta.PlaceInfluenceCount;
                 int remOwnImm = Math.Max(0, delta.RemoveOwnInfluenceCount);
                 int remOwnDel = Math.Max(0, delta.DelayedRemoveOwnInfluenceCount);
+                int totalRemovedOwn = remOwnImm + remOwnDel;
 
                 if (place > 0 && (remOwnImm > 0 || remOwnDel > 0))
                 {
@@ -224,6 +259,15 @@ namespace YC.AI.Valuation
                 {
                     double ownCost = GetEffectValue("influence.remove_own", round);
                     result.BaseNetValue += leftoverRemOwn * ownCost;
+                }
+
+                if (totalRemovedOwn > 0 && DynamicPricing != null && DynamicPricing.RemoveOwnTriggerBonusPerUse > 0.0)
+                {
+                    double triggerBonus = totalRemovedOwn * DynamicPricing.RemoveOwnTriggerBonusPerUse;
+                    if (isExchange)
+                        result.ConversionDelta += triggerBonus;
+                    else
+                        result.BaseNetValue += triggerBonus;
                 }
             }
 

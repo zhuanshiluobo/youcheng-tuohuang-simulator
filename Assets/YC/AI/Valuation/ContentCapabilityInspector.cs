@@ -154,7 +154,7 @@ namespace YC.AI.Valuation
             if (string.IsNullOrEmpty(entDefId)) return feat;
 
             var entDef = effectRegistry?.EnterpriseDefinitions?.FindEnterprise(entDefId);
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             double scoreUnit = effVp.GetBaseUnitPrice(AssetValueKind.Score);
             int maxReachable = round <= 4 ? 5 : (round == 5 ? 4 : (round == 6 ? 3 : (round == 7 ? 2 : 1)));
 
@@ -355,7 +355,7 @@ namespace YC.AI.Valuation
             out EnterpriseCapabilityFeatures inspectedFeat,
             double overflowActionValue = 10.0)
         {
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             var ft = effVp.Profile?.FormulaTuning ?? new TacticalFormulaParams();
             inspectedFeat = InspectEnterprise(
                 previewState, view, playerId, 1, entItemId, entDefId, 0, effVp, dispatchUnitValue, overflowActionValue);
@@ -526,7 +526,9 @@ namespace YC.AI.Valuation
         {
             if (string.IsNullOrEmpty(cardDefId)) return 0.0;
 
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = checkCurrentAffordability
+                ? (vp ?? new ValueProfileService())
+                : (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
             int round = Math.Max(1, view?.Round ?? 1);
             var def = definitions?.Characters?.FirstOrDefault(c => c != null && string.Equals(c.CardId, cardDefId, StringComparison.Ordinal))
@@ -627,6 +629,7 @@ namespace YC.AI.Valuation
                 int remOwn = Math.Max(0, resolvedSum.SelfDelta.RemoveOwnInfluenceCount) +
                              Math.Max(0, resolvedSum.SelfDelta.DelayedRemoveOwnInfluenceCount);
                 if (checkCurrentAffordability && remOwn > 0 &&
+                    effVp.DynamicPricing == null &&
                     strategicContext?.ComboSynergy != null &&
                     strategicContext.ComboSynergy.RemoveOwnTriggerBonusPerUse > 0.0)
                 {
@@ -685,7 +688,72 @@ namespace YC.AI.Valuation
         {
             double s = EstimateCharacterModeValue(previewState, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, strategicContext, string.Empty, checkCurrentAffordability);
             double t = EstimateCharacterModeValue(previewState, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, strategicContext, string.Empty, checkCurrentAffordability);
-            return Math.Max(s, t) + Math.Min(s, t) * 0.25;
+            double maxMode = Math.Max(s, t);
+            double minMode = Math.Min(s, t);
+
+            // 若持续区存在未消耗的双发角色牌（如阿米娅计谋），策略与计谋双优的角色牌可通过弃置双发源一次打出两面（扣除一次性双发源约 4 分机会成本）
+            if (checkCurrentAffordability && minMode > 4.0 && HasActivePersistentCharacterDoubleUse(view, playerId, vp, strategicContext, excludeCardDefId: cardDefId))
+            {
+                double doubleUseSecondGain = Math.Max(minMode * 0.25, minMode - 4.0);
+                return maxMode + doubleUseSecondGain;
+            }
+
+            return maxMode + minMode * 0.25;
+        }
+
+        public bool HasActivePersistentCharacterDoubleUse(
+            GameStateView view,
+            int playerId,
+            ValueProfileService vp = null,
+            StrategicContext strategicContext = null,
+            string excludeCardDefId = "")
+        {
+            if (view?.ItemZones?.Zones == null || view.ItemZones.Items == null || playerId <= 0)
+                return false;
+
+            var persistZones = new HashSet<string>(
+                view.ItemZones.Zones
+                    .Where(z => z?.Zone != null &&
+                                z.Zone.OwnerPlayerId == playerId &&
+                                (z.Zone.TemplateId == "core.zone.character_persistent" || z.Zone.LocalZoneId == "persistent"))
+                    .Select(z => z.Zone.ZoneId),
+                StringComparer.Ordinal);
+            if (persistZones.Count == 0) return false;
+
+            foreach (var item in view.ItemZones.Items)
+            {
+                if (item == null || !persistZones.Contains(item.ZoneId) || string.IsNullOrEmpty(item.DefinitionId))
+                    continue;
+                if (!string.IsNullOrEmpty(excludeCardDefId) &&
+                    string.Equals(item.DefinitionId, excludeCardDefId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var def = definitions?.Characters?.FirstOrDefault(c => c != null && string.Equals(c.CardId, item.DefinitionId, StringComparison.Ordinal))
+                       ?? CharacterCardDatabase.Get(item.DefinitionId);
+                string tacticAb = def?.TacticAbilityId ?? (item.DefinitionId + ".tactic");
+                string stratAb = def?.StrategyAbilityId ?? (item.DefinitionId + ".strategy");
+                if (effectRegistry != null)
+                {
+                    if ((effectRegistry.CharacterAbilityContracts.TryGetValue(tacticAb, out var tc) &&
+                         tc != null &&
+                         string.Equals(tc.SettlementActionId, CharacterSettlementOptionQuery.DoubleUseActionId, StringComparison.Ordinal)) ||
+                        (effectRegistry.CharacterAbilityContracts.TryGetValue(stratAb, out var sc) &&
+                         sc != null &&
+                         string.Equals(sc.SettlementActionId, CharacterSettlementOptionQuery.DoubleUseActionId, StringComparison.Ordinal)))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(excludeCardDefId))
+            {
+                if (vp?.DynamicPricing?.HasActivePersistentDoubleUse == true) return true;
+                if (strategicContext?.DynamicBoardEngines?.HasActivePersistentDoubleUse == true) return true;
+            }
+            return false;
         }
 
         public bool CharacterContainsEnterpriseSpecial(
@@ -757,7 +825,7 @@ namespace YC.AI.Valuation
             removeTriggerBonusPerUse = 0.0;
             if (string.IsNullOrEmpty(cardDefId)) return;
 
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             bool canCache = effectRegistry == null || previewState != null;
             string capCacheKey = canCache ? (cardDefId + "|" + (effVp.Profile?.ProfileVersion ?? string.Empty)) : string.Empty;
             if (canCache)
@@ -878,6 +946,38 @@ namespace YC.AI.Valuation
                     }
                     removeTriggerBonusPerUse = Math.Max(removeTriggerBonusPerUse, bonus);
                 }
+
+                // 2b. 检查角色持续模式（CharacterCardLuaCatalog 注册在 Abilities 上的 InfluenceRemoved / InfluenceReplaced，如多萝西计谋）
+                string tacticAbId = def?.TacticAbilityId ?? (cardDefId + ".tactic");
+                string stratAbId = def?.StrategyAbilityId ?? (cardDefId + ".strategy");
+                foreach (string charAbId in new[] { tacticAbId, stratAbId })
+                {
+                    if (string.IsNullOrEmpty(charAbId)) continue;
+                    bool charListensRemove =
+                        effectRegistry.HasCharacterPersistentEventObserver(charAbId, InfluenceEventTypeIds.InfluenceRemoved) ||
+                        effectRegistry.HasCharacterPersistentEventObserver(charAbId, InfluenceEventTypeIds.InfluenceReplaced);
+                    if (!charListensRemove) continue;
+
+                    double placeRef = effVp.GetEffectReferenceValue("influence.place");
+                    double charBonus = placeRef * 0.52;
+                    if (previewState != null &&
+                        effectRegistry.TryPreviewCharacterModeSpecs(previewState, playerId, string.Empty, charAbId, out _, out _, out var charClnSpecs) &&
+                        charClnSpecs != null && charClnSpecs.Count > 0)
+                    {
+                        var clnSum = specAnalyzer.AnalyzeSpecs(charClnSpecs, view, playerId, round, effVp, isCleanupContext: true,
+                            cacheKey: "trig_char_cln:" + charAbId, effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
+                        double clnNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(clnSum, effVp, view, playerId, round);
+                        if (clnSum.SelfDelta.PlaceInfluenceCount > 0)
+                        {
+                            charBonus = Math.Max(charBonus, placeRef * 0.52);
+                        }
+                        else if (clnNet > 0.0)
+                        {
+                            charBonus = Math.Max(charBonus, Math.Min(placeRef, clnNet * 0.55));
+                        }
+                    }
+                    removeTriggerBonusPerUse = Math.Max(removeTriggerBonusPerUse, charBonus);
+                }
             }
 
             if (canCache)
@@ -952,7 +1052,7 @@ namespace YC.AI.Valuation
             if (string.IsNullOrEmpty(entrepreneurDefId)) return feat;
 
             var entDef = definitions?.Entrepreneurs?.FirstOrDefault(e => e != null && string.Equals(e.DefinitionId, entrepreneurDefId, StringComparison.Ordinal));
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             int round = Math.Max(1, view?.Round ?? 1);
 
             var entPlayer = view?.Entrepreneurs?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
@@ -1313,7 +1413,7 @@ namespace YC.AI.Valuation
             };
             if (effectRegistry == null || previewState == null) return 0.0;
 
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             var decls = new List<AbilitySourceDeclaration>();
             if (!string.IsNullOrEmpty(faceDefId))
                 decls.AddRange(effectRegistry.GetAbilityDeclarationsForDefinition(faceDefId));
@@ -1510,7 +1610,7 @@ namespace YC.AI.Valuation
                 return 0.0;
             }
 
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             var entDef = definitions?.Entrepreneurs?.FirstOrDefault(e => e != null && string.Equals(e.DefinitionId, entrepreneurDefId, StringComparison.Ordinal));
             if (entDef == null)
             {
@@ -1764,7 +1864,7 @@ namespace YC.AI.Valuation
             var feat = new CityStyleStructuralFeatures { StyleId = styleId ?? string.Empty };
             if (string.IsNullOrEmpty(styleId)) return feat;
 
-            var effVp = vp ?? new ValueProfileService();
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             int effRound = Math.Max(1, round);
             var effectiveDefs = previewState?.ContentDefinitions ?? definitions;
 

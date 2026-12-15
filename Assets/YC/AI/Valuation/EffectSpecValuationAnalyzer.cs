@@ -191,6 +191,9 @@ namespace YC.AI.Valuation
             string exclFacKey = !string.IsNullOrEmpty(excludeFacilityItemId)
                 ? $"|exFac:{excludeFacilityItemId}"
                 : string.Empty;
+            string dynKey = vp.DynamicPricing == null
+                ? string.Empty
+                : $"|dp:{(int)Math.Round(vp.DynamicPricing.RemoveOwnTriggerBonusPerUse * 10.0)}:{vp.DynamicPricing.RemainingMainActionsInRound}:{vp.DynamicPricing.GetCurve(AssetValueKind.Originium)?.CurrentInventory ?? 0},{vp.DynamicPricing.GetCurve(AssetValueKind.OriginiumShard)?.CurrentInventory ?? 0},{vp.DynamicPricing.GetCurve(AssetValueKind.Iron)?.CurrentInventory ?? 0},{vp.DynamicPricing.GetCurve(AssetValueKind.GoldVoucher)?.CurrentInventory ?? 0}";
             string effCacheKey = string.IsNullOrEmpty(cacheKey)
                 ? string.Empty
                 : cacheKey + (ignoreCurrentAffordability ? "|ignAff" : "|liveAff") +
@@ -198,7 +201,7 @@ namespace YC.AI.Valuation
                   (outerConsumesMainAction ? "|om" : "|fm") +
                   "|ov" + ((int)Math.Round(effOverflow * 10.0)).ToString(CultureInfo.InvariantCulture) +
                   (effMap?.Map != null && !string.IsNullOrEmpty(effMap.Map.MapId) ? "|" + effMap.Map.MapId : string.Empty) +
-                  pendingKey + extraSlotKey + exclFacKey;
+                  pendingKey + extraSlotKey + exclFacKey + dynKey;
 
             if (!string.IsNullOrEmpty(effCacheKey))
             {
@@ -391,13 +394,15 @@ namespace YC.AI.Valuation
                     summary.SelfDelta.BuildFacilityCount <= 0)
                 {
                     int paidGold = -summary.SelfDelta.GoldVoucher;
-                    double effGoldUnit = effectiveProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, r);
+                    double actualChargedGoldUnit = effectiveProfile.DynamicPricing != null
+                        ? Math.Abs(effectiveProfile.DynamicPricing.EvaluateResourceDelta(AssetValueKind.GoldVoucher, -paidGold, effectiveProfile, r)) / paidGold
+                        : effectiveProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, r);
                     double baseGoldUnit = effectiveProfile.GetBaseUnitPrice(AssetValueKind.GoldVoucher);
                     double outletRatio = effectiveProfile.Profile?.FormulaTuning?.GoldToScoreOutletCostRatio ?? 0.62;
-                    double cappedOutletGoldUnit = Math.Min(effGoldUnit, baseGoldUnit * outletRatio);
-                    if (effGoldUnit > cappedOutletGoldUnit)
+                    double cappedOutletGoldUnit = Math.Min(actualChargedGoldUnit, baseGoldUnit * outletRatio);
+                    if (actualChargedGoldUnit > cappedOutletGoldUnit)
                     {
-                        result.ConversionDelta += paidGold * (effGoldUnit - cappedOutletGoldUnit);
+                        result.ConversionDelta += paidGold * (actualChargedGoldUnit - cappedOutletGoldUnit);
                     }
                 }
             }
@@ -1739,7 +1744,11 @@ namespace YC.AI.Valuation
                 double markerVal = 0.0;
                 bool hasCardMarker = !string.IsNullOrEmpty(cardDefId) &&
                                      ctx.ValueProfile.TryGetSpecialMarkerValue(cardDefId, ctx.Round, out markerVal);
-                double storeBonus = hasCardMarker ? markerVal : (storedCount >= 6 ? 4.5 : 7.0);
+                double placeRef = ctx.ValueProfile.GetEffectValue("influence.place", ctx.Round);
+                double dynamicStoreVal = storedCount % 2 == 1
+                    ? Math.Max(6.5, placeRef * 0.65)
+                    : (storedCount >= 6 ? Math.Max(4.2, placeRef * 0.42) : Math.Max(5.5, placeRef * 0.55));
+                double storeBonus = hasCardMarker ? markerVal : dynamicStoreVal;
                 s.MechanismScoreBonus += storeBonus;
                 quantified = true;
             }
@@ -2760,14 +2769,22 @@ namespace YC.AI.Valuation
                 {
                     // 往技能卡/载体上蓄能或获得特殊标记（保护最后可部署/调度的棋子不被抽干锁死）
                     double unitGain = hasTokenMarker ? markerUnit : 6.0;
+                    bool fromPlayerSupply = string.Equals(opProfile, "core.player_marker_storage", StringComparison.Ordinal) ||
+                        (string.Equals(opProfile, "core.cube_storage", StringComparison.Ordinal) &&
+                         (srcZoneId.IndexOf("supply", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                          (ctx.View?.ItemZones?.Zones != null && ctx.View.ItemZones.Zones.Any(z =>
+                              z?.Zone != null &&
+                              string.Equals(z.Zone.ZoneId, srcZoneId, StringComparison.Ordinal) &&
+                              string.Equals(z.Zone.TemplateId, "core.zone.player_supply", StringComparison.Ordinal)))));
                     if (!ctx.IgnoreCurrentAffordability &&
                         ctx.SelfPlayer != null &&
-                        string.Equals(opProfile, "core.player_marker_storage", StringComparison.Ordinal))
+                        fromPlayerSupply)
                     {
                         int curSupply = ctx.SelfPlayer.InfluenceSupply;
                         int supplyAfter = curSupply - reqCount;
                         int ownOnMap = ctx.View?.Map?.Influences?.Count(i =>
                             i != null && i.PlayerId == ctx.SelfPlayerId && i.OwnerSubject?.SubjectType != "company") ?? 0;
+                        bool isCubePairCarrier = string.Equals(opProfile, "core.cube_storage", StringComparison.Ordinal);
                         if (supplyAfter < 0)
                         {
                             s.MechanismScoreBonus -= 30.0;
@@ -2776,13 +2793,21 @@ namespace YC.AI.Valuation
                         {
                             s.MechanismScoreBonus -= 18.0;
                         }
+                        else if (isCubePairCarrier && supplyAfter < 2 && ctx.Round <= 6)
+                        {
+                            // 多萝西类双标载体在行动轮开启时至少为当回合部署/探索预留 2 枚供应子，避免抽干当回合行动力
+                            int safeCount = Math.Max(0, curSupply - 2);
+                            int drainedCount = reqCount - safeCount;
+                            s.MechanismScoreBonus += (safeCount * unitGain - drainedCount * 3.5) * gainScale;
+                        }
                         else if (supplyAfter == 0 && ctx.Round <= 6)
                         {
                             s.MechanismScoreBonus += Math.Max(0, reqCount - 1) * unitGain * gainScale + 1.5 * gainScale;
                         }
                         else
                         {
-                            s.MechanismScoreBonus += reqCount * unitGain * gainScale;
+                            double oddRemainderDiscount = (isCubePairCarrier && (reqCount % 2 == 1) && supplyAfter <= 3) ? -1.5 : 0.0;
+                            s.MechanismScoreBonus += (reqCount * unitGain + oddRemainderDiscount) * gainScale;
                         }
                     }
                     else

@@ -82,6 +82,7 @@ namespace NoMadCity.AiSim
             RunCase("layer2_facility_entry_valuation_fixes", TestLayer2FacilityEntryValuationFixes);
             RunCase("entrepreneur_layer2_valuation_and_guards", TestEntrepreneurLayer2ValuationAndGuards);
             RunCase("pure_originium_city_occupation_and_entry_unavailability_guards", TestPureOriginiumCityOccupationAndEntryUnavailabilityGuards);
+            RunCase("dynamic_marginal_pricing_and_persistent_value_modifiers", TestDynamicMarginalPricingAndPersistentValueModifiers);
 
             var payload = new
             {
@@ -5019,6 +5020,257 @@ return function(ctx) return {} end");
                 vp);
             AssertTrue(deployUnderOwnCity < -5.0,
                 $"Deploying influence cube under own parked Mobile City on PureOriginium must have 0 incremental harvest and negative net spatial delta, got {deployUnderOwnCity:F2}");
+        }
+
+        private static void TestDynamicMarginalPricingAndPersistentValueModifiers()
+        {
+            string contentRoot = Path.GetFullPath("Assets/StreamingAssets/Content/core");
+            var pack = ExternalContentPack.Load(contentRoot);
+            HeadlessMatchSessionFactory.EnsureStaticDatabasesInitialized(pack);
+
+            // 使用启用 enterprise + infected 的完整无头会话构造真实冻结 EffectRegistry 与状态快照
+            var headless = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+            {
+                ContentRoot = contentRoot,
+                PreloadedPack = pack,
+                PlayerCount = 4,
+                RuleModeId = "standard",
+                EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" },
+                ExplicitSeed = 20261215,
+                GameId = "self-test-dynamic-marginal-pricing",
+                FastMode = true,
+                FullValidationMode = false
+            });
+            var registry = headless.EffectRegistry;
+            var state = headless.Session.State;
+            var mapQuery = headless.MapQuery;
+            var defs = headless.ActiveCatalog.ContentDefinitions;
+            var analyzer = new EffectSpecValuationAnalyzer(mapQuery);
+            var entFac = new EnterpriseAndFacilityValuationService(registry, analyzer);
+            var inspector = new ContentCapabilityInspector(defs, registry, analyzer, entFac);
+            var vp = new ValueProfileService(ValueProfileFactory.CreateDefault());
+            var stratSvc = new StrategicContextService(mapQuery, vp, headless.ActiveCatalog.TextCatalog, registry, defs);
+            var spatial = new SpatialValuationService(mapQuery);
+
+            var view0 = headless.Session.ProjectFor(GameStateViewer.Player(1));
+            var preview0 = GameStateViewProjector.ToClientState(view0);
+            preview0.ContentDefinitions = defs;
+            if (preview0.EffectRuntime == null) preview0.EffectRuntime = new EffectRuntimeState();
+
+            // 1. 多萝西（operator.dorothy）角色持续监听识别 + 中盘进持续区即时触发 T4b + 条件式翻正 + 空间拔废子 + 初始装标保护
+            inspector.InspectCharacterDeckCapabilities(
+                preview0, view0, 1, 3, vp, "operator.dorothy",
+                out _, out _, out _, out bool dorothySelfRem, out double dorothyRemBonus);
+            AssertTrue(dorothySelfRem && dorothyRemBonus >= 4.5,
+                $"Expected operator.dorothy to have both strategy self-remove and tactic removeTriggerBonus >= 4.5, got selfRem={dorothySelfRem}, bonus={dorothyRemBonus:F2}");
+
+            var baseView = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(view0));
+            baseView.Interactions?.Clear();
+            baseView.Round = 3;
+            baseView.Phase = GamePhase.ActionRound1;
+            baseView.StateRevision = 100;
+            baseView.Players[0].CityLocationId = "A-01";
+            baseView.Players[0].InfluenceSupply = 8;
+            baseView.Players[0].Resources = new ResourceSet { GoldVoucher = 6, Originium = 0, OriginiumShard = 1, Iron = 1 };
+            baseView.Players[1].CityLocationId = "B-01";
+            baseView.Map.Influences = new List<InfluencePlacementView>
+            {
+                new InfluencePlacementView { InfluenceId = "inf-p1-city", PlayerId = 1, LocationId = "A-01", SlotId = "location:A-01:0" },
+                new InfluencePlacementView { InfluenceId = "inf-p2-city", PlayerId = 2, LocationId = "B-01", SlotId = "location:B-01:0" }
+            };
+
+            var obsNoDorothy = BotObservationBuilder.Build(baseView, 1);
+            var ctx = stratSvc.UpdateIfNeeded(new StrategicContext { SeatPlayerId = 1 }, obsNoDorothy, vp);
+            AssertTrue(ctx.ComboSynergy != null && !ctx.ComboSynergy.HasActiveRemoveOwnEngine,
+                "Before Dorothy enters persistent zone, HasActiveRemoveOwnEngine should be false");
+            var vpNoDorothy = DynamicMarginalPricingService.BindObservation(vp, obsNoDorothy, ctx);
+
+            // 构造「移除 1 个己方影响力 -> 获得 5 金券」的可选条件式：无多萝西时自拆约 -10 vs +5G (~+7.4) 为净负被跳过；开多萝西后应翻正执行
+            var remOwnSpec = EffectSpec.Create(InfluenceEffectTypeIds.RemoveInfluence, ItemTransferEffectExecutor.Object(
+                "apiVersion", NormalizedValue.CreateInteger(3),
+                "targetMode", NormalizedValue.CreateString("select"),
+                "executingPlayer", NormalizedValue.CreateString("p1"),
+                "subjectFilter", NormalizedValue.CreateString("self"),
+                "count", NormalizedValue.CreateInteger(1),
+                "requiredCount", NormalizedValue.CreateInteger(1)));
+            var gain5GoldSpec = EffectSpec.Create(ResourceEffectTypeIds.Gain, ItemTransferEffectExecutor.Object(
+                "recipient", NormalizedValue.CreateString("p1"),
+                "resourceType", NormalizedValue.CreateString("gold_voucher"),
+                "amount", NormalizedValue.CreateInteger(5)));
+            var marginalCondSpec = new EffectSpec(EffectTypeIds.Condition, NormalizedValue.CreateObject(new List<NormalizedValueEntry>()))
+            {
+                AllowDecline = true
+            };
+            marginalCondSpec.NestedEffectGroups.Add(new List<EffectSpec> { remOwnSpec });
+            marginalCondSpec.NestedEffectGroups.Add(new List<EffectSpec> { gain5GoldSpec });
+
+            var condSumNoDorothy = analyzer.AnalyzeSpecs(new[] { marginalCondSpec }, baseView, 1, 3, vpNoDorothy, cacheKey: "test_dorothy_cond");
+            AssertTrue(condSumNoDorothy.SelfDelta.RemoveOwnInfluenceCount == 0,
+                $"Without Dorothy, marginal self-remove condition should be declined (RemoveOwn=0), got {condSumNoDorothy.SelfDelta.RemoveOwnInfluenceCount}");
+
+            // 同回合（Round=3 不变，StateRevision 递增）将多萝西挂入持续区并放 1 枚已存标记（奇数对高边际）
+            var persistZone = baseView.ItemZones.Zones.First(z => z?.Zone != null && z.Zone.OwnerPlayerId == 1 &&
+                (z.Zone.TemplateId == "core.zone.character_persistent" || z.Zone.LocalZoneId == "persistent")).Zone;
+            string dorothyItemId = "test-dorothy-persist-1";
+            baseView.ItemZones.Items.Add(new ItemInstanceState
+            {
+                ItemId = dorothyItemId,
+                DefinitionId = "operator.dorothy",
+                TypeId = "core.operator_card",
+                ZoneId = persistZone.ZoneId,
+                OwnerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 },
+                ControllerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 }
+            });
+            baseView.ItemZones.Zones.Add(new ZoneStateView
+            {
+                Zone = new ZoneInstanceState
+                {
+                    ZoneId = "test-dorothy-markers-zone",
+                    LocalZoneId = "markers",
+                    TemplateId = "core.zone.card_cube_storage",
+                    ParentKind = ZoneParentKind.Item,
+                    ParentId = dorothyItemId,
+                    OwnerPlayerId = 1
+                }
+            });
+            baseView.ItemZones.Items.Add(new ItemInstanceState
+            {
+                ItemId = "test-dorothy-stored-cube-1",
+                DefinitionId = "core.cube",
+                TypeId = "core.cube",
+                ZoneId = "test-dorothy-markers-zone",
+                OwnerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 },
+                ControllerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 }
+            });
+            baseView.StateRevision = 101;
+
+            var obsWithDorothy = BotObservationBuilder.Build(baseView, 1);
+            ctx = stratSvc.UpdateIfNeeded(ctx, obsWithDorothy, vp);
+            AssertTrue(ctx.LastTriggerNode == StrategicTriggerNode.T4b_CharacterSetChanged &&
+                       ctx.ComboSynergy != null &&
+                       ctx.ComboSynergy.HasActiveRemoveOwnEngine &&
+                       ctx.ComboSynergy.RemoveOwnTriggerBonusPerUse >= 5.0,
+                $"Mid-round Dorothy activation must trigger T4b and set RemoveOwnTriggerBonusPerUse >= 5.0, got node={ctx.LastTriggerNode}, bonus={ctx.ComboSynergy?.RemoveOwnTriggerBonusPerUse:F2}");
+
+            var vpWithDorothy = DynamicMarginalPricingService.BindObservation(vp, obsWithDorothy, ctx);
+            var condSumWithDorothy = analyzer.AnalyzeSpecs(new[] { marginalCondSpec }, baseView, 1, 3, vpWithDorothy, cacheKey: "test_dorothy_cond");
+            double condNetWithDorothy = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(condSumWithDorothy, vpWithDorothy, baseView, 1, 3);
+            AssertTrue(condSumWithDorothy.SelfDelta.RemoveOwnInfluenceCount == 1 && condNetWithDorothy > 1.0,
+                $"With Dorothy active, self-remove condition must flip positive and execute (got remOwn={condSumWithDorothy.SelfDelta.RemoveOwnInfluenceCount}, net={condNetWithDorothy:F2})");
+
+            // 空间拔子：拔自己城脚冗余废子在有/无多萝西下的空间净值变化，且在对手仅有城脚废子时优先拔自己废子喂多萝西
+            var remSelfCand = new BotCandidate { CandidateId = "rem:self", RequestKind = "effect.influence.remove.target", TargetId = "inf-p1-city" };
+            var remOppCityCand = new BotCandidate { CandidateId = "rem:opp", RequestKind = "effect.influence.remove.target", TargetId = "inf-p2-city" };
+            double spSelfNoDor = spatial.EvaluateCandidateSpatialDelta(obsNoDorothy, remSelfCand, vpNoDorothy);
+            double spSelfWithDor = spatial.EvaluateCandidateSpatialDelta(obsWithDorothy, remSelfCand, vpWithDorothy);
+            double spOppWithDor = spatial.EvaluateCandidateSpatialDelta(obsWithDorothy, remOppCityCand, vpWithDorothy);
+            AssertTrue(spSelfNoDor < 0.0 && spSelfWithDor > 3.0 && spSelfWithDor > spOppWithDor,
+                $"Spatial self-removal of redundant city cube must flip positive with Dorothy and beat useless opp city cube (noDor={spSelfNoDor:F2}, withDor={spSelfWithDor:F2}, opp={spOppWithDor:F2})");
+
+            // 多萝西初始装标供应保护：仅剩 4 枚供应子时，装 2 枚（留 2 枚当回合行动）评分必须高于抽干全部 4 枚
+            var supplyTightView = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(baseView));
+            supplyTightView.Players[0].InfluenceSupply = 4;
+            var supplyZone = supplyTightView.ItemZones.Zones.First(z => z?.Zone != null && z.Zone.OwnerPlayerId == 1 && z.Zone.TemplateId == "core.zone.player_supply").Zone;
+            EffectSpec MakeDorothyLoadSpec(int count) => EffectSpec.Create(ItemTransferEffectExecutor.TypeId, ItemTransferEffectExecutor.Object(
+                "apiVersion", NormalizedValue.CreateInteger(3),
+                "player", NormalizedValue.CreateString("p1"),
+                "expectedSource", ItemTransferEffectExecutor.Object("zoneId", NormalizedValue.CreateString(supplyZone.ZoneId)),
+                "destination", ItemTransferEffectExecutor.Object("zoneId", NormalizedValue.CreateString("test-dorothy-markers-zone")),
+                "operationProfileId", NormalizedValue.CreateString("core.cube_storage"),
+                "requiredCount", NormalizedValue.CreateInteger(count)));
+            double load2Val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                analyzer.AnalyzeSpecs(new[] { MakeDorothyLoadSpec(2) }, supplyTightView, 1, 3, vp), vp, supplyTightView, 1, 3);
+            double load4DrainVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                analyzer.AnalyzeSpecs(new[] { MakeDorothyLoadSpec(4) }, supplyTightView, 1, 3, vp), vp, supplyTightView, 1, 3);
+            AssertTrue(load2Val > load4DrainVal,
+                $"Dorothy initial load with 4 supply cubes should prefer 2 cubes over draining all 4 (load2={load2Val:F2}, load4={load4DrainVal:F2})");
+
+            // 2. 泥岩（operator.mudrock）持续收尾出口：抬高前 2 源岩边际价值，对溢出源岩不盲目抬价，且收尾本身保持正净值
+            var mudrockView = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(view0));
+            mudrockView.Interactions?.Clear();
+            mudrockView.Round = 4;
+            mudrockView.Phase = GamePhase.ActionRound1;
+            mudrockView.StateRevision = 200;
+            mudrockView.Players[0].InfluenceSupply = 8;
+            mudrockView.Players[0].Resources = new ResourceSet { Originium = 0, Iron = 0, OriginiumShard = 2, GoldVoucher = 8 };
+            var mudPersistZone = mudrockView.ItemZones.Zones.First(z => z?.Zone != null && z.Zone.OwnerPlayerId == 1 &&
+                (z.Zone.TemplateId == "core.zone.character_persistent" || z.Zone.LocalZoneId == "persistent")).Zone;
+            mudrockView.ItemZones.Items.Add(new ItemInstanceState
+            {
+                ItemId = "test-mudrock-persist",
+                DefinitionId = "operator.mudrock",
+                TypeId = "core.operator_card",
+                ZoneId = mudPersistZone.ZoneId,
+                OwnerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 },
+                ControllerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 }
+            });
+            var obsMud0 = BotObservationBuilder.Build(mudrockView, 1);
+            var ctxMud = stratSvc.UpdateIfNeeded(new StrategicContext { SeatPlayerId = 1 }, obsMud0, vp);
+            var vpMud0 = DynamicMarginalPricingService.BindObservation(vp, obsMud0, ctxMud);
+
+            double static2Orig = vp.EvaluateDelta(new AssetDelta { Originium = 2 }, 4, false).TotalValue;
+            double mudFirst2Orig = vpMud0.EvaluateDelta(new AssetDelta { Originium = 2 }, 4, false).TotalValue;
+
+            mudrockView.Players[0].Resources.Originium = 5;
+            var vpMud5 = DynamicMarginalPricingService.BindObservation(vp, BotObservationBuilder.Build(mudrockView, 1), ctxMud);
+            double mudExcess2Orig = vpMud5.EvaluateDelta(new AssetDelta { Originium = 2 }, 4, false).TotalValue;
+
+            mudrockView.Players[0].Resources.Originium = 2;
+            var vpMud2 = DynamicMarginalPricingService.BindObservation(vp, BotObservationBuilder.Build(mudrockView, 1), ctxMud);
+            double mudCleanupNet = vpMud2.EvaluateDelta(new AssetDelta { Originium = -2, PlaceInfluenceCount = 1 }, 4, true).TotalValue;
+
+            AssertTrue(mudFirst2Orig > static2Orig + 2.0 && mudFirst2Orig > mudExcess2Orig + 2.0 && mudCleanupNet > 1.5,
+                $"Mudrock persistent outlet must elevate first 2 Originium without self-vetoing cleanup (static={static2Orig:F2}, first2={mudFirst2Orig:F2}, excess2={mudExcess2Orig:F2}, cleanupNet={mudCleanupNet:F2})");
+
+            // 3. 阿米娅（infected.character.amiya）持续双发：双优角色牌盖牌估值显著提升
+            var amiyaView = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(view0));
+            amiyaView.Interactions?.Clear();
+            amiyaView.Round = 3;
+            amiyaView.Phase = GamePhase.CharacterCover;
+            amiyaView.Players[0].InfluenceSupply = 8;
+            amiyaView.Players[0].Resources = new ResourceSet { GoldVoucher = 12, Originium = 3, OriginiumShard = 3, Iron = 3 };
+            var previewAmiya = GameStateViewProjector.ToClientState(amiyaView);
+            previewAmiya.ContentDefinitions = defs;
+            if (previewAmiya.EffectRuntime == null) previewAmiya.EffectRuntime = new EffectRuntimeState();
+
+            double oneSidedBeforeAmiya = inspector.EstimateCharacterDefinitionValue(previewAmiya, amiyaView, 1, "elysium", vp, checkCurrentAffordability: true);
+            double dualCardBeforeAmiya = inspector.EstimateCharacterDefinitionValue(previewAmiya, amiyaView, 1, "mountain", vp, checkCurrentAffordability: true);
+            var amiyaPersistZone = amiyaView.ItemZones.Zones.First(z => z?.Zone != null && z.Zone.OwnerPlayerId == 1 &&
+                (z.Zone.TemplateId == "core.zone.character_persistent" || z.Zone.LocalZoneId == "persistent")).Zone;
+            amiyaView.ItemZones.Items.Add(new ItemInstanceState
+            {
+                ItemId = "test-amiya-persist",
+                DefinitionId = "infected.character.amiya",
+                TypeId = "core.operator_card",
+                ZoneId = amiyaPersistZone.ZoneId,
+                OwnerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 },
+                ControllerSubject = new ItemSubjectRef { Kind = ItemSubjectKind.Player, PlayerId = 1 }
+            });
+            double oneSidedAfterAmiya = inspector.EstimateCharacterDefinitionValue(previewAmiya, amiyaView, 1, "elysium", vp, checkCurrentAffordability: true);
+            double dualCardAfterAmiya = inspector.EstimateCharacterDefinitionValue(previewAmiya, amiyaView, 1, "mountain", vp, checkCurrentAffordability: true);
+            AssertTrue(Math.Abs(oneSidedAfterAmiya - oneSidedBeforeAmiya) < 1e-6 && dualCardAfterAmiya > dualCardBeforeAmiya + 1.0,
+                $"Amiya persistent double-use must leave one-sided card unchanged and boost dual-mode playable character value (elysium:{oneSidedBeforeAmiya:F2}->{oneSidedAfterAmiya:F2}, mountain:{dualCardBeforeAmiya:F2}->{dualCardAfterAmiya:F2})");
+
+            // 4. R8 终局凑整阶跃（5 -> 6 异铁跨整分线 vs 6 -> 7 异铁废零头）
+            var r8View = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(view0));
+            r8View.Interactions?.Clear();
+            r8View.Round = 8;
+            r8View.Phase = GamePhase.ActionRound2;
+            r8View.StateRevision = 800;
+            r8View.Players[0].ActedMainActionThisTurn = true;
+            r8View.Players[0].Resources = new ResourceSet { Iron = 5, GoldVoucher = 11 };
+            var obsR8Iron5 = BotObservationBuilder.Build(r8View, 1);
+            var ctxR8 = stratSvc.UpdateIfNeeded(new StrategicContext { SeatPlayerId = 1 }, obsR8Iron5, vp);
+            var vpR8Iron5 = DynamicMarginalPricingService.BindObservation(vp, obsR8Iron5, ctxR8);
+            double r8Step5To6 = vpR8Iron5.EvaluateDelta(new AssetDelta { Iron = 1 }, 8, false).TotalValue;
+
+            r8View.Players[0].Resources.Iron = 6;
+            var vpR8Iron6 = DynamicMarginalPricingService.BindObservation(vp, BotObservationBuilder.Build(r8View, 1), ctxR8);
+            double r8Step6To7 = vpR8Iron6.EvaluateDelta(new AssetDelta { Iron = 1 }, 8, false).TotalValue;
+            double r8ExcessGold = vpR8Iron6.EvaluateDelta(new AssetDelta { GoldVoucher = 2 }, 8, false).TotalValue;
+
+            AssertTrue(r8Step5To6 > 7.5 && r8Step6To7 < 1.5 && r8Step5To6 > r8Step6To7 * 5.0 && r8ExcessGold < 0.3,
+                $"R8 endgame step rounding must reward 5->6 Iron threshold and discount 6->7 Iron & unspendable Gold (5->6={r8Step5To6:F2}, 6->7={r8Step6To7:F2}, +2G={r8ExcessGold:F2})");
         }
     }
 }

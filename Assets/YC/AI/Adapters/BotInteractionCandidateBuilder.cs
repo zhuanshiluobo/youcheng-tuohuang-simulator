@@ -261,8 +261,12 @@ namespace YC.AI.Adapters
                 double tactVal = ctx.CapabilityInspector.EstimateCharacterModeValue(
                     preview, view, playerId, activeCharDef, CharacterEffectModes.Tactic, vp, ctx.StrategicContext, cardInstId);
                 double marginalSecondMode = Math.Max(0.0, Math.Min(stratVal, tactVal));
+                // 若是无金券消耗的一次性自弃置双发持续牌（如阿米娅），早中期不为微弱第二面浪费宝贵的一次双发机会
+                double selfConsumeThreshold = opt.RequiredGoldVoucherAmount <= 0
+                    ? (ctx.Round <= 6 ? 3.5 : 1.0)
+                    : 0.0;
                 bool canAffordGold = (ctx.Self?.Resources?.GoldVoucher ?? 0) >= opt.RequiredGoldVoucherAmount;
-                summary.MechanismScoreBonus = canAffordGold ? marginalSecondMode : -30.0;
+                summary.MechanismScoreBonus = canAffordGold ? (marginalSecondMode - selfConsumeThreshold) : -30.0;
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;

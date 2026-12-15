@@ -197,6 +197,13 @@ namespace YC.AI.Strategic
             if (ctx.Dirty || round > ctx.LastUpdatedRound)
                 return round >= 7 ? StrategicTriggerNode.T6_EndgameTransition : StrategicTriggerNode.T3_RoundPrepare;
 
+            string curBoardSig = DynamicMarginalPricingService.BuildBoardEngineSignature(view, obs.SeatPlayerId);
+            if (!string.IsNullOrEmpty(ctx.LastOwnBoardEngineSignature) &&
+                !string.Equals(curBoardSig, ctx.LastOwnBoardEngineSignature, StringComparison.Ordinal))
+            {
+                return StrategicTriggerNode.T4b_CharacterSetChanged;
+            }
+
             return StrategicTriggerNode.None;
         }
 
@@ -229,6 +236,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateDynamicBoardEngines(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T2_BeforeEntrance:
@@ -242,12 +250,12 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateDynamicBoardEngines(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T3_RoundPrepare:
                     case StrategicTriggerNode.T3b_BeforeCover:
                     case StrategicTriggerNode.T4_OperatorDispatchReveal:
-                    case StrategicTriggerNode.T4b_CharacterSetChanged:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
@@ -258,6 +266,17 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateDynamicBoardEngines(ctx, obs, previewState);
+                        EvaluateCharacterTimingPlan(ctx, obs);
+                        break;
+                    case StrategicTriggerNode.T4b_CharacterSetChanged:
+                        EvaluatePublicCardTracker(ctx, obs, previewState);
+                        EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        EvaluateOverflowActionPlan(ctx, obs, previewState);
+                        EvaluateEnterpriseFocus(ctx, obs, previewState);
+                        EvaluateConsumptionExpectation(ctx, obs, previewState);
+                        EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateDynamicBoardEngines(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T5_ConditionInvalidated:
@@ -270,6 +289,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateDynamicBoardEngines(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                     case StrategicTriggerNode.T6_EndgameTransition:
@@ -282,6 +302,7 @@ namespace YC.AI.Strategic
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
                         EvaluateComboSynergyPlan(ctx, obs, previewState);
+                        EvaluateDynamicBoardEngines(ctx, obs, previewState);
                         EvaluateCharacterTimingPlan(ctx, obs);
                         break;
                 }
@@ -296,6 +317,8 @@ namespace YC.AI.Strategic
             ctx.LastUpdatedRevision = obs.StateRevision;
             ctx.LastOwnFacilityInstanceCount = obs.View?.Map?.Facilities?.Count(f => f != null && f.PlayerId == obs.SeatPlayerId && f.CityBoardSlotIndex >= 0) ?? 0;
             ctx.LastOwnDeclaredStyleCount = obs.Self?.DeclaredCityStyles?.Count(d => d != null) ?? 0;
+            ctx.LastOwnBoardEngineSignature = ctx.DynamicBoardEngines?.BoardSignature
+                ?? DynamicMarginalPricingService.BuildBoardEngineSignature(obs.View, obs.SeatPlayerId);
             ctx.Dirty = false;
             return ctx;
         }
@@ -1739,7 +1762,7 @@ namespace YC.AI.Strategic
                 plan.RemoveOwnTriggerBonusPerUse = Math.Max(plan.RemoveOwnTriggerBonusPerUse, 4.5);
             }
 
-            if (plan.HasInactiveRemoveOwnEngineInDeck && plan.SelfRemoveSourceCount >= 1 && round <= 6)
+            if (!ctx.EndgameModeActive && plan.HasInactiveRemoveOwnEngineInDeck && plan.SelfRemoveSourceCount >= 1 && round <= 6)
             {
                 foreach (string engId in inactiveEngineIds)
                 {
@@ -1750,7 +1773,7 @@ namespace YC.AI.Strategic
                     ctx.SynergyTags.Add("synergy:remove_own_engine");
                 plan.Summary = "prioritize_activate_remove_engine";
             }
-            if (plan.HasActiveRemoveOwnEngine && selfRemoveCardIds.Count > 0)
+            if (!ctx.EndgameModeActive && plan.HasActiveRemoveOwnEngine && selfRemoveCardIds.Count > 0)
             {
                 foreach (string srcId in selfRemoveCardIds)
                 {
@@ -1785,6 +1808,36 @@ namespace YC.AI.Strategic
             plan.OperatorDispatchExpectedValue = baseDispatchRef * timeFactor * dilution;
 
             ctx.ComboSynergy = plan;
+        }
+
+        private void EvaluateDynamicBoardEngines(StrategicContext ctx, BotObservation obs, GameState previewState)
+        {
+            if (obs?.View == null)
+            {
+                ctx.DynamicBoardEngines = new DynamicBoardEnginePlan();
+                return;
+            }
+
+            var boardPlan = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                previewState,
+                obs.View,
+                obs.SeatPlayerId,
+                Math.Max(1, obs.Round),
+                effectRegistry,
+                obs.PublicDefinitions ?? publicDefinitions,
+                specAnalyzer,
+                ActiveProfile,
+                ctx);
+
+            ctx.DynamicBoardEngines = boardPlan;
+            if (ctx.ComboSynergy != null && boardPlan.ActiveRemoveOwnTriggerBonusPerUse > 0.0)
+            {
+                ctx.ComboSynergy.HasActiveRemoveOwnEngine = true;
+                if (boardPlan.ActiveRemoveOwnTriggerBonusPerUse > ctx.ComboSynergy.RemoveOwnTriggerBonusPerUse)
+                {
+                    ctx.ComboSynergy.RemoveOwnTriggerBonusPerUse = boardPlan.ActiveRemoveOwnTriggerBonusPerUse;
+                }
+            }
         }
 
         private void EvaluatePublicCardTracker(StrategicContext ctx, BotObservation obs, GameState previewState)
