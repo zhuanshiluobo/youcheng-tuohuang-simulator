@@ -1,0 +1,141 @@
+--- a/Assets/YC/AI/Valuation/DynamicMarginalPricingService.cs
++++ b/Assets/YC/AI/Valuation/DynamicMarginalPricingService.cs
+@@ -774,6 +774,18 @@
+             return false;
+         }
+
++        // Only use public target facts. Do not copy the actor's engine or inventory.
++        public static ValueProfileService ForTarget(ValueProfileService actor, GameStateView view, int playerId)
++        {
++            var pricing = actor.DynamicPricing;
++            if (pricing == null || pricing.SeatPlayerId == playerId) return actor;
++            var target = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
++            var basis = actor.WithoutDynamicPricing();
++            if (target?.Resources == null) return basis;
++            var obs = new BotObservation { SeatPlayerId = playerId, Self = target, Round = pricing.Round, Phase = pricing.Phase };
++            return basis.WithDynamicPricing(BuildSnapshotFromBoardPlan(basis, obs, null, null));
++        }
++
+         public static ValueProfileService BindObservation(
+             ValueProfileService baseProfile,
+             BotObservation observation,
+@@ -806,7 +818,7 @@
+             var self = observation.Self;
+             int round = Math.Max(1, observation.Round);
+             var phase = observation.Phase;
+-            int remMainActions = ComputeRemainingMainActionsInRound(phase, self?.ActedMainActionThisTurn ?? false);
++            int remMainActions = ComputeRemainingMainActionsInRound(phase, self);
+
+             double remOwnBonus = boardPlan?.ActiveRemoveOwnTriggerBonusPerUse
+                                  ?? strategicContext?.ComboSynergy?.RemoveOwnTriggerBonusPerUse
+@@ -1037,19 +1049,21 @@
+             }
+         }
+
+-        private static int ComputeRemainingMainActionsInRound(GamePhase phase, bool actedMainActionThisTurn)
+-        {
++        private static int ComputeRemainingMainActionsInRound(GamePhase phase, PlayerStateView self)
++        {
++            int current = self == null || self.ActedMainActionThisTurn
++                ? 0 : Math.Max(0, self.RemainingMainActionsThisTurn);
+             switch (phase)
+             {
+                 case GamePhase.Setup:
+                 case GamePhase.Entrance:
++                case GamePhase.RoundStart:
+                 case GamePhase.CharacterCover:
+-                case GamePhase.ResourceCollection:
+                     return 2;
+                 case GamePhase.ActionRound1:
+-                    return actedMainActionThisTurn ? 1 : 2;
++                    return current + 1;
+                 case GamePhase.ActionRound2:
+-                    return actedMainActionThisTurn ? 0 : 1;
++                    return current;
+                 default:
+                     return 0;
+             }
+--- a/Assets/YC/AI/Strategic/StrategicContextService.cs
++++ b/Assets/YC/AI/Strategic/StrategicContextService.cs
+@@ -261,7 +261,6 @@
+                         EvaluateOverflowActionPlan(ctx, obs, previewState);
+                         EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+                         EvaluateTempoVariationPlan(ctx, obs, previewState);
+-                        EvaluateRoundAndRolePreferences(ctx, obs, previewState);
+                         EvaluateRouteStance(ctx, obs, previewState);
+                         EvaluateEnterpriseFocus(ctx, obs, previewState);
+                         EvaluateConsumptionExpectation(ctx, obs, previewState);
+@@ -921,7 +920,7 @@
+             EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+         }
+
+-        private void EvaluateRoundAndRolePreferences(StrategicContext ctx, BotObservation obs, GameState previewState)
++        private void RebuildRolePreferences(StrategicContext ctx, BotObservation obs, GameState previewState)
+         {
+             if (ctx.EndgameModeActive) return;
+
+@@ -963,10 +962,6 @@
+                 }
+             }
+
+-            if (ctx.PrimaryStyleDirection == null || !IsStyleInPublicSupply(obs.View, ctx.PrimaryStyleDirection.CityStyleId))
+-            {
+-                EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+-            }
+         }
+
+         private void ActivateT6EndgameTransition(StrategicContext ctx, BotObservation obs)
+@@ -1683,6 +1678,8 @@
+         {
+             var view = obs?.View;
+             var self = obs?.Self;
++            RebuildRolePreferences(ctx, obs, previewState);
++            ctx.SynergyTags.RemoveAll(tag => tag == "synergy:remove_own_engine" || tag == "synergy:remove_own_active");
+             var plan = new ComboSynergyPlan();
+             if (view == null || self == null)
+             {
+--- a/Assets/YC/AI/Valuation/EffectSpecValuationAnalyzer.cs
++++ b/Assets/YC/AI/Valuation/EffectSpecValuationAnalyzer.cs
+@@ -449,7 +449,8 @@
+                 {
+                     if (imp == null || imp.TargetPlayerId <= 0 || imp.TargetPlayerId == selfPlayerId || imp.IsUnknownAmount)
+                         continue;
+-                    double oppV = valueProfile.EvaluateDelta(imp.TargetDelta, r, isExchange: false).TotalValue;
++                    double oppV = DynamicMarginalPricingService.ForTarget(valueProfile, view, imp.TargetPlayerId)
++                        .EvaluateDelta(imp.TargetDelta, r, isExchange: false).TotalValue;
+                     if (oppV < 0)
+                     {
+                         oppHarmBonus += (-oppV) * valueProfile.Profile.OpponentHarmWeight;
+--- a/Assets/YC/AI/Ledger/InteractionLedgerService.cs
++++ b/Assets/YC/AI/Ledger/InteractionLedgerService.cs
+@@ -257,7 +257,8 @@
+             int round,
+             double lambda,
+             double halfScale,
+-            double clampLimit)
++            double clampLimit,
++            GameStateView view = null)
+         {
+             if (ledger == null || impacts == null || impacts.Count == 0 || lambda <= 0) return 0.0;
+             double h = Math.Max(1.0, halfScale);
+@@ -266,7 +267,8 @@
+             {
+                 if (impact == null || impact.TargetPlayerId <= 0 || impact.TargetPlayerId == selfPlayerId || impact.IsUnknownAmount)
+                     continue;
+-                double targetNet = valueProfile.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
++                double targetNet = DynamicMarginalPricingService.ForTarget(valueProfile, view, impact.TargetPlayerId)
++                    .EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
+                 int sign = targetNet > 1e-6 ? 1 : targetNet < -1e-6 ? -1 : 0;
+                 if (sign == 0) continue;
+
+--- a/Assets/YC/AI/Tactical/TacticalDecisionService.cs
++++ b/Assets/YC/AI/Tactical/TacticalDecisionService.cs
+@@ -578,7 +578,7 @@
+                     round,
+                     effRelLambda,
+                     ft.RelationHalfScale,
+-                    ft.RelationClampLimit);
++                    ft.RelationClampLimit, observation.View);
+                 if (Math.Abs(breakdown.RelationBonus) > 1e-9)
+                     breakdown.Sources.Add("relation_ledger");
+             }

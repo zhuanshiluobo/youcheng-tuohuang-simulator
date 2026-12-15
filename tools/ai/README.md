@@ -71,3 +71,19 @@ python3 tools/ai/tune_ai_params.py \
   --candidate hard --seeds 301,302 --parallel 8 \
   --out Artifacts/ai-eval/gauntlet_hard.json
 ```
+
+## 5. 检查二三层估值和工厂热启动
+
+2026-12-15 的隔离实验保留了[人机估值补丁](experiments/20261215/prototype.patch)和[训练器补丁](experiments/20261215/trainer.patch)，均未应用到正式代码。复现实验时先测原版，再在同一提交的独立副本里应用两个补丁，重新编译并用新目录复测。
+
+在仓库根目录运行。下面的 PowerShell 示例使用独立输出目录，不会启动训练、提交对局命令或回填参数。
+
+```powershell
+$root = "Artifacts/ai-eval/audit-$(Get-Date -Format yyyyMMdd-HHmmss)"
+dotnet build tools/ai/NoMadCity.AiSim -c Release -o "$root/bin"
+python -X utf8 tools/ai/audit_factory_start.py --sim-exe "$root/bin/NoMadCity.AiSim.exe" --out "$root/metrics"
+```
+
+在 Linux 上使用对应的可执行文件 `NoMadCity.AiSim`。脚本要求 `--out` 为尚不存在的目录。结果在 `metrics/report.json`，包括四种环境的工厂向量、热启动与写包往返差异，以及感染者扩展下的内置困难、训练包、保留工厂值且沿用平衡风格倍率的对照包三组结果。只检查映射到训练维度的字段。
+
+单独执行 `NoMadCity.AiSim audit-architecture` 可查看阶段预算、末轮资源排序、角色偏好重算和对手库存对照。可加 `--policy-config <感染者参数包路径>`。这组输入仅用于组件诊断。命令成功表示完成测量，仍须查看结果中的逆序、平局和偏好变化。测试定义与解释见[分层人机决策与训练实施方案第十八节](../../docs/设计/分层人机决策与训练实施方案.md#十八-2026-12-15-二三层决策审计与改造建议)。

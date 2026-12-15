@@ -60,6 +60,8 @@ namespace NoMadCity.AiSim
                     return ValueProbeRunner.Run(opts);
                 case "self-test":
                     return AiSelfTestRunner.Run(opts);
+                case "audit-architecture":
+                    return ArchitectureAudit.Run(GetStr(opts, "policy-config", null));
                 case "audit-actions":
                     return RunAuditActions(opts);
                 case "export-profiles":
@@ -88,6 +90,7 @@ namespace NoMadCity.AiSim
             Console.WriteLine("  duel --candidate <policy-id> [--candidate-config <json>] [--baseline <policy-id>] [--mode core|enterprise|standard|entrepreneur] [--expansions ...] [--seeds 101,102,103] [--rotations 4] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  gauntlet --candidate <policy-id> [--candidate-config <json>] [--mode ...] [--expansions ...] [--seeds 201,202] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  quiz [--file tools/ai/benchmarks/key_positions.json] [--policy hard]");
+            Console.WriteLine("  audit-architecture [--policy-config infected-bundle.json]");
             Console.WriteLine("  self-test");
             Console.WriteLine("  probe-values [--mode core|enterprise|enterprise_infected|entrepreneur] [--policy hard_mix] [--policy-config <json>] [--seeds 1001,1002] [--rounds 1,2,3,4,5,6,7,8] [--action-rounds 1,2] [--seats 1] [--probes all|...] [--parallel 4] [--out <json>]");
         }
