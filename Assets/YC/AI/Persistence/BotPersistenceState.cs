@@ -122,10 +122,20 @@ namespace YC.AI.Persistence
                     runtime.StrategicContext.LastUpdatedRevision = 0;
                     runtime.StrategicContext.Dirty = true;
                 }
-                string currentProfileVersion = (runtime.Policy as TacticalDecisionService)?.ValueProfile?.Profile?.ProfileVersion;
-                if (!string.IsNullOrEmpty(currentProfileVersion) &&
-                    !string.Equals(snapshot.ValueProfileVersion, currentProfileVersion, StringComparison.Ordinal))
+                var tac = runtime.Policy as TacticalDecisionService;
+                string currentProfileVersion = tac?.ValueProfile?.Profile?.ProfileVersion;
+                string currentFingerprint = tac != null
+                    ? BotConfigResolver.ComputeConfigFingerprint(tac.ValueProfile?.Profile, tac.Options, string.Empty, tac.Version, tac.PolicyId)
+                    : (runtime.Policy?.PolicyId ?? string.Empty);
+                bool versionMismatch = !string.IsNullOrEmpty(currentProfileVersion) &&
+                    !string.Equals(snapshot.ValueProfileVersion, currentProfileVersion, StringComparison.Ordinal);
+                bool fingerprintMismatch = !string.IsNullOrEmpty(snapshot.ConfigFingerprint) &&
+                    !string.IsNullOrEmpty(currentFingerprint) &&
+                    !string.Equals(snapshot.ConfigFingerprint, currentFingerprint, StringComparison.Ordinal);
+                if (versionMismatch || fingerprintMismatch)
                 {
+                    runtime.StrategicContext.LastUpdatedRevision = 0;
+                    runtime.StrategicContext.DynamicBoardEngines = null;
                     runtime.StrategicContext.Dirty = true;
                 }
             }

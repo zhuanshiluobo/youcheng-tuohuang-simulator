@@ -52,7 +52,7 @@ namespace YC.AI.Adapters
             {
                 return;
             }
-            string configKey = ValueProfile.Profile?.ProfileVersion ?? string.Empty;
+            string configKey = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(ValueProfile.Profile);
             int observerId = Observation.Frame?.ObserverPlayerId ?? View.ViewerPlayerId;
             if (ValueProfile.DynamicPricing != null &&
                 ValueProfile.DynamicPricing.MatchesWindowIdentity(
@@ -69,7 +69,7 @@ namespace YC.AI.Adapters
                 if (StrategicContext?.DynamicBoardEngines == null && EffectRegistry != null &&
                     View.Phase != GamePhase.Setup &&
                     View.Phase != GamePhase.Entrance &&
-                    !DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(View, PlayerId, ValueProfile, out _))
+                    !DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(View, PlayerId, ValueProfile, out _, StrategicContext))
                 {
                     var warmed = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
                         PreviewStateOrNull, View, PlayerId, Round, EffectRegistry, PublicDefinitions, SpecAnalyzer, ValueProfile, StrategicContext);
@@ -81,7 +81,7 @@ namespace YC.AI.Adapters
 
             var boardPlan = StrategicContext?.DynamicBoardEngines;
             if (boardPlan == null &&
-                !DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(View, PlayerId, ValueProfile, out boardPlan) &&
+                !DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(View, PlayerId, ValueProfile, out boardPlan, StrategicContext) &&
                 EffectRegistry != null &&
                 View.Phase != GamePhase.Setup &&
                 View.Phase != GamePhase.Entrance)

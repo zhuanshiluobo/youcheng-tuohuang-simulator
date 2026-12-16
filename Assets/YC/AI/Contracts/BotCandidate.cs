@@ -96,6 +96,11 @@ namespace YC.AI.Contracts
         public bool HasTraversedRoutePlacement;
         public string CityStyleId = string.Empty;
         public double MechanismScoreBonus;
+        /// <summary>标记本候选是否已由统一设施互斥求解器核算过机会成本，防止适配器与评分器重复扣减。</summary>
+        public bool StyleExclusivityEvaluated;
+        public string StyleExclusivityForegoneId = string.Empty;
+        public double StyleExclusivityOpportunityPenalty;
+        public List<string> StyleExclusivityRemainingStyles = new List<string>();
         public List<string> AllowedWrappedMainActions = new List<string>();
         public List<DirectPlayerImpact> DirectPlayerImpacts = new List<DirectPlayerImpact>();
         /// <summary>已知随机/概率分支结果：求值时先逐分支计算非线性收益，再按概率加权，避免先平均资源再跨档失真。</summary>

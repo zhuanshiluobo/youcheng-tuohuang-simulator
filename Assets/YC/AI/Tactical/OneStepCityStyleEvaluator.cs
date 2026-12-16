@@ -795,16 +795,20 @@ namespace YC.AI.Tactical
             public double DirectScoreValue;
             public double RemainingAlternativeValue;
             public double NetOpportunityValue;
+            public string ForegoneAlternativeStyleId = string.Empty;
+            public double ForegoneAlternativeValue;
+            public double OpportunityCostDelta;
+            public List<string> RemainingReachableStyleIds = new List<string>();
             public List<int> ConsumedSlots = new List<int>();
             public bool RequiresUnavailableBuild;
         }
 
         /// <summary>
-        /// 统一约束下比较同一批设施可拼的互斥样式方案（T10）：
+        /// 统一约束下比较同一批设施可拼的互斥样式方案（T10 / 正式评分接入）：
         /// 1. 同一设施实例不可二次使用；
-        /// 2. 立即宣告某样式时，扣除其占用实例后再计算剩余实例的替代布局价值；
-        /// 3. 保留设施等待缺格高分样式时，仅当确实存在可用建设机会且剩余空槽/叠放可达时才计入其净期望，
-        ///    无可用建设机会时彻底删除依赖补格的价值（不将 5 分全额当损失，也不双计互斥样式）。
+        /// 2. 立即宣告某样式时，扣除其占用实例后再计算剩余实例的替代布局与剩余可达样式集合；
+        /// 3. 计算消耗该批设施对所有竞争样式（含另一立即可宣样式或可补建到达的更高分样式）造成的精确机会成本 ForegoneAlternativeValue；
+        /// 4. 无可用建设机会时彻底删除依赖补格的样式价值（不将不可达高分当损失，也不双计互斥样式）。
         /// </summary>
         public List<MutuallyExclusiveStyleEvaluation> EvaluateMutuallyExclusiveStyleChoices(
             GameStateView view,
@@ -828,17 +832,76 @@ namespace YC.AI.Tactical
             var usedInstanceIds = CollectDeclaredFacilityInstanceIds(view, self, playerId);
             var probeState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, null, -1, effectiveDefs);
 
-            foreach (string styleId in candidateStyleIds.Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal))
+            var uniqueIds = candidateStyleIds
+                .Where(s => !string.IsNullOrEmpty(s))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(s => s, StringComparer.Ordinal)
+                .ToList();
+
+            var defsById = new Dictionary<string, CityStyleDefinition>(StringComparer.Ordinal);
+            var baseReachableVal = new Dictionary<string, double>(StringComparer.Ordinal);
+            var baseMatchById = new Dictionary<string, CityStyleMatchResult>(StringComparer.Ordinal);
+            var basePlacementById = new Dictionary<string, PatternPlacementMatch>(StringComparer.Ordinal);
+
+            double EvaluateStyleReachableValue(
+                GameState stateProbe,
+                GameStateView viewRef,
+                HashSet<int> excludedSlots,
+                CityStyleDefinition styleDef,
+                out bool isImmediate,
+                out int missingCells,
+                out bool unavailable,
+                out CityStyleMatchResult matchOut,
+                out PatternPlacementMatch placementOut)
+            {
+                matchOut = matcher.Match(stateProbe, playerId, styleDef);
+                if (matchOut.Succeeded)
+                {
+                    isImmediate = true;
+                    missingCells = 0;
+                    unavailable = false;
+                    placementOut = null;
+                    return styleDef.Score * scoreUnitValue;
+                }
+
+                isImmediate = false;
+                placementOut = FindBestPatternPlacementWithExcludedSlots(viewRef, playerId, styleDef, effectiveDefs, allowOverlay, excludedSlots);
+                missingCells = placementOut != null ? placementOut.Missing : 99;
+                bool blocked = placementOut == null || (!allowOverlay && placementOut.BlockedSlots > 0);
+                bool enoughBuilds = remainingBuildOpportunities >= missingCells && missingCells > 0;
+                if (blocked || !enoughBuilds)
+                {
+                    unavailable = true;
+                    return 0.0;
+                }
+                unavailable = false;
+                return Math.Max(0.0, styleDef.Score * scoreUnitValue - missingCells * Math.Max(0.0, estimatedSingleBuildNetCost));
+            }
+
+            // 第一遍：计算未消耗任何新设施前的各样式基准可达净值
+            foreach (string styleId in uniqueIds)
             {
                 if (!TryResolveCityStyleDefinition(view, styleId, out var def, effectiveDefs) || def == null)
                     continue;
+                defsById[def.CityStyleId] = def;
+                double baseVal = EvaluateStyleReachableValue(
+                    probeState, view, usedSlots, def,
+                    out _, out _, out _, out var m, out var p);
+                baseReachableVal[def.CityStyleId] = baseVal;
+                if (m != null) baseMatchById[def.CityStyleId] = m;
+                if (p != null) basePlacementById[def.CityStyleId] = p;
+            }
 
+            // 第二遍：逐一计算选择该样式（消耗其占用槽位）后，其余样式的剩余可达集合与被挤掉的精确机会成本
+            foreach (var kv in defsById.OrderBy(x => x.Key, StringComparer.Ordinal))
+            {
+                var def = kv.Value;
                 var eval = new MutuallyExclusiveStyleEvaluation
                 {
                     StyleId = def.CityStyleId
                 };
 
-                var match = matcher.Match(probeState, playerId, def);
+                var match = baseMatchById.TryGetValue(def.CityStyleId, out var bm) ? bm : matcher.Match(probeState, playerId, def);
                 if (match.Succeeded)
                 {
                     eval.ImmediateReady = true;
@@ -848,33 +911,60 @@ namespace YC.AI.Tactical
                         ? new List<int>(match.UsedCityBoardSlotIndexes)
                         : new List<int>();
 
-                    // 消耗本次宣告占用的实例后，在剩余未占用实例上检查其余样式是否仍可立即宣告（严格保证实例不双用）
                     var afterUsedSlots = new HashSet<int>(usedSlots);
                     foreach (int s in eval.ConsumedSlots) afterUsedSlots.Add(s);
                     var afterState = BuildLightweightProbeState(view, playerId, afterUsedSlots, usedInstanceIds, null, -1, effectiveDefs);
-                    double bestAlt = 0.0;
-                    foreach (string otherId in candidateStyleIds)
+
+                    double bestAltImmediate = 0.0;
+                    string worstForegoneId = string.Empty;
+                    double worstForegoneLoss = 0.0;
+
+                    foreach (var otherKv in defsById)
                     {
-                        if (!TryResolveCityStyleDefinition(view, otherId, out var otherDef, effectiveDefs) || otherDef == null)
-                            continue;
+                        var otherDef = otherKv.Value;
                         if (otherDef.CityStyleId == def.CityStyleId && otherDef.MaxDeclarationsPerPlayer == 1)
                             continue;
-                        var altMatch = matcher.Match(afterState, playerId, otherDef);
-                        if (altMatch.Succeeded)
+
+                        double beforeOther = baseReachableVal.TryGetValue(otherDef.CityStyleId, out double bv) ? bv : 0.0;
+                        double afterOther = EvaluateStyleReachableValue(
+                            afterState, view, afterUsedSlots, otherDef,
+                            out bool afterImm, out _, out bool afterUnavail, out _, out _);
+
+                        if (!afterUnavail && afterOther > 1e-6)
                         {
-                            bestAlt = Math.Max(bestAlt, otherDef.Score * scoreUnitValue);
+                            eval.RemainingReachableStyleIds.Add(otherDef.CityStyleId);
+                        }
+                        if (afterImm)
+                        {
+                            bestAltImmediate = Math.Max(bestAltImmediate, afterOther);
+                        }
+
+                        // 若消耗本次设施导致另一可达样式的价值下降（或完全失去），记录被放弃的替代目标与精确净损失
+                        double loss = Math.Max(0.0, beforeOther - afterOther);
+                        if (otherDef.CityStyleId != def.CityStyleId && loss > worstForegoneLoss + 1e-6)
+                        {
+                            worstForegoneLoss = loss;
+                            worstForegoneId = otherDef.CityStyleId;
                         }
                     }
-                    eval.RemainingAlternativeValue = bestAlt;
-                    eval.NetOpportunityValue = eval.DirectScoreValue + bestAlt;
+
+                    eval.RemainingReachableStyleIds.Sort(StringComparer.Ordinal);
+                    eval.RemainingAlternativeValue = bestAltImmediate;
+                    eval.NetOpportunityValue = eval.DirectScoreValue + bestAltImmediate;
+                    eval.ForegoneAlternativeStyleId = worstForegoneId;
+                    eval.ForegoneAlternativeValue = worstForegoneLoss;
+                    // 若存在被挤掉的替代样式，其净机会成本 = max(0, 被放弃替代样式损失 - 本样式未损失的并行余值)，由调用方结合直分比较
+                    eval.OpportunityCostDelta = -worstForegoneLoss;
                 }
                 else
                 {
-                    var placement = FindBestPatternPlacement(view, playerId, def, effectiveDefs, allowOverlay);
+                    var placement = basePlacementById.TryGetValue(def.CityStyleId, out var bp)
+                        ? bp
+                        : FindBestPatternPlacementWithExcludedSlots(view, playerId, def, effectiveDefs, allowOverlay, usedSlots);
                     eval.ImmediateReady = false;
-                    eval.MissingCells = placement.Missing;
-                    bool blocked = !allowOverlay && placement.BlockedSlots > 0;
-                    bool enoughBuilds = remainingBuildOpportunities >= placement.Missing && placement.Missing > 0;
+                    eval.MissingCells = placement != null ? placement.Missing : 99;
+                    bool blocked = placement == null || (!allowOverlay && placement.BlockedSlots > 0);
+                    bool enoughBuilds = remainingBuildOpportunities >= eval.MissingCells && eval.MissingCells > 0;
                     if (blocked || !enoughBuilds)
                     {
                         eval.RequiresUnavailableBuild = true;
@@ -882,7 +972,7 @@ namespace YC.AI.Tactical
                     }
                     else
                     {
-                        double expectedGain = def.Score * scoreUnitValue - placement.Missing * Math.Max(0.0, estimatedSingleBuildNetCost);
+                        double expectedGain = def.Score * scoreUnitValue - eval.MissingCells * Math.Max(0.0, estimatedSingleBuildNetCost);
                         eval.NetOpportunityValue = Math.Max(0.0, expectedGain);
                     }
                 }
@@ -891,6 +981,41 @@ namespace YC.AI.Tactical
             }
 
             return results;
+        }
+
+        private static PatternPlacementMatch FindBestPatternPlacementWithExcludedSlots(
+            GameStateView view,
+            int playerId,
+            CityStyleDefinition style,
+            GameContentDefinitions contentDefs,
+            bool allowOverlay,
+            HashSet<int> extraExcludedSlots)
+        {
+            if (extraExcludedSlots == null || extraExcludedSlots.Count == 0)
+                return FindBestPatternPlacement(view, playerId, style, contentDefs, allowOverlay);
+
+            // 构造轻量视图副本，将已被宣告消耗的槽位加入已用集合，确保 FindBestPatternPlacement 严格排除它们
+            var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+            if (self == null) return new PatternPlacementMatch { Missing = 99 };
+
+            var mergedUsed = new List<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
+            foreach (int s in extraExcludedSlots)
+            {
+                if (!mergedUsed.Contains(s)) mergedUsed.Add(s);
+            }
+            var clonedSelf = new PlayerStateView
+            {
+                PlayerId = self.PlayerId,
+                CityStyleUsedSlotIndexes = mergedUsed,
+                DeclaredCityStyles = self.DeclaredCityStyles
+            };
+            var lightView = new GameStateView
+            {
+                Map = view.Map,
+                ItemZones = view.ItemZones,
+                Players = new List<PlayerStateView> { clonedSelf }
+            };
+            return FindBestPatternPlacement(lightView, playerId, style, contentDefs, allowOverlay);
         }
     }
 }

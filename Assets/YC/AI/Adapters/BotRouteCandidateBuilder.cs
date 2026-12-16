@@ -617,23 +617,26 @@ namespace YC.AI.Adapters
                 Dfs(0);
 
                 // 按整组净值与规范键排序，保留最优与次优若干组供统一评分器最终比较（确保并列及空间差异均不丢失）
+                int keepK = isExactLocEnum ? 6 : 4;
+                if (combos.Count > keepK)
+                {
+                    prunedLocCombos += combos.Count - keepK;
+                }
                 return combos
                     .OrderByDescending(c => c.Score)
                     .ThenBy(c => c.Key, StringComparer.Ordinal)
-                    .Take(isExactLocEnum ? 6 : 4)
+                    .Take(keepK)
                     .Select(c => c.Locs)
                     .ToList();
             }
+
+            var emittedBundlesThisCall = new List<BotCandidate>();
 
             bool TryEmitBundle(
                 List<string> routes,
                 List<RouteRecipientChoice> recipients,
                 int expansionDepth,
-                List<string> locIds,
-                bool isExact,
-                int expandedStates,
-                int prunedStates,
-                int prunedLocCombos)
+                List<string> locIds)
             {
                 if (locIds == null || locIds.Count < minLocs) return false;
                 var orderedLocs = locIds.OrderBy(x => x, StringComparer.Ordinal).ToList();
@@ -661,10 +664,7 @@ namespace YC.AI.Adapters
                 var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
                 cmd.OptionIds.AddRange(answer);
                 var summary = BuildMultiRouteSelectionSummary(view, session, orderedLocs, recipients, ctx.PlayerId, selectedProj.Preview.PaymentPlan);
-                string diag = isExact && prunedStates == 0 && prunedLocCombos == 0
-                    ? $"route_enum:exact(states={expandedStates})"
-                    : $"route_enum:approx(states={expandedStates},prunedStates={prunedStates},prunedLocs={prunedLocCombos})";
-                output.Add(new BotCandidate
+                var cand = new BotCandidate
                 {
                     CandidateId = "route_bundle:" + canonicalKey,
                     Category = "collect.route_select",
@@ -675,13 +675,16 @@ namespace YC.AI.Adapters
                     TargetId = orderedLocs[0],
                     OptionIds = answer,
                     EffectSummary = summary,
-                    Diagnostic = diag
-                });
+                    Diagnostic = string.Empty
+                };
+                output.Add(cand);
+                emittedBundlesThisCall.Add(cand);
                 return true;
             }
 
             // 确定性有界 BFS 展开：允许经过当步零收益桥，起始可用金券严格限定于 StartGoldVoucherAmount，保留不同收款人分支
-            int maxTolls = Math.Min(4, Math.Max(0, session.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher)));
+            int affordableMaxTolls = Math.Max(0, session.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher));
+            int maxTolls = Math.Min(4, affordableMaxTolls);
             const int MaxExpandedRouteStates = 72;
             const int MaxEmittedBundles = 48;
 
@@ -692,13 +695,25 @@ namespace YC.AI.Adapters
 
             int expandedStates = 0;
             int prunedStates = 0;
-            int totalPrunedLocCombos = 0;
-            bool anyApproxLoc = false;
+            int prunedRecipients = 0;
+            int totalPrunedLocPool = 0;
+            int totalTrimmedLocTopK = 0;
+            bool depthCapped = false;
+            bool stateBudgetHit = false;
+            bool outputBudgetHit = false;
+            bool locPoolPruned = false;
 
             while (queue.Count > 0)
             {
-                if (expandedStates >= MaxExpandedRouteStates || output.Count >= MaxEmittedBundles)
+                if (expandedStates >= MaxExpandedRouteStates)
                 {
+                    stateBudgetHit = true;
+                    prunedStates += queue.Count;
+                    break;
+                }
+                if (output.Count >= MaxEmittedBundles)
+                {
+                    outputBudgetHit = true;
                     prunedStates += queue.Count;
                     break;
                 }
@@ -711,17 +726,26 @@ namespace YC.AI.Adapters
                 if (!proj.Validation.IsValid) continue;
 
                 var bestLocSets = EnumerateBestLocationBundlesForProjection(
-                    proj, routes.Count, recipients, out bool isExactLoc, out int prunedLocs);
-                if (!isExactLoc) anyApproxLoc = true;
-                totalPrunedLocCombos += prunedLocs;
-
-                for (int b = 0; b < bestLocSets.Count && output.Count < MaxEmittedBundles; b++)
+                    proj, routes.Count, recipients, out bool isExactLoc, out int locPrunedDelta);
+                if (!isExactLoc)
                 {
-                    TryEmitBundle(routes, recipients, depth, bestLocSets[b], !anyApproxLoc && prunedStates == 0,
-                        expandedStates, prunedStates, totalPrunedLocCombos);
+                    locPoolPruned = true;
+                    totalPrunedLocPool += locPrunedDelta;
+                }
+                else if (locPrunedDelta > 0)
+                {
+                    totalTrimmedLocTopK += locPrunedDelta;
                 }
 
-                if (depth >= maxTolls) continue;
+                for (int b = 0; b < bestLocSets.Count; b++)
+                {
+                    if (output.Count >= MaxEmittedBundles)
+                    {
+                        outputBudgetHit = true;
+                        break;
+                    }
+                    TryEmitBundle(routes, recipients, depth, bestLocSets[b]);
+                }
 
                 // 确定性顺序展开所有合法前沿收费航道（包含当步零收益桥），不再因存在正收益路而裁掉空桥
                 int availGold = proj.Budget?.AvailableSelectionGoldVoucherAmount ?? session.StartGoldVoucherAmount;
@@ -735,14 +759,31 @@ namespace YC.AI.Adapters
                     .OrderBy(r => r.RouteId, StringComparer.Ordinal)
                     .ToList();
 
+                if (depth >= maxTolls)
+                {
+                    if (frontier.Count > 0)
+                        depthCapped = true;
+                    continue;
+                }
+
                 int recipientLimit = depth == 0 ? 3 : (depth == 1 ? 2 : 1);
                 foreach (var route in frontier)
                 {
+                    int totalLegalRecs = (route.EligibleRecipients ?? Array.Empty<RouteRecipient>())
+                        .Where(r => r != null && !string.IsNullOrEmpty(r.SubjectKey) &&
+                                    candidateIdSet.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)))
+                        .Select(r => r.SubjectKey)
+                        .Distinct(StringComparer.Ordinal)
+                        .Count();
                     var candRecs = SelectCandidateTollRecipients(
                         view, ctx.MapQuery, ctx.PlayerId, route,
                         r => candidateIdSet.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)),
                         oppScoreCache,
                         maxRecipients: recipientLimit);
+                    if (totalLegalRecs > candRecs.Count)
+                    {
+                        prunedRecipients += totalLegalRecs - candRecs.Count;
+                    }
 
                     foreach (var rec in candRecs)
                     {
@@ -756,6 +797,33 @@ namespace YC.AI.Adapters
                         queue.Enqueue((nextRoutes, nextRecs, depth + 1));
                     }
                 }
+            }
+
+            // 搜索结束后统一汇总整次请求的裁剪原因并回填至所有候选，避免早先候选误标 exact
+            var reasons = new List<string>();
+            if (depthCapped) reasons.Add("depth");
+            if (stateBudgetHit) reasons.Add("state");
+            if (outputBudgetHit) reasons.Add("output");
+            if (prunedRecipients > 0) reasons.Add("recipient");
+            if (locPoolPruned) reasons.Add("locPool");
+            if (totalTrimmedLocTopK > 0) reasons.Add("locTopK");
+
+            string finalDiag;
+            if (reasons.Count == 0)
+            {
+                finalDiag = $"route_enum:exact_global(states={expandedStates})";
+            }
+            else if (reasons.Count == 1 && totalTrimmedLocTopK > 0)
+            {
+                finalDiag = $"route_enum:exact_local_trimmed(states={expandedStates},trimmedLocs={totalTrimmedLocTopK})";
+            }
+            else
+            {
+                finalDiag = $"route_enum:approx(states={expandedStates},reasons={string.Join("|", reasons)},prunedStates={prunedStates},prunedRecipients={prunedRecipients},prunedLocPool={totalPrunedLocPool},trimmedLocs={totalTrimmedLocTopK})";
+            }
+            for (int i = 0; i < emittedBundlesThisCall.Count; i++)
+            {
+                emittedBundlesThisCall[i].Diagnostic = finalDiag;
             }
 
             if (output.Count == 0)

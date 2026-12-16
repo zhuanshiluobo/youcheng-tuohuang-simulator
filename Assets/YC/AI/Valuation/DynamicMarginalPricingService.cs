@@ -547,13 +547,17 @@ namespace YC.AI.Valuation
                 return new DynamicBoardEnginePlan();
 
             var staticVp = baseStaticProfile?.WithoutDynamicPricing() ?? new ValueProfileService();
+            int r = Math.Max(1, round);
+            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 12.0;
+            bool hasRedZoneShardDemand = ComputeCurrentRedZoneShardDemand(view, r, strategicContext);
             string sig = BuildBoardEngineSignature(view, playerId);
-            string cacheKey = sig + "|" + (staticVp.Profile?.ProfileVersion ?? string.Empty);
+            string profileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(staticVp.Profile);
+            string cacheKey = $"{sig}|{profileFp}|r={r}|ov={Math.Round(overflowVal, 2).ToString(CultureInfo.InvariantCulture)}";
 
             lock (boardCacheLock)
             {
                 if (!string.IsNullOrEmpty(sig) && boardPlanCache.TryGetValue(cacheKey, out var cached))
-                    return cached;
+                    return CloneBoardPlanWithWindowFacts(cached, hasRedZoneShardDemand);
             }
 
             var plan = new DynamicBoardEnginePlan
@@ -562,9 +566,7 @@ namespace YC.AI.Valuation
             };
 
             var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
-            int r = Math.Max(1, round);
             double placeVal = staticVp.GetEffectValue("influence.place", r);
-            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 12.0;
 
             // 1. 扫描持续区 / 奖励区 / 企业家激活区的实体能力（双发角色、离场储物自拆引擎、支付替代、收尾资源转化）
             var persistentZoneIds = new HashSet<string>(StringComparer.Ordinal);
@@ -866,14 +868,8 @@ namespace YC.AI.Valuation
                 }
             }
 
-            // 5. 红区源石碎刚需（供应区近邻缺口移至纯内存 BuildSnapshotFromBoardPlan 实时计算，不占签名缓存）
-            int unrevRed = strategicContext?.CardTracker?.UnrevealedRedLocations ?? -1;
-            if (unrevRed < 0)
-            {
-                int revealedCount = view.Map?.ResourceTokens?.Count ?? 0;
-                unrevRed = revealedCount < 14 ? 2 : 0;
-            }
-            plan.HasRedZoneShardDemand = r <= 6 && unrevRed > 0;
+            // 5. 缓存仅保存依赖稳定盘面结构的结果；红区源石碎刚需等随当前窗口变化的事实每次实时覆盖到独立副本，确保冷热缓存严格一致
+            plan.HasRedZoneShardDemand = false;
 
             lock (boardCacheLock)
             {
@@ -884,24 +880,68 @@ namespace YC.AI.Valuation
                     boardPlanCache[cacheKey] = plan;
                 }
             }
-            return plan;
+            return CloneBoardPlanWithWindowFacts(plan, hasRedZoneShardDemand);
+        }
+
+        private static bool ComputeCurrentRedZoneShardDemand(GameStateView view, int round, StrategicContext strategicContext)
+        {
+            if (round > 6) return false;
+            int unrevRed = strategicContext?.CardTracker?.UnrevealedRedLocations ?? -1;
+            if (unrevRed < 0)
+            {
+                int revealedCount = view?.Map?.ResourceTokens?.Count ?? 0;
+                unrevRed = revealedCount < 14 ? 2 : 0;
+            }
+            return unrevRed > 0;
+        }
+
+        private static DynamicBoardEnginePlan CloneBoardPlanWithWindowFacts(DynamicBoardEnginePlan source, bool hasRedZoneShardDemand)
+        {
+            if (source == null)
+                return new DynamicBoardEnginePlan { HasRedZoneShardDemand = hasRedZoneShardDemand };
+            return new DynamicBoardEnginePlan
+            {
+                BoardSignature = source.BoardSignature,
+                HasActivePersistentDoubleUse = source.HasActivePersistentDoubleUse,
+                ActiveRemoveOwnTriggerBonusPerUse = source.ActiveRemoveOwnTriggerBonusPerUse,
+                SubstituteBasicTokenCount = source.SubstituteBasicTokenCount,
+                HasRedZoneShardDemand = hasRedZoneShardDemand,
+                HasCustomResourceScoringProfile = source.HasCustomResourceScoringProfile,
+                CustomResourceScoringEntries = source.CustomResourceScoringEntries != null
+                    ? new List<CustomResourceScoringEntry>(source.CustomResourceScoringEntries)
+                    : new List<CustomResourceScoringEntry>(),
+                ResourceOutlets = source.ResourceOutlets != null
+                    ? new List<DynamicResourceOutletSpec>(source.ResourceOutlets)
+                    : new List<DynamicResourceOutletSpec>(),
+                StructuredOutlets = source.StructuredOutlets != null
+                    ? new List<StructuredOutletSpec>(source.StructuredOutlets)
+                    : new List<StructuredOutletSpec>()
+            };
         }
 
         public static bool TryLookupCachedBoardEnginePlan(
             GameStateView view,
             int playerId,
             ValueProfileService baseProfile,
-            out DynamicBoardEnginePlan cachedPlan)
+            out DynamicBoardEnginePlan cachedPlan,
+            StrategicContext strategicContext = null)
         {
             cachedPlan = null;
             if (view == null || playerId <= 0) return false;
+            var staticVp = baseProfile?.WithoutDynamicPricing();
             string sig = BuildBoardEngineSignature(view, playerId);
             if (string.IsNullOrEmpty(sig)) return false;
-            string cacheKey = sig + "|" + (baseProfile?.Profile?.ProfileVersion ?? string.Empty);
+            int r = Math.Max(1, view.Round);
+            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 12.0;
+            string profileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(staticVp?.Profile);
+            string cacheKey = $"{sig}|{profileFp}|r={r}|ov={Math.Round(overflowVal, 2).ToString(CultureInfo.InvariantCulture)}";
             lock (boardCacheLock)
             {
-                if (boardPlanCache.TryGetValue(cacheKey, out cachedPlan))
+                if (boardPlanCache.TryGetValue(cacheKey, out var rawPlan))
+                {
+                    cachedPlan = CloneBoardPlanWithWindowFacts(rawPlan, ComputeCurrentRedZoneShardDemand(view, r, strategicContext));
                     return true;
+                }
             }
             return false;
         }
@@ -980,7 +1020,13 @@ namespace YC.AI.Valuation
             var boardPlan = strategicContext?.DynamicBoardEngines;
             if (boardPlan == null)
             {
-                TryLookupCachedBoardEnginePlan(observation.View, observation.SeatPlayerId, baseProfile, out boardPlan);
+                TryLookupCachedBoardEnginePlan(observation.View, observation.SeatPlayerId, baseProfile, out boardPlan, strategicContext);
+            }
+            else
+            {
+                boardPlan = CloneBoardPlanWithWindowFacts(
+                    boardPlan,
+                    ComputeCurrentRedZoneShardDemand(observation.View, Math.Max(1, observation.Round), strategicContext));
             }
             var snapshot = BuildSnapshotFromBoardPlan(baseProfile, observation, strategicContext, boardPlan);
             return baseProfile.WithDynamicPricing(snapshot);
@@ -1167,7 +1213,7 @@ namespace YC.AI.Valuation
             finalSnapshot.GameId = observation.GameId ?? observation.View?.GameId ?? string.Empty;
             finalSnapshot.ObserverPlayerId = observation.Frame?.ObserverPlayerId ?? observation.View?.ViewerPlayerId ?? observation.SeatPlayerId;
             finalSnapshot.ContentPackHash = observation.ContentPackHash ?? observation.View?.ContentPackHash ?? string.Empty;
-            finalSnapshot.ConfigFingerprint = staticVp.Profile?.ProfileVersion ?? string.Empty;
+            finalSnapshot.ConfigFingerprint = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(staticVp.Profile);
             finalSnapshot.StateRevision = observation.StateRevision;
             finalSnapshot.MaxRounds = observation.MaxRounds > 0 ? observation.MaxRounds : (observation.View?.MaxRounds > 0 ? observation.View.MaxRounds : 8);
             finalSnapshot.ActionBudget = actionBudget;

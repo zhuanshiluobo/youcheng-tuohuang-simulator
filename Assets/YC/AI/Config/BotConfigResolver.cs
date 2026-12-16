@@ -85,6 +85,18 @@ namespace YC.AI.Config
             }
         }
 
+        /// <summary>
+        /// 仅基于实际生效的 ValueProfile 全部数值字段生成规范化指纹，供定价缓存、窗口身份与同版本参数隔离使用。
+        /// 任意影响估值的价格、曲线、公式、战略或激活叠加参数变化均必改变指纹；等价配置严格产生相同指纹。
+        /// </summary>
+        public static string ComputeProfileFingerprint(ValueProfile effectiveProfile)
+        {
+            var sb = new StringBuilder(2048);
+            sb.Append("mv=").Append(ManifestVersion);
+            AppendCanonicalProfile(sb, effectiveProfile);
+            return HashShortSha256(sb.ToString());
+        }
+
         public static string ComputeConfigFingerprint(
             ValueProfile effectiveProfile,
             TacticalScoringOptions options,
@@ -92,46 +104,13 @@ namespace YC.AI.Config
             string policyVersion,
             string extraKey = "")
         {
-            var sb = new StringBuilder(512);
+            var sb = new StringBuilder(2560);
             sb.Append("mv=").Append(ManifestVersion)
               .Append("|pv=").Append(policyVersion ?? string.Empty)
               .Append("|env=").Append(envKey ?? string.Empty)
-              .Append("|prof=").Append(effectiveProfile?.ProfileVersion ?? string.Empty)
               .Append("|extra=").Append(extraKey ?? string.Empty);
 
-            if (effectiveProfile != null)
-            {
-                sb.Append("|ar1=").Append(effectiveProfile.Ar1CharacterHoldThresholdScale.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|opp=").Append(effectiveProfile.OpponentHarmWeight.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|aoc=").Append(effectiveProfile.ActionOpportunityCostScale.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|rza=").Append(effectiveProfile.RedZoneApproachPotential.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|rze=").Append(effectiveProfile.RedZoneEntryBonus.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|cmb=").Append(effectiveProfile.CityMoveBaseBonus.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|csg=").Append(effectiveProfile.CityStyleGapScale.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|bfp=").Append(effectiveProfile.BuildFacilityBoardProgressBonus.ToString("R", CultureInfo.InvariantCulture))
-                  .Append("|spa=").Append(effectiveProfile.SpecialActionScale.ToString("R", CultureInfo.InvariantCulture));
-                if (effectiveProfile.FormulaTuning != null)
-                {
-                    sb.Append("|ftRel=").Append(effectiveProfile.FormulaTuning.RelationLambda.ToString("R", CultureInfo.InvariantCulture))
-                      .Append("|ftH=").Append(effectiveProfile.FormulaTuning.RelationHalfScale.ToString("R", CultureInfo.InvariantCulture))
-                      .Append("|ftL=").Append(effectiveProfile.FormulaTuning.RelationClampLimit.ToString("R", CultureInfo.InvariantCulture));
-                }
-                if (effectiveProfile.RoundConversionCurves != null)
-                {
-                    foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
-                    {
-                        if (effectiveProfile.RoundConversionCurves.TryGetValue(kind, out var arr) && arr != null)
-                        {
-                            sb.Append('|').Append((int)kind).Append('=');
-                            for (int i = 0; i < arr.Length; i++)
-                            {
-                                if (i > 0) sb.Append(',');
-                                sb.Append(arr[i].ToString("G9", CultureInfo.InvariantCulture));
-                            }
-                        }
-                    }
-                }
-            }
+            AppendCanonicalProfile(sb, effectiveProfile);
 
             if (options != null)
             {
@@ -150,8 +129,242 @@ namespace YC.AI.Config
                   .Append("|frs=").Append((int)options.FixedRouteStance);
             }
 
+            return HashShortSha256(sb.ToString());
+        }
+
+        private static void AppendCanonicalProfile(StringBuilder sb, ValueProfile effectiveProfile)
+        {
+            if (effectiveProfile == null)
+            {
+                sb.Append("|prof=null");
+                return;
+            }
+
+            sb.Append("|prof=").Append(effectiveProfile.ProfileVersion ?? string.Empty);
+
+            // 1. 第一层参考价与效果参考值（有序全量纳入，确保修改任一参考价必变指纹）
+            if (effectiveProfile.ReferencePrices != null)
+            {
+                sb.Append("|rp=");
+                foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
+                {
+                    if (effectiveProfile.ReferencePrices.TryGetValue(kind, out double rp))
+                        sb.Append((int)kind).Append(':').Append(rp.ToString("R", CultureInfo.InvariantCulture)).Append(';');
+                }
+            }
+            if (effectiveProfile.EffectReferenceValues != null && effectiveProfile.EffectReferenceValues.Count > 0)
+            {
+                sb.Append("|erv=");
+                AppendCanonicalObject(sb, effectiveProfile.EffectReferenceValues);
+            }
+
+            // 2. 全量回合曲线（资源 + 效果）与特殊标记价值
+            if (effectiveProfile.RoundConversionCurves != null)
+            {
+                sb.Append("|rc=");
+                foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
+                {
+                    if (effectiveProfile.RoundConversionCurves.TryGetValue(kind, out var arr) && arr != null)
+                    {
+                        sb.Append((int)kind).Append('=');
+                        for (int i = 0; i < arr.Length; i++)
+                        {
+                            if (i > 0) sb.Append(',');
+                            sb.Append(arr[i].ToString("R", CultureInfo.InvariantCulture));
+                        }
+                        sb.Append(';');
+                    }
+                }
+            }
+            if (effectiveProfile.EffectRoundCurves != null && effectiveProfile.EffectRoundCurves.Count > 0)
+            {
+                sb.Append("|erc=");
+                foreach (var kv in effectiveProfile.EffectRoundCurves.OrderBy(k => k.Key, StringComparer.Ordinal))
+                {
+                    if (kv.Value == null) continue;
+                    sb.Append(kv.Key).Append('=');
+                    for (int i = 0; i < kv.Value.Length; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(kv.Value[i].ToString("R", CultureInfo.InvariantCulture));
+                    }
+                    sb.Append(';');
+                }
+            }
+            if (effectiveProfile.SpecialMarkerValues != null && effectiveProfile.SpecialMarkerValues.Count > 0)
+            {
+                sb.Append("|smv=");
+                AppendCanonicalObject(sb, effectiveProfile.SpecialMarkerValues);
+            }
+
+            // 3. 顶层全部标量系数
+            sb.Append("|sc=")
+              .Append(effectiveProfile.ActionOpportunityCostScale.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.OpponentHarmWeight.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.RedZoneApproachPotential.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.RedZoneEntryBonus.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.CityMoveBaseBonus.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.UnrevealedCityMoveEventScale.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.HarvestSpatialScale.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.RegionControlScale.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.RegionEarlyWeight.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.RegionAbandonDeficit.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.RegionSafeLead.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.CityStyleGapScale.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.BuildFacilityBoardProgressBonus.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.SpecialActionScale.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+              .Append(effectiveProfile.Ar1CharacterHoldThresholdScale.ToString("R", CultureInfo.InvariantCulture));
+
+            // 4. 终局计分、全量 FormulaTuning、StrategicTuning 与已激活叠加层（按键排序规范序列化，零遗漏）
+            sb.Append("|end=");
+            AppendCanonicalObject(sb, effectiveProfile.ScoringConfig);
+            sb.Append("|st=");
+            AppendCanonicalObject(sb, effectiveProfile.StrategicTuning);
+            sb.Append("|ft=");
+            AppendCanonicalObject(sb, effectiveProfile.FormulaTuning);
+            if (effectiveProfile.ActiveEntrepreneurTuning != null)
+            {
+                sb.Append("|ent=");
+                AppendCanonicalObject(sb, effectiveProfile.ActiveEntrepreneurTuning);
+            }
+            if (effectiveProfile.ActiveSeatEnterpriseOverlay != null)
+            {
+                sb.Append("|sEnt=");
+                AppendCanonicalObject(sb, effectiveProfile.ActiveSeatEnterpriseOverlay);
+            }
+            if (effectiveProfile.ActiveSeatCityStyleOverlay != null)
+            {
+                sb.Append("|sStyle=");
+                AppendCanonicalObject(sb, effectiveProfile.ActiveSeatCityStyleOverlay);
+            }
+            if (effectiveProfile.ActiveEnterpriseProfiles != null && effectiveProfile.ActiveEnterpriseProfiles.Count > 0)
+            {
+                sb.Append("|aEnt=");
+                AppendCanonicalObject(sb, effectiveProfile.ActiveEnterpriseProfiles);
+            }
+            if (effectiveProfile.ActiveEnterprisePairSynergies != null && effectiveProfile.ActiveEnterprisePairSynergies.Count > 0)
+            {
+                sb.Append("|aSyn=");
+                AppendCanonicalObject(sb, effectiveProfile.ActiveEnterprisePairSynergies);
+            }
+            if (effectiveProfile.ActiveCityStyleProfiles != null && effectiveProfile.ActiveCityStyleProfiles.Count > 0)
+            {
+                sb.Append("|aStyle=");
+                AppendCanonicalObject(sb, effectiveProfile.ActiveCityStyleProfiles);
+            }
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]> SortedFieldsCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]>();
+
+        private static void AppendCanonicalObject(StringBuilder sb, object value)
+        {
+            if (value == null)
+            {
+                sb.Append("null");
+                return;
+            }
+            AppendCanonicalValue(sb, value, 0);
+        }
+
+        private static void AppendCanonicalValue(StringBuilder sb, object value, int depth)
+        {
+            if (value == null || depth > 8)
+            {
+                sb.Append("null");
+                return;
+            }
+
+            switch (value)
+            {
+                case double d:
+                    sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
+                    return;
+                case float f:
+                    sb.Append(f.ToString("R", CultureInfo.InvariantCulture));
+                    return;
+                case int i:
+                    sb.Append(i.ToString(CultureInfo.InvariantCulture));
+                    return;
+                case long l:
+                    sb.Append(l.ToString(CultureInfo.InvariantCulture));
+                    return;
+                case bool b:
+                    sb.Append(b ? '1' : '0');
+                    return;
+                case string s:
+                    sb.Append(s);
+                    return;
+                case Enum e:
+                    sb.Append(Convert.ToInt64(e, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture));
+                    return;
+                case double[] dArr:
+                    sb.Append('[');
+                    for (int idx = 0; idx < dArr.Length; idx++)
+                    {
+                        if (idx > 0) sb.Append(',');
+                        sb.Append(dArr[idx].ToString("R", CultureInfo.InvariantCulture));
+                    }
+                    sb.Append(']');
+                    return;
+            }
+
+            if (value is System.Collections.IDictionary dict)
+            {
+                sb.Append('{');
+                var entries = new List<(string Key, object Val)>(dict.Count);
+                foreach (System.Collections.DictionaryEntry de in dict)
+                {
+                    string k = de.Key is Enum ek
+                        ? Convert.ToInt64(ek, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+                        : (de.Key?.ToString() ?? string.Empty);
+                    entries.Add((k, de.Value));
+                }
+                entries.Sort((a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+                for (int idx = 0; idx < entries.Count; idx++)
+                {
+                    if (idx > 0) sb.Append(',');
+                    sb.Append(entries[idx].Key).Append(':');
+                    AppendCanonicalValue(sb, entries[idx].Val, depth + 1);
+                }
+                sb.Append('}');
+                return;
+            }
+
+            if (value is System.Collections.IEnumerable seq)
+            {
+                sb.Append('[');
+                bool first = true;
+                foreach (var item in seq)
+                {
+                    if (!first) sb.Append(',');
+                    first = false;
+                    AppendCanonicalValue(sb, item, depth + 1);
+                }
+                sb.Append(']');
+                return;
+            }
+
+            var type = value.GetType();
+            var fields = SortedFieldsCache.GetOrAdd(type, t =>
+                t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)
+                 .OrderBy(fi => fi.Name, StringComparer.Ordinal)
+                 .ToArray());
+            sb.Append('{');
+            for (int idx = 0; idx < fields.Length; idx++)
+            {
+                if (idx > 0) sb.Append(',');
+                var fi = fields[idx];
+                sb.Append(fi.Name).Append(':');
+                AppendCanonicalValue(sb, fi.GetValue(value), depth + 1);
+            }
+            sb.Append('}');
+        }
+
+        private static string HashShortSha256(string payload)
+        {
             using var sha = SHA256.Create();
-            byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
+            byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(payload));
             var hex = new StringBuilder(16);
             for (int i = 0; i < 8; i++)
                 hex.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));

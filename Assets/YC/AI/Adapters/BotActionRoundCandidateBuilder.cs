@@ -539,16 +539,12 @@ namespace YC.AI.Adapters
                 }
                 double declStratBonus = 0.0;
                 var boardPlan = boardPlanOuter;
-                var variation = ctx.StrategicContext?.TempoVariation;
                 int alreadyDeclared = ctx.Self?.DeclaredCityStyles?.Count(d =>
                     d != null && string.Equals(d.CityStyleId, def.CityStyleId, StringComparison.Ordinal)) ?? 0;
-                int usedCellCount = match.UsedCityBoardSlotIndexes?.Count ?? (def.DeclarationRequirement?.RequiredPatternCells?.Count ?? 2);
-                bool variationMatched = variation != null &&
-                    !string.IsNullOrEmpty(variation.TargetStyleId) &&
-                    string.Equals(def.CityStyleId, variation.TargetStyleId, StringComparison.Ordinal) &&
-                    ctx.Round <= variation.TargetDeclareRound;
 
-                // 1) 首次解锁发动机样式（含 4~7 分 II 级强力特动样式与早中期起步特动）计入未来特动生命周期价值
+                // 1) 首次解锁发动机样式（含 4~7 分 II 级强力特动样式与早中期起步特动）计入未来特动生命周期固有价值
+                // 注：设施互斥机会成本、目标规划对齐（ActiveGoals）与主攻样式加分统一由 TacticalDecisionService 在单源评分中核算，
+                // 不再在此处重复叠加 +4/+8/+2.5 等固定战略分或手工蚕食罚分。
                 if (alreadyDeclared == 0 && ctx.Round <= 6)
                 {
                     var stFeat = ctx.CapabilityInspector.InspectCityStyle(
@@ -563,69 +559,44 @@ namespace YC.AI.Adapters
                     }
                 }
 
-                // 2) 真实图案蚕食机会成本：当高分/II 级 6 格规划样式正在成型时，严禁被 2~3 分小样式提前免费吃掉已凑槽位或耗尽剩余空位
-                if (boardPlan != null &&
-                    boardPlan.ProtectBoardFromSmallConsume &&
-                    ctx.Round <= 7 &&
-                    !variationMatched &&
-                    !string.Equals(def.CityStyleId, boardPlan.PrimaryPlannedStyleId, StringComparison.Ordinal))
-                {
-                    string protectedId = !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed
-                        ? boardPlan.TargetLevel2StyleId
-                        : boardPlan.PrimaryPlannedStyleId;
-                    if (!string.IsNullOrEmpty(protectedId) &&
-                        !string.Equals(def.CityStyleId, protectedId, StringComparison.Ordinal) &&
-                        YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(ctx.View, protectedId, out var protDef, ctx.PublicDefinitions) &&
-                        protDef != null &&
-                        protDef.Score > def.Score)
-                    {
-                        var protMatch = YC.AI.Tactical.OneStepCityStyleEvaluator.FindBestPatternPlacement(
-                            ctx.View, ctx.PlayerId, protDef, ctx.PublicDefinitions, boardPlan.PreferDeclareBeforeOverlay);
-                        int maxHoldMissing = ctx.Round <= 2 ? 6 : ctx.Round <= 4 ? 5 : ctx.Round == 5 ? 4 : ctx.Round == 6 ? 2 : 1;
-                        if (protMatch != null && protMatch.BlockedSlots == 0 && protMatch.Matched >= 1 && protMatch.Missing > 0 && protMatch.Missing <= maxHoldMissing)
-                        {
-                            bool eatsProtectedSlot = match.UsedCityBoardSlotIndexes != null &&
-                                protMatch.TargetSlots != null &&
-                                match.UsedCityBoardSlotIndexes.Any(s => protMatch.TargetSlots.Contains(s));
-                            int occupiedTotal = ctx.View?.Map?.Facilities?
-                                .Where(f => f != null && f.PlayerId == ctx.PlayerId && f.CityBoardSlotIndex >= 0)
-                                .Select(f => f.CityBoardSlotIndex)
-                                .Distinct()
-                                .Count() ?? 0;
-                            int emptyBoardSlots = Math.Max(0, BuildFacilityService.CityBoardSlotCount - occupiedTotal);
-                            bool exhaustsBoardRoom = emptyBoardSlots < protMatch.Missing;
-                            if (eatsProtectedSlot || exhaustsBoardRoom)
-                            {
-                                declStratBonus -= ((protDef.Score - def.Score) * 10.0 + 18.0);
-                            }
-                        }
-                    }
-                }
-
-                if (variationMatched)
-                {
-                    declStratBonus += variation.Kind == TempoVariationKind.TripleMilitaryEngine ? 4.0 : 8.0;
-                    if (variation.TargetDeclareActionRound == 1 && ctx.View.Phase == GamePhase.ActionRound1)
-                        declStratBonus += 2.0;
-                }
-                int targetDeclCnt = 0;
-                bool withinPlannedRepeat = boardPlan?.TargetDeclareCounts != null &&
-                    boardPlan.TargetDeclareCounts.TryGetValue(def.CityStyleId, out targetDeclCnt) &&
-                    alreadyDeclared < targetDeclCnt;
-                if (withinPlannedRepeat)
-                {
-                    declStratBonus += variationMatched ? (alreadyDeclared >= 1 ? 2.5 : 0.0) : 4.5;
-                }
-                else if (alreadyDeclared >= 1 && def.Score <= 3 && ctx.Round <= 6 && (boardPlan?.ExpectedWildcardCount ?? 0) == 0)
-                {
-                    // 非规划内的中低分（<=3 分，二次宣告无任何新特动收益且白耗 1 枚影响力与 2~3 格面板）在 R1-R6 须承担格子机会成本，留出互补区冲 5~7 分高级样式；R7-R8 自动放开收割残余分
-                    double cellPen = ctx.ValueProfile.Profile?.StrategicTuning?.StyleCellPenalty ?? 6.0;
-                    declStratBonus -= usedCellCount * cellPen * 1.15;
-                }
                 if (boardPlan?.PreferDeclareBeforeOverlay == true)
                 {
                     declStratBonus += 5.0;
                 }
+
+                // 2) 通过统一设施互斥求解器核算消耗共享设施对竞争样式造成的精确机会成本（单源求解，评分器侧不再重复扣减）
+                bool styleExclEvaluated = false;
+                string foregoneStyleId = string.Empty;
+                double exclOppPenalty = 0.0;
+                List<string> remainingReachableStyles = new List<string>();
+                var competingStyleIds = YC.AI.Tactical.TacticalDecisionService.CollectCompetingCityStyleIds(
+                    ctx.Observation, ctx.StrategicContext, def.CityStyleId);
+                if (competingStyleIds.Count > 1)
+                {
+                    double scoreUnitVal = ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score);
+                    double estBuildNetCost = Math.Max(4.0, ctx.ValueProfile.GetEffectReferenceValue("facility.build") * 0.25);
+                    int remBuildOpps = YC.AI.Tactical.TacticalDecisionService.EstimateRemainingBuildOpportunities(ctx.Observation);
+                    bool allowOverlay = boardPlan?.PreferDeclareBeforeOverlay == true;
+                    var exclusives = ctx.StyleEvaluator.EvaluateMutuallyExclusiveStyleChoices(
+                        ctx.View, ctx.PlayerId, competingStyleIds, scoreUnitVal, remBuildOpps, estBuildNetCost, ctx.PublicDefinitions, allowOverlay);
+                    var selfEval = exclusives.FirstOrDefault(e =>
+                        e != null && string.Equals(e.StyleId, def.CityStyleId, StringComparison.Ordinal));
+                    if (selfEval != null && selfEval.ImmediateReady)
+                    {
+                        styleExclEvaluated = true;
+                        if (selfEval.ForegoneAlternativeValue > 1e-6)
+                        {
+                            exclOppPenalty = Math.Max(0.0, selfEval.ForegoneAlternativeValue - selfEval.RemainingAlternativeValue);
+                            foregoneStyleId = selfEval.ForegoneAlternativeStyleId ?? string.Empty;
+                            declStratBonus -= exclOppPenalty;
+                        }
+                        if (selfEval.RemainingReachableStyleIds != null && selfEval.RemainingReachableStyleIds.Count > 0)
+                        {
+                            remainingReachableStyles = new List<string>(selfEval.RemainingReachableStyleIds);
+                        }
+                    }
+                }
+
                 var styleOvDecl = ctx.ValueProfile.Profile?.ResolveCityStyleOverlay(def.CityStyleId);
                 if (styleOvDecl != null && Math.Abs(styleOvDecl.DeclarationUrgencyMult - 1.0) > 1e-6)
                 {
@@ -646,6 +617,10 @@ namespace YC.AI.Adapters
                         CityStyleId = styleItemId,
                         SelfDelta = styleDelta,
                         MechanismScoreBonus = declStratBonus,
+                        StyleExclusivityEvaluated = styleExclEvaluated,
+                        StyleExclusivityForegoneId = foregoneStyleId,
+                        StyleExclusivityOpportunityPenalty = exclOppPenalty,
+                        StyleExclusivityRemainingStyles = remainingReachableStyles,
                         CoverageLevel = ValuationCoverageLevel.Full
                     }
                 });

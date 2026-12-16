@@ -1536,6 +1536,8 @@ def evaluate_dual_arena_checkpoint(
     governor: BuildQueueAwareCpuGovernor,
     err_dir: Path,
     hard_errors: list[dict[str, Any]],
+    fixed_seeds_4s: list[int] | None = None,
+    fixed_seeds_2v2: list[int] | None = None,
 ) -> dict[str, Any]:
     """同步评估两个无噪赛场：
     1) 4S 纯分数引擎赛场（4 位 ScoreBot 同台，统计总分、实时分、含约翰老妈局实时分 vs 无约翰老妈局实时分）；
@@ -1551,7 +1553,7 @@ def evaluate_dual_arena_checkpoint(
 
     jobs: list[dict[str, Any]] = []
     # 1. 4S 纯分数赛场（单种子全并行分发，吃满可用核缩短检查点墙钟耗时）
-    seeds_4s = seed_gen.draw(n_4s_games)
+    seeds_4s = list(fixed_seeds_4s) if fixed_seeds_4s is not None else seed_gen.draw(n_4s_games)
     for b_idx, s in enumerate(seeds_4s):
         jobs.append({
             "arena": "4s",
@@ -1562,7 +1564,7 @@ def evaluate_dual_arena_checkpoint(
         })
 
     # 2. 2v2 混合赛场（奇偶席位镜像交替，单种子全并行分发）
-    seeds_2v2 = seed_gen.draw(n_2v2_games)
+    seeds_2v2 = list(fixed_seeds_2v2) if fixed_seeds_2v2 is not None else seed_gen.draw(n_2v2_games)
     for idx, s in enumerate(seeds_2v2):
         w_seats = (1, 4) if idx % 2 == 0 else (2, 3)
         s_seats = (2, 3) if idx % 2 == 0 else (1, 4)
@@ -1687,6 +1689,115 @@ def evaluate_dual_arena_checkpoint(
     return info
 
 
+def sync_specs_with_param_manifest(
+    sim_cmd: list[str],
+    specs: list[tuple[str, float, float, float, float]],
+    env: dict[str, str],
+    cwd: str,
+    tmp_dir: Path | None = None,
+) -> tuple[list[tuple[str, float, float, float, float]], int]:
+    """从 C# BotConfigResolver 导出的唯一参数清单同步搜索边界，避免 Python 参数表与 C# 清单漂移。"""
+    import tempfile
+    out_file = (tmp_dir / "_param_manifest_sync.json") if tmp_dir is not None else Path(tempfile.gettempdir()) / f"yc_param_manifest_{os.getpid()}.json"
+    try:
+        proc = subprocess.run(
+            [*sim_cmd, "export-param-manifest", "--out", str(out_file)],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not out_file.exists():
+            return specs, 0
+        doc = json.loads(out_file.read_text(encoding="utf-8"))
+    finally:
+        out_file.unlink(missing_ok=True)
+    manifest_map = {
+        p["Key"]: p
+        for p in (doc.get("Parameters") or [])
+        if isinstance(p, dict) and p.get("Key")
+    }
+    synced = 0
+    updated: list[tuple[str, float, float, float, float]] = []
+    for k, default, lo, hi, span in specs:
+        mp = manifest_map.get(k)
+        if mp is not None:
+            m_lo = float(mp.get("SearchMin", lo))
+            m_hi = float(mp.get("SearchMax", hi))
+            new_lo = min(lo, m_lo)
+            new_hi = max(hi, m_hi)
+            if abs(new_lo - lo) > 1e-9 or abs(new_hi - hi) > 1e-9:
+                synced += 1
+            updated.append((k, default, new_lo, new_hi, span))
+        else:
+            updated.append((k, default, lo, hi, span))
+    return updated, synced
+
+
+def select_best_checkpoints_including_gen0(
+    ckpts: list[tuple[dict[str, Any], list[float], list[float]]],
+) -> tuple[tuple[dict[str, Any], list[float], list[float]], tuple[dict[str, Any], list[float], list[float]]]:
+    """候选选优必须包含第 0 代（ckpts[0]）基线；若所有训练代均退步，直接选回 gen000 而不是在退步版本中硬挑胜者。"""
+    if not ckpts:
+        raise ValueError("ckpts must not be empty")
+    best_s = max(ckpts, key=lambda item: float(item[0].get("score_bot_fitness", float("-inf"))))
+    best_w = max(ckpts, key=lambda item: float(item[0].get("win_bot_fitness", float("-inf"))))
+    return best_s, best_w
+
+
+def evaluate_promotion_gate(
+    gen0_tag: str,
+    cand_s_tag: str,
+    cand_w_tag: str,
+    quiz_s: tuple[bool, int, int],
+    quiz_w: tuple[bool, int, int],
+    blind_cand: dict[str, Any],
+    blind_gen0: dict[str, Any],
+    hard_error_count: int,
+) -> dict[str, Any]:
+    """将候选选优与正式晋级分离：基于同种子独立盲测对照 gen0、Quiz 与硬报错零容忍裁定是否允许晋级。"""
+    reasons_s: list[str] = []
+    reasons_w: list[str] = []
+
+    if hard_error_count > 0:
+        reasons_s.append(f"hard_errors={hard_error_count}")
+        reasons_w.append(f"hard_errors={hard_error_count}")
+    if not quiz_s[0]:
+        reasons_s.append(f"quiz_failed={quiz_s[1]}/{quiz_s[2]}")
+    if not quiz_w[0]:
+        reasons_w.append(f"quiz_failed={quiz_w[1]}/{quiz_w[2]}")
+
+    if cand_s_tag == gen0_tag:
+        reasons_s.append("no_trained_candidate_beat_gen0_on_ckpt")
+    else:
+        cand_4s = float(blind_cand.get("arena_4s_avg", 0.0))
+        base_4s = float(blind_gen0.get("arena_4s_avg", 0.0))
+        if cand_4s <= base_4s + 1e-6:
+            reasons_s.append(f"blind_4s_regressed:{cand_4s:.2f}<={base_4s:.2f}")
+
+    if cand_w_tag == gen0_tag:
+        reasons_w.append("no_trained_candidate_beat_gen0_on_ckpt")
+    else:
+        cand_w_fit = float(blind_cand.get("win_bot_fitness", 0.0))
+        base_w_fit = float(blind_gen0.get("win_bot_fitness", 0.0))
+        cand_w_avg = float(blind_cand.get("win_bot_avg", 0.0))
+        base_w_avg = float(blind_gen0.get("win_bot_avg", 0.0))
+        if cand_w_fit <= base_w_fit + 1e-6 or cand_w_avg < base_w_avg - 0.25:
+            reasons_w.append(
+                f"blind_win_not_improved:fit={cand_w_fit:.2f}vs{base_w_fit:.2f},avg={cand_w_avg:.2f}vs{base_w_avg:.2f}"
+            )
+
+    return {
+        "promoted_score": len(reasons_s) == 0,
+        "promoted_win": len(reasons_w) == 0,
+        "score_rejection_reasons": reasons_s,
+        "win_rejection_reasons": reasons_w,
+        "candidate_score_tag": cand_s_tag,
+        "candidate_win_tag": cand_w_tag,
+        "retained_baseline_tag": gen0_tag,
+    }
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="高维（enterprise=463 维）4S纯引擎 + 2v2对抗双赛场大胆共演化 ES 训练器（支持 40 小时连续演进）")
     p.add_argument("--mode", required=True, help="core | enterprise | infected | entrepreneur")
@@ -1777,6 +1888,11 @@ def main() -> None:
     hard_errors: list[dict[str, Any]] = []
     train_start_ts = time.time()
     deadline_ts = (train_start_ts + args.duration_hours * 3600.0) if args.duration_hours > 0.0 else None
+
+    # 先与 C# 唯一参数清单对齐搜索边界，再导出工厂配置热启动
+    specs, manifest_synced = sync_specs_with_param_manifest(sim_cmd, specs, env, args.cwd, tmp_dir=out_dir)
+    if manifest_synced > 0:
+        print(f"[MANIFEST] Synchronized {manifest_synced} parameter bounds from C# export-param-manifest", flush=True)
 
     # 热启动：未在旧 summary 中出现的新增企业/样式条件维度自动回退各自 neutral/先验初值
     exp_path = out_dir / "_factory_export.json"
@@ -2135,29 +2251,60 @@ def main() -> None:
                 "hard_error_count": len(hard_errors),
             })
 
-    trained_ckpts = ckpts[1:] if len(ckpts) > 1 else ckpts
-    best_s_ck, best_u_s, _ = max(trained_ckpts, key=lambda item: item[0]["score_bot_fitness"])
-    best_w_ck, _, best_u_w = max(trained_ckpts, key=lambda item: item[0]["win_bot_fitness"])
+    # 1) 候选选优必须包含 gen000 基线（不再丢弃 ckpts[0]）
+    gen0_ck, gen0_u_s, gen0_u_w = ckpts[0]
+    gen0_score_vec = u_to_vec(gen0_u_s, specs)
+    gen0_win_vec = u_to_vec(gen0_u_w, specs)
 
-    best_score_vec = u_to_vec(best_u_s, specs)
-    best_win_vec = u_to_vec(best_u_w, specs)
+    (best_s_ck, best_u_s, _), (best_w_ck, _, best_u_w) = select_best_checkpoints_including_gen0(ckpts)
+    cand_score_vec = u_to_vec(best_u_s, specs)
+    cand_win_vec = u_to_vec(best_u_w, specs)
+
+    cand_score_cfg = out_dir / "candidate_score_bundle.json"
+    cand_win_cfg = out_dir / "candidate_win_bundle.json"
+    atomic_write_json(cand_score_cfg, build_highdim_bundle(mode, cand_score_vec, f"cand_{best_s_ck['tag']}"))
+    atomic_write_json(cand_win_cfg, build_highdim_bundle(mode, cand_win_vec, f"cand_{best_w_ck['tag']}"))
+
+    quiz_s = run_quiz_gate(sim_cmd, cand_score_cfg, env, args.cwd)
+    quiz_w = run_quiz_gate(sim_cmd, cand_win_cfg, env, args.cwd)
+    print(f"[QUIZ {mode}] ScoreBot({best_s_ck['tag']})={quiz_s[1]}/{quiz_s[2]} | WinBot({best_w_ck['tag']})={quiz_w[1]}/{quiz_w[2]}", flush=True)
+
+    # 2) 独立留出集同种子配对盲测：同时评估候选与 gen000 基线，严格分离候选选优与正式晋级
+    blind_seeds_4s = seed_gen.draw(args.blind_games)
+    blind_seeds_2v2 = seed_gen.draw(args.blind_games)
+    final_eval = evaluate_dual_arena_checkpoint(
+        "final_blind_cand", mode, cand_score_vec, cand_win_vec,
+        args.blind_games, args.blind_games, out_dir, seed_gen, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+        fixed_seeds_4s=blind_seeds_4s, fixed_seeds_2v2=blind_seeds_2v2,
+    )
+    gen0_blind_eval = evaluate_dual_arena_checkpoint(
+        "final_blind_gen0", mode, gen0_score_vec, gen0_win_vec,
+        args.blind_games, args.blind_games, out_dir, seed_gen, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+        fixed_seeds_4s=blind_seeds_4s, fixed_seeds_2v2=blind_seeds_2v2,
+    )
+
+    promotion_gate = evaluate_promotion_gate(
+        gen0_ck["tag"], best_s_ck["tag"], best_w_ck["tag"],
+        quiz_s, quiz_w, final_eval, gen0_blind_eval, len(hard_errors),
+    )
+
+    best_score_vec = cand_score_vec if promotion_gate["promoted_score"] else gen0_score_vec
+    best_win_vec = cand_win_vec if promotion_gate["promoted_win"] else gen0_win_vec
+    promoted_s_tag = best_s_ck["tag"] if promotion_gate["promoted_score"] else gen0_ck["tag"]
+    promoted_w_tag = best_w_ck["tag"] if promotion_gate["promoted_win"] else gen0_ck["tag"]
 
     score_cfg = out_dir / "best_score_bundle.json"
     win_cfg = out_dir / "best_win_bundle.json"
     best_cfg = out_dir / "best_bundle.json"
 
-    atomic_write_json(score_cfg, build_highdim_bundle(mode, best_score_vec, "score_winner"))
-    atomic_write_json(win_cfg, build_highdim_bundle(mode, best_win_vec, "win_winner"))
-    atomic_write_json(best_cfg, build_highdim_bundle(mode, best_win_vec, "win_winner"))
+    atomic_write_json(score_cfg, build_highdim_bundle(mode, best_score_vec, f"promoted_{promoted_s_tag}"))
+    atomic_write_json(win_cfg, build_highdim_bundle(mode, best_win_vec, f"promoted_{promoted_w_tag}"))
+    atomic_write_json(best_cfg, build_highdim_bundle(mode, best_win_vec, f"promoted_{promoted_w_tag}"))
 
-    quiz_s = run_quiz_gate(sim_cmd, score_cfg, env, args.cwd)
-    quiz_w = run_quiz_gate(sim_cmd, win_cfg, env, args.cwd)
-    print(f"[QUIZ {mode}] ScoreBot({best_s_ck['tag']})={quiz_s[1]}/{quiz_s[2]} | WinBot({best_w_ck['tag']})={quiz_w[1]}/{quiz_w[2]}", flush=True)
-
-    final_eval = evaluate_dual_arena_checkpoint(
-        "final_blind", mode, best_score_vec, best_win_vec,
-        args.blind_games, args.blind_games, out_dir, seed_gen, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
-    )
+    if not promotion_gate["promoted_score"]:
+        atomic_write_json(out_dir / "rejected_candidate_score_bundle.json", build_highdim_bundle(mode, cand_score_vec, f"rejected_{best_s_ck['tag']}"))
+    if not promotion_gate["promoted_win"]:
+        atomic_write_json(out_dir / "rejected_candidate_win_bundle.json", build_highdim_bundle(mode, cand_win_vec, f"rejected_{best_w_ck['tag']}"))
 
     summary = {
         "task": "highdim_bold_dual_arena_coevo_es",
@@ -2169,9 +2316,13 @@ def main() -> None:
         "ent_style_cond_dims": cond_dims,
         "completed_gens": gen,
         "elapsed_hours": round((time.time() - train_start_ts) / 3600.0, 3),
-        "best_score_ckpt_tag": best_s_ck["tag"],
-        "best_win_ckpt_tag": best_w_ck["tag"],
+        "best_score_ckpt_tag": promoted_s_tag,
+        "best_win_ckpt_tag": promoted_w_tag,
+        "candidate_score_ckpt_tag": best_s_ck["tag"],
+        "candidate_win_ckpt_tag": best_w_ck["tag"],
+        "promotion_gate": promotion_gate,
         "gen0_eval": ckpts[0][0],
+        "gen0_blind_eval": gen0_blind_eval,
         "best_score_ckpt_eval": best_s_ck,
         "best_win_ckpt_eval": best_w_ck,
         "final_blind_eval": final_eval,
@@ -2193,14 +2344,14 @@ def main() -> None:
         "",
         f"- 参数总维度：**`{dim}` 维**（8 回合曲线 `{curve_dims}` 维 + 全局公式/姿态 `{non_curve_dims - cond_dims}` 维 + **企业/双企协同/城市样式专属策略 `{cond_dims}` 维**）",
         f"- 累计演进：**`{gen}` 代**（耗时 `{summary['elapsed_hours']:.2f}` 小时，独立种子 `{len(seed_gen.used)}` 局，硬报错 **`{len(hard_errors)}`**）",
-        f"- 优胜检查点：纯分数种群 **`{best_s_ck['tag']}`** | 胜率种群 **`{best_w_ck['tag']}`**",
+        f"- 候选检查点：纯分数 **`{best_s_ck['tag']}`** | 胜率 **`{best_w_ck['tag']}`**；**正式晋级结果**：Score=`{promotion_gate['promoted_score']}`（生效 `{promoted_s_tag}`，拒晋原因 `{promotion_gate['score_rejection_reasons']}`） | Win=`{promotion_gate['promoted_win']}`（生效 `{promoted_w_tag}`，拒晋原因 `{promotion_gate['win_rejection_reasons']}`）",
         f"- Quiz 门禁：纯分数种群 `{quiz_s[1]}/{quiz_s[2]}` | 胜率种群 `{quiz_w[1]}/{quiz_w[2]}`",
-        f"- **最终独立盲测 — 4S 纯分数引擎桌（{args.blind_games} 局 4 位分数人机同台）**：",
-        f"  - 全桌均分：**`{final_eval['arena_4s_avg']:.2f}`** | **实时分均分：`{final_eval['arena_4s_realtime']:.2f}`**（含约翰老妈局实时分 **`{final_eval['arena_4s_mama_game_rt']}`** / 持老妈席位 `{final_eval['arena_4s_mama_seat_rt']}`，无约翰老妈局实时分 **`{final_eval['arena_4s_nomama_game_rt']}`**）",
+        f"- **最终独立同种子盲测 — 4S 纯分数引擎桌（{args.blind_games} 局，候选 vs gen000 基线）**：",
+        f"  - 候选全桌均分：**`{final_eval['arena_4s_avg']:.2f}`** vs gen000 基线 **`{gen0_blind_eval['arena_4s_avg']:.2f}`**（差值 `{final_eval['arena_4s_avg'] - gen0_blind_eval['arena_4s_avg']:+.2f}`） | 实时分均分 `{final_eval['arena_4s_realtime']:.2f}`",
         f"  - 面板拆解：设施直分 `{final_eval['arena_4s_fac_vp']:.2f}`（建房 `{final_eval['arena_4s_built_fac']:.2f}` 座），样式直分 `{final_eval['arena_4s_sty_vp']:.2f}`，终局余金 `{final_eval['arena_4s_leftover_gold']:.2f}`",
-        f"- **最终独立盲测 — 2v2 混合对抗桌（{args.blind_games} 局 2S + 2W 同台）**：",
-        f"  - 分数人机（S）：均分 **`{final_eval['score_bot_avg']:.2f}`**（实时分 `{final_eval['score_bot_realtime']:.2f}`）",
-        f"  - 胜率人机（W）：均分 **`{final_eval['win_bot_avg']:.2f}`**（实时分 `{final_eval['win_bot_realtime']:.2f}`，**夺冠份额 `{final_eval['win_bot_win_share']*100:.1f}%`**，对 S 净差 `{final_eval['win_vs_score_margin']:+.2f}` VP）",
+        f"- **最终独立同种子盲测 — 2v2 混合对抗桌（{args.blind_games} 局，候选 vs gen000 基线）**：",
+        f"  - 候选分数人机（S）：均分 **`{final_eval['score_bot_avg']:.2f}`**（实时分 `{final_eval['score_bot_realtime']:.2f}`）",
+        f"  - 候选胜率人机（W）：均分 **`{final_eval['win_bot_avg']:.2f}`** vs gen000 **`{gen0_blind_eval['win_bot_avg']:.2f}`**（夺冠份额 `{final_eval['win_bot_win_share']*100:.1f}%`，对 S 净差 `{final_eval['win_vs_score_margin']:+.2f}` VP）",
     ]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(

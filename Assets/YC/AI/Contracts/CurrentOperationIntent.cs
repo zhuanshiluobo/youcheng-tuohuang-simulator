@@ -12,7 +12,11 @@ namespace YC.AI.Contracts
     {
         public string ReceiptId = string.Empty;
         public string RootEffectId = string.Empty;
+        public string OperationScopeEffectId = string.Empty;
         public string NodeEffectId = string.Empty;
+        public string RequestId = string.Empty;
+        public int PayerPlayerId;
+        public bool UsedSubstitution;
         public int ConfirmedAtRevision;
         public AssetDelta PaidDelta = new AssetDelta();
     }
@@ -86,11 +90,132 @@ namespace YC.AI.Contracts
             var visited = new HashSet<string>(StringComparer.Ordinal);
             while (!string.IsNullOrEmpty(cur) && visited.Add(cur) && byId.TryGetValue(cur, out var node))
             {
-                if (string.IsNullOrEmpty(node.ParentEffectId) || !byId.ContainsKey(node.ParentEffectId))
+                // 到达独立操作边界（例如独立条件式、角色/设施/企业/事件/能力激活节点）即停止，绝不跨越进入上层共享父容器
+                if (IsIndependentOperationBoundary(node))
+                    break;
+                if (string.IsNullOrEmpty(node.ParentEffectId) || !byId.TryGetValue(node.ParentEffectId, out var parent))
+                    break;
+                // 若父节点本身是无类型或回合/阶段/序列共享容器，也不跨越进入容器，避免兄弟操作串用同一根
+                if (IsSharedContainerNode(parent))
                     break;
                 cur = node.ParentEffectId;
             }
             return cur ?? string.Empty;
+        }
+
+        private static bool IsIndependentOperationBoundary(EffectNodeView node)
+        {
+            if (node == null || string.IsNullOrEmpty(node.EffectTypeId)) return false;
+            string t = node.EffectTypeId;
+            return string.Equals(t, EffectTypeIds.Condition, StringComparison.Ordinal) ||
+                   t.EndsWith(".condition", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("ability.", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("character.", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("facility.", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("enterprise.", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("entrepreneur.", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("city_style.", StringComparison.OrdinalIgnoreCase) ||
+                   t.StartsWith("event.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsSharedContainerNode(EffectNodeView node)
+        {
+            if (node == null) return true;
+            if (string.IsNullOrEmpty(node.EffectTypeId)) return true;
+            string t = node.EffectTypeId;
+            return t.IndexOf("mainline", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("phase", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("round", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("turn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("sequence", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("group", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("root", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public bool TryGetApplicableConfirmedPaid(
+            GameStateView view,
+            int seatPlayerId,
+            BotCandidate candidate,
+            InteractionView openRequest,
+            out AssetDelta confirmedPaid)
+        {
+            confirmedPaid = new AssetDelta();
+            if (candidate == null || ConfirmedReceipts == null || ConfirmedReceipts.Count == 0)
+                return false;
+
+            string ownerEffectId = !string.IsNullOrEmpty(openRequest?.OwnerEffectId)
+                ? openRequest.OwnerEffectId
+                : (!string.IsNullOrEmpty(openRequest?.SourceNodeId) ? openRequest.SourceNodeId : SourceEffectId);
+            string candScopeId = !string.IsNullOrEmpty(ownerEffectId)
+                ? ResolveRootEffectId(view, ownerEffectId)
+                : RootEffectId;
+            if (string.IsNullOrEmpty(candScopeId))
+                return false;
+
+            bool isNewPaymentPrompt = IsPaymentPromptCandidate(view, candidate, openRequest, ownerEffectId);
+            bool any = false;
+            var seenNodes = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < ConfirmedReceipts.Count; i++)
+            {
+                var r = ConfirmedReceipts[i];
+                if (r == null || r.PaidDelta == null || r.PaidDelta.IsZero())
+                    continue;
+                // 严格校验付款人：其他玩家的付款绝不可抵扣当前席位费用
+                if (r.PayerPlayerId > 0 && seatPlayerId > 0 && r.PayerPlayerId != seatPlayerId)
+                    continue;
+                string receiptScope = !string.IsNullOrEmpty(r.OperationScopeEffectId) ? r.OperationScopeEffectId : r.RootEffectId;
+                if (!string.Equals(receiptScope, candScopeId, StringComparison.Ordinal))
+                    continue;
+
+                if (isNewPaymentPrompt)
+                {
+                    // 新费用/支付确认提示：只允许同一步骤（同一 NodeEffectId 或同一 RequestId）已确认时去重，绝不被同根另一笔付款抵扣
+                    bool sameStep = (!string.IsNullOrEmpty(ownerEffectId) && !string.IsNullOrEmpty(r.NodeEffectId) &&
+                                     string.Equals(r.NodeEffectId, ownerEffectId, StringComparison.Ordinal)) ||
+                                    (!string.IsNullOrEmpty(candidate.RequestId) && !string.IsNullOrEmpty(r.RequestId) &&
+                                     string.Equals(r.RequestId, candidate.RequestId, StringComparison.Ordinal));
+                    if (!sameStep)
+                        continue;
+                }
+
+                string dedupKey = !string.IsNullOrEmpty(r.NodeEffectId) ? r.NodeEffectId : r.ReceiptId;
+                if (!string.IsNullOrEmpty(dedupKey) && !seenNodes.Add(dedupKey))
+                    continue;
+
+                confirmedPaid.Originium += r.PaidDelta.Originium;
+                confirmedPaid.OriginiumShard += r.PaidDelta.OriginiumShard;
+                confirmedPaid.Iron += r.PaidDelta.Iron;
+                confirmedPaid.PureOriginium += r.PaidDelta.PureOriginium;
+                confirmedPaid.GoldVoucher += r.PaidDelta.GoldVoucher;
+                confirmedPaid.Score += r.PaidDelta.Score;
+                any = true;
+            }
+            return any && !confirmedPaid.IsZero();
+        }
+
+        private static bool IsPaymentPromptCandidate(
+            GameStateView view,
+            BotCandidate candidate,
+            InteractionView openRequest,
+            string ownerEffectId)
+        {
+            string cat = candidate?.Category ?? string.Empty;
+            string src = candidate?.EffectSummary?.SourceCategory ?? string.Empty;
+            string reqKind = !string.IsNullOrEmpty(candidate?.RequestKind) ? candidate.RequestKind : (openRequest?.Kind ?? string.Empty);
+            if (cat.IndexOf("payment", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                src.IndexOf("payment", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                reqKind.IndexOf("payment", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                reqKind.IndexOf("pay", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            if (!string.IsNullOrEmpty(ownerEffectId) && view?.Effects != null)
+            {
+                var ownerNode = view.Effects.FirstOrDefault(e => e != null && string.Equals(e.EffectId, ownerEffectId, StringComparison.Ordinal));
+                if (ownerNode != null && IsPaymentEffectType(ownerNode.EffectTypeId))
+                    return true;
+            }
+            return false;
         }
 
         public bool TryGetConfirmedPaidForRoot(string rootEffectId, out AssetDelta totalPaid)
@@ -154,10 +279,20 @@ namespace YC.AI.Contracts
             {
                 RootEffectId = ResolveRootEffectId(view, SourceEffectId);
             }
+            else if (!string.IsNullOrEmpty(SourceEffectId))
+            {
+                // 确保 RootEffectId 严格收敛到独立操作边界（避免旧数据指向共享上层容器）
+                string refined = ResolveRootEffectId(view, SourceEffectId);
+                if (!string.IsNullOrEmpty(refined))
+                    RootEffectId = refined;
+            }
 
-            // 扫描投影中的已完成支付节点并绑定到同一 RootEffectId
+            // 扫描投影中的已完成支付节点：严格校验付款人、独立操作边界与步骤唯一性，按实际结算结果提取实付额
             if (view.Effects != null && !string.IsNullOrEmpty(RootEffectId))
             {
+                var knownNodes = new HashSet<string>(
+                    ConfirmedReceipts.Where(r => r != null && !string.IsNullOrEmpty(r.NodeEffectId)).Select(r => r.NodeEffectId),
+                    StringComparer.Ordinal);
                 var knownReceipts = new HashSet<string>(
                     ConfirmedReceipts.Where(r => r != null && !string.IsNullOrEmpty(r.ReceiptId)).Select(r => r.ReceiptId),
                     StringComparer.Ordinal);
@@ -169,22 +304,30 @@ namespace YC.AI.Contracts
                         continue;
                     if (!IsPaymentEffectType(node.EffectTypeId))
                         continue;
-                    string nodeRoot = ResolveRootEffectId(view, node.EffectId);
-                    if (!string.Equals(nodeRoot, RootEffectId, StringComparison.Ordinal))
+
+                    int nodePayer = ResolvePayerPlayerId(node);
+                    if (seatPlayerId > 0 && nodePayer > 0 && nodePayer != seatPlayerId)
+                        continue;
+
+                    string nodeScope = ResolveRootEffectId(view, node.EffectId);
+                    if (!string.Equals(nodeScope, RootEffectId, StringComparison.Ordinal))
                         continue;
 
                     string receiptId = $"node:{node.EffectId}";
-                    if (!knownReceipts.Add(receiptId))
+                    if (!knownNodes.Add(node.EffectId) || !knownReceipts.Add(receiptId))
                         continue;
 
-                    var paid = ExtractPaidDeltaFromNode(node);
+                    var paid = ExtractActualPaidDeltaFromNode(node, view, out bool usedSub);
                     if (!paid.IsZero())
                     {
                         ConfirmedReceipts.Add(new ConfirmedPaymentReceipt
                         {
                             ReceiptId = receiptId,
                             RootEffectId = RootEffectId,
+                            OperationScopeEffectId = nodeScope,
                             NodeEffectId = node.EffectId,
+                            PayerPlayerId = nodePayer > 0 ? nodePayer : seatPlayerId,
+                            UsedSubstitution = usedSub,
                             ConfirmedAtRevision = view.StateRevision,
                             PaidDelta = paid
                         });
@@ -253,48 +396,145 @@ namespace YC.AI.Contracts
         private static bool IsPaymentEffectType(string effectTypeId)
         {
             if (string.IsNullOrEmpty(effectTypeId)) return false;
+            // 排除替代支付子动作本身（替代支付由宿主结算结果统一核算，防止重复计费）
+            if (effectTypeId.IndexOf("substitution", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
             return effectTypeId.IndexOf("pay", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    effectTypeId.IndexOf("payment", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        private static AssetDelta ExtractPaidDeltaFromNode(EffectNodeView node)
+        private static int ResolvePayerPlayerId(EffectNodeView node)
         {
+            if (node == null) return -1;
+            if (node.PlayerId > 0) return node.PlayerId;
+            int fromRes = TryReadPlayerIdFromObject(node.NormalizedResult);
+            if (fromRes > 0) return fromRes;
+            return TryReadPlayerIdFromObject(node.NormalizedArguments);
+        }
+
+        private static int TryReadPlayerIdFromObject(NormalizedValue obj)
+        {
+            if (obj?.Kind != NormalizedValueKind.Object || obj.Properties == null) return -1;
+            foreach (var p in obj.Properties)
+            {
+                if (p == null || p.Value == null) continue;
+                if (p.Name == "playerId" || p.Name == "executingPlayer" || p.Name == "player")
+                {
+                    if (p.Value.Kind == NormalizedValueKind.Integer && p.Value.IntegerValue > 0)
+                        return (int)p.Value.IntegerValue;
+                    if (p.Value.Kind == NormalizedValueKind.String &&
+                        int.TryParse(p.Value.StringValue, out int parsed) && parsed > 0)
+                        return parsed;
+                    if (p.Value.Kind == NormalizedValueKind.StableReference &&
+                        !string.IsNullOrEmpty(p.Value.ReferenceId))
+                    {
+                        string s = p.Value.ReferenceId.StartsWith("p", StringComparison.OrdinalIgnoreCase)
+                            ? p.Value.ReferenceId.Substring(1)
+                            : p.Value.ReferenceId;
+                        if (int.TryParse(s, out int refParsed) && refParsed > 0)
+                            return refParsed;
+                    }
+                }
+            }
+            return -1;
+        }
+
+        private static AssetDelta ExtractActualPaidDeltaFromNode(EffectNodeView node, GameStateView view, out bool usedSubstitution)
+        {
+            usedSubstitution = false;
             var delta = new AssetDelta();
-            var args = node?.NormalizedArguments;
-            if (args?.Kind != NormalizedValueKind.Object || args.Properties == null)
-                return delta;
+            if (node == null) return delta;
+
+            // 1. 优先读取节点已完成后的真实结算结果 NormalizedResult
+            if (node.NormalizedResult?.Kind == NormalizedValueKind.Object && node.NormalizedResult.Properties != null)
+            {
+                ExtractResourcesFromNormalizedObject(node.NormalizedResult, delta, ref usedSubstitution);
+            }
+
+            // 2. 若 NormalizedResult 未携带资源细目（例如未显式填充 Result 的轻量投影），回退读取 NormalizedArguments
+            if (delta.IsZero())
+            {
+                ExtractResourcesFromNormalizedObject(node.NormalizedArguments, delta, ref usedSubstitution);
+            }
+
+            // 3. 若该支付节点下存在已完成的替代支付子节点，按实际替代量扣减直接资源消耗（保留实际消耗核对）
+            if (view?.Effects != null && !string.IsNullOrEmpty(node.EffectId))
+            {
+                for (int i = 0; i < view.Effects.Count; i++)
+                {
+                    var child = view.Effects[i];
+                    if (child == null || child.Status != EffectNodeStatus.Completed ||
+                        !string.Equals(child.ParentEffectId, node.EffectId, StringComparison.Ordinal))
+                        continue;
+                    if (child.EffectTypeId != null &&
+                        child.EffectTypeId.IndexOf("substitution", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        usedSubstitution = true;
+                        var subDelta = new AssetDelta();
+                        bool dummy = false;
+                        ExtractResourcesFromNormalizedObject(child.NormalizedResult, subDelta, ref dummy);
+                        if (subDelta.IsZero())
+                            ExtractResourcesFromNormalizedObject(child.NormalizedArguments, subDelta, ref dummy);
+                        if (!subDelta.IsZero())
+                        {
+                            delta.Originium = Math.Max(0, delta.Originium - subDelta.Originium);
+                            delta.OriginiumShard = Math.Max(0, delta.OriginiumShard - subDelta.OriginiumShard);
+                            delta.Iron = Math.Max(0, delta.Iron - subDelta.Iron);
+                            delta.PureOriginium = Math.Max(0, delta.PureOriginium - subDelta.PureOriginium);
+                            delta.GoldVoucher = Math.Max(0, delta.GoldVoucher - subDelta.GoldVoucher);
+                        }
+                    }
+                }
+            }
+            return delta;
+        }
+
+        private static void ExtractResourcesFromNormalizedObject(NormalizedValue obj, AssetDelta delta, ref bool usedSubstitution)
+        {
+            if (obj?.Kind != NormalizedValueKind.Object || obj.Properties == null)
+                return;
 
             string resType = null;
             int amount = 0;
-            foreach (var p in args.Properties)
+            foreach (var p in obj.Properties)
             {
-                if (p.Name == "resourceType" && p.Value?.Kind == NormalizedValueKind.String)
+                if (p == null || p.Value == null) continue;
+                if ((p.Name == "usedSubstitution" || p.Name == "substituted") && p.Value.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue)
+                {
+                    usedSubstitution = true;
+                }
+                else if (p.Name == "resourceType" && p.Value.Kind == NormalizedValueKind.String)
+                {
                     resType = p.Value.StringValue;
-                else if (p.Name == "amount" && p.Value?.Kind == NormalizedValueKind.Integer)
-                    amount = (int)p.Value.IntegerValue;
-                else if (p.Name == "cost" && p.Value?.Kind == NormalizedValueKind.Object && p.Value.Properties != null)
+                }
+                else if ((p.Name == "actualAmount" || p.Name == "paidAmount" || p.Name == "amount") && p.Value.Kind == NormalizedValueKind.Integer)
+                {
+                    if (p.Name != "amount" || amount == 0)
+                        amount = (int)p.Value.IntegerValue;
+                }
+                else if ((p.Name == "finalCost" || p.Name == "actualCost" || p.Name == "paidResources" || p.Name == "cost" || p.Name == "allocation") &&
+                         p.Value.Kind == NormalizedValueKind.Object && p.Value.Properties != null)
                 {
                     foreach (var cp in p.Value.Properties)
                     {
-                        if (cp.Value?.Kind == NormalizedValueKind.Integer &&
+                        if (cp?.Value?.Kind == NormalizedValueKind.Integer &&
                             Enum.TryParse<ResourceType>(cp.Name, true, out var crt))
                         {
                             delta.AddResource(crt, (int)cp.Value.IntegerValue);
                         }
                     }
                 }
-                else if (p.Value?.Kind == NormalizedValueKind.Integer &&
+                else if (p.Value.Kind == NormalizedValueKind.Integer &&
                          Enum.TryParse<ResourceType>(p.Name, true, out var rt))
                 {
                     delta.AddResource(rt, (int)p.Value.IntegerValue);
                 }
             }
 
-            if (!string.IsNullOrEmpty(resType) && amount > 0 && Enum.TryParse<ResourceType>(resType, true, out var singleRt))
+            if (delta.IsZero() && !string.IsNullOrEmpty(resType) && amount > 0 && Enum.TryParse<ResourceType>(resType, true, out var singleRt))
             {
                 delta.AddResource(singleRt, amount);
             }
-            return delta;
         }
     }
 }

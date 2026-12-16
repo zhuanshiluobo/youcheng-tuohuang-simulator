@@ -480,6 +480,78 @@ namespace NoMadCity.AiSim
             var decision = policy.SelectDecision(obs, cands, new StrategicContext { SeatPlayerId = 1, EndgameModeActive = true, DynamicBoardEngines = new DynamicBoardEnginePlan() }, null, null, new Random(1));
             Assert(decision.SelectedCandidateId.Contains(farLoc.LocationId),
                 $"Expected solver to choose 2-hop farLoc (+1 VP) over 1-hop decoy (0 VP), chose {decision.SelectedCandidateId}");
+
+            // 独立小局面穷举对照：验证枚举结果包含全局合法最优组合，且整次请求的裁剪诊断已统一回填
+            var routeBundles = cands.Where(c => c.CandidateId.StartsWith("route_bundle:", StringComparison.Ordinal)).ToList();
+            Assert(routeBundles.Count > 0 && routeBundles.Select(c => c.Diagnostic).Distinct(StringComparer.Ordinal).Count() == 1,
+                "All emitted route_bundle candidates in one request must share the backfilled global exact/approx diagnostic");
+            Assert(routeBundles[0].Diagnostic.StartsWith("route_enum:exact_global(", StringComparison.Ordinal),
+                $"Expected small 2-location request to complete exact_global search, got {routeBundles[0].Diagnostic}");
+
+            var bruteSvc = new RouteResourceSelectionService(map);
+            var brutePrep = bruteSvc.PrepareQuery(state, routeSession, eligible);
+            double bruteBestScore = double.NegativeInfinity;
+            var bruteBestKeys = new HashSet<string>(StringComparer.Ordinal);
+            var rDecoy = map.FindRoute(startLoc.LocationId, decoyLoc.LocationId);
+            var legalTargets = new[] { decoyLoc.LocationId, farLoc.LocationId };
+            var routeRecOptions = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                [rBridge.RouteId] = new[] { "player:2", "player:3" },
+                [rFar.RouteId] = new[] { "player:2" },
+                [rDecoy.RouteId] = new[] { "bank" }
+            };
+            var bruteSubsets = new List<string[]>
+            {
+                Array.Empty<string>(),
+                new[] { rDecoy.RouteId },
+                new[] { rBridge.RouteId, rFar.RouteId }
+            };
+            foreach (var rSet in bruteSubsets)
+            {
+                var recLists = new List<List<RouteRecipientChoice>> { new List<RouteRecipientChoice>() };
+                foreach (var rid in rSet)
+                {
+                    var nextLists = new List<List<RouteRecipientChoice>>();
+                    foreach (var curList in recLists)
+                    {
+                        foreach (var recKey in routeRecOptions[rid])
+                        {
+                            var copy = new List<RouteRecipientChoice>(curList) { new RouteRecipientChoice(rid, recKey) };
+                            nextLists.Add(copy);
+                        }
+                    }
+                    recLists = nextLists;
+                }
+                foreach (var recList in recLists)
+                {
+                    foreach (var tgt in legalTargets)
+                    {
+                        var pBrute = bruteSvc.QueryPrepared(brutePrep, new RouteSelectionDraft(routeSession.SessionId, rSet.Length, rSet, new[] { tgt }, recList), false);
+                        if (!pBrute.Validation.IsValid || pBrute.Preview == null || !pBrute.Preview.FinalizationValidation.IsValid)
+                            continue;
+                        if (pBrute.Preview.PrunedRouteIds != null && pBrute.Preview.PrunedRouteIds.Count > 0)
+                            continue;
+                        string key = $"route_bundle:locs={tgt}|tolls=" + string.Join(";",
+                            recList.OrderBy(x => x.RouteId, StringComparer.Ordinal).ThenBy(x => x.ReceiverSubjectKey, StringComparer.Ordinal)
+                                .Select(x => x.RouteId + "=" + x.ReceiverSubjectKey));
+                        var matchedCand = routeBundles.FirstOrDefault(c => c.CandidateId == key);
+                        Assert(matchedCand != null, $"Exhaustive oracle legal plan '{key}' missing from exact_global route bundles");
+                        double sc = policy.ScoreCandidate(obs, matchedCand, new StrategicContext { SeatPlayerId = 1, EndgameModeActive = true, DynamicBoardEngines = new DynamicBoardEnginePlan() }, null, null).FinalScore;
+                        if (sc > bruteBestScore + 1e-6)
+                        {
+                            bruteBestScore = sc;
+                            bruteBestKeys.Clear();
+                            bruteBestKeys.Add(key);
+                        }
+                        else if (Math.Abs(sc - bruteBestScore) <= 1e-6)
+                        {
+                            bruteBestKeys.Add(key);
+                        }
+                    }
+                }
+            }
+            Assert(bruteBestKeys.Contains(decision.SelectedCandidateId),
+                $"Solver choice '{decision.SelectedCandidateId}' must belong to exhaustive legal optimum set [{string.Join(", ", bruteBestKeys)}]");
         }
 
         private static void TestT07OperationIntentAndCondition()
@@ -548,6 +620,160 @@ namespace NoMadCity.AiSim
                 $"Expected confirmed 3 gold for root-A, got {paidA?.GoldVoucher}");
             Assert(!intent.TryGetConfirmedPaidForRoot("root-B", out _),
                 "Sibling root-B payment must not be merged into root-A");
+            // 幂等正例：重复对账同一步骤只能确认一次，不得翻倍为 6
+            intent.ReconcileFromView(view, 1, new[] { reqA2 });
+            Assert(intent.TryGetConfirmedPaidForRoot("root-A", out var paidAgain) && paidAgain.GoldVoucher == 3 && intent.ConfirmedReceipts.Count == 1,
+                $"Repeated reconcile must confirm pay-A1 only once (3 gold), got {paidAgain?.GoldVoucher}, count={intent.ConfirmedReceipts.Count}");
+
+            // 审核反例 1：共用上层 parent 节点下的两个独立条件式 a/b，无论 a 的付款人是玩家 1 还是玩家 2，均不得抵扣 b 的新费用
+            var mapDef = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var map = new MapQueryService(mapDef);
+            var policy = new TacticalDecisionService(map);
+            foreach (int payer in new[] { 1, 2 })
+            {
+                var paySpec = ResourceEffectSpecFactory.Pay(payer, ResourceType.GoldVoucher, 3);
+                var siblingView = new GameStateView
+                {
+                    GameId = "t07-sibling-probe",
+                    Round = 3,
+                    ViewerPlayerId = 1,
+                    ViewerRole = GameStateViewerRole.Player,
+                    StateRevision = 11,
+                    Players = new List<PlayerStateView>
+                    {
+                        new PlayerStateView { PlayerId = 1, Resources = new ResourceSet { GoldVoucher = 6 } },
+                        new PlayerStateView { PlayerId = 2, Resources = new ResourceSet { GoldVoucher = 6 } }
+                    },
+                    Effects = new List<EffectNodeView>
+                    {
+                        new EffectNodeView { EffectId = "parent", Status = EffectNodeStatus.Blocked },
+                        new EffectNodeView { EffectId = "a", ParentEffectId = "parent", EffectTypeId = EffectTypeIds.Condition, Status = EffectNodeStatus.Completed },
+                        new EffectNodeView
+                        {
+                            EffectId = "paid",
+                            ParentEffectId = "a",
+                            PlayerId = payer,
+                            EffectTypeId = ResourceEffectTypeIds.Pay,
+                            NormalizedArguments = paySpec.NormalizedArguments,
+                            Status = EffectNodeStatus.Completed
+                        },
+                        new EffectNodeView { EffectId = "b", ParentEffectId = "parent", EffectTypeId = EffectTypeIds.Condition, Status = EffectNodeStatus.Blocked }
+                    }
+                };
+                var reqNew = new InteractionView { InteractionId = "pay-new", OwnerEffectId = "b", AnsweringPlayerId = 1, Status = "open" };
+                var sibObs = new BotObservation { View = siblingView, SeatPlayerId = 1, Round = 3, OpenRequests = new List<InteractionView> { reqNew } };
+                var candNew = new BotCandidate
+                {
+                    CandidateId = "payment_choice:new",
+                    RequestId = reqNew.InteractionId,
+                    Category = "payment.choice",
+                    KnownCost = new AssetDelta { GoldVoucher = 3 },
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "payment_choice",
+                        SelfDelta = new AssetDelta { GoldVoucher = -3 }
+                    }
+                };
+                var intentB = new CurrentOperationIntent
+                {
+                    OperationId = "b",
+                    SourceEffectId = "b",
+                    StartedRound = 3,
+                    RootEffectId = CurrentOperationIntent.ResolveRootEffectId(siblingView, "b")
+                };
+                intentB.ReconcileFromView(siblingView, 1, sibObs.OpenRequests);
+                var control = policy.ScoreCandidate(sibObs, candNew, null, null, null);
+                var withIntent = policy.ScoreCandidate(sibObs, candNew, null, null, intentB);
+                Assert(intentB.CommittedCost.GoldVoucher == 0,
+                    $"Sibling payment (payer={payer}) must NOT be committed into b, got paid={intentB.CommittedCost.GoldVoucher}");
+                Assert(Math.Abs(withIntent.FinalScore - control.FinalScore) < 1e-6,
+                    $"Sibling payment (payer={payer}) must NOT zero out b's cost: control={control.FinalScore:F3}, withIntent={withIntent.FinalScore:F3}");
+            }
+
+            // 同条件式内第二笔独立支付步骤（pay-step2）亦不得被已完成的第一笔（pay-step1）抵扣；同时正例（右式回显已付步骤）仍能防重复扣费
+            var stepPaySpec = ResourceEffectSpecFactory.Pay(1, ResourceType.GoldVoucher, 3);
+            var twoStepView = new GameStateView
+            {
+                GameId = "t07-twostep",
+                Round = 3,
+                ViewerPlayerId = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                StateRevision = 12,
+                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1, Resources = new ResourceSet { GoldVoucher = 6 } } },
+                Effects = new List<EffectNodeView>
+                {
+                    new EffectNodeView { EffectId = "parent", Status = EffectNodeStatus.Blocked },
+                    new EffectNodeView { EffectId = "cond-c", ParentEffectId = "parent", EffectTypeId = EffectTypeIds.Condition, Status = EffectNodeStatus.Blocked },
+                    new EffectNodeView
+                    {
+                        EffectId = "pay-c1",
+                        ParentEffectId = "cond-c",
+                        PlayerId = 1,
+                        EffectTypeId = ResourceEffectTypeIds.Pay,
+                        NormalizedArguments = stepPaySpec.NormalizedArguments,
+                        Status = EffectNodeStatus.Completed
+                    },
+                    new EffectNodeView
+                    {
+                        EffectId = "pay-c2",
+                        ParentEffectId = "cond-c",
+                        PlayerId = 1,
+                        EffectTypeId = ResourceEffectTypeIds.Pay,
+                        NormalizedArguments = stepPaySpec.NormalizedArguments,
+                        Status = EffectNodeStatus.Blocked
+                    },
+                    new EffectNodeView
+                    {
+                        EffectId = "pay-failed",
+                        ParentEffectId = "cond-c",
+                        PlayerId = 1,
+                        EffectTypeId = ResourceEffectTypeIds.Pay,
+                        NormalizedArguments = stepPaySpec.NormalizedArguments,
+                        Status = EffectNodeStatus.Failed
+                    }
+                }
+            };
+            var reqC2 = new InteractionView { InteractionId = "req-pay-c2", OwnerEffectId = "pay-c2", AnsweringPlayerId = 1, Status = "open" };
+            var twoStepObs = new BotObservation { View = twoStepView, SeatPlayerId = 1, Round = 3, OpenRequests = new List<InteractionView> { reqC2 } };
+            var intentC = new CurrentOperationIntent
+            {
+                OperationId = "cond-c",
+                SourceEffectId = "cond-c",
+                StartedRound = 3,
+                RootEffectId = CurrentOperationIntent.ResolveRootEffectId(twoStepView, "cond-c")
+            };
+            intentC.ReconcileFromView(twoStepView, 1, twoStepObs.OpenRequests);
+            Assert(intentC.ConfirmedReceipts.Count == 1 && intentC.ConfirmedReceipts[0].NodeEffectId == "pay-c1",
+                $"Only completed pay-c1 (not failed/blocked) may confirm, got count={intentC.ConfirmedReceipts.Count}");
+
+            var candC2 = new BotCandidate
+            {
+                CandidateId = "payment_choice:c2",
+                RequestId = reqC2.InteractionId,
+                Category = "payment.choice",
+                KnownCost = new AssetDelta { GoldVoucher = 3 },
+                EffectSummary = new CandidateEffectSummary { SourceCategory = "payment_choice", SelfDelta = new AssetDelta { GoldVoucher = -3 } }
+            };
+            var c2Ctrl = policy.ScoreCandidate(twoStepObs, candC2, null, null, null);
+            var c2WithIntent = policy.ScoreCandidate(twoStepObs, candC2, null, null, intentC);
+            Assert(Math.Abs(c2WithIntent.FinalScore - c2Ctrl.FinalScore) < 1e-6,
+                $"Separate payment step pay-c2 must NOT be discounted by pay-c1: ctrl={c2Ctrl.FinalScore:F3}, got={c2WithIntent.FinalScore:F3}");
+
+            // 正例：同一 cond-c 的后续非支付右式选择（若候选摘要仍回显已完成的左式 3 金费用）应免于重复扣费
+            var reqRight = new InteractionView { InteractionId = "req-right-c", OwnerEffectId = "cond-c", AnsweringPlayerId = 1, Status = "open", Kind = "effect.choice" };
+            var rightObs = new BotObservation { View = twoStepView, SeatPlayerId = 1, Round = 3, OpenRequests = new List<InteractionView> { reqRight } };
+            var candRight = new BotCandidate
+            {
+                CandidateId = "choice:right_target",
+                RequestId = reqRight.InteractionId,
+                Category = "effect.choice",
+                KnownCost = new AssetDelta { GoldVoucher = 3 },
+                EffectSummary = new CandidateEffectSummary { SourceCategory = "effect_choice", SelfDelta = new AssetDelta { GoldVoucher = -3, Score = 1 } }
+            };
+            var rightCtrl = policy.ScoreCandidate(rightObs, candRight, null, null, null);
+            var rightWithIntent = policy.ScoreCandidate(rightObs, candRight, null, null, intentC);
+            Assert(rightWithIntent.FinalScore > rightCtrl.FinalScore + 1.0 && rightWithIntent.Sources.Contains("intent:exclude_confirmed_paid_receipt"),
+                $"Positive case: right-side follow-up inside same cond-c should exclude already-confirmed pay-c1 cost: ctrl={rightCtrl.FinalScore:F3}, got={rightWithIntent.FinalScore:F3}");
         }
 
         private static void TestT08ResourceConstraintSolver()
@@ -667,6 +893,100 @@ namespace NoMadCity.AiSim
             var coreWithBuild = withBuild.First(x => x.StyleId == "city_style_core_commercial_area");
             Assert(!coreWithBuild.RequiresUnavailableBuild && coreWithBuild.NetOpportunityValue > 0.0,
                 $"With 1 build opportunity, incomplete style should have positive net value, got {coreWithBuild.NetOpportunityValue}");
+
+            // 正式决策路径接入验证：两样式争用同一设施时，EvaluateMutuallyExclusiveStyleChoices 与 ActiveGoals 实际驱动排序且战略分只进一次
+            var formalPolicy = (TacticalDecisionService)Program.CreatePolicy("hard", session.MapQuery);
+            view.Phase = GamePhase.ActionRound1;
+            view.Interactions.Clear();
+            var formalObsR5 = BotObservationBuilder.Build(view, 1);
+            formalObsR5.PublicDefinitions = defs;
+            var sCtx = new StrategicContext
+            {
+                SeatPlayerId = 1,
+                PrimaryStyleDirection = new StyleDirectionPlan { CityStyleId = "city_style_material_relay_station" },
+                ActiveGoals = new List<StrategicGoalHypothesis>
+                {
+                    new StrategicGoalHypothesis
+                    {
+                        GoalKey = "goal:style:city_style_material_relay_station",
+                        Category = "city_style",
+                        DefinitionId = "city_style_material_relay_station",
+                        FinalTargetCount = 1,
+                        CompletedCount = 0,
+                        LatestUsefulRound = 8,
+                        IsFeasible = true,
+                        ExpectedMarginalValue = 20.0
+                    },
+                    new StrategicGoalHypothesis
+                    {
+                        GoalKey = "goal:style:city_style_core_commercial_area",
+                        Category = "city_style",
+                        DefinitionId = "city_style_core_commercial_area",
+                        FinalTargetCount = 1,
+                        CompletedCount = 0,
+                        LatestUsefulRound = 8,
+                        IsFeasible = true,
+                        ExpectedMarginalValue = 36.0
+                    }
+                }
+            };
+            var declSmall = new BotCandidate
+            {
+                CandidateId = "declare_style:city_style_material_relay_station",
+                Category = "declare_city_style",
+                CommandKind = GameCommandKind.DeclareCityStyle,
+                TargetId = "city_style_material_relay_station",
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "declare_city_style",
+                    CityStyleId = "city_style_material_relay_station",
+                    SelfDelta = new AssetDelta { Score = 2 }
+                }
+            };
+            var bdR5 = formalPolicy.ScoreCandidate(formalObsR5, declSmall, sCtx, null, null);
+            int styleGoalTags = bdR5.Sources.Count(s => s.StartsWith("strategic:active_goal:", StringComparison.Ordinal) || s == "strategic:primary_style");
+            Assert(styleGoalTags == 1,
+                $"Strategic style goal bonus must enter total score strictly once, got tags=[{string.Join(",", bdR5.Sources)}]");
+
+            // R8 Cleanup（无补建机会）下，不可达未成型高分样式不得产生机会成本罚分
+            var viewR8 = session.Session.ProjectFor(GameStateViewer.Player(1));
+            viewR8.Round = 8;
+            viewR8.MaxRounds = 8;
+            viewR8.Phase = GamePhase.Cleanup;
+            viewR8.Interactions.Clear();
+            viewR8.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+            viewR8.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 0 });
+            viewR8.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 1 });
+            viewR8.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facYellow, CityBoardSlotIndex = 4 });
+            var selfR8 = viewR8.Players.Single(p => p.PlayerId == 1);
+            selfR8.ActedMainActionThisTurn = true;
+            selfR8.RemainingMainActionsThisTurn = 0;
+            var formalObsR8 = BotObservationBuilder.Build(viewR8, 1);
+            formalObsR8.PublicDefinitions = defs;
+            var bdR8 = formalPolicy.ScoreCandidate(formalObsR8, declSmall, sCtx, null, null);
+            Assert(!bdR8.Sources.Any(s => s.StartsWith("style_exclusivity:foregone:city_style_core_commercial_area", StringComparison.Ordinal)),
+                $"Unreachable incomplete style at R8 Cleanup must not incur foregone penalty, got [{string.Join(",", bdR8.Sources)}]");
+
+            // 两立即可宣样式争用同一设施（槽位 0,1,4,5 凑齐两个就绪样式），正式 SelectDecision 必须选中高分样式并对低分样式记出明确放弃损失
+            viewR8.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facYellow, CityBoardSlotIndex = 3 });
+            var bothReadyObs = BotObservationBuilder.Build(viewR8, 1);
+            bothReadyObs.PublicDefinitions = defs;
+            var declCore = new BotCandidate
+            {
+                CandidateId = "declare_style:city_style_core_commercial_area",
+                Category = "declare_city_style",
+                CommandKind = GameCommandKind.DeclareCityStyle,
+                TargetId = "city_style_core_commercial_area",
+                EffectSummary = new CandidateEffectSummary
+                {
+                    SourceCategory = "declare_city_style",
+                    CityStyleId = "city_style_core_commercial_area",
+                    SelfDelta = new AssetDelta { Score = 3 }
+                }
+            };
+            var formalChoice = formalPolicy.SelectDecision(bothReadyObs, new[] { declSmall, declCore }, sCtx, null, null, new Random(1));
+            Assert(formalChoice.SelectedCandidateId == declCore.CandidateId,
+                $"When two ready styles compete for shared facilities, formal SelectDecision must pick higher-score style, got {formalChoice.SelectedCandidateId}");
         }
 
         private static void TestT11TerminalZeroFutureHarvest()
@@ -734,7 +1054,7 @@ namespace NoMadCity.AiSim
 
             // 存读档往返验证 ConfigFingerprint 与超前收据裁剪
             var coord = new BotSeatCoordinator(session.MapQuery);
-            var pol = BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, session.MapQuery);
+            var pol = (TacticalDecisionService)BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, session.MapQuery);
             coord.RegisterBotSeat(1, pol, 42, "t12-save");
             coord.Seats[1].OperationIntent.RootEffectId = "r1";
             coord.Seats[1].OperationIntent.StartedRevision = 10;
@@ -751,6 +1071,72 @@ namespace NoMadCity.AiSim
             Assert(coord2.Seats[1].OperationIntent.ConfirmedReceipts.Count == 1 &&
                    coord2.Seats[1].OperationIntent.ConfirmedReceipts[0].ReceiptId == "ok",
                 "Restore must clamp future receipts beyond restoredStateRevision");
+
+            // 审核反例 2：同版本号下修改任一有效价格（如铁参考价翻倍），指纹、缓存与读档检测必须全部感知
+            var sameVerBase = ValueProfileFactory.CreateDefault("prof.same.ver");
+            var sameVerCopy = ValueProfileFactory.CreateDefault("prof.same.ver");
+            var sameVerMut = ValueProfileFactory.CreateDefault("prof.same.ver");
+            sameVerMut.ReferencePrices[AssetValueKind.Iron] *= 2.0;
+
+            string fpBase = BotConfigResolver.ComputeConfigFingerprint(sameVerBase, pol.Options, "infected", pol.Version);
+            string fpCopy = BotConfigResolver.ComputeConfigFingerprint(sameVerCopy, pol.Options, "infected", pol.Version);
+            string fpMut = BotConfigResolver.ComputeConfigFingerprint(sameVerMut, pol.Options, "infected", pol.Version);
+            Assert(fpBase == fpCopy, $"Equivalent configs must share identical fingerprint: {fpBase} vs {fpCopy}");
+            Assert(fpBase != fpMut, $"Doubling ReferencePrices[Iron] with same ProfileVersion must change ConfigFingerprint (both={fpBase})");
+
+            var vpSameBase = new ValueProfileService(sameVerBase);
+            var vpSameMut = new ValueProfileService(sameVerMut);
+            DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                null, viewP1, 1, 4, session.EffectRegistry, session.ActiveCatalog.ContentDefinitions,
+                new EffectSpecValuationAnalyzer(), vpSameBase, null);
+            Assert(!DynamicMarginalPricingService.TryLookupCachedBoardEnginePlan(viewP1, 1, vpSameMut, out _),
+                "Same ProfileVersion with mutated ReferencePrices must NOT hit previous board plan cache");
+
+            // 同版本号不同参数读档时必须识别指纹不一致并标脏战略上下文
+            var polMut = new TacticalDecisionService(session.MapQuery, sameVerMut, pol.Options);
+            var coordMut = new BotSeatCoordinator(session.MapQuery);
+            coordMut.RegisterBotSeat(1, polMut, 42, "t12-save");
+            dto.Seats[0].ValueProfileVersion = "prof.same.ver";
+            dto.Seats[0].ConfigFingerprint = fpBase;
+            dto.Seats[0].StrategicContext = new StrategicContext { SeatPlayerId = 1, LastUpdatedRevision = 10, Dirty = false };
+            BotPersistenceState.RestoreSeatState(coordMut.Seats[1], dto.Seats[0], restoredStateRevision: 15, maxEventSequence: 100);
+            Assert(coordMut.Seats[1].StrategicContext.Dirty,
+                "Restore must mark StrategicContext dirty when saved ConfigFingerprint mismatches active policy even if ProfileVersion matches");
+
+            // 审核反例 3：冷热缓存一致性——修订号 5 以剩余 1 红区预热后，修订号 6 剩余 0 红区不得被热缓存污染为 true
+            var warmBoard = new GameStateView
+            {
+                GameId = "t12-cache-parity-warm",
+                ViewerPlayerId = 1,
+                Round = 3,
+                Phase = GamePhase.ActionRound1,
+                StateRevision = 5,
+                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1 } }
+            };
+            var coldBoard = new GameStateView
+            {
+                GameId = "t12-cache-parity-cold",
+                ViewerPlayerId = 1,
+                Round = 3,
+                Phase = GamePhase.ActionRound1,
+                StateRevision = 6,
+                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1 } }
+            };
+            // 先热启动修订号 5（UnrevealedRedLocations = 1）
+            var prePlan = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                null, warmBoard, 1, 3, null, null, null, pol.ValueProfile,
+                new StrategicContext { CardTracker = new PublicCardTracker { UnrevealedRedLocations = 1 } });
+            Assert(prePlan.HasRedZoneShardDemand, "Sanity: remaining=1 at R3 should have red zone shard demand");
+            // 推进至修订号 6（UnrevealedRedLocations = 0），冷热结果必须完全一致
+            warmBoard.StateRevision = 6;
+            var warmAt6 = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                null, warmBoard, 1, 3, null, null, null, pol.ValueProfile,
+                new StrategicContext { CardTracker = new PublicCardTracker { UnrevealedRedLocations = 0 } });
+            var coldAt6 = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
+                null, coldBoard, 1, 3, null, null, null, pol.ValueProfile,
+                new StrategicContext { CardTracker = new PublicCardTracker { UnrevealedRedLocations = 0 } });
+            Assert(!coldAt6.HasRedZoneShardDemand && !warmAt6.HasRedZoneShardDemand,
+                $"Warm cache must match cold cache when UnrevealedRedLocations drops to 0: warm={warmAt6.HasRedZoneShardDemand}, cold={coldAt6.HasRedZoneShardDemand}");
         }
 
         private static void TestT13OrderInvarianceAndFrozenBreakdown()
@@ -836,6 +1222,62 @@ namespace NoMadCity.AiSim
             Assert(dec.Breakdown.IsFrozen && dec.Breakdown.ValidateIntegrity(out err), "Unified phase breakdown must be frozen & valid: " + err);
             Assert(Math.Abs(dec.Breakdown.FinalScore - 58.0) < 1e-6 && dec.Breakdown.Sources.Contains("phase:T0_entrepreneur_combo"),
                 $"Unified T0 phase score expected 58.0 with phase:T0_entrepreneur_combo, got {dec.Breakdown.FinalScore}");
+
+            // 覆盖盖牌、开局选企、行动轮、收尾阶段：全部走统一主评分、输出冻结明细且不含重复战略分
+            var phaseChecks = new (GamePhase Phase, string ReqKind, string Cat, string CandId, AssetDelta Delta)[]
+            {
+                (GamePhase.CharacterCover, "character.cover", "character_cover", "cover:char_1", new AssetDelta { Iron = 2 }),
+                (GamePhase.Setup, "setup.enterprise.choose", "enterprise.select", "ent_pick:blacksteel", new AssetDelta { GoldVoucher = 3 }),
+                (GamePhase.ActionRound1, "", "build_facility", "build:fac_1", new AssetDelta { Score = 2, GoldVoucher = -2 }),
+                (GamePhase.Cleanup, "cleanup.optional", "cleanup", "cleanup:trigger_1", new AssetDelta { PureOriginium = 1 })
+            };
+            foreach (var pc in phaseChecks)
+            {
+                var pView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                pView.Round = 4;
+                pView.Phase = pc.Phase;
+                pView.Interactions.Clear();
+                if (!string.IsNullOrEmpty(pc.ReqKind))
+                {
+                    pView.Interactions.Add(new InteractionView
+                    {
+                        InteractionId = "t14-req-" + pc.Cat,
+                        Kind = pc.ReqKind,
+                        AnsweringPlayerId = 1,
+                        Status = "open",
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        CandidateIds = new List<string> { pc.CandId, "decline" }
+                    });
+                }
+                var pObs = BotObservationBuilder.Build(pView, 1);
+                var pCands = new List<BotCandidate>
+                {
+                    new BotCandidate
+                    {
+                        CandidateId = pc.CandId,
+                        Category = pc.Cat,
+                        RequestId = string.IsNullOrEmpty(pc.ReqKind) ? string.Empty : "t14-req-" + pc.Cat,
+                        RequestKind = pc.ReqKind,
+                        EffectSummary = new CandidateEffectSummary { SourceCategory = pc.Cat, SelfDelta = pc.Delta }
+                    },
+                    new BotCandidate
+                    {
+                        CandidateId = "decline:" + pc.Cat,
+                        Category = pc.Cat,
+                        RequestId = string.IsNullOrEmpty(pc.ReqKind) ? string.Empty : "t14-req-" + pc.Cat,
+                        RequestKind = pc.ReqKind,
+                        EffectSummary = new CandidateEffectSummary { SourceCategory = pc.Cat, IsDeclineOrEnd = true }
+                    }
+                };
+                var pDec = policy.SelectDecision(pObs, pCands, ctx, null, null, new Random(7));
+                Assert(pDec.SelectedCandidateId == pc.CandId,
+                    $"Phase {pc.Phase}/{pc.Cat}: expected positive candidate '{pc.CandId}', got '{pDec.SelectedCandidateId}'");
+                string pErr = string.Empty;
+                Assert(pDec.Breakdown.IsFrozen && pDec.Breakdown.ValidateIntegrity(out pErr),
+                    $"Phase {pc.Phase}/{pc.Cat} breakdown must be frozen & valid: {pErr}");
+                Assert(pDec.Breakdown.Entries.Count > 0, $"Phase {pc.Phase}/{pc.Cat} breakdown must record structured entries");
+            }
         }
     }
 }

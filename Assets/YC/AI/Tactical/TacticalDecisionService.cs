@@ -302,16 +302,16 @@ namespace YC.AI.Tactical
             var summary = candidate.EffectSummary ?? new CandidateEffectSummary();
             var routeProfileSvc = ResolveProfileForObservation(observation, strategicContext);
 
-            // 按根操作与投影已确认付款收据核对，撤掉仅凭候选 ID 退款的旧逻辑，绝不跨根操作抵扣
+            // 严格按付款人、独立操作边界与具体费用步骤核对投影已确认收据：
+            // 兄弟条件式、其他玩家、未提交/失败/已取消步骤及同操作下的另一笔独立费用绝不抵扣当前候选
             AssetDelta confirmedPaidForCurrentRoot = null;
-            if (operationIntent != null && operationIntent.IsActive && !string.IsNullOrEmpty(candidate.RequestId))
+            if (operationIntent != null && operationIntent.IsActive)
             {
-                var reqView = observation.OpenRequests?.FirstOrDefault(r => r != null && r.InteractionId == candidate.RequestId);
-                string reqOwnerId = !string.IsNullOrEmpty(reqView?.OwnerEffectId) ? reqView.OwnerEffectId : reqView?.SourceNodeId;
-                string reqRootId = CurrentOperationIntent.ResolveRootEffectId(observation.View, reqOwnerId);
-                if (!string.IsNullOrEmpty(reqRootId) &&
-                    string.Equals(reqRootId, operationIntent.RootEffectId, StringComparison.Ordinal) &&
-                    operationIntent.TryGetConfirmedPaidForRoot(reqRootId, out var paidDelta))
+                var reqView = !string.IsNullOrEmpty(candidate.RequestId)
+                    ? observation.OpenRequests?.FirstOrDefault(r => r != null && r.InteractionId == candidate.RequestId)
+                    : null;
+                if (operationIntent.TryGetApplicableConfirmedPaid(
+                    observation.View, observation.SeatPlayerId, candidate, reqView, out var paidDelta))
                 {
                     confirmedPaidForCurrentRoot = paidDelta;
                 }
@@ -398,7 +398,8 @@ namespace YC.AI.Tactical
 
             var ft = routeProfileSvc.Profile.FormulaTuning ?? new TacticalFormulaParams();
 
-            // 5. 一步可达城市样式匹配（同时覆盖主动建设、额外/免费建设选牌与建造落位）
+            // 5. 一步可达城市样式匹配（同时覆盖主动建设、额外/免费建设选牌、建造落位与互斥样式宣告机会成本）
+            int estRemainingBuildOpps = EstimateRemainingBuildOpportunities(observation);
             if (options.EnableOneStepStyleEval && !string.IsNullOrEmpty(summary.FacilityDefinitionId))
             {
                 string preferredStyle = strategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty;
@@ -410,10 +411,76 @@ namespace YC.AI.Tactical
                         : null;
                 if (styleRes != null)
                 {
-                    double styleScale = styleRes.ImmediateDeclarationReady ? 1.0 : routeProfileSvc.Profile.CityStyleGapScale;
-                    breakdown.StyleMatchBonus = styleRes.BonusScore * styleScale;
-                    if (Math.Abs(breakdown.StyleMatchBonus) > 1e-9)
-                        breakdown.Sources.Add(styleRes.ImmediateDeclarationReady ? "style_match:immediate_declare" : "style_match:gap_reduced");
+                    int buildsAfterThis = Math.Max(0, estRemainingBuildOpps - (summary.ConsumesMainAction ? 1 : 0));
+                    if (!styleRes.ImmediateDeclarationReady && buildsAfterThis <= 0)
+                    {
+                        // 本次建设后已无任何后续补建机会，未成型样式的缺格推进价值归零，禁止给不可达样式加分
+                        breakdown.StyleMatchBonus = 0.0;
+                        breakdown.Sources.Add("style_match:unreachable_last_build");
+                    }
+                    else
+                    {
+                        double styleScale = styleRes.ImmediateDeclarationReady ? 1.0 : routeProfileSvc.Profile.CityStyleGapScale;
+                        breakdown.StyleMatchBonus = styleRes.BonusScore * styleScale;
+                        if (Math.Abs(breakdown.StyleMatchBonus) > 1e-9)
+                            breakdown.Sources.Add(styleRes.ImmediateDeclarationReady ? "style_match:immediate_declare" : "style_match:gap_reduced");
+                    }
+                }
+            }
+
+            // 5b. 宣告城市样式的设施互斥机会成本评估：直接接入 EvaluateMutuallyExclusiveStyleChoices 与 ActiveGoals（若构建器已核算则只记诊断不双扣）
+            if (options.EnableOneStepStyleEval &&
+                candidate.Category == "declare_city_style" &&
+                !string.IsNullOrEmpty(summary.CityStyleId))
+            {
+                if (summary.StyleExclusivityEvaluated)
+                {
+                    if (summary.StyleExclusivityOpportunityPenalty > 1e-6 && !string.IsNullOrEmpty(summary.StyleExclusivityForegoneId))
+                    {
+                        breakdown.Sources.Add($"style_exclusivity:foregone:{summary.StyleExclusivityForegoneId}=-{summary.StyleExclusivityOpportunityPenalty:F2}");
+                    }
+                    if (summary.StyleExclusivityRemainingStyles != null && summary.StyleExclusivityRemainingStyles.Count > 0)
+                    {
+                        breakdown.Sources.Add("style_exclusivity:remaining=" + string.Join(",", summary.StyleExclusivityRemainingStyles));
+                    }
+                }
+                else
+                {
+                    var candidateStyleIds = CollectCompetingCityStyleIds(observation, strategicContext, summary.CityStyleId);
+                    if (candidateStyleIds.Count > 1)
+                    {
+                        double scoreUnitVal = routeProfileSvc.GetBaseUnitPrice(AssetValueKind.Score);
+                        double estBuildNetCost = Math.Max(4.0, routeProfileSvc.GetEffectReferenceValue("facility.build") * 0.25);
+                        bool allowOverlay = strategicContext?.StyleBoardPlan?.PreferDeclareBeforeOverlay == true;
+                        var exclusives = styleEvaluator.EvaluateMutuallyExclusiveStyleChoices(
+                            observation.View,
+                            observation.SeatPlayerId,
+                            candidateStyleIds,
+                            scoreUnitVal,
+                            estRemainingBuildOpps,
+                            estBuildNetCost,
+                            observation.PublicDefinitions,
+                            allowOverlay);
+                        var selfEval = exclusives.FirstOrDefault(e =>
+                            e != null && string.Equals(e.StyleId, summary.CityStyleId, StringComparison.Ordinal));
+                        if (selfEval != null && selfEval.ImmediateReady)
+                        {
+                            if (selfEval.ForegoneAlternativeValue > 1e-6)
+                            {
+                                // 净机会成本：扣除消耗共享设施对竞争样式造成的精确净值损失（可被剩余并行可达替代收益部分冲抵）
+                                double oppPenalty = Math.Max(0.0, selfEval.ForegoneAlternativeValue - selfEval.RemainingAlternativeValue);
+                                if (oppPenalty > 1e-6)
+                                {
+                                    breakdown.StyleMatchBonus -= oppPenalty;
+                                    breakdown.Sources.Add($"style_exclusivity:foregone:{selfEval.ForegoneAlternativeStyleId}=-{oppPenalty:F2}");
+                                }
+                            }
+                            if (selfEval.RemainingReachableStyleIds != null && selfEval.RemainingReachableStyleIds.Count > 0)
+                            {
+                                breakdown.Sources.Add("style_exclusivity:remaining=" + string.Join(",", selfEval.RemainingReachableStyleIds));
+                            }
+                        }
+                    }
                 }
             }
 
@@ -500,7 +567,29 @@ namespace YC.AI.Tactical
                         }
                     }
                 }
-                if (!string.IsNullOrEmpty(summary.CityStyleId) &&
+                bool appliedActiveStyleGoal = false;
+                if (!string.IsNullOrEmpty(summary.CityStyleId) && strategicContext.ActiveGoals != null)
+                {
+                    var matchedGoal = strategicContext.ActiveGoals.FirstOrDefault(g =>
+                        g != null &&
+                        g.IsFeasible &&
+                        string.Equals(g.Category, "city_style", StringComparison.Ordinal) &&
+                        string.Equals(g.DefinitionId, summary.CityStyleId, StringComparison.Ordinal) &&
+                        round <= g.LatestUsefulRound &&
+                        g.CompletedCount < g.FinalTargetCount);
+                    if (matchedGoal != null)
+                    {
+                        // 同一战略目标收益严格只进一次总分（不再与旧版 primary_style 或候选构建器固定分重复累加）
+                        double goalBonus = ft.PrimaryStyleActionBonus;
+                        if (matchedGoal.ExpectedMarginalValue > 1e-6)
+                            goalBonus = Math.Max(goalBonus, Math.Min(12.0, matchedGoal.ExpectedMarginalValue * 0.25));
+                        breakdown.StrategicBonus += goalBonus;
+                        breakdown.Sources.Add("strategic:active_goal:" + matchedGoal.GoalKey);
+                        appliedActiveStyleGoal = true;
+                    }
+                }
+                if (!appliedActiveStyleGoal &&
+                    !string.IsNullOrEmpty(summary.CityStyleId) &&
                     strategicContext.PrimaryStyleDirection?.CityStyleId == summary.CityStyleId)
                 {
                     breakdown.StrategicBonus += ft.PrimaryStyleActionBonus;
@@ -1049,6 +1138,113 @@ namespace YC.AI.Tactical
 
             string ruleCondOwnerId = props.FirstOrDefault(p => p.Name == "ruleConditionOwnerEffectId")?.Value?.StringValue;
             return !string.IsNullOrEmpty(ruleCondOwnerId);
+        }
+
+        internal static int EstimateRemainingBuildOpportunities(BotObservation observation)
+        {
+            if (observation == null) return 0;
+            int maxRounds = observation.MaxRounds > 0 ? observation.MaxRounds : (observation.View?.MaxRounds > 0 ? observation.View.MaxRounds : 8);
+            int round = Math.Max(1, observation.Round);
+            int futureRounds = Math.Max(0, maxRounds - round);
+            int curRoundBuilds = 0;
+            var budget = observation.ActionBudget;
+            if (budget != null)
+            {
+                if (!budget.ActedMainActionThisTurn && budget.CurrentBatches != null)
+                {
+                    for (int i = 0; i < budget.CurrentBatches.Count; i++)
+                    {
+                        var b = budget.CurrentBatches[i];
+                        if (b == null || b.Remaining <= 0) continue;
+                        if (b.Allows(YC.Domain.Rules.MainActionBudgetService.Build))
+                        {
+                            curRoundBuilds += b.Remaining;
+                        }
+                    }
+                }
+                curRoundBuilds += Math.Max(0, budget.FutureRegularOpportunitiesThisRound);
+                if (budget.NonRegularOpportunities != null)
+                {
+                    for (int i = 0; i < budget.NonRegularOpportunities.Count; i++)
+                    {
+                        var nr = budget.NonRegularOpportunities[i];
+                        if (nr != null && nr.RemainingUses > 0 &&
+                            !string.IsNullOrEmpty(nr.Kind) &&
+                            nr.Kind.IndexOf("build", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            curRoundBuilds += nr.RemainingUses;
+                        }
+                    }
+                }
+            }
+            else if (observation.Phase == YC.Domain.Rules.GamePhase.ActionRound1)
+            {
+                curRoundBuilds = 2;
+            }
+            else if (observation.Phase == YC.Domain.Rules.GamePhase.ActionRound2)
+            {
+                curRoundBuilds = Math.Max(0, observation.Self?.RemainingMainActionsThisTurn ?? 0);
+            }
+            return Math.Max(0, curRoundBuilds + futureRounds * 2);
+        }
+
+        internal static List<string> CollectCompetingCityStyleIds(
+            BotObservation observation,
+            StrategicContext strategicContext,
+            string currentStyleId)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(currentStyleId))
+                ids.Add(currentStyleId);
+
+            if (observation?.View?.Decks?.PublicCityStyleSupplyIds != null)
+            {
+                foreach (string stId in observation.View.Decks.PublicCityStyleSupplyIds)
+                {
+                    if (!string.IsNullOrEmpty(stId))
+                        ids.Add(stId);
+                }
+            }
+            if (observation?.PublicDefinitions?.CityStyles != null)
+            {
+                foreach (var st in observation.PublicDefinitions.CityStyles)
+                {
+                    if (st != null && !string.IsNullOrEmpty(st.CityStyleId))
+                        ids.Add(st.CityStyleId);
+                }
+            }
+            if (observation?.View?.ItemZones?.Items != null && observation.View.ItemZones.Zones != null)
+            {
+                var styleSupplyZones = new HashSet<string>(
+                    observation.View.ItemZones.Zones
+                        .Where(z => z?.Zone != null &&
+                                    ((z.Zone.TemplateId != null && z.Zone.TemplateId.IndexOf("city_style", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                     (z.Zone.LocalZoneId != null && z.Zone.LocalZoneId.IndexOf("city_style", StringComparison.OrdinalIgnoreCase) >= 0)))
+                        .Select(z => z.Zone.ZoneId),
+                    StringComparer.Ordinal);
+                foreach (var it in observation.View.ItemZones.Items)
+                {
+                    if (it != null && styleSupplyZones.Contains(it.ZoneId) && !string.IsNullOrEmpty(it.DefinitionId))
+                        ids.Add(it.DefinitionId);
+                }
+            }
+            if (strategicContext?.ActiveGoals != null)
+            {
+                foreach (var g in strategicContext.ActiveGoals)
+                {
+                    if (g != null && g.IsFeasible && string.Equals(g.Category, "city_style", StringComparison.Ordinal) &&
+                        !string.IsNullOrEmpty(g.DefinitionId))
+                    {
+                        ids.Add(g.DefinitionId);
+                    }
+                }
+            }
+            if (!string.IsNullOrEmpty(strategicContext?.PrimaryStyleDirection?.CityStyleId))
+                ids.Add(strategicContext.PrimaryStyleDirection.CityStyleId);
+            if (!string.IsNullOrEmpty(strategicContext?.StyleBoardPlan?.TargetLevel2StyleId))
+                ids.Add(strategicContext.StyleBoardPlan.TargetLevel2StyleId);
+
+            return ids.OrderBy(s => s, StringComparer.Ordinal).ToList();
         }
     }
 }

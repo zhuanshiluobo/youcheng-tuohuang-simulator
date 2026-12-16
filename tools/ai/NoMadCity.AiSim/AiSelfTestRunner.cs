@@ -4790,55 +4790,44 @@ return function(ctx) return {} end");
                 FastMode = true,
                 FullValidationMode = false
             });
-            for (int step = 0; step < 60 && simM13Session.Session.State.Phase != GamePhase.ActionRound1; step++)
+            var m13Coord = new BotSeatCoordinator(simM13Session.MapQuery, simM13Session.ActiveCatalog.ContentDefinitions, simM13Session.ActiveCatalog.TextCatalog, simM13Session.EffectRegistry);
+            var m13HelperPolicy = new TacticalDecisionService(simM13Session.MapQuery, ValueProfileFactory.CreateDefault(), new TacticalScoringOptions());
+            for (int p = 1; p <= 4; p++)
+                m13Coord.RegisterBotSeat(p, m13HelperPolicy, 202613 * 31 + p, simM13Session.Session.State.GameId);
+            for (int step = 0; step < 200 && simM13Session.Session.State.Phase != GamePhase.ActionRound1; step++)
             {
                 var st = simM13Session.Session.State;
-                if (st.EffectRuntime?.InteractionRequests != null)
+                // 开局企业家选拔由玩家 1 显式锁定 M13（附带完整 CandidateSetId/Version/Revision）
+                var entReq = st.EffectRuntime?.InteractionRequests?.FirstOrDefault(r =>
+                    r != null && r.Status == "open" &&
+                    r.Kind == EntrepreneurFlow.ChooseInteraction &&
+                    r.AnsweringPlayerId == 1);
+                if (entReq != null)
                 {
-                    var openReq = st.EffectRuntime.InteractionRequests.FirstOrDefault(r => r != null && r.Status == "open");
-                    if (openReq != null)
+                    var rView = GameStateViewProjector.ProjectForPlayer(st, 1);
+                    var iv = rView.Interactions?.FirstOrDefault(r => r.InteractionId == entReq.GetStableInteractionId());
+                    if (iv != null && iv.CandidateIds != null && iv.CandidateIds.Count > 0)
                     {
-                        var rView = GameStateViewProjector.ProjectForPlayer(st, openReq.AnsweringPlayerId);
-                        var iv = rView.Interactions?.FirstOrDefault(r => r.InteractionId == openReq.GetStableInteractionId());
-                        if (iv != null)
+                        var cmd = new GameCommand
                         {
-                            var cmd = new GameCommand
-                            {
-                                PlayerId = openReq.AnsweringPlayerId,
-                                Kind = GameCommandKind.AnswerInteraction,
-                                TargetId = iv.InteractionId
-                            };
-                            cmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = iv.InteractionId;
-                            if (iv.Kind == EntrepreneurFlow.ChooseInteraction && iv.AnsweringPlayerId == 1)
-                            {
-                                string m13Cand = iv.CandidateIds.FirstOrDefault(id => id.IndexOf("M13", StringComparison.OrdinalIgnoreCase) >= 0)
-                                    ?? iv.CandidateIds[0];
-                                cmd.OptionIds.Add(m13Cand);
-                            }
-                            else if (iv.CandidateIds != null && iv.CandidateIds.Count > 0)
-                            {
-                                int pick = Math.Max(1, iv.MinSelections);
-                                for (int k = 0; k < Math.Min(pick, iv.CandidateIds.Count); k++)
-                                    cmd.OptionIds.Add(iv.CandidateIds[k]);
-                            }
-                            else if (iv.AllowDecline)
-                            {
-                                cmd.Parameters[AnswerInteractionCommandHandler.AnswerValueParameter] = "false";
-                            }
-                            var sr = simM13Session.Session.Submit(cmd);
-                            if (sr.Succeeded) continue;
-                        }
+                            PlayerId = 1,
+                            Kind = GameCommandKind.AnswerInteraction,
+                            TargetId = iv.InteractionId
+                        };
+                        cmd.Parameters[AnswerInteractionCommandHandler.InteractionIdParameter] = iv.InteractionId;
+                        string m13Cand = iv.CandidateIds.FirstOrDefault(id => id.IndexOf("M13", StringComparison.OrdinalIgnoreCase) >= 0)
+                            ?? iv.CandidateIds[0];
+                        cmd.OptionIds.Add(m13Cand);
+                        if (simM13Session.Session.Submit(cmd).Succeeded) continue;
                     }
                 }
-                int curP = st.CurrentPlayerId > 0 ? st.CurrentPlayerId : 1;
-                if (st.Phase == GamePhase.ResourceCollection)
+                bool moved = false;
+                for (int p = 1; p <= 4 && simM13Session.Session.State.Phase != GamePhase.ActionRound1; p++)
                 {
-                    simM13Session.Session.Submit(new GameCommand { PlayerId = curP, Kind = GameCommandKind.CollectResource });
+                    if (m13Coord.TryStepSingleSeat(simM13Session.Session, p, out _, out var stepOutcome) && stepOutcome?.Accepted == true)
+                        moved = true;
                 }
-                else
-                {
-                    simM13Session.Session.Submit(new GameCommand { PlayerId = curP, Kind = GameCommandKind.EndAction });
-                }
+                if (!moved) break;
             }
             var m13State = simM13Session.Session.State;
             AssertTrue(m13State.Phase == GamePhase.ActionRound1, $"Expected M13 setup helper to reach ActionRound1, got {m13State.Phase}");
