@@ -257,20 +257,51 @@ namespace YC.AI.Ledger
             int round,
             double lambda,
             double halfScale,
-            double clampLimit)
+            double clampLimit,
+            GameStateView view = null)
         {
             if (ledger == null || impacts == null || impacts.Count == 0 || lambda <= 0) return 0.0;
             double h = Math.Max(1.0, halfScale);
-            double sum = 0.0;
-            foreach (var impact in impacts)
+            var mergedByTarget = new Dictionary<int, AssetDelta>();
+            for (int i = 0; i < impacts.Count; i++)
             {
-                if (impact == null || impact.TargetPlayerId <= 0 || impact.TargetPlayerId == selfPlayerId || impact.IsUnknownAmount)
+                var impact = impacts[i];
+                if (impact == null || impact.TargetPlayerId <= 0 || impact.TargetPlayerId == selfPlayerId || impact.IsUnknownAmount || impact.TargetDelta == null)
                     continue;
-                double targetNet = valueProfile.EvaluateDelta(impact.TargetDelta, round, isExchange: false).TotalValue;
+                if (!mergedByTarget.TryGetValue(impact.TargetPlayerId, out var acc))
+                {
+                    acc = new AssetDelta();
+                    mergedByTarget[impact.TargetPlayerId] = acc;
+                }
+                acc.Originium += impact.TargetDelta.Originium;
+                acc.OriginiumShard += impact.TargetDelta.OriginiumShard;
+                acc.Iron += impact.TargetDelta.Iron;
+                acc.PureOriginium += impact.TargetDelta.PureOriginium;
+                acc.GoldVoucher += impact.TargetDelta.GoldVoucher;
+                acc.Score += impact.TargetDelta.Score;
+                acc.PlaceInfluenceCount += impact.TargetDelta.PlaceInfluenceCount;
+                acc.RemoveInfluenceCount += impact.TargetDelta.RemoveInfluenceCount;
+                acc.RemoveOwnInfluenceCount += impact.TargetDelta.RemoveOwnInfluenceCount;
+                acc.DelayedRemoveOwnInfluenceCount += impact.TargetDelta.DelayedRemoveOwnInfluenceCount;
+                acc.ReplaceInfluenceCount += impact.TargetDelta.ReplaceInfluenceCount;
+                acc.MoveInfluenceCount += impact.TargetDelta.MoveInfluenceCount;
+                acc.MainActionCount += impact.TargetDelta.MainActionCount;
+                acc.EnterpriseUpgradeCount += impact.TargetDelta.EnterpriseUpgradeCount;
+                acc.EnterpriseSpecialCount += impact.TargetDelta.EnterpriseSpecialCount;
+                acc.CoverCharacterCount += impact.TargetDelta.CoverCharacterCount;
+                acc.BuildFacilityCount += impact.TargetDelta.BuildFacilityCount;
+            }
+
+            double sum = 0.0;
+            foreach (var kv in mergedByTarget.OrderBy(x => x.Key))
+            {
+                int targetPid = kv.Key;
+                var targetProfile = DynamicMarginalPricingService.ForTarget(valueProfile, view, targetPid);
+                double targetNet = targetProfile.EvaluateDelta(kv.Value, round, isExchange: false).TotalValue;
                 int sign = targetNet > 1e-6 ? 1 : targetNet < -1e-6 ? -1 : 0;
                 if (sign == 0) continue;
 
-                double r = ledger.GetRelation(impact.TargetPlayerId);
+                double r = ledger.GetRelation(targetPid);
                 double f = r / (h + Math.Abs(r));
                 double w = Math.Min(1.0, Math.Abs(targetNet) / 10.0);
                 sum += f * sign * w;

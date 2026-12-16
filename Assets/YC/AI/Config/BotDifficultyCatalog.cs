@@ -170,18 +170,21 @@ namespace YC.AI.Config
             {
                 case BotRelationStyleId.Neutral:
                     opts.EnableRelationBonus = false;
+                    opts.RelationStyleScale = 0.0;
                     opts.RelationLambda = 0.0;
                     opts.RelationHalfScale = 30.0;
                     opts.RelationClampLimit = 12.0;
                     break;
                 case BotRelationStyleId.Balanced:
                     opts.EnableRelationBonus = true;
+                    opts.RelationStyleScale = 1.0;
                     opts.RelationLambda = 5.0;
                     opts.RelationHalfScale = 30.0;
                     opts.RelationClampLimit = 12.0;
                     break;
                 case BotRelationStyleId.Vindictive:
                     opts.EnableRelationBonus = true;
+                    opts.RelationStyleScale = 2.0;
                     opts.RelationLambda = 10.0;
                     opts.RelationHalfScale = 20.0;
                     opts.RelationClampLimit = 20.0;

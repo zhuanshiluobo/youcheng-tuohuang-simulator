@@ -4,6 +4,7 @@ using System.Linq;
 using YC.AI.Adapters;
 using YC.AI.Contracts;
 using YC.AI.Tactical;
+using YC.AI.Valuation;
 using YC.Domain.Cards;
 using YC.Domain.Rules;
 
@@ -21,6 +22,89 @@ namespace YC.AI.Strategic
         public PhaseDecisionService(TacticalDecisionService tactical)
         {
             this.tactical = tactical ?? throw new ArgumentNullException(nameof(tactical));
+        }
+
+        /// <summary>
+        /// P5 统一阶段特征提供器：阶段决策不再绕过唯一评分器，仅向 ScoreCandidate 提供可归因的阶段特征增量。
+        /// </summary>
+        public double ComputePhaseAdjustment(
+            BotObservation observation,
+            BotCandidate candidate,
+            StrategicContext strategicContext,
+            ValueProfileService routeProfileSvc,
+            out string sourceTag)
+        {
+            sourceTag = string.Empty;
+            if (observation == null || candidate == null || string.IsNullOrEmpty(candidate.RequestKind))
+                return 0.0;
+
+            var req = observation.OpenRequests?.FirstOrDefault(r => r != null && r.InteractionId == candidate.RequestId);
+
+            // 1. 企业家选择（T0）：按已评估组合期望分直接计入统一评分（不绕过选择器，不硬塞固定 10.0）
+            if (candidate.RequestKind == EntrepreneurFlow.ChooseInteraction &&
+                strategicContext?.EnterpriseComboScores != null &&
+                strategicContext.EnterpriseComboScores.Count > 0)
+            {
+                string candDef = !string.IsNullOrEmpty(candidate.SourceId) ? candidate.SourceId : candidate.TargetId;
+                double bestExpected = double.NegativeInfinity;
+                for (int i = 0; i < strategicContext.EnterpriseComboScores.Count; i++)
+                {
+                    var e = strategicContext.EnterpriseComboScores[i];
+                    if (e != null && string.Equals(e.EntrepreneurDefinitionId, candDef, StringComparison.Ordinal))
+                    {
+                        if (e.ExpectedScore > bestExpected) bestExpected = e.ExpectedScore;
+                    }
+                }
+                if (!double.IsNegativeInfinity(bestExpected))
+                {
+                    sourceTag = "phase:T0_entrepreneur_combo";
+                    return bestExpected;
+                }
+            }
+
+            // 2. 初始企业选择（T1）：保留偏好序的微小决胜偏置，主价值仍由唯一评分器比较
+            if (candidate.RequestKind == ExpansionSetupFlow.EnterpriseChoiceInteraction &&
+                strategicContext?.PreferredEnterpriseIds != null &&
+                strategicContext.PreferredEnterpriseIds.Count > 0 &&
+                req != null &&
+                candidate.OptionIds != null)
+            {
+                var prefIds = strategicContext.PreferredEnterpriseIds;
+                int prefCount = prefIds.Count;
+                double bonus = 0.0;
+                for (int i = 0; i < candidate.OptionIds.Count; i++)
+                {
+                    string defId = BotCandidateAdapter.ResolveCandidateDefinitionId(observation.View, req, candidate.OptionIds[i]);
+                    int rank = prefIds.IndexOf(defId);
+                    if (rank >= 0)
+                    {
+                        bonus += (prefCount - rank) * 0.001;
+                    }
+                }
+                if (bonus > 0.0)
+                {
+                    sourceTag = "phase:T1_enterprise_preference";
+                    return bonus;
+                }
+            }
+
+            // 3. 干员特派退还（T4）：基础角色牌可回收再利用，作为明确策略特征纳入统一评分
+            if (candidate.RequestKind == "operator.dispatch.return" &&
+                candidate.OptionIds != null &&
+                observation.View?.ItemZones?.Items != null)
+            {
+                bool isBasic = observation.View.ItemZones.Items.Any(i =>
+                    i != null &&
+                    candidate.OptionIds.Contains(i.ItemId) &&
+                    YC.Domain.Items.ItemTypeRegistry.CreateBuiltIn().IsAssignableTo(i.TypeId, "core.basic_character_card"));
+                if (isBasic)
+                {
+                    sourceTag = "phase:T4_character_return";
+                    return routeProfileSvc?.Profile?.FormulaTuning?.DispatchReturnBasicCardBonus ?? 8.0;
+                }
+            }
+
+            return 0.0;
         }
 
         public bool TrySelectPhaseCandidate(

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using YC.AI.Config;
 using YC.AI.Contracts;
 using YC.AI.Ledger;
 using YC.AI.Policies;
@@ -55,6 +56,8 @@ namespace YC.AI.Tactical
         /// <summary>关闭动态路线姿态时，若显式指定红区/蹲坑路线，仍复用对应规则环境的第三层训练路线参数。</summary>
         public StrategicRouteStance FixedRouteStance = StrategicRouteStance.Undecided;
         public bool EnableRelationBonus = true;
+        /// <summary>房间关系风格倍率（Neutral=0, Balanced=1, Vindictive=2）；非空时唯一生效，不再与 FormulaTuning.RelationLambda 重复相乘。</summary>
+        public double? RelationStyleScale;
         public double RelationLambda = 5.0;
         public double RelationHalfScale = 30.0;
         public double RelationClampLimit = 12.0;
@@ -266,12 +269,31 @@ namespace YC.AI.Tactical
             return valueProfileService;
         }
 
+        public string ComputeEffectiveConfigFingerprint(BotObservation observation, StrategicContext strategicContext)
+        {
+            var resolved = ResolveProfileForObservation(observation, strategicContext);
+            string envKey = ValueProfileFactory.ResolveRuleEnvironmentKey(observation?.View);
+            return BotConfigResolver.ComputeConfigFingerprint(resolved?.Profile, options, envKey, Version, PolicyId);
+        }
+
         public ScoreBreakdown ScoreCandidate(
             BotObservation observation,
             BotCandidate candidate,
             StrategicContext strategicContext,
             InteractionLedger ledger,
             CurrentOperationIntent operationIntent)
+        {
+            return ScoreCandidateCore(observation, candidate, strategicContext, ledger, operationIntent, compositeMainFloorByCategory: null, freezeBreakdown: true);
+        }
+
+        private ScoreBreakdown ScoreCandidateCore(
+            BotObservation observation,
+            BotCandidate candidate,
+            StrategicContext strategicContext,
+            InteractionLedger ledger,
+            CurrentOperationIntent operationIntent,
+            IReadOnlyDictionary<string, double> compositeMainFloorByCategory,
+            bool freezeBreakdown)
         {
             var breakdown = new ScoreBreakdown();
             if (observation == null || candidate == null) return breakdown;
@@ -280,25 +302,18 @@ namespace YC.AI.Tactical
             var summary = candidate.EffectSummary ?? new CandidateEffectSummary();
             var routeProfileSvc = ResolveProfileForObservation(observation, strategicContext);
 
-            // 若属于同一次已进行中操作且该步支付已被记录在 CurrentOperationIntent 中，则不再重复扣除已付部分
-            bool costAlreadyCommitted = false;
+            // 按根操作与投影已确认付款收据核对，撤掉仅凭候选 ID 退款的旧逻辑，绝不跨根操作抵扣
+            AssetDelta confirmedPaidForCurrentRoot = null;
             if (operationIntent != null && operationIntent.IsActive && !string.IsNullOrEmpty(candidate.RequestId))
             {
-                if (operationIntent.RequestId == candidate.RequestId &&
-                    operationIntent.SelectedSteps.Contains(candidate.CandidateId))
+                var reqView = observation.OpenRequests?.FirstOrDefault(r => r != null && r.InteractionId == candidate.RequestId);
+                string reqOwnerId = !string.IsNullOrEmpty(reqView?.OwnerEffectId) ? reqView.OwnerEffectId : reqView?.SourceNodeId;
+                string reqRootId = CurrentOperationIntent.ResolveRootEffectId(observation.View, reqOwnerId);
+                if (!string.IsNullOrEmpty(reqRootId) &&
+                    string.Equals(reqRootId, operationIntent.RootEffectId, StringComparison.Ordinal) &&
+                    operationIntent.TryGetConfirmedPaidForRoot(reqRootId, out var paidDelta))
                 {
-                    costAlreadyCommitted = true;
-                }
-                else if (!string.IsNullOrEmpty(operationIntent.SourceEffectId) &&
-                         operationIntent.CommittedCost != null &&
-                         !operationIntent.CommittedCost.IsZero() &&
-                         observation.OpenRequests != null &&
-                         observation.OpenRequests.Any(r => r != null &&
-                             r.InteractionId == candidate.RequestId &&
-                             (r.OwnerEffectId == operationIntent.SourceEffectId ||
-                              r.SourceNodeId == operationIntent.SourceEffectId)))
-                {
-                    costAlreadyCommitted = true;
+                    confirmedPaidForCurrentRoot = paidDelta;
                 }
             }
 
@@ -323,11 +338,24 @@ namespace YC.AI.Tactical
                 breakdown.Sources.Add("valuation:endgame_rounding");
             }
 
-            if (costAlreadyCommitted && candidate.KnownCost != null && !candidate.KnownCost.IsZero())
+            if (confirmedPaidForCurrentRoot != null && candidate.KnownCost != null && !candidate.KnownCost.IsZero())
             {
-                var refund = routeProfileSvc.EvaluateDelta(candidate.KnownCost, round, false);
-                breakdown.BaseNetValue += refund.BaseNetValue;
-                breakdown.Sources.Add("intent:skip_duplicate_committed_cost");
+                // 仅按投影已确认付款收据与当前候选待付成本的交集移除已付部分，避免重复扣款或超额虚退
+                var overlappedPaid = new AssetDelta
+                {
+                    Originium = Math.Min(Math.Max(0, candidate.KnownCost.Originium), Math.Max(0, confirmedPaidForCurrentRoot.Originium)),
+                    OriginiumShard = Math.Min(Math.Max(0, candidate.KnownCost.OriginiumShard), Math.Max(0, confirmedPaidForCurrentRoot.OriginiumShard)),
+                    Iron = Math.Min(Math.Max(0, candidate.KnownCost.Iron), Math.Max(0, confirmedPaidForCurrentRoot.Iron)),
+                    PureOriginium = Math.Min(Math.Max(0, candidate.KnownCost.PureOriginium), Math.Max(0, confirmedPaidForCurrentRoot.PureOriginium)),
+                    GoldVoucher = Math.Min(Math.Max(0, candidate.KnownCost.GoldVoucher), Math.Max(0, confirmedPaidForCurrentRoot.GoldVoucher)),
+                    Score = Math.Min(Math.Max(0, candidate.KnownCost.Score), Math.Max(0, confirmedPaidForCurrentRoot.Score))
+                };
+                if (!overlappedPaid.IsZero())
+                {
+                    var alreadyPaidVal = routeProfileSvc.EvaluateDelta(overlappedPaid, round, false);
+                    breakdown.BaseNetValue += alreadyPaidVal.BaseNetValue;
+                    breakdown.Sources.Add("intent:exclude_confirmed_paid_receipt");
+                }
             }
 
             if (!string.IsNullOrEmpty(core.ExtraBudgetSourceTag) && Math.Abs(core.ExtraBudgetValue) > 1e-9)
@@ -420,16 +448,27 @@ namespace YC.AI.Tactical
                 breakdown.Sources.Add("profile:special_action_scale");
             }
 
-            // 6. 条件式左右成对评估
+            // 6. 条件式左右成对评估（仅补全缺口或右式不可达修正，不再一刀切覆盖对手影响/兄弟收益/转化明细）
             if (options.EnableConditionPairEval)
             {
                 var condEval = ConditionPairEvaluator.Evaluate(observation, candidate, routeProfileSvc);
                 if (condEval.IsConditionEntry)
                 {
-                    breakdown.BaseNetValue = condEval.NetPairedValue;
-                    breakdown.ConversionDelta = 0.0;
-                    breakdown.PriorFallbackValue = 0.0;
-                    breakdown.Sources.Add(condEval.RightSideEmptyOrUnachievable ? "condition_pair:right_empty" : "condition_pair:paired");
+                    if (condEval.RightSideEmptyOrUnachievable)
+                    {
+                        double currentSelfPart = core.BaseNetValue + core.ConversionDelta;
+                        double targetSelfPart = condEval.NetPairedValue;
+                        double delta = targetSelfPart - currentSelfPart;
+                        breakdown.BaseNetValue += delta;
+                        breakdown.Sources.Add("condition_pair:right_empty_adjusted");
+                    }
+                    else if (summary.CoverageLevel != ValuationCoverageLevel.Full &&
+                             summary.SelfDelta.IsZero() &&
+                             Math.Abs(core.MechanismScoreBonus) <= 1e-6)
+                    {
+                        breakdown.BaseNetValue += condEval.NetPairedValue;
+                        breakdown.Sources.Add("condition_pair:paired_supplement");
+                    }
                 }
             }
 
@@ -565,8 +604,43 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]，统一复用 InteractionLedgerService.ComputeRelationBonus）
-            double effRelLambda = options.RelationLambda > 0.0 ? ft.RelationLambda * (options.RelationLambda / 5.0) : 0.0;
+            // 7b. 阶段特征贡献（T0 企业家组合 / T1 选企偏置 / T4 基础卡退还），统一纳入唯一评分入口，不再绕过选择器
+            if (options.EnableStrategicBonus)
+            {
+                double phaseAdj = phaseDecisionService.ComputePhaseAdjustment(observation, candidate, strategicContext, routeProfileSvc, out string phaseTag);
+                if (Math.Abs(phaseAdj) > 1e-9)
+                {
+                    breakdown.StrategicBonus += phaseAdj;
+                    if (!string.IsNullOrEmpty(phaseTag))
+                        breakdown.Sources.Add(phaseTag);
+                }
+            }
+
+            // 7c. 复合特殊行动内嵌主行动基准对齐（在评分冻结前完成，禁止选择后二次篡改 ScoreBreakdown）
+            if (compositeMainFloorByCategory != null &&
+                (candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
+                summary.ConsumesMainAction &&
+                summary.SelfDelta != null &&
+                summary.SelfDelta.MainActionCount > 0)
+            {
+                double bestAllowedGross = ResolveBestAllowedMainGross(summary, compositeMainFloorByCategory);
+                double mainRef = valueProfileService.Profile.EffectReferenceValues.TryGetValue("action.main", out var mainRefEntry) && mainRefEntry != null
+                    ? mainRefEntry.DefaultValue
+                    : 20.0;
+                double specialScale = breakdown.Sources.Contains("profile:special_action_scale")
+                    ? routeProfileSvc.Profile.SpecialActionScale
+                    : 1.0;
+                double currentMainContrib = mainRef * specialScale;
+                if (bestAllowedGross > currentMainContrib)
+                {
+                    double uplift = bestAllowedGross - currentMainContrib;
+                    breakdown.BaseNetValue += uplift;
+                    breakdown.Sources.Add("composite_special:best_main_floor");
+                }
+            }
+
+            // 8. 对象关系加项（P4：f(R) = R / (H + |R|)，有界 [-L, L]，关系公式只读一次模型系数再乘风格倍率）
+            double effRelLambda = BotConfigResolver.ResolveEffectiveRelationLambda(routeProfileSvc.Profile, options);
             if (options.EnableRelationBonus && ledger != null && effRelLambda > 0.0 &&
                 summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
             {
@@ -578,7 +652,8 @@ namespace YC.AI.Tactical
                     round,
                     effRelLambda,
                     ft.RelationHalfScale,
-                    ft.RelationClampLimit);
+                    ft.RelationClampLimit,
+                    observation.View);
                 if (Math.Abs(breakdown.RelationBonus) > 1e-9)
                     breakdown.Sources.Add("relation_ledger");
             }
@@ -603,7 +678,96 @@ namespace YC.AI.Tactical
                                  + breakdown.RelationBonus
                                  - breakdown.ActionOpportunityCost;
 
+            int selfPid = observation.SeatPlayerId;
+            var certainty = summary.CoverageLevel == ValuationCoverageLevel.Full
+                ? ScoreValueCertainty.Confirmed
+                : (summary.CoverageLevel == ValuationCoverageLevel.Partial ? ScoreValueCertainty.Estimated : ScoreValueCertainty.Unknown);
+            if (Math.Abs(breakdown.BaseNetValue) > 1e-12)
+                breakdown.AddEntry("core.base_net", selfPid, "base_net", breakdown.BaseNetValue, isDirectScore: summary.SelfDelta?.Score != 0, certainty: certainty);
+            if (Math.Abs(breakdown.ConversionDelta) > 1e-12)
+                breakdown.AddEntry("core.conversion_delta", selfPid, "conversion", breakdown.ConversionDelta, certainty: ScoreValueCertainty.Estimated);
+            if (Math.Abs(breakdown.PriorFallbackValue) > 1e-12)
+                breakdown.AddEntry("core.prior_fallback", selfPid, "fallback", breakdown.PriorFallbackValue, certainty: ScoreValueCertainty.Approximate);
+            if (Math.Abs(breakdown.LocalSpatialBonus) > 1e-12)
+                breakdown.AddEntry("spatial.local_delta", selfPid, "spatial", breakdown.LocalSpatialBonus, certainty: ScoreValueCertainty.Estimated);
+            if (Math.Abs(breakdown.StyleMatchBonus) > 1e-12)
+                breakdown.AddEntry("style.one_step_match", selfPid, "style", breakdown.StyleMatchBonus, certainty: ScoreValueCertainty.Estimated);
+            if (Math.Abs(breakdown.StrategicBonus) > 1e-12)
+                breakdown.AddEntry("strategic.context_delta", selfPid, "strategic", breakdown.StrategicBonus, certainty: ScoreValueCertainty.Estimated);
+            if (Math.Abs(breakdown.RelationBonus) > 1e-12)
+                breakdown.AddEntry("ledger.relation_bias", selfPid, "relation", breakdown.RelationBonus, certainty: ScoreValueCertainty.Confirmed);
+            if (Math.Abs(breakdown.ActionOpportunityCost) > 1e-12)
+                breakdown.AddEntry("budget.main_action_opportunity_cost", selfPid, "opportunity_cost", -breakdown.ActionOpportunityCost, certainty: ScoreValueCertainty.Estimated);
+
+            if (freezeBreakdown)
+            {
+                breakdown.Freeze();
+                if (!breakdown.ValidateIntegrity(out string integrityErr))
+                {
+                    throw new InvalidOperationException("ScoreBreakdown 完整性校验失败: " + integrityErr);
+                }
+            }
+
             return breakdown;
+        }
+
+        private static string MapAllowedMainActionCategory(string actType)
+        {
+            if (string.IsNullOrEmpty(actType)) return string.Empty;
+            switch (actType.Trim().ToLowerInvariant())
+            {
+                case "build": return "build_facility";
+                case "explore": return "explore_location";
+                case "move_city": return "move_city";
+                case "deploy": return "deploy_influence";
+                case "dispatch": return "dispatch_influence";
+                default: return string.Empty;
+            }
+        }
+
+        private static bool IsBasicMainActionCategory(string cat) =>
+            cat == "build_facility" || cat == "explore_location" || cat == "move_city" ||
+            cat == "deploy_influence" || cat == "dispatch_influence";
+
+        private static double ResolveBestAllowedMainGross(
+            CandidateEffectSummary summary,
+            IReadOnlyDictionary<string, double> bestGrossByCategory)
+        {
+            if (bestGrossByCategory == null || bestGrossByCategory.Count == 0)
+                return double.NegativeInfinity;
+
+            HashSet<string> allowedCats = null;
+            if (summary?.AllowedWrappedMainActions != null && summary.AllowedWrappedMainActions.Count > 0)
+            {
+                allowedCats = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var actType in summary.AllowedWrappedMainActions)
+                {
+                    string mapped = MapAllowedMainActionCategory(actType);
+                    if (!string.IsNullOrEmpty(mapped)) allowedCats.Add(mapped);
+                }
+                if (allowedCats.Count == 0) allowedCats = null;
+            }
+
+            double best = double.NegativeInfinity;
+            foreach (var kv in bestGrossByCategory)
+            {
+                if (allowedCats != null ? !allowedCats.Contains(kv.Key) : !IsBasicMainActionCategory(kv.Key))
+                    continue;
+                if (kv.Value > best) best = kv.Value;
+            }
+            return best;
+        }
+
+        private static bool IsRuleUnpayablePaymentAccept(BotObservation observation, BotCandidate candidate)
+        {
+            if (candidate == null || candidate.EffectSummary?.IsDeclineOrEnd == true)
+                return false;
+            if (candidate.RequestKind != "effect.resource.payment_confirmation" &&
+                candidate.RequestKind != "effect.resource.payment_choice")
+                return false;
+            var req = observation?.OpenRequests?.FirstOrDefault(r => r != null && r.InteractionId == candidate.RequestId);
+            var canPayVal = req?.PromptParameters?.Properties?.FirstOrDefault(p => p.Name == "canPay")?.Value;
+            return canPayVal?.Kind == NormalizedValueKind.Boolean && !canPayVal.BooleanValue;
         }
 
         public BotDecision SelectDecision(
@@ -618,38 +782,22 @@ namespace YC.AI.Tactical
             if (candidates == null || candidates.Count == 0) return null;
 
             var sw = Stopwatch.StartNew();
-            if (options.EnableStrategicBonus && observation.OpenRequests.Count > 0 &&
-                phaseDecisionService.TrySelectPhaseCandidate(observation, candidates, strategicContext, ledger, out var phaseChosen, out var phaseBreakdown))
-            {
-                sw.Stop();
-                return new BotDecision
-                {
-                    GameId = observation.GameId,
-                    PlayerId = observation.SeatPlayerId,
-                    Round = observation.Round,
-                    Phase = observation.Phase.ToString(),
-                    StateRevision = observation.StateRevision,
-                    RequestId = phaseChosen.RequestId,
-                    SelectedCandidateId = phaseChosen.CandidateId,
-                    CommandKind = phaseChosen.CommandKind.ToString(),
-                    ProfileVersion = ResolveProfileForObservation(observation, strategicContext).Profile.ProfileVersion,
-                    StrategyVersion = strategicContext?.StrategyVersion ?? "none",
-                    DifficultyId = PolicyId,
-                    StyleId = ResolveStyleLabel(),
-                    Breakdown = phaseBreakdown,
-                    SelectionProbability = 1.0,
-                    ElapsedMilliseconds = sw.Elapsed.TotalMilliseconds
-                };
-            }
 
+            // 规则可行性过滤：不可用负分冒充规则校验；对 canPay==false 的支付确认项仅在无其他合法替代时保留
+            bool hasOtherLegalOption = candidates.Any(x =>
+                x != null && !IsRuleUnpayablePaymentAccept(observation, x));
             bool hasPlayableAccept = candidates.Any(x =>
                 x?.EffectSummary != null &&
                 !x.EffectSummary.IsDeclineOrEnd &&
-                x.Category != "settlement.optional_insertion");
-            var scored = new List<(BotCandidate Candidate, ScoreBreakdown Breakdown)>(candidates.Count);
+                x.Category != "settlement.optional_insertion" &&
+                !IsRuleUnpayablePaymentAccept(observation, x));
+
+            var eligible = new List<BotCandidate>(candidates.Count);
             foreach (var c in candidates)
             {
+                if (c == null) continue;
                 if (c.Category == "route_select.cancel" && candidates.Count > 1) continue;
+                if (hasOtherLegalOption && IsRuleUnpayablePaymentAccept(observation, c)) continue;
                 if (hasPlayableAccept && c.Category == "interaction.decline" &&
                     (c.RequestKind == "effect.resource.payment_choice" ||
                      c.RequestKind == "effect.resource.payment_confirmation" ||
@@ -658,87 +806,51 @@ namespace YC.AI.Tactical
                 {
                     continue;
                 }
-                scored.Add((c, ScoreCandidate(observation, c, strategicContext, ledger, operationIntent)));
+                eligible.Add(c);
             }
-            if (scored.Count == 0)
+            if (eligible.Count == 0)
             {
                 foreach (var c in candidates)
-                    scored.Add((c, ScoreCandidate(observation, c, strategicContext, ledger, operationIntent)));
+                    if (c != null) eligible.Add(c);
             }
 
-            // 复合特殊行动动态主行动对齐：若某特殊行动附带“白嫖收益 + 立即/额外执行 1 次指定主行动”，
-            // 按其允许的主行动类别在当前允许池中取实际最高分并补足与静态 action.main 的差值（不设 18 分硬封顶），
-            // 确保核心商业区等严格占优特殊行动在要建房/开车/探索时不会被高分裸动作反向压过。
-            if (observation.OpenRequests.Count == 0 && scored.Count > 1)
+            // 规范序排序确保同分与采样结果与输入候选乱序完全无关（T13）
+            eligible.Sort((a, b) => string.CompareOrdinal(a.CandidateId, b.CandidateId));
+
+            // 在冻结前先评估基础主行动毛值，供复合特殊行动在 ScoreCandidateCore 内一次完成基准对齐（无选择后二次抬分）
+            Dictionary<string, double> bestMainGrossByCat = null;
+            bool hasCompositeSpecial = observation.OpenRequests.Count == 0 && eligible.Any(c =>
+                (c.Category == "ability_action" || c.Category == "use_special_action") &&
+                c.EffectSummary != null && c.EffectSummary.ConsumesMainAction &&
+                c.EffectSummary.SelfDelta != null && c.EffectSummary.SelfDelta.MainActionCount > 0);
+            var preScoredBasic = hasCompositeSpecial ? new Dictionary<string, ScoreBreakdown>(StringComparer.Ordinal) : null;
+            if (hasCompositeSpecial)
             {
-                string MapAllowedActionCategory(string actType)
+                bestMainGrossByCat = new Dictionary<string, double>(StringComparer.Ordinal);
+                for (int i = 0; i < eligible.Count; i++)
                 {
-                    if (string.IsNullOrEmpty(actType)) return string.Empty;
-                    switch (actType.Trim().ToLowerInvariant())
-                    {
-                        case "build": return "build_facility";
-                        case "explore": return "explore_location";
-                        case "move_city": return "move_city";
-                        case "deploy": return "deploy_influence";
-                        case "dispatch": return "dispatch_influence";
-                        default: return string.Empty;
-                    }
+                    var c = eligible[i];
+                    if (!IsBasicMainActionCategory(c.Category)) continue;
+                    var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, null, freezeBreakdown: true);
+                    preScoredBasic[c.CandidateId] = bd;
+                    double gross = bd.FinalScore + bd.ActionOpportunityCost;
+                    if (!bestMainGrossByCat.TryGetValue(c.Category, out double prev) || gross > prev)
+                        bestMainGrossByCat[c.Category] = gross;
                 }
+            }
 
-                bool IsBasicMainCategory(string cat) =>
-                    cat == "build_facility" || cat == "explore_location" || cat == "move_city" ||
-                    cat == "deploy_influence" || cat == "dispatch_influence";
-
-                double mainRef = valueProfileService.Profile.EffectReferenceValues.TryGetValue("action.main", out var mainRefEntry) && mainRefEntry != null
-                    ? mainRefEntry.DefaultValue
-                    : 20.0;
-
-                for (int i = 0; i < scored.Count; i++)
+            var scored = new List<(BotCandidate Candidate, ScoreBreakdown Breakdown)>(eligible.Count);
+            for (int i = 0; i < eligible.Count; i++)
+            {
+                var c = eligible[i];
+                if (preScoredBasic != null && preScoredBasic.TryGetValue(c.CandidateId, out var cachedBd))
                 {
-                    var cand = scored[i].Candidate;
-                    var sum = cand.EffectSummary;
-                    if ((cand.Category != "ability_action" && cand.Category != "use_special_action") ||
-                        sum == null || !sum.ConsumesMainAction || sum.SelfDelta == null || sum.SelfDelta.MainActionCount <= 0)
-                    {
-                        continue;
-                    }
-
-                    HashSet<string> allowedCats = null;
-                    if (sum.AllowedWrappedMainActions != null && sum.AllowedWrappedMainActions.Count > 0)
-                    {
-                        allowedCats = new HashSet<string>(StringComparer.Ordinal);
-                        foreach (var actType in sum.AllowedWrappedMainActions)
-                        {
-                            string mapped = MapAllowedActionCategory(actType);
-                            if (!string.IsNullOrEmpty(mapped)) allowedCats.Add(mapped);
-                        }
-                        if (allowedCats.Count == 0) allowedCats = null;
-                    }
-
-                    double bestAllowedGross = double.NegativeInfinity;
-                    for (int j = 0; j < scored.Count; j++)
-                    {
-                        string cat = scored[j].Candidate.Category;
-                        if (allowedCats != null ? !allowedCats.Contains(cat) : !IsBasicMainCategory(cat))
-                            continue;
-                        // 使用扣除 ActionOpportunityCost 之前的毛值，避免“外层特殊行动 + 被包装主行动”双扣机会成本
-                        double gross = scored[j].Breakdown.FinalScore + scored[j].Breakdown.ActionOpportunityCost;
-                        if (gross > bestAllowedGross)
-                            bestAllowedGross = gross;
-                    }
-
-                    double specialScale = scored[i].Breakdown.Sources.Contains("profile:special_action_scale")
-                        ? ResolveProfileForObservation(observation, strategicContext).Profile.SpecialActionScale
-                        : 1.0;
-                    double currentMainContrib = mainRef * specialScale;
-
-                    if (bestAllowedGross > currentMainContrib)
-                    {
-                        double uplift = bestAllowedGross - currentMainContrib;
-                        scored[i].Breakdown.BaseNetValue += uplift;
-                        scored[i].Breakdown.FinalScore += uplift;
-                        scored[i].Breakdown.Sources.Add("composite_special:best_main_floor");
-                    }
+                    scored.Add((c, cachedBd));
+                }
+                else
+                {
+                    var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, bestMainGrossByCat, freezeBreakdown: true);
+                    scored.Add((c, bd));
                 }
             }
 
@@ -747,24 +859,24 @@ namespace YC.AI.Tactical
 
             if (options.Temperature <= 1e-6 || scored.Count == 1)
             {
+                // 困难模式按确定顺序择优（FinalScore 降序，同分按 CandidateId 规范字典序升序），不消费随机数
                 double bestScore = double.NegativeInfinity;
-                var ties = new List<int>();
+                int tieCount = 0;
                 for (int i = 0; i < scored.Count; i++)
                 {
                     double s = scored[i].Breakdown.FinalScore;
                     if (s > bestScore + 1e-6)
                     {
                         bestScore = s;
-                        ties.Clear();
-                        ties.Add(i);
+                        chosenIdx = i;
+                        tieCount = 1;
                     }
                     else if (Math.Abs(s - bestScore) <= 1e-6)
                     {
-                        ties.Add(i);
+                        tieCount++;
                     }
                 }
-                chosenIdx = ties.Count == 1 ? ties[0] : ties[(botRandom ?? new Random()).Next(ties.Count)];
-                prob = 1.0 / ties.Count;
+                prob = 1.0 / Math.Max(1, tieCount);
             }
             else
             {
@@ -903,7 +1015,13 @@ namespace YC.AI.Tactical
 
         private string ResolveStyleLabel()
         {
-            if (!options.EnableRelationBonus || options.RelationLambda <= 1e-9) return "neutral";
+            if (!options.EnableRelationBonus) return "neutral";
+            if (options.RelationStyleScale.HasValue)
+            {
+                if (options.RelationStyleScale.Value <= 1e-9) return "neutral";
+                return options.RelationStyleScale.Value >= 1.8 ? "vindictive" : "balanced";
+            }
+            if (options.RelationLambda <= 1e-9) return "neutral";
             return options.RelationLambda >= 9.0 ? "vindictive" : "balanced";
         }
 

@@ -786,5 +786,111 @@ namespace YC.AI.Tactical
             }
             return best;
         }
+
+        public sealed class MutuallyExclusiveStyleEvaluation
+        {
+            public string StyleId = string.Empty;
+            public bool ImmediateReady;
+            public int MissingCells;
+            public double DirectScoreValue;
+            public double RemainingAlternativeValue;
+            public double NetOpportunityValue;
+            public List<int> ConsumedSlots = new List<int>();
+            public bool RequiresUnavailableBuild;
+        }
+
+        /// <summary>
+        /// 统一约束下比较同一批设施可拼的互斥样式方案（T10）：
+        /// 1. 同一设施实例不可二次使用；
+        /// 2. 立即宣告某样式时，扣除其占用实例后再计算剩余实例的替代布局价值；
+        /// 3. 保留设施等待缺格高分样式时，仅当确实存在可用建设机会且剩余空槽/叠放可达时才计入其净期望，
+        ///    无可用建设机会时彻底删除依赖补格的价值（不将 5 分全额当损失，也不双计互斥样式）。
+        /// </summary>
+        public List<MutuallyExclusiveStyleEvaluation> EvaluateMutuallyExclusiveStyleChoices(
+            GameStateView view,
+            int playerId,
+            IReadOnlyList<string> candidateStyleIds,
+            double scoreUnitValue,
+            int remainingBuildOpportunities,
+            double estimatedSingleBuildNetCost,
+            GameContentDefinitions contentDefs = null,
+            bool allowOverlay = false)
+        {
+            var results = new List<MutuallyExclusiveStyleEvaluation>();
+            if (view == null || candidateStyleIds == null || candidateStyleIds.Count == 0)
+                return results;
+
+            var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+            if (self == null) return results;
+
+            var effectiveDefs = contentDefs ?? defaultDefinitions;
+            var usedSlots = new HashSet<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
+            var usedInstanceIds = CollectDeclaredFacilityInstanceIds(view, self, playerId);
+            var probeState = BuildLightweightProbeState(view, playerId, usedSlots, usedInstanceIds, null, -1, effectiveDefs);
+
+            foreach (string styleId in candidateStyleIds.Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal))
+            {
+                if (!TryResolveCityStyleDefinition(view, styleId, out var def, effectiveDefs) || def == null)
+                    continue;
+
+                var eval = new MutuallyExclusiveStyleEvaluation
+                {
+                    StyleId = def.CityStyleId
+                };
+
+                var match = matcher.Match(probeState, playerId, def);
+                if (match.Succeeded)
+                {
+                    eval.ImmediateReady = true;
+                    eval.MissingCells = 0;
+                    eval.DirectScoreValue = def.Score * scoreUnitValue;
+                    eval.ConsumedSlots = match.UsedCityBoardSlotIndexes != null
+                        ? new List<int>(match.UsedCityBoardSlotIndexes)
+                        : new List<int>();
+
+                    // 消耗本次宣告占用的实例后，在剩余未占用实例上检查其余样式是否仍可立即宣告（严格保证实例不双用）
+                    var afterUsedSlots = new HashSet<int>(usedSlots);
+                    foreach (int s in eval.ConsumedSlots) afterUsedSlots.Add(s);
+                    var afterState = BuildLightweightProbeState(view, playerId, afterUsedSlots, usedInstanceIds, null, -1, effectiveDefs);
+                    double bestAlt = 0.0;
+                    foreach (string otherId in candidateStyleIds)
+                    {
+                        if (!TryResolveCityStyleDefinition(view, otherId, out var otherDef, effectiveDefs) || otherDef == null)
+                            continue;
+                        if (otherDef.CityStyleId == def.CityStyleId && otherDef.MaxDeclarationsPerPlayer == 1)
+                            continue;
+                        var altMatch = matcher.Match(afterState, playerId, otherDef);
+                        if (altMatch.Succeeded)
+                        {
+                            bestAlt = Math.Max(bestAlt, otherDef.Score * scoreUnitValue);
+                        }
+                    }
+                    eval.RemainingAlternativeValue = bestAlt;
+                    eval.NetOpportunityValue = eval.DirectScoreValue + bestAlt;
+                }
+                else
+                {
+                    var placement = FindBestPatternPlacement(view, playerId, def, effectiveDefs, allowOverlay);
+                    eval.ImmediateReady = false;
+                    eval.MissingCells = placement.Missing;
+                    bool blocked = !allowOverlay && placement.BlockedSlots > 0;
+                    bool enoughBuilds = remainingBuildOpportunities >= placement.Missing && placement.Missing > 0;
+                    if (blocked || !enoughBuilds)
+                    {
+                        eval.RequiresUnavailableBuild = true;
+                        eval.NetOpportunityValue = 0.0;
+                    }
+                    else
+                    {
+                        double expectedGain = def.Score * scoreUnitValue - placement.Missing * Math.Max(0.0, estimatedSingleBuildNetCost);
+                        eval.NetOpportunityValue = Math.Max(0.0, expectedGain);
+                    }
+                }
+
+                results.Add(eval);
+            }
+
+            return results;
+        }
     }
 }

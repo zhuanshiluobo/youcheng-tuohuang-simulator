@@ -148,7 +148,7 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     *_curve8_specs("eff_honor",      0.0, -1.00, 2.50, 0.32, "inf"),
 
     # --- C. 第三层战略规划与留牌参数 ---
-    ("ar1_hold_scale",       0.75,   0.10,  3.00, 0.32, "all"),
+    ("ar1_hold_scale",       0.75,   0.00,  3.00, 0.32, "all"),
     ("route_rz_bias",        0.00, -18.00, 18.00, 3.00, "all"),
     ("style_cell_penalty",   6.00,   0.00, 18.00, 2.20, "all"),
     ("reservation_scale",    1.00,   0.00,  4.00, 0.42, "all"),
@@ -175,7 +175,7 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("rz_build_prog",       11.50,  -2.00, 32.00, 3.50, "all"),
     ("rz_special_scale",     1.08,   0.10,  3.20, 0.32, "all"),
     ("cp_opp_cost",          0.84,   0.20,  3.00, 0.30, "all"),
-    ("cp_approach",          2.50,   0.00, 24.00, 3.00, "all"),
+    ("cp_approach",          2.50,  -6.00, 24.00, 3.00, "all"),
     ("cp_entry",             4.00,   0.00, 28.00, 3.20, "all"),
     ("cp_move_base",         4.25,  -6.00, 24.00, 3.00, "all"),
     ("cp_unrev_scale",       1.34,   0.00,  3.50, 0.34, "all"),
@@ -753,9 +753,7 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
             "EnableStrategicBonus": True,
             "EnableDynamicRouteStance": True,
             "EnableRelationBonus": True,
-            "RelationLambda": formula_tuning["RelationLambda"],
-            "RelationHalfScale": formula_tuning["RelationHalfScale"],
-            "RelationClampLimit": formula_tuning["RelationClampLimit"],
+            "RelationStyleScale": 1.0,
             "Temperature": 0.0,
             "RedZoneOverlay": rz_ov,
             "CampOverlay": cp_ov,

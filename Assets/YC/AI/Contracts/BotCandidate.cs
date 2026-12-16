@@ -98,8 +98,18 @@ namespace YC.AI.Contracts
         public double MechanismScoreBonus;
         public List<string> AllowedWrappedMainActions = new List<string>();
         public List<DirectPlayerImpact> DirectPlayerImpacts = new List<DirectPlayerImpact>();
+        /// <summary>已知随机/概率分支结果：求值时先逐分支计算非线性收益，再按概率加权，避免先平均资源再跨档失真。</summary>
+        public List<ProbabilisticBranchOutcome> ProbabilisticBranches = new List<ProbabilisticBranchOutcome>();
         public ValuationCoverageLevel CoverageLevel = ValuationCoverageLevel.Full;
         public List<string> CoverageGaps = new List<string>();
+    }
+
+    [Serializable]
+    public sealed class ProbabilisticBranchOutcome
+    {
+        public double Probability;
+        public bool IsUnknownProbability;
+        public CandidateEffectSummary Outcome = new CandidateEffectSummary();
     }
 
     [Serializable]

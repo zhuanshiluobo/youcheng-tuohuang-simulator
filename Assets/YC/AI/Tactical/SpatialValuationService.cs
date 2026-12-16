@@ -111,7 +111,14 @@ namespace YC.AI.Tactical
             if (observation?.View == null || candidate == null || valueProfile == null) return 0.0;
             var view = observation.View;
             int round = Math.Max(1, observation.Round);
-            int remainingHarvestRounds = Math.Max(1, 9 - round);
+            int maxRounds = observation.MaxRounds > 0 ? observation.MaxRounds : (view.MaxRounds > 0 ? view.MaxRounds : 8);
+            bool thisRoundHarvestAvailable =
+                view.Phase != GamePhase.Cleanup &&
+                view.Phase != GamePhase.FinalScoring &&
+                view.Phase != GamePhase.GameOver &&
+                !(view.Phase == GamePhase.ResourceCollection && (observation.Self?.HasCollectedResourcesThisRound ?? false));
+            int futureFullRounds = Math.Max(0, maxRounds - round);
+            int remainingHarvestRounds = futureFullRounds + (thisRoundHarvestAvailable ? 1 : 0);
             var regionSnapshots = observation.RegionControlById;
 
             switch (candidate.Category)
@@ -535,7 +542,7 @@ namespace YC.AI.Tactical
             ValueProfileService valueProfile,
             int round)
         {
-            if (string.IsNullOrEmpty(locationId)) return 0.0;
+            if (string.IsNullOrEmpty(locationId) || remainingHarvestRounds <= 0) return 0.0;
             var ft = FT(valueProfile);
             double resourceVal = EvaluateLocationResourceValue(view, locationId, valueProfile, round);
             bool isRed = redZoneDistances.TryGetValue(locationId, out int d) && d == 0;
@@ -895,7 +902,7 @@ namespace YC.AI.Tactical
 
         private double EvaluateRouteControlValue(GameStateView view, int playerId, string routeId, int remainingHarvestRounds, ValueProfileService valueProfile = null)
         {
-            if (string.IsNullOrEmpty(routeId)) return 0.0;
+            if (string.IsNullOrEmpty(routeId) || remainingHarvestRounds <= 0) return 0.0;
             var ft = FT(valueProfile);
             try
             {
@@ -1211,7 +1218,7 @@ namespace YC.AI.Tactical
             ValueProfileService valueProfile,
             int round)
         {
-            if (string.IsNullOrEmpty(destinationId)) return 0.0;
+            if (string.IsNullOrEmpty(destinationId) || remainingHarvestRounds <= 0) return 0.0;
             var ft = FT(valueProfile);
             double harvestFactor = Math.Min(ft.CityDestHorizonCap, ft.CityDestHorizonOffset + remainingHarvestRounds * ft.CityDestHorizonSlope);
             double value = EvaluateExpectedLocationResourceValue(view, destinationId, valueProfile, round) * ft.CityDestSelfWeight * harvestFactor;

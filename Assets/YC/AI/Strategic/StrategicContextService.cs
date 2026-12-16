@@ -261,7 +261,6 @@ namespace YC.AI.Strategic
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCityStyleBoardPlan(ctx, obs, previewState);
                         EvaluateTempoVariationPlan(ctx, obs, previewState);
-                        EvaluateRoundAndRolePreferences(ctx, obs, previewState);
                         EvaluateRouteStance(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
@@ -529,6 +528,9 @@ namespace YC.AI.Strategic
 
             var ranked = new List<(string Id, double Score, YC.AI.Tactical.PatternPlacementMatch Match, CityStyleStructuralFeatures Feat)>();
 
+            // 纯函数重建当前样式目标假设（每次清空重写，避免旧目标残留）
+            ctx.ActiveGoals.RemoveAll(g => g == null || g.Category == "city_style");
+
             foreach (string id in styles)
             {
                 if (!YC.AI.Tactical.OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(view, id, out var def, effectiveDefs) || def == null)
@@ -553,13 +555,39 @@ namespace YC.AI.Strategic
                 if (!physicallyReachable)
                     continue;
 
+                // 单一目标源：统一区分可重复样式的最终目标次数（FinalTargetCount）、已完成次数与下一步
+                int plannedFinalCount = Math.Max(1, alreadyDecl + 1);
                 if (feat.IsRepeatableMarkerScalingStyle && round <= 5 && self.InfluenceSupply >= 10)
                 {
-                    if (alreadyDecl == 1 || (alreadyDecl == 0 && match.Missing <= 1 && round <= 4 && self.InfluenceSupply >= 12))
-                        boardPlan.TargetDeclareCounts[def.CityStyleId] = 2;
-                    else if (alreadyDecl == 2 && round <= 4 && self.InfluenceSupply >= 12)
+                    int maxAllowed = def.MaxDeclarationsPerPlayer > 0 ? def.MaxDeclarationsPerPlayer : 3;
+                    bool canSupportTriple = maxAllowed >= 3 && round <= 4 && self.InfluenceSupply >= 12 &&
+                                            (allowOverlay || emptyBoardSlots + wildcardExpected >= match.Missing);
+                    if (alreadyDecl >= 2 && canSupportTriple)
+                    {
+                        plannedFinalCount = 3;
                         boardPlan.TargetDeclareCounts[def.CityStyleId] = 3;
+                    }
+                    else if (alreadyDecl == 1 || (alreadyDecl == 0 && match.Missing <= 1 && round <= 4 && self.InfluenceSupply >= 12))
+                    {
+                        plannedFinalCount = canSupportTriple ? 3 : Math.Min(2, maxAllowed);
+                        boardPlan.TargetDeclareCounts[def.CityStyleId] = plannedFinalCount;
+                    }
                 }
+
+                ctx.ActiveGoals.Add(new StrategicGoalHypothesis
+                {
+                    GoalKey = "city_style:" + def.CityStyleId,
+                    Category = "city_style",
+                    DefinitionId = def.CityStyleId,
+                    FinalTargetCount = plannedFinalCount,
+                    CompletedCount = alreadyDecl,
+                    NextStep = match.Missing == 0 ? $"declare:{def.CityStyleId}#{alreadyDecl + 1}" : $"build_missing_{match.Missing}:{def.CityStyleId}",
+                    MissingCells = match.Missing,
+                    LatestUsefulRound = feat.Level >= 2 ? 6 : 8,
+                    IsFeasible = physicallyReachable,
+                    RequiredBoardSlots = new List<int>(match.TargetSlots),
+                    InvalidationConditions = new List<string> { "supply_exhausted", "board_blocked", "window_passed" }
+                });
 
                 // 估算样式生命周期收益（首次解锁计全额发动机折现；已宣告过的同款样式仅计边际增量，达上限或尾盘不再虚加发动机分，促使其转向 4~6 分高级样式）
                 int estFinishRound = Math.Min(8, round + Math.Max(0, match.Missing / 2));
@@ -631,13 +659,13 @@ namespace YC.AI.Strategic
                 boardPlan.PrimaryPlannedStyleId = top.Id;
                 boardPlan.ReservedPrimarySlots = new List<int>(top.Match.TargetSlots);
 
-                bool protectTop = (top.Feat.Level >= 2 || top.Feat.Score >= 4) &&
-                                  top.Match.TargetSlots.Count >= 4 &&
+                bool protectTop = (top.Feat.Level >= 2 || top.Feat.Score >= 4 || (top.Feat.IsEngineStyle && top.Feat.Score >= 3)) &&
+                                  top.Match.TargetSlots.Count >= 3 &&
                                   top.Match.BlockedSlots <= wildcardExpected &&
                                   top.Match.Missing <= maxFeasibleL2Missing;
                 bool protectL2 = !string.IsNullOrEmpty(bestL2.Id) &&
                                  !boardPlan.Level2WindowMissed &&
-                                 bestL2.Match.TargetSlots.Count >= 4 &&
+                                 bestL2.Match.TargetSlots.Count >= 3 &&
                                  bestL2.Match.BlockedSlots <= wildcardExpected &&
                                  bestL2.Match.Missing <= maxFeasibleL2Missing;
                 boardPlan.ProtectBoardFromSmallConsume = !allowOverlay && wildcardExpected == 0 && round <= 7 && (protectTop || protectL2);
@@ -834,9 +862,14 @@ namespace YC.AI.Strategic
                 : 0;
             var boardPlan = ctx.StyleBoardPlan;
             bool level2Active = boardPlan != null && !string.IsNullOrEmpty(boardPlan.TargetLevel2StyleId) && !boardPlan.Level2WindowMissed && round >= 2 && round <= 6;
-            bool milActive = !level2Active && milStyle != null && round <= 5 && self.InfluenceSupply >= 10 && milDeclaredCount < 2 &&
-                             (!entStrongTempo || milDeclaredCount >= 1) &&
-                             (milDeclaredCount == 1 || (milMissing <= 1 && round <= 4 && self.InfluenceSupply >= 12));
+            // 单一事实源：三军工变奏直接消费 StyleBoardPlan.TargetDeclareCounts 的最终目标判定，撤掉第二套平行判断
+            int milTargetCount = 0;
+            bool hasPlannedTripleMil = milStyle != null &&
+                                       boardPlan?.TargetDeclareCounts != null &&
+                                       boardPlan.TargetDeclareCounts.TryGetValue(milStyle.StyleId, out milTargetCount) &&
+                                       milTargetCount >= 3;
+            bool milActive = !level2Active && hasPlannedTripleMil && milDeclaredCount < milTargetCount &&
+                             (!entStrongTempo || milDeclaredCount >= 1);
             bool outpostActive = !compActive && !entStrongTempo && outpostStyle != null && round <= 3 && shards <= 2 && cityDistToRed >= 2 &&
                                  (declaredIds.Contains(outpostStyle.StyleId) || outpostMissing <= 2);
 
@@ -921,12 +954,14 @@ namespace YC.AI.Strategic
             EvaluateCityStyleBoardPlan(ctx, obs, previewState);
         }
 
-        private void EvaluateRoundAndRolePreferences(StrategicContext ctx, BotObservation obs, GameState previewState)
+        private void RebuildBaseRolePreferences(StrategicContext ctx, BotObservation obs, GameState previewState)
         {
+            ctx.BaseRolePreferences.Clear();
+            ctx.SynergyRolePreferences.Clear();
+            ctx.RolePreferences.Clear();
             if (ctx.EndgameModeActive) return;
 
             int round = Math.Max(1, obs.Round);
-            ctx.RolePreferences.Clear();
             ctx.ValueAdjustments.RemoveAll(a => round > a.ValidUntilRound);
 
             var view = obs.View;
@@ -954,19 +989,32 @@ namespace YC.AI.Strategic
 
                     if (round <= 3 && isEarlyEco)
                     {
-                        ctx.RolePreferences[it.DefinitionId] = 4.5;
+                        ctx.BaseRolePreferences[it.DefinitionId] = 4.5;
                     }
                     else if (round >= 5 && isHighGoldFinisher)
                     {
-                        ctx.RolePreferences[it.DefinitionId] = 6.5;
+                        ctx.BaseRolePreferences[it.DefinitionId] = 6.5;
                     }
                 }
             }
 
-            if (ctx.PrimaryStyleDirection == null || !IsStyleInPublicSupply(obs.View, ctx.PrimaryStyleDirection.CityStyleId))
+            foreach (var kv in ctx.BaseRolePreferences)
             {
-                EvaluateCityStyleBoardPlan(ctx, obs, previewState);
+                ctx.RolePreferences[kv.Key] = kv.Value;
             }
+        }
+
+        /// <summary>
+        /// 全量纯函数战略重建：保证冷启动、重算、不同触发顺序与读档恢复在相同可见事实下得到逐项一致的长期偏好与目标。
+        /// </summary>
+        public StrategicContext RebuildFromFacts(BotObservation obs, ValueProfileService activeProfileOverride = null)
+        {
+            var fresh = new StrategicContext
+            {
+                SeatPlayerId = obs?.SeatPlayerId ?? -1,
+                Dirty = true
+            };
+            return UpdateIfNeeded(fresh, obs, activeProfileOverride);
         }
 
         private void ActivateT6EndgameTransition(StrategicContext ctx, BotObservation obs)
@@ -1683,6 +1731,9 @@ namespace YC.AI.Strategic
         {
             var view = obs?.View;
             var self = obs?.Self;
+            // 每次协同评估前从当前可见事实纯重建基础角色偏好，并清除派生协同标签，彻底根除跨触发器累加漂移（T04）
+            RebuildBaseRolePreferences(ctx, obs, previewState);
+            ctx.SynergyTags.RemoveAll(tag => tag == "synergy:remove_own_engine" || tag == "synergy:remove_own_active");
             var plan = new ComboSynergyPlan();
             if (view == null || self == null)
             {
@@ -1766,8 +1817,9 @@ namespace YC.AI.Strategic
             {
                 foreach (string engId in inactiveEngineIds)
                 {
-                    ctx.RolePreferences.TryGetValue(engId, out double prev);
-                    ctx.RolePreferences[engId] = prev + 6.0;
+                    ctx.SynergyRolePreferences[engId] = ctx.SynergyRolePreferences.TryGetValue(engId, out double prevSyn)
+                        ? Math.Max(prevSyn, 6.0)
+                        : 6.0;
                 }
                 if (!ctx.SynergyTags.Contains("synergy:remove_own_engine"))
                     ctx.SynergyTags.Add("synergy:remove_own_engine");
@@ -1775,14 +1827,26 @@ namespace YC.AI.Strategic
             }
             if (!ctx.EndgameModeActive && plan.HasActiveRemoveOwnEngine && selfRemoveCardIds.Count > 0)
             {
+                double bonus = Math.Min(6.0, plan.RemoveOwnTriggerBonusPerUse);
                 foreach (string srcId in selfRemoveCardIds)
                 {
-                    ctx.RolePreferences.TryGetValue(srcId, out double prev);
-                    ctx.RolePreferences[srcId] = prev + Math.Min(6.0, plan.RemoveOwnTriggerBonusPerUse);
+                    ctx.SynergyRolePreferences[srcId] = ctx.SynergyRolePreferences.TryGetValue(srcId, out double prevSyn)
+                        ? Math.Max(prevSyn, bonus)
+                        : bonus;
                 }
                 if (!ctx.SynergyTags.Contains("synergy:remove_own_active"))
                     ctx.SynergyTags.Add("synergy:remove_own_active");
                 plan.Summary = $"active_remove_bonus={plan.RemoveOwnTriggerBonusPerUse:F1}";
+            }
+
+            // 由 BaseRolePreferences + SynergyRolePreferences 单源合成 RolePreferences，每个来源只计一次
+            ctx.RolePreferences.Clear();
+            foreach (var kv in ctx.BaseRolePreferences)
+                ctx.RolePreferences[kv.Key] = kv.Value;
+            foreach (var kv in ctx.SynergyRolePreferences)
+            {
+                ctx.RolePreferences.TryGetValue(kv.Key, out double b);
+                ctx.RolePreferences[kv.Key] = b + kv.Value;
             }
 
             int basicCharCount = 0;

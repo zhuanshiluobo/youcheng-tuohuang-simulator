@@ -15,7 +15,8 @@ namespace YC.AI.Tactical
         public bool RightSideEmptyOrUnachievable;
         public double LeftCostValue;
         public double RightRewardValue;
-        public double NetPairedValue => RightSideEmptyOrUnachievable ? -Math.Abs(LeftCostValue) - 10.0 : RightRewardValue - LeftCostValue;
+        /// <summary>真实条件成对净值：右式为空/不可达时仅承担已解析的左式成本（不再添加硬编码 -10 魔数）。</summary>
+        public double NetPairedValue => RightSideEmptyOrUnachievable ? -Math.Abs(LeftCostValue) : RightRewardValue - LeftCostValue;
     }
 
     /// <summary>

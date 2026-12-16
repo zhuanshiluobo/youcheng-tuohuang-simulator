@@ -11,6 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sim-exe", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True, help="新建独立输出目录")
+    parser.add_argument("--assert", dest="assert_mode", action="store_true", help="断言往返无截断且三组探针一致，失败返回非零退出码")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     sim = str(args.sim_exe.resolve())
@@ -46,9 +47,39 @@ def main():
         if probe["Environment"] != "infected":
             raise ValueError(probe["Environment"])
         report["infected_probes"][name] = probe
+    failures = []
+    for mode, mdata in report["modes"].items():
+        if mdata["factory_to_start"]:
+            failures.append(f"T05: mode={mode} factory_to_start truncated: {mdata['factory_to_start']}")
+        if mdata["start_to_bundle"]:
+            failures.append(f"T05: mode={mode} start_to_bundle mismatch: {mdata['start_to_bundle']}")
+    builtin_p = report["infected_probes"]["builtin"]
+    warm_p = report["infected_probes"]["warm"]
+    aligned_p = report["infected_probes"]["aligned"]
+    for label, other in (("warm", warm_p), ("aligned", aligned_p)):
+        if abs(builtin_p["Ar1CharacterHoldThresholdScale"] - other["Ar1CharacterHoldThresholdScale"]) > 1e-6:
+            failures.append(
+                f"T05: Ar1CharacterHoldThresholdScale mismatch builtin={builtin_p['Ar1CharacterHoldThresholdScale']} vs {label}={other['Ar1CharacterHoldThresholdScale']}"
+            )
+        if abs(builtin_p["RelationBonus"] - other["RelationBonus"]) > 1e-6:
+            failures.append(
+                f"T05: RelationBonus mismatch builtin={builtin_p['RelationBonus']} vs {label}={other['RelationBonus']}"
+            )
+    if args.assert_mode:
+        for name, probe in report["infected_probes"].items():
+            if not probe.get("AssertionPassed", True):
+                for err in probe.get("AssertionFailures", []):
+                    failures.append(f"probe[{name}] {err}")
+    report["assertion_mode"] = args.assert_mode
+    report["assertion_passed"] = len(failures) == 0
+    report["assertion_failures"] = failures
     result = args.out / "report.json"
     result.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(result)
+    if args.assert_mode and failures:
+        for f in failures:
+            print("FAIL:", f)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

@@ -52,9 +52,18 @@ namespace YC.AI.Adapters
             {
                 return;
             }
+            string configKey = ValueProfile.Profile?.ProfileVersion ?? string.Empty;
+            int observerId = Observation.Frame?.ObserverPlayerId ?? View.ViewerPlayerId;
             if (ValueProfile.DynamicPricing != null &&
-                ValueProfile.DynamicPricing.SeatPlayerId == PlayerId &&
-                ValueProfile.DynamicPricing.Round == Math.Max(1, Round))
+                ValueProfile.DynamicPricing.MatchesWindowIdentity(
+                    Observation.GameId,
+                    observerId,
+                    PlayerId,
+                    Round,
+                    View.Phase,
+                    Observation.StateRevision,
+                    configKey,
+                    Observation.ContentPackHash))
             {
                 // 若尚未提取盘面引擎缓存且本处持有 EffectRegistry，顺手预热缓存供无 StrategicContext 的二层独立调用复用
                 if (StrategicContext?.DynamicBoardEngines == null && EffectRegistry != null &&

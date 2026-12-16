@@ -372,6 +372,56 @@ namespace YC.AI.Valuation
             var result = new SummaryCoreValuation();
             if (summary == null || valueProfile == null) return result;
 
+            // 若存在显式概率分支，先逐分支独立求非线性价值再按概率加权（例：已有5铁等概率+0/+2铁 -> 精确0.5分，而非先平均+1铁误报1分）
+            if (summary.ProbabilisticBranches != null && summary.ProbabilisticBranches.Count > 0)
+            {
+                bool anyUnknownProb = false;
+                double probSum = 0.0;
+                for (int i = 0; i < summary.ProbabilisticBranches.Count; i++)
+                {
+                    var br = summary.ProbabilisticBranches[i];
+                    if (br == null) continue;
+                    if (br.IsUnknownProbability || br.Probability <= 0.0 || double.IsNaN(br.Probability) || double.IsInfinity(br.Probability))
+                    {
+                        anyUnknownProb = true;
+                        continue;
+                    }
+                    probSum += br.Probability;
+                }
+
+                if (!anyUnknownProb && probSum > 1e-9)
+                {
+                    double wBase = 0.0, wConv = 0.0, wExtra = 0.0, wMech = 0.0, wOpp = 0.0;
+                    for (int i = 0; i < summary.ProbabilisticBranches.Count; i++)
+                    {
+                        var br = summary.ProbabilisticBranches[i];
+                        if (br?.Outcome == null || br.Probability <= 0.0) continue;
+                        double p = br.Probability / probSum;
+                        var brCore = EvaluateSummaryCore(
+                            br.Outcome,
+                            valueProfile,
+                            view,
+                            selfPlayerId,
+                            round,
+                            overflowActionValue,
+                            useEndgameRounding,
+                            useConversionCurve,
+                            opponentImpactTags: null);
+                        wBase += p * brCore.BaseNetValue;
+                        wConv += p * brCore.ConversionDelta;
+                        wExtra += p * brCore.ExtraBudgetValue;
+                        wMech += p * brCore.MechanismScoreBonus;
+                        wOpp += p * brCore.OpponentImpactValue;
+                    }
+                    result.BaseNetValue = wBase;
+                    result.ConversionDelta = wConv;
+                    result.ExtraBudgetValue = wExtra;
+                    result.MechanismScoreBonus = wMech + summary.MechanismScoreBonus;
+                    result.OpponentImpactValue = wOpp;
+                    return result;
+                }
+            }
+
             int r = Math.Max(1, round);
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == selfPlayerId);
             if (summary.SelfDelta != null && !summary.SelfDelta.IsZero())
@@ -445,25 +495,64 @@ namespace YC.AI.Valuation
             double oppHarmBonus = 0.0;
             if (summary.DirectPlayerImpacts != null && summary.DirectPlayerImpacts.Count > 0)
             {
-                foreach (var imp in summary.DirectPlayerImpacts)
+                // 按席位合并同一分支内的净变化，再用目标席位公开事实独立定价，避免多人/多次影响重复计算或串用本席库存
+                var mergedByTarget = new Dictionary<int, AssetDelta>();
+                for (int i = 0; i < summary.DirectPlayerImpacts.Count; i++)
                 {
-                    if (imp == null || imp.TargetPlayerId <= 0 || imp.TargetPlayerId == selfPlayerId || imp.IsUnknownAmount)
+                    var imp = summary.DirectPlayerImpacts[i];
+                    if (imp == null || imp.TargetPlayerId <= 0 || imp.TargetPlayerId == selfPlayerId || imp.IsUnknownAmount || imp.TargetDelta == null)
                         continue;
-                    double oppV = valueProfile.EvaluateDelta(imp.TargetDelta, r, isExchange: false).TotalValue;
-                    if (oppV < 0)
+                    if (!mergedByTarget.TryGetValue(imp.TargetPlayerId, out var acc))
+                    {
+                        acc = new AssetDelta();
+                        mergedByTarget[imp.TargetPlayerId] = acc;
+                    }
+                    MergeAssetDeltaInPlace(acc, imp.TargetDelta);
+                }
+
+                foreach (var kv in mergedByTarget.OrderBy(x => x.Key))
+                {
+                    int targetPid = kv.Key;
+                    var targetDelta = kv.Value;
+                    if (targetDelta.IsZero()) continue;
+                    var targetProfile = DynamicMarginalPricingService.ForTarget(valueProfile, view, targetPid);
+                    double oppV = targetProfile.EvaluateDelta(targetDelta, r, isExchange: false).TotalValue;
+                    if (oppV < -1e-9)
                     {
                         oppHarmBonus += (-oppV) * valueProfile.Profile.OpponentHarmWeight;
-                        opponentImpactTags?.Add($"opponent_harm:p{imp.TargetPlayerId}");
+                        opponentImpactTags?.Add($"opponent_harm:p{targetPid}");
                     }
-                    else if (oppV > 0)
+                    else if (oppV > 1e-9)
                     {
                         oppHarmBonus -= oppV * valueProfile.Profile.OpponentHarmWeight * 0.6;
-                        opponentImpactTags?.Add($"opponent_benefit_penalty:p{imp.TargetPlayerId}");
+                        opponentImpactTags?.Add($"opponent_benefit_penalty:p{targetPid}");
                     }
                 }
             }
             result.OpponentImpactValue = oppHarmBonus;
             return result;
+        }
+
+        private static void MergeAssetDeltaInPlace(AssetDelta target, AssetDelta add)
+        {
+            if (target == null || add == null) return;
+            target.Originium += add.Originium;
+            target.OriginiumShard += add.OriginiumShard;
+            target.Iron += add.Iron;
+            target.PureOriginium += add.PureOriginium;
+            target.GoldVoucher += add.GoldVoucher;
+            target.Score += add.Score;
+            target.PlaceInfluenceCount += add.PlaceInfluenceCount;
+            target.RemoveInfluenceCount += add.RemoveInfluenceCount;
+            target.RemoveOwnInfluenceCount += add.RemoveOwnInfluenceCount;
+            target.DelayedRemoveOwnInfluenceCount += add.DelayedRemoveOwnInfluenceCount;
+            target.ReplaceInfluenceCount += add.ReplaceInfluenceCount;
+            target.MoveInfluenceCount += add.MoveInfluenceCount;
+            target.MainActionCount += add.MainActionCount;
+            target.EnterpriseUpgradeCount += add.EnterpriseUpgradeCount;
+            target.EnterpriseSpecialCount += add.EnterpriseSpecialCount;
+            target.CoverCharacterCount += add.CoverCharacterCount;
+            target.BuildFacilityCount += add.BuildFacilityCount;
         }
 
         public static double EvaluateSummaryNetValue(
@@ -2367,6 +2456,7 @@ namespace YC.AI.Valuation
                     int rolls = mode == ValuationPreviewModes.BestOfRolls ? Math.Max(1, Math.Min(ValuationPreviewNode.MaxRolls, node.Rolls)) : 1;
                     var evaluated = new List<(CandidateEffectSummary Sum, double NetVal, double Weight, int ConsumedSupply, bool Q, bool Unc)>(node.Branches.Count);
                     double totalWeight = 0.0;
+                    bool anyExplicitWeight = node.Branches.Any(b => b != null && b.Weight > 0.0 && !double.IsNaN(b.Weight) && !double.IsInfinity(b.Weight));
 
                     for (int i = 0; i < node.Branches.Count; i++)
                     {
@@ -2424,6 +2514,10 @@ namespace YC.AI.Valuation
                         }
 
                         var weightedSummary = BuildExactWeightedExpectedSummary(evaluated, probs, ctx, out double avgConsumed, out bool wq, out bool wunc);
+                        if (!anyExplicitWeight && mode == ValuationPreviewModes.WeightedAverage && node.Branches.Count > 1)
+                        {
+                            weightedSummary.CoverageGaps.Add("implicit_uniform_branch_weights");
+                        }
                         MergeSummary(result, weightedSummary);
                         quantified |= wq;
                         hasUncovered |= wunc;
@@ -2956,13 +3050,17 @@ namespace YC.AI.Valuation
             bool ok = false;
             bool omitCost = false;
             bool omitAfter = false;
+            bool omitMainAction = false;
+            string actionIdForDiag = string.Empty;
 
             if (spec.EffectTypeId == AbilityActionExecutor.DirectTypeId)
             {
                 string itemId = ReadString(args, "itemId");
                 string actionId = ReadString(args, "actionId");
+                actionIdForDiag = actionId;
                 omitCost = ReadBool(args, "omitEntryCost", false);
                 omitAfter = ReadBool(args, "omitEntryAfterEffects", false);
+                omitMainAction = ReadBool(args, "omitMainAction", false);
                 if (!string.IsNullOrEmpty(actionId))
                 {
                     ok = ctx.EffectRegistry.TryPreviewAuthorizedActionSpecs(ctx.PreviewState, ctx.SelfPlayerId, itemId, actionId,
@@ -2972,6 +3070,7 @@ namespace YC.AI.Valuation
             else
             {
                 string optionId = ReadString(args, "optionId");
+                actionIdForDiag = optionId;
                 var opt = ctx.View?.AbilityActions?.FirstOrDefault(a => a != null && string.Equals(a.OptionId, optionId, StringComparison.Ordinal));
                 if (opt?.SourceRef != null && !string.IsNullOrEmpty(opt.ActionId))
                 {
@@ -2982,8 +3081,8 @@ namespace YC.AI.Valuation
 
             if (!ok)
             {
-                s.MechanismScoreBonus += 6.0;
-                quantified = true;
+                hasUncovered = true;
+                s.CoverageGaps.Add("invoke_action_unpreviewed:" + actionIdForDiag);
                 return;
             }
 
@@ -3002,10 +3101,19 @@ namespace YC.AI.Valuation
             }
             if (bodySpecs != null && bodySpecs.Count > 0)
             {
-                var bs = EvaluateSpecList(bodySpecs, ctx, depth + 1, out bool bq, out bool bunc);
-                MergeSummary(s, bs);
-                quantified |= bq;
-                hasUncovered |= bunc;
+                bool prevOuter = ctx.OuterConsumesMainAction;
+                if (omitMainAction)
+                    ctx.OuterConsumesMainAction = true; // 里层已豁免主行动时，禁止再次奖励或双扣抽象主行动
+                try
+                {
+                    var bs = EvaluateSpecList(bodySpecs, ctx, depth + 1, out bool bq, out bool bunc);
+                    if (omitMainAction)
+                        bs.ConsumesMainAction = false;
+                    MergeSummary(s, bs);
+                    quantified |= bq;
+                    hasUncovered |= bunc;
+                }
+                finally { ctx.OuterConsumesMainAction = prevOuter; }
             }
             if (!omitAfter && afterSpecs != null && afterSpecs.Count > 0)
             {

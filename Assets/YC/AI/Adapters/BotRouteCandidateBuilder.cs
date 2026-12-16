@@ -175,7 +175,7 @@ namespace YC.AI.Adapters
             expQueue.Enqueue((new List<string>(), new List<RouteRecipientChoice>()));
             visitedExpPaths.Add(string.Empty);
 
-            int maxDepth = Math.Min(3, Math.Max(0, expSession.StartGoldVoucherAmount));
+            int maxDepth = Math.Min(3, Math.Max(0, expSession.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher)));
             int states = 0;
             while (expQueue.Count > 0 && states < 24)
             {
@@ -204,8 +204,8 @@ namespace YC.AI.Adapters
                             string.Join(";", recipients.Select(r => r.RouteId + "=" + EncodeExploreRecipient(r.ReceiverSubjectKey)));
                     }
 
-                    var cost = new AssetDelta { GoldVoucher = recipients.Count };
-                    var summary = BuildMultiRouteSelectionSummary(ctx.View, expSession, new[] { loc.LocationId }, recipients, ctx.PlayerId);
+                    var cost = new AssetDelta { GoldVoucher = selProj.Preview?.PaymentPlan?.TotalGoldVoucherAmount ?? (recipients.Count * RouteTollService.RouteCostGoldVoucher) };
+                    var summary = BuildMultiRouteSelectionSummary(ctx.View, expSession, new[] { loc.LocationId }, recipients, ctx.PlayerId, selProj.Preview?.PaymentPlan);
                     summary.SourceCategory = "explore_location";
                     summary.ConsumesMainAction = true;
                     output.Add(new BotCandidate
@@ -221,9 +221,12 @@ namespace YC.AI.Adapters
                 }
 
                 if (routes.Count >= maxDepth) continue;
+                int expAvailGold = proj.Budget?.AvailableSelectionGoldVoucherAmount ?? expSession.StartGoldVoucherAmount;
+                int expProvGold = proj.ProvisionalGoldVoucherAmount;
                 foreach (var nextRoute in (proj.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>()))
                 {
                     if (!nextRoute.IsFrontier || nextRoute.FreeReason != RouteFreeReason.None || !nextRoute.CanAffordIfCharged ||
+                        expProvGold + nextRoute.TollGoldVoucherAmount > expAvailGold ||
                         routes.Contains(nextRoute.RouteId) || nextRoute.EligibleRecipients.Count == 0)
                         continue;
                     var bestRec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, nextRoute, null, oppScoreCache);
@@ -395,6 +398,69 @@ namespace YC.AI.Adapters
             }
         }
 
+        private static string BuildCanonicalRouteBundleKey(
+            IEnumerable<string> locIds,
+            IEnumerable<RouteRecipientChoice> recipients)
+        {
+            string locPart = string.Join(",", (locIds ?? Array.Empty<string>()).OrderBy(x => x, StringComparer.Ordinal));
+            string tollPart = string.Join(";", (recipients ?? Array.Empty<RouteRecipientChoice>())
+                .Where(r => r != null)
+                .OrderBy(r => r.RouteId, StringComparer.Ordinal)
+                .ThenBy(r => r.ReceiverSubjectKey, StringComparer.Ordinal)
+                .Select(r => r.RouteId + "=" + r.ReceiverSubjectKey));
+            return $"locs={locPart}|tolls={tollPart}";
+        }
+
+        private static List<RouteRecipient> SelectCandidateTollRecipients(
+            GameStateView view,
+            IMapQueryService mapQuery,
+            int selfPlayerId,
+            RouteSelectionRouteOption route,
+            Func<RouteRecipient, bool> isLegal,
+            Dictionary<int, double> opponentScoreCache,
+            int maxRecipients = 3)
+        {
+            var result = new List<RouteRecipient>();
+            if (route?.EligibleRecipients == null || route.EligibleRecipients.Count == 0)
+                return result;
+
+            var legal = new List<RouteRecipient>();
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var rec in route.EligibleRecipients)
+            {
+                if (rec == null || string.IsNullOrEmpty(rec.SubjectKey)) continue;
+                if (isLegal != null && !isLegal(rec)) continue;
+                if (seenKeys.Add(rec.SubjectKey))
+                    legal.Add(rec);
+            }
+            if (legal.Count == 0) return result;
+
+            // 若可付给银行，银行始终排第一；同时保留对手候选供统一评分器根据关系账本与终局形势比较
+            double ScoreOrder(RouteRecipient rec)
+            {
+                if (string.Equals(rec.SubjectKey, "bank", StringComparison.OrdinalIgnoreCase))
+                    return double.NegativeInfinity;
+                if (rec.SubjectKey.StartsWith("player:", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(rec.SubjectKey.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out int pid) &&
+                    pid != selfPlayerId)
+                {
+                    if (opponentScoreCache != null && opponentScoreCache.TryGetValue(pid, out double cached))
+                        return cached;
+                    var pl = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == pid);
+                    double est = EstimateOpponentProjectedTotalScore(view, mapQuery, pl);
+                    if (opponentScoreCache != null) opponentScoreCache[pid] = est;
+                    return est;
+                }
+                return double.MaxValue / 2.0;
+            }
+
+            return legal
+                .OrderBy(ScoreOrder)
+                .ThenBy(r => r.SubjectKey, StringComparer.Ordinal)
+                .Take(Math.Max(1, maxRecipients))
+                .ToList();
+        }
+
         private static void EnumerateMultiLocationCollectionBundles(
             CandidateEvaluationContext ctx,
             RouteResourceSelectionService.PreparedQuery prepared,
@@ -408,12 +474,11 @@ namespace YC.AI.Adapters
         {
             var emittedKeys = new HashSet<string>(StringComparer.Ordinal);
             int maxLocs = Math.Max(1, session.MaximumLocations);
+            int minLocs = Math.Max(1, session.MinimumLocations);
             var view = ctx.View;
             var vp = ctx.ValueProfile;
             var locTokenDeltaCache = new Dictionary<string, AssetDelta>(StringComparer.Ordinal);
-            var locRawValCache = new Dictionary<string, double>(StringComparer.Ordinal);
-            double tollStepCost = vp.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round) *
-                                  (1.0 + vp.Profile.OpponentHarmWeight * 0.6);
+            var locSingleValCache = new Dictionary<string, double>(StringComparer.Ordinal);
 
             AssetDelta GetLocationResourceDelta(string locId)
             {
@@ -431,45 +496,157 @@ namespace YC.AI.Adapters
                 return locDelta;
             }
 
-            double EstimateLocationRawValue(string locId)
+            double EvaluateSingleOrderHint(string locId)
             {
-                if (locRawValCache.TryGetValue(locId, out double cached)) return cached;
+                if (locSingleValCache.TryGetValue(locId, out double cached)) return cached;
                 var locDelta = GetLocationResourceDelta(locId);
                 double val = locDelta.IsZero()
                     ? 0.0
                     : vp.EvaluateDelta(locDelta, ctx.Round, isExchange: false).TotalValue;
-                locRawValCache[locId] = val;
+                // 在末轮精准清算中单个零头值可能为 0，给非空资源点一个极小顺序提示仅用于超大集合的展开排序，绝不进入最终评分
+                if (Math.Abs(val) < 1e-9 && !locDelta.IsZero())
+                {
+                    val = 1e-5 * (locDelta.PureOriginium * 10 + locDelta.Iron * 3 + locDelta.OriginiumShard * 2 + locDelta.Originium + locDelta.GoldVoucher);
+                }
+                locSingleValCache[locId] = val;
                 return val;
             }
 
-            List<string> PickBestLocations(RouteSelectionProjection proj, int routeCount)
+            double EvaluateWholeBundleNet(IReadOnlyList<string> locIds, List<RouteRecipientChoice> recipients)
             {
+                var summary = BuildMultiRouteSelectionSummary(view, session, locIds, recipients, ctx.PlayerId);
+                return Valuation.EffectSpecValuationAnalyzer.EvaluateSummaryCore(
+                    summary, vp, view, ctx.PlayerId, ctx.Round,
+                    overflowActionValue: ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0,
+                    useEndgameRounding: false,
+                    useConversionCurve: true).TotalValue;
+            }
+
+            List<List<string>> EnumerateBestLocationBundlesForProjection(
+                RouteSelectionProjection proj,
+                int routeCount,
+                List<RouteRecipientChoice> recipients,
+                out bool isExactLocEnum,
+                out int prunedLocCombos)
+            {
+                isExactLocEnum = true;
+                prunedLocCombos = 0;
                 int maxLocsByAnswer = Math.Max(0, request.MaxSelections - 1 - routeCount);
                 int cap = Math.Min(maxLocs, maxLocsByAnswer);
-                if (cap <= 0) return new List<string>();
-                var candidates = (proj.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
+                if (cap < minLocs) return new List<List<string>>();
+
+                var reachable = (proj.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
                     .Where(l => (l.IsReachableInOriginalDraft || l.IsFreeCollection) &&
                                 candidateIdSet.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, l.LocationId)))
+                    .OrderBy(l => l.LocationId, StringComparer.Ordinal)
                     .ToList();
+                if (reachable.Count < minLocs) return new List<List<string>>();
 
-                return candidates
-                    .OrderByDescending(l => EstimateLocationRawValue(l.LocationId))
-                    .ThenBy(l => l.LocationId, StringComparer.Ordinal)
-                    .Take(cap)
-                    .Select(l => l.LocationId)
+                // 优先过滤出含资源的矿点；若含资源点数不足 minLocs 则补入其余可达点
+                var nonEmpty = reachable.Where(l => !GetLocationResourceDelta(l.LocationId).IsZero()).ToList();
+                var pool = nonEmpty.Count >= minLocs ? nonEmpty : reachable;
+                int effectiveSize = Math.Min(cap, pool.Count);
+
+                if (pool.Count <= cap)
+                {
+                    return new List<List<string>> { pool.Select(l => l.LocationId).ToList() };
+                }
+
+                // 估算组合数 C(pool.Count, effectiveSize)：小集合全枚举整组组合（撤掉单点贪心截断）
+                const int ExactComboLimit = 84; // C(9,3)=84
+                long comboCount = BinomialCapped(pool.Count, effectiveSize, ExactComboLimit + 1);
+                List<string> enumPool;
+                if (comboCount <= ExactComboLimit)
+                {
+                    enumPool = pool.Select(l => l.LocationId).ToList();
+                }
+                else
+                {
+                    isExactLocEnum = false;
+                    // 大集合将单点贪心降为确定性展开排序（兼顾资源种类多样性，确保跨分线组合不会被单一种类挤出）
+                    int poolLimit = effectiveSize <= 2 ? 12 : (effectiveSize == 3 ? 9 : 8);
+                    var byTypeTop = new List<string>();
+                    var added = new HashSet<string>(StringComparer.Ordinal);
+                    void AddTopFor(Func<AssetDelta, int> selector, int take)
+                    {
+                        foreach (var l in pool
+                            .Where(x => selector(GetLocationResourceDelta(x.LocationId)) > 0)
+                            .OrderByDescending(x => selector(GetLocationResourceDelta(x.LocationId)))
+                            .ThenByDescending(x => EvaluateSingleOrderHint(x.LocationId))
+                            .ThenBy(x => x.LocationId, StringComparer.Ordinal)
+                            .Take(take))
+                        {
+                            if (added.Add(l.LocationId)) byTypeTop.Add(l.LocationId);
+                        }
+                    }
+                    AddTopFor(d => d.PureOriginium, 2);
+                    AddTopFor(d => d.Iron, 3);
+                    AddTopFor(d => d.OriginiumShard, 3);
+                    AddTopFor(d => d.Originium, 3);
+                    AddTopFor(d => d.GoldVoucher, 2);
+                    foreach (var l in pool
+                        .OrderByDescending(x => EvaluateSingleOrderHint(x.LocationId))
+                        .ThenBy(x => x.LocationId, StringComparer.Ordinal))
+                    {
+                        if (byTypeTop.Count >= poolLimit) break;
+                        if (added.Add(l.LocationId)) byTypeTop.Add(l.LocationId);
+                    }
+                    enumPool = byTypeTop.Take(poolLimit).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                    prunedLocCombos = (int)Math.Min(int.MaxValue, Math.Max(0, comboCount - BinomialCapped(enumPool.Count, effectiveSize, 100000)));
+                }
+
+                var combos = new List<(List<string> Locs, double Score, string Key)>();
+                var current = new List<string>(effectiveSize);
+                void Dfs(int start)
+                {
+                    if (current.Count == effectiveSize)
+                    {
+                        var copy = new List<string>(current);
+                        double s = EvaluateWholeBundleNet(copy, recipients);
+                        combos.Add((copy, s, string.Join(",", copy)));
+                        return;
+                    }
+                    int need = effectiveSize - current.Count;
+                    for (int i = start; i <= enumPool.Count - need; i++)
+                    {
+                        current.Add(enumPool[i]);
+                        Dfs(i + 1);
+                        current.RemoveAt(current.Count - 1);
+                    }
+                }
+                Dfs(0);
+
+                // 按整组净值与规范键排序，保留最优与次优若干组供统一评分器最终比较（确保并列及空间差异均不丢失）
+                return combos
+                    .OrderByDescending(c => c.Score)
+                    .ThenBy(c => c.Key, StringComparer.Ordinal)
+                    .Take(isExactLocEnum ? 6 : 4)
+                    .Select(c => c.Locs)
                     .ToList();
             }
 
-            bool TryEmitBundle(List<string> routes, List<RouteRecipientChoice> recipients, int expansionDepth, List<string> locIds, string tag)
+            bool TryEmitBundle(
+                List<string> routes,
+                List<RouteRecipientChoice> recipients,
+                int expansionDepth,
+                List<string> locIds,
+                bool isExact,
+                int expandedStates,
+                int prunedStates,
+                int prunedLocCombos)
             {
-                if (locIds.Count < Math.Max(1, session.MinimumLocations)) return false;
-                var selected = new RouteSelectionDraft(session.SessionId, expansionDepth, routes, locIds, recipients);
+                if (locIds == null || locIds.Count < minLocs) return false;
+                var orderedLocs = locIds.OrderBy(x => x, StringComparer.Ordinal).ToList();
+                var selected = new RouteSelectionDraft(session.SessionId, expansionDepth, routes, orderedLocs, recipients);
                 var selectedProj = ctx.RouteService.QueryPrepared(prepared, selected, computePlanDigest: false);
                 if (!selectedProj.Validation.IsValid || selectedProj.Preview == null || !selectedProj.Preview.FinalizationValidation.IsValid)
                     return false;
+                // 若存在被图裁剪掉的冗余收费航道，说明更浅 BFS 层已以更少航道覆盖相同地点集，不生成含冗余航道的重复候选
+                if (selectedProj.Preview.PrunedRouteIds != null && selectedProj.Preview.PrunedRouteIds.Count > 0)
+                    return false;
 
                 var answer = new List<string> { commit };
-                foreach (string lid in locIds)
+                foreach (string lid in orderedLocs)
                     answer.Add(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, lid));
                 foreach (var r in recipients)
                     answer.Add(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, r.RouteId, r.ReceiverSubjectKey));
@@ -478,137 +655,127 @@ namespace YC.AI.Adapters
                     answer.Any(id => !candidateIdSet.Contains(id)))
                     return false;
 
-                string key = string.Join(",", locIds.OrderBy(x => x, StringComparer.Ordinal)) + "|" + string.Join(",", routes.OrderBy(x => x, StringComparer.Ordinal));
-                if (!emittedKeys.Add(key)) return false;
+                string canonicalKey = BuildCanonicalRouteBundleKey(orderedLocs, recipients);
+                if (!emittedKeys.Add(canonicalKey)) return false;
 
                 var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
                 cmd.OptionIds.AddRange(answer);
-                var summary = BuildMultiRouteSelectionSummary(view, session, locIds, recipients, ctx.PlayerId);
+                var summary = BuildMultiRouteSelectionSummary(view, session, orderedLocs, recipients, ctx.PlayerId, selectedProj.Preview.PaymentPlan);
+                string diag = isExact && prunedStates == 0 && prunedLocCombos == 0
+                    ? $"route_enum:exact(states={expandedStates})"
+                    : $"route_enum:approx(states={expandedStates},prunedStates={prunedStates},prunedLocs={prunedLocCombos})";
                 output.Add(new BotCandidate
                 {
-                    CandidateId = $"route_bundle:{tag}:{locIds.Count}locs_{routes.Count}tolls",
+                    CandidateId = "route_bundle:" + canonicalKey,
                     Category = "collect.route_select",
                     CommandKind = GameCommandKind.AnswerInteraction,
                     Command = cmd,
                     RequestId = request.InteractionId,
                     RequestKind = request.Kind,
-                    TargetId = locIds[0],
+                    TargetId = orderedLocs[0],
                     OptionIds = answer,
-                    EffectSummary = summary
+                    EffectSummary = summary,
+                    Diagnostic = diag
                 });
                 return true;
             }
 
-            var curRoutes = new List<string>();
-            var curRecipients = new List<RouteRecipientChoice>();
-            var baseDraft = new RouteSelectionDraft(session.SessionId, 0, curRoutes, Array.Empty<string>(), curRecipients);
-            var curProj = ctx.RouteService.QueryPrepared(prepared, baseDraft, computePlanDigest: false);
-            var curLocs = PickBestLocations(curProj, 0);
-            TryEmitBundle(curRoutes, curRecipients, 0, curLocs, "free");
+            // 确定性有界 BFS 展开：允许经过当步零收益桥，起始可用金券严格限定于 StartGoldVoucherAmount，保留不同收款人分支
+            int maxTolls = Math.Min(4, Math.Max(0, session.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher)));
+            const int MaxExpandedRouteStates = 72;
+            const int MaxEmittedBundles = 48;
 
-            int maxTolls = Math.Min(7, Math.Max(0, session.StartGoldVoucherAmount));
-            for (int depth = 1; depth <= maxTolls; depth++)
+            var visitedRouteStates = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<(List<string> Routes, List<RouteRecipientChoice> Recipients, int Depth)>();
+            queue.Enqueue((new List<string>(), new List<RouteRecipientChoice>(), 0));
+            visitedRouteStates.Add(string.Empty);
+
+            int expandedStates = 0;
+            int prunedStates = 0;
+            int totalPrunedLocCombos = 0;
+            bool anyApproxLoc = false;
+
+            while (queue.Count > 0)
             {
-                var curLocSet = new HashSet<string>(curLocs, StringComparer.Ordinal);
-                var frontier = (curProj.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>())
-                    .Where(r => r.IsFrontier && r.FreeReason == RouteFreeReason.None && r.CanAffordIfCharged && !curRoutes.Contains(r.RouteId))
+                if (expandedStates >= MaxExpandedRouteStates || output.Count >= MaxEmittedBundles)
+                {
+                    prunedStates += queue.Count;
+                    break;
+                }
+
+                var (routes, recipients, depth) = queue.Dequeue();
+                expandedStates++;
+
+                var draft = new RouteSelectionDraft(session.SessionId, depth, routes, Array.Empty<string>(), recipients);
+                var proj = ctx.RouteService.QueryPrepared(prepared, draft, computePlanDigest: false);
+                if (!proj.Validation.IsValid) continue;
+
+                var bestLocSets = EnumerateBestLocationBundlesForProjection(
+                    proj, routes.Count, recipients, out bool isExactLoc, out int prunedLocs);
+                if (!isExactLoc) anyApproxLoc = true;
+                totalPrunedLocCombos += prunedLocs;
+
+                for (int b = 0; b < bestLocSets.Count && output.Count < MaxEmittedBundles; b++)
+                {
+                    TryEmitBundle(routes, recipients, depth, bestLocSets[b], !anyApproxLoc && prunedStates == 0,
+                        expandedStates, prunedStates, totalPrunedLocCombos);
+                }
+
+                if (depth >= maxTolls) continue;
+
+                // 确定性顺序展开所有合法前沿收费航道（包含当步零收益桥），不再因存在正收益路而裁掉空桥
+                int availGold = proj.Budget?.AvailableSelectionGoldVoucherAmount ?? session.StartGoldVoucherAmount;
+                int provGold = proj.ProvisionalGoldVoucherAmount;
+                var frontier = (proj.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>())
+                    .Where(r => r.IsFrontier &&
+                                r.FreeReason == RouteFreeReason.None &&
+                                r.CanAffordIfCharged &&
+                                provGold + r.TollGoldVoucherAmount <= availGold &&
+                                !routes.Contains(r.RouteId))
+                    .OrderBy(r => r.RouteId, StringComparer.Ordinal)
                     .ToList();
-                if (frontier.Count == 0) break;
 
-                RouteSelectionRouteOption bestRoute = null;
-                RouteRecipientChoice bestRecipient = null;
-                RouteSelectionProjection bestProj = null;
-                List<string> bestLocs = null;
-                double bestGain = double.NegativeInfinity;
-                var zeroGainBridges = new List<(RouteSelectionRouteOption Route, RouteRecipientChoice Rec, List<string> TrialRoutes, List<RouteRecipientChoice> TrialRecs, RouteSelectionProjection TrialProj, List<string> TrialLocs)>();
-
+                int recipientLimit = depth == 0 ? 3 : (depth == 1 ? 2 : 1);
                 foreach (var route in frontier)
                 {
-                    var rec = SelectBestTollRecipient(view, ctx.MapQuery, ctx.PlayerId, route, r => candidateIdSet.Contains(
-                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)), oppScoreCache);
-                    if (rec == null) continue;
+                    var candRecs = SelectCandidateTollRecipients(
+                        view, ctx.MapQuery, ctx.PlayerId, route,
+                        r => candidateIdSet.Contains(RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)),
+                        oppScoreCache,
+                        maxRecipients: recipientLimit);
 
-                    var trialRoutes = new List<string>(curRoutes) { route.RouteId };
-                    var trialRecs = new List<RouteRecipientChoice>(curRecipients) { new RouteRecipientChoice(route.RouteId, rec.SubjectKey) };
-                    var trialDraft = new RouteSelectionDraft(session.SessionId, depth, trialRoutes, Array.Empty<string>(), trialRecs);
-                    var trialProj = ctx.RouteService.QueryPrepared(prepared, trialDraft, computePlanDigest: false);
-                    var trialLocs = PickBestLocations(trialProj, trialRoutes.Count);
-
-                    double addedVal = trialLocs.Where(l => !curLocSet.Contains(l)).Sum(EstimateLocationRawValue);
-                    if (addedVal <= 1e-6)
+                    foreach (var rec in candRecs)
                     {
-                        if (depth <= 2 && depth < maxTolls)
-                            zeroGainBridges.Add((route, new RouteRecipientChoice(route.RouteId, rec.SubjectKey), trialRoutes, trialRecs, trialProj, trialLocs));
-                        continue;
-                    }
-
-                    if (depth == 1)
-                    {
-                        TryEmitBundle(trialRoutes, trialRecs, depth, trialLocs, "hop1_" + route.RouteId);
-                    }
-
-                    if (addedVal > bestGain)
-                    {
-                        bestGain = addedVal;
-                        bestRoute = route;
-                        bestRecipient = new RouteRecipientChoice(route.RouteId, rec.SubjectKey);
-                        bestProj = trialProj;
-                        bestLocs = trialLocs;
+                        var nextRoutes = new List<string>(routes) { route.RouteId };
+                        var nextRecs = new List<RouteRecipientChoice>(recipients)
+                        {
+                            new RouteRecipientChoice(route.RouteId, rec.SubjectKey)
+                        };
+                        string stateKey = BuildCanonicalRouteBundleKey(Array.Empty<string>(), nextRecs);
+                        if (!visitedRouteStates.Add(stateKey)) continue;
+                        queue.Enqueue((nextRoutes, nextRecs, depth + 1));
                     }
                 }
-
-                if (bestRoute == null && zeroGainBridges.Count > 0)
-                {
-                    foreach (var br in zeroGainBridges.Take(4))
-                    {
-                        double bestSecondVal = 0.0;
-                        var nextFrontier = (br.TrialProj.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>())
-                            .Where(ro => ro.IsFrontier && ro.FreeReason == RouteFreeReason.None && ro.CanAffordIfCharged && !br.TrialRoutes.Contains(ro.RouteId))
-                            .Take(3)
-                            .ToList();
-                        foreach (var r2 in nextFrontier)
-                        {
-                            var rec2 = SelectBestTollRecipient(view, ctx.MapQuery, ctx.PlayerId, r2, r => candidateIdSet.Contains(
-                                RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, r2.RouteId, r.SubjectKey)), oppScoreCache);
-                            if (rec2 == null) continue;
-                            var t2Routes = new List<string>(br.TrialRoutes) { r2.RouteId };
-                            var t2Recs = new List<RouteRecipientChoice>(br.TrialRecs) { new RouteRecipientChoice(r2.RouteId, rec2.SubjectKey) };
-                            var t2Draft = new RouteSelectionDraft(session.SessionId, depth + 1, t2Routes, Array.Empty<string>(), t2Recs);
-                            var t2Proj = ctx.RouteService.QueryPrepared(prepared, t2Draft, computePlanDigest: false);
-                            var t2Locs = PickBestLocations(t2Proj, t2Routes.Count);
-                            double v2 = t2Locs.Where(l => !curLocSet.Contains(l)).Sum(EstimateLocationRawValue);
-                            if (v2 > bestSecondVal)
-                            {
-                                bestSecondVal = v2;
-                                if (v2 > 0)
-                                    TryEmitBundle(t2Routes, t2Recs, depth + 1, t2Locs, "bridge2_" + br.Route.RouteId + "_" + r2.RouteId);
-                            }
-                        }
-                        double bridgeScore = bestSecondVal * 0.45;
-                        if (bridgeScore > bestGain && bestSecondVal > 0)
-                        {
-                            bestGain = bridgeScore;
-                            bestRoute = br.Route;
-                            bestRecipient = br.Rec;
-                            bestProj = br.TrialProj;
-                            bestLocs = br.TrialLocs;
-                        }
-                    }
-                }
-
-                if (bestRoute == null || bestGain <= 1e-6) break;
-                if (depth >= 2 && bestGain < tollStepCost * 0.85) break;
-                curRoutes.Add(bestRoute.RouteId);
-                curRecipients.Add(bestRecipient);
-                curProj = bestProj;
-                curLocs = bestLocs;
-                TryEmitBundle(curRoutes, curRecipients, depth, curLocs, $"greedy_d{depth}");
             }
 
             if (output.Count == 0)
             {
                 EnumerateSingleLocationRouteTargets(ctx, prepared, session, binding, request, candidateIdSet, oppScoreCache, commit, output);
             }
+        }
+
+        private static long BinomialCapped(int n, int k, long cap)
+        {
+            if (k < 0 || k > n) return 0;
+            if (k == 0 || k == n) return 1;
+            if (k > n - k) k = n - k;
+            long res = 1;
+            for (int i = 1; i <= k; i++)
+            {
+                res = res * (n - k + i) / i;
+                if (res >= cap) return cap;
+            }
+            return res;
         }
 
         private static void EnumerateSingleLocationRouteTargets(
@@ -622,31 +789,37 @@ namespace YC.AI.Adapters
             string commit,
             List<BotCandidate> output)
         {
-            var seenLocations = new HashSet<string>(StringComparer.Ordinal);
+            var emittedKeys = new HashSet<string>(StringComparer.Ordinal);
             var visitedPaths = new HashSet<string>(StringComparer.Ordinal);
             var queue = new Queue<(List<string> Routes, List<RouteRecipientChoice> Recipients)>();
             queue.Enqueue((new List<string>(), new List<RouteRecipientChoice>()));
             visitedPaths.Add(string.Empty);
 
-            int maxDepth = Math.Min(3, Math.Max(0, session.StartGoldVoucherAmount));
+            int maxDepth = Math.Min(3, Math.Max(0, session.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher)));
             int exploredStates = 0;
 
-            while (queue.Count > 0 && exploredStates < 26)
+            while (queue.Count > 0 && exploredStates < 36)
             {
                 var (routes, recipients) = queue.Dequeue();
                 exploredStates++;
                 var draft = new RouteSelectionDraft(session.SessionId, routes.Count, routes, Array.Empty<string>(), recipients);
                 var projection = ctx.RouteService.QueryPrepared(prepared, draft, computePlanDigest: false);
 
-                foreach (var loc in projection.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
+                foreach (var loc in (projection.LocationOptions ?? Array.Empty<RouteSelectionLocationOption>())
+                    .OrderBy(l => l.LocationId, StringComparer.Ordinal))
                 {
-                    if ((!loc.IsReachableInOriginalDraft && !loc.IsFreeCollection) || !seenLocations.Add(loc.LocationId)) continue;
+                    if (!loc.IsReachableInOriginalDraft && !loc.IsFreeCollection) continue;
                     string locCandidate = RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.Location, loc.LocationId);
                     if (!candidateIdSet.Contains(locCandidate)) continue;
+
+                    string canonicalKey = BuildCanonicalRouteBundleKey(new[] { loc.LocationId }, recipients);
+                    if (!emittedKeys.Add(canonicalKey)) continue;
 
                     var selected = new RouteSelectionDraft(session.SessionId, routes.Count, routes, new[] { loc.LocationId }, recipients);
                     var selectedProj = ctx.RouteService.QueryPrepared(prepared, selected, computePlanDigest: false);
                     if (!selectedProj.Validation.IsValid || selectedProj.Preview == null || !selectedProj.Preview.FinalizationValidation.IsValid)
+                        continue;
+                    if (selectedProj.Preview.PrunedRouteIds != null && selectedProj.Preview.PrunedRouteIds.Count > 0)
                         continue;
 
                     var answer = new List<string> { commit, locCandidate };
@@ -658,10 +831,10 @@ namespace YC.AI.Adapters
 
                     var cmd = CandidateEvaluationContext.CreateBaseAnswerCommand(request, ctx.PlayerId);
                     cmd.OptionIds.AddRange(answer);
-                    var summary = BuildMultiRouteSelectionSummary(ctx.View, session, new[] { loc.LocationId }, recipients, ctx.PlayerId);
+                    var summary = BuildMultiRouteSelectionSummary(ctx.View, session, new[] { loc.LocationId }, recipients, ctx.PlayerId, selectedProj.Preview.PaymentPlan);
                     output.Add(new BotCandidate
                     {
-                        CandidateId = "route:" + loc.LocationId,
+                        CandidateId = "route:" + canonicalKey,
                         Category = session.Purpose == RouteSelectionPurpose.Exploration ? "explore.route_select" : "collect.route_select",
                         CommandKind = GameCommandKind.AnswerInteraction,
                         Command = cmd,
@@ -674,20 +847,27 @@ namespace YC.AI.Adapters
                 }
 
                 if (routes.Count >= maxDepth) continue;
-                foreach (var route in projection.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>())
+                int singleAvailGold = projection.Budget?.AvailableSelectionGoldVoucherAmount ?? session.StartGoldVoucherAmount;
+                int singleProvGold = projection.ProvisionalGoldVoucherAmount;
+                int recLimit = routes.Count == 0 ? 2 : 1;
+                foreach (var route in (projection.RouteOptions ?? Array.Empty<RouteSelectionRouteOption>())
+                    .OrderBy(r => r.RouteId, StringComparer.Ordinal))
                 {
-                    if (!route.IsFrontier || route.FreeReason != RouteFreeReason.None || !route.CanAffordIfCharged || routes.Contains(route.RouteId))
+                    if (!route.IsFrontier || route.FreeReason != RouteFreeReason.None || !route.CanAffordIfCharged ||
+                        singleProvGold + route.TollGoldVoucherAmount > singleAvailGold || routes.Contains(route.RouteId))
                         continue;
-                    var rec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, route, r => candidateIdSet.Contains(
-                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)), oppScoreCache);
-                    if (rec == null) continue;
+                    var candRecs = SelectCandidateTollRecipients(ctx.View, ctx.MapQuery, ctx.PlayerId, route, r => candidateIdSet.Contains(
+                        RouteSelectionAnswerCodec.Encode(binding.ScopeKey, RouteSelectionCandidateKind.RouteAndRecipient, route.RouteId, r.SubjectKey)),
+                        oppScoreCache, maxRecipients: recLimit);
 
-                    var nextRoutes = new List<string>(routes) { route.RouteId };
-                    string pathKey = string.Join(",", nextRoutes.OrderBy(x => x, StringComparer.Ordinal));
-                    if (!visitedPaths.Add(pathKey)) continue;
-
-                    var nextRecs = new List<RouteRecipientChoice>(recipients) { new RouteRecipientChoice(route.RouteId, rec.SubjectKey) };
-                    queue.Enqueue((nextRoutes, nextRecs));
+                    foreach (var rec in candRecs)
+                    {
+                        var nextRoutes = new List<string>(routes) { route.RouteId };
+                        var nextRecs = new List<RouteRecipientChoice>(recipients) { new RouteRecipientChoice(route.RouteId, rec.SubjectKey) };
+                        string pathKey = BuildCanonicalRouteBundleKey(Array.Empty<string>(), nextRecs);
+                        if (!visitedPaths.Add(pathKey)) continue;
+                        queue.Enqueue((nextRoutes, nextRecs));
+                    }
                 }
             }
         }
@@ -697,7 +877,8 @@ namespace YC.AI.Adapters
             RouteSelectionSession session,
             IReadOnlyList<string> locationIds,
             List<RouteRecipientChoice> recipients,
-            int selfPlayerId)
+            int selfPlayerId,
+            RouteTollPlan paymentPlan = null)
         {
             var summary = new CandidateEffectSummary
             {
@@ -715,15 +896,38 @@ namespace YC.AI.Adapters
                 }
             }
 
-            foreach (var rec in recipients)
+            if (paymentPlan?.Lines != null)
             {
-                summary.SelfDelta.GoldVoucher -= 1;
-                if (int.TryParse(rec.ReceiverSubjectKey.Replace("player:", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out int targetPid) &&
-                    targetPid > 0 && targetPid != selfPlayerId)
+                foreach (var line in paymentPlan.Lines)
                 {
-                    var impact = new DirectPlayerImpact { TargetPlayerId = targetPid };
-                    impact.TargetDelta.GoldVoucher += 1;
-                    summary.DirectPlayerImpacts.Add(impact);
+                    if (line == null || line.GoldVoucherAmount <= 0) continue;
+                    summary.SelfDelta.GoldVoucher -= line.GoldVoucherAmount;
+                    if (!string.IsNullOrEmpty(line.ReceiverSubjectKey) &&
+                        line.ReceiverSubjectKey.StartsWith("player:", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(line.ReceiverSubjectKey.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out int targetPid) &&
+                        targetPid > 0 && targetPid != selfPlayerId)
+                    {
+                        var impact = new DirectPlayerImpact { TargetPlayerId = targetPid };
+                        impact.TargetDelta.GoldVoucher += line.GoldVoucherAmount;
+                        summary.DirectPlayerImpacts.Add(impact);
+                    }
+                }
+            }
+            else if (recipients != null)
+            {
+                int unitToll = Math.Max(1, RouteTollService.RouteCostGoldVoucher);
+                foreach (var rec in recipients)
+                {
+                    summary.SelfDelta.GoldVoucher -= unitToll;
+                    if (!string.IsNullOrEmpty(rec.ReceiverSubjectKey) &&
+                        rec.ReceiverSubjectKey.StartsWith("player:", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(rec.ReceiverSubjectKey.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out int targetPid) &&
+                        targetPid > 0 && targetPid != selfPlayerId)
+                    {
+                        var impact = new DirectPlayerImpact { TargetPlayerId = targetPid };
+                        impact.TargetDelta.GoldVoucher += unitToll;
+                        summary.DirectPlayerImpacts.Add(impact);
+                    }
                 }
             }
 

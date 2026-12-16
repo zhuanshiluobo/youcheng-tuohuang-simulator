@@ -60,8 +60,10 @@ namespace NoMadCity.AiSim
                     return ValueProbeRunner.Run(opts);
                 case "self-test":
                     return AiSelfTestRunner.Run(opts);
+                case "refactor-test":
+                    return RefactorAcceptanceTests.Run(opts);
                 case "audit-architecture":
-                    return ArchitectureAudit.Run(GetStr(opts, "policy-config", null));
+                    return ArchitectureAudit.Run(GetStr(opts, "policy-config", null), GetBool(opts, "assert"));
                 case "audit-actions":
                     return RunAuditActions(opts);
                 case "export-profiles":
@@ -69,6 +71,15 @@ namespace NoMadCity.AiSim
                     string outPath = GetStr(opts, "out", "profiles.json");
                     File.WriteAllText(outPath, JsonConvert.SerializeObject(
                         ValueProfileFactory.CreateDefault(),
+                        Formatting.Indented,
+                        new Newtonsoft.Json.Converters.StringEnumConverter()));
+                    return 0;
+                }
+                case "export-param-manifest":
+                {
+                    string outPath = GetStr(opts, "out", "param_manifest.json");
+                    File.WriteAllText(outPath, JsonConvert.SerializeObject(
+                        BotConfigResolver.ExportParameterManifest(),
                         Formatting.Indented,
                         new Newtonsoft.Json.Converters.StringEnumConverter()));
                     return 0;
@@ -90,7 +101,9 @@ namespace NoMadCity.AiSim
             Console.WriteLine("  duel --candidate <policy-id> [--candidate-config <json>] [--baseline <policy-id>] [--mode core|enterprise|standard|entrepreneur] [--expansions ...] [--seeds 101,102,103] [--rotations 4] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  gauntlet --candidate <policy-id> [--candidate-config <json>] [--mode ...] [--expansions ...] [--seeds 201,202] [--parallel 4] [--in-process] [--out <json>]");
             Console.WriteLine("  quiz [--file tools/ai/benchmarks/key_positions.json] [--policy hard]");
-            Console.WriteLine("  audit-architecture [--policy-config infected-bundle.json]");
+            Console.WriteLine("  audit-architecture [--policy-config infected-bundle.json] [--assert]");
+            Console.WriteLine("  export-param-manifest [--out param_manifest.json]");
+            Console.WriteLine("  refactor-test");
             Console.WriteLine("  self-test");
             Console.WriteLine("  probe-values [--mode core|enterprise|enterprise_infected|entrepreneur] [--policy hard_mix] [--policy-config <json>] [--seeds 1001,1002] [--rounds 1,2,3,4,5,6,7,8] [--action-rounds 1,2] [--seats 1] [--probes all|...] [--parallel 4] [--out <json>]");
         }
@@ -188,171 +201,8 @@ namespace NoMadCity.AiSim
         {
             if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
             {
-                var root = JObject.Parse(File.ReadAllText(configPath));
-                bool inheritCalibratedBase = root["InheritCurrentBaseProfile"]?.Value<bool>() ?? true;
-                var profile = inheritCalibratedBase
-                    ? ValueProfileFactory.CreateRedZoneRouteProfile("yc.value_profile.tuned_overlay")
-                    : ValueProfileFactory.CreateDefault();
-                var vpToken = root["ValueProfile"];
-                if (vpToken != null)
-                {
-                    if (vpToken["ProfileVersion"] != null) profile.ProfileVersion = vpToken["ProfileVersion"].Value<string>();
-                    if (vpToken["OpponentHarmWeight"] != null) profile.OpponentHarmWeight = vpToken["OpponentHarmWeight"].Value<double>();
-                    if (vpToken["ActionOpportunityCostScale"] != null) profile.ActionOpportunityCostScale = vpToken["ActionOpportunityCostScale"].Value<double>();
-                    if (vpToken["RedZoneApproachPotential"] != null) profile.RedZoneApproachPotential = vpToken["RedZoneApproachPotential"].Value<double>();
-                    if (vpToken["RedZoneEntryBonus"] != null) profile.RedZoneEntryBonus = vpToken["RedZoneEntryBonus"].Value<double>();
-                    if (vpToken["CityMoveBaseBonus"] != null) profile.CityMoveBaseBonus = vpToken["CityMoveBaseBonus"].Value<double>();
-                    if (vpToken["UnrevealedCityMoveEventScale"] != null) profile.UnrevealedCityMoveEventScale = vpToken["UnrevealedCityMoveEventScale"].Value<double>();
-                    if (vpToken["HarvestSpatialScale"] != null) profile.HarvestSpatialScale = vpToken["HarvestSpatialScale"].Value<double>();
-                    if (vpToken["RegionControlScale"] != null) profile.RegionControlScale = vpToken["RegionControlScale"].Value<double>();
-                    if (vpToken["RegionEarlyWeight"] != null) profile.RegionEarlyWeight = vpToken["RegionEarlyWeight"].Value<double>();
-                    if (vpToken["RegionAbandonDeficit"] != null) profile.RegionAbandonDeficit = vpToken["RegionAbandonDeficit"].Value<double>();
-                    if (vpToken["RegionSafeLead"] != null) profile.RegionSafeLead = vpToken["RegionSafeLead"].Value<double>();
-                    if (vpToken["CityStyleGapScale"] != null) profile.CityStyleGapScale = vpToken["CityStyleGapScale"].Value<double>();
-                    if (vpToken["BuildFacilityBoardProgressBonus"] != null) profile.BuildFacilityBoardProgressBonus = vpToken["BuildFacilityBoardProgressBonus"].Value<double>();
-                    if (vpToken["SpecialActionScale"] != null) profile.SpecialActionScale = vpToken["SpecialActionScale"].Value<double>();
-                    if (vpToken["Ar1CharacterHoldThresholdScale"] != null) profile.Ar1CharacterHoldThresholdScale = vpToken["Ar1CharacterHoldThresholdScale"].Value<double>();
-                    if (vpToken["RoundConversionCurves"] is JObject curves)
-                    {
-                        foreach (var prop in curves.Properties())
-                        {
-                            if (!Enum.TryParse<AssetValueKind>(prop.Name, true, out var kind))
-                                throw new InvalidOperationException($"RoundConversionCurves 包含未知资产键 '{prop.Name}'。");
-                            if (!(prop.Value is JArray arr) || arr.Count != 8)
-                                throw new InvalidOperationException($"RoundConversionCurves['{prop.Name}'] 必须为长度 8 的数组。");
-                            profile.RoundConversionCurves[kind] = arr.Select(x => x.Value<double>()).ToArray();
-                        }
-                    }
-                    if (vpToken["EffectRoundCurves"] is JObject effCurves)
-                    {
-                        foreach (var prop in effCurves.Properties())
-                        {
-                            if (!(prop.Value is JArray arr) || arr.Count != 8)
-                                throw new InvalidOperationException($"EffectRoundCurves['{prop.Name}'] 必须为长度 8 的数组。");
-                            profile.EffectRoundCurves[prop.Name] = arr.Select(x => x.Value<double>()).ToArray();
-                        }
-                    }
-                    if (vpToken["StrategicTuning"] != null)
-                    {
-                        profile.StrategicTuning = vpToken["StrategicTuning"].ToObject<StrategicTuningParams>() ?? new StrategicTuningParams();
-                    }
-                    if (vpToken["FormulaTuning"] != null)
-                    {
-                        profile.FormulaTuning = vpToken["FormulaTuning"].ToObject<TacticalFormulaParams>() ?? new TacticalFormulaParams();
-                    }
-                    if (vpToken["SpecialMarkerCurves"] is JObject smCurves)
-                    {
-                        foreach (var prop in smCurves.Properties())
-                        {
-                            if (!(prop.Value is JArray arr) || arr.Count != 8)
-                                throw new InvalidOperationException($"SpecialMarkerCurves['{prop.Name}'] 必须为长度 8 的数组。");
-                            profile.SpecialMarkerValues[prop.Name] = new SpecialMarkerValueDefinition
-                            {
-                                MarkerDefinitionId = prop.Name,
-                                RoundValues = arr.Select(x => x.Value<double>()).ToArray(),
-                                IsCalibrated = true
-                            };
-                        }
-                    }
-                    if (vpToken["ClearEnvironmentProfiles"]?.Value<bool>() == true)
-                    {
-                        profile.EnvironmentProfiles.Clear();
-                    }
-                    if (vpToken["EnvironmentProfiles"] is JObject envProfiles)
-                    {
-                        foreach (var prop in envProfiles.Properties())
-                        {
-                            if (prop.Value is JObject envPatch)
-                            {
-                                if (profile.EnvironmentProfiles.TryGetValue(prop.Name, out var existingEnv) && existingEnv != null)
-                                {
-                                    JsonConvert.PopulateObject(envPatch.ToString(), existingEnv);
-                                    existingEnv.EnvironmentKey = prop.Name;
-                                }
-                                else
-                                {
-                                    var envObj = envPatch.ToObject<RuleEnvironmentProfile>();
-                                    if (envObj != null)
-                                    {
-                                        envObj.EnvironmentKey = prop.Name;
-                                        profile.EnvironmentProfiles[prop.Name] = envObj;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (vpToken["EntrepreneurProfiles"] is JObject entProfiles)
-                    {
-                        foreach (var prop in entProfiles.Properties())
-                        {
-                            if (prop.Value is JObject entPatch)
-                            {
-                                if (profile.EntrepreneurProfiles.TryGetValue(prop.Name, out var existingEnt) && existingEnt != null)
-                                {
-                                    JsonConvert.PopulateObject(entPatch.ToString(), existingEnt);
-                                    existingEnt.EntrepreneurId = prop.Name;
-                                }
-                                else
-                                {
-                                    var ep = entPatch.ToObject<EntrepreneurLayer3Params>();
-                                    if (ep != null)
-                                    {
-                                        ep.EntrepreneurId = prop.Name;
-                                        profile.EntrepreneurProfiles[prop.Name] = ep;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (vpToken["ReferencePrices"] is JObject refPrices)
-                    {
-                        foreach (var prop in refPrices.Properties())
-                        {
-                            if (Enum.TryParse<AssetValueKind>(prop.Name, true, out var kind) &&
-                                (prop.Value.Type == JTokenType.Float || prop.Value.Type == JTokenType.Integer))
-                            {
-                                profile.ReferencePrices[kind] = prop.Value.Value<double>();
-                            }
-                        }
-                    }
-                    if (vpToken["EffectReferenceValues"] is JObject effRefs)
-                    {
-                        foreach (var prop in effRefs.Properties())
-                        {
-                            double? val = null;
-                            if (prop.Value.Type == JTokenType.Float || prop.Value.Type == JTokenType.Integer)
-                                val = prop.Value.Value<double>();
-                            else if (prop.Value is JObject obj && obj["DefaultValue"] != null)
-                                val = obj["DefaultValue"].Value<double>();
-                            if (val.HasValue && !double.IsNaN(val.Value) && !double.IsInfinity(val.Value))
-                            {
-                                if (profile.EffectReferenceValues.TryGetValue(prop.Name, out var entry) && entry != null)
-                                {
-                                    entry.DefaultValue = val.Value;
-                                    entry.MinValue = Math.Min(entry.MinValue, val.Value);
-                                    entry.MaxValue = Math.Max(entry.MaxValue, val.Value);
-                                }
-                                else
-                                {
-                                    profile.EffectReferenceValues[prop.Name] = new EffectReferenceEntry
-                                    {
-                                        EffectKey = prop.Name,
-                                        DefaultValue = val.Value,
-                                        MinValue = val.Value,
-                                        MaxValue = val.Value
-                                    };
-                                }
-                            }
-                        }
-                    }
-                    ValueProfileFactory.ValidateProfile(profile);
-                }
-                var opts = BotDifficultyCatalog.CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto).ScoringOptions;
-                if (root["ScoringOptions"] != null)
-                {
-                    JsonConvert.PopulateObject(root["ScoringOptions"].ToString(), opts);
-                }
-                return new TacticalDecisionService(mapQuery, profile, opts, root["DifficultyId"]?.Value<string>() ?? "tuned");
+                var bundle = BotConfigResolver.LoadBundleFromJson(File.ReadAllText(configPath));
+                return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, bundle.DifficultyId ?? "tuned");
             }
 
             switch ((policyId ?? "random_baseline").Trim().ToLowerInvariant())

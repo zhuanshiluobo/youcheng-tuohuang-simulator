@@ -83,7 +83,76 @@ namespace YC.AI.Observation
                 }
             }
 
+            observation.Frame = BuildDecisionFrame(view, seatPlayerId, observation.OpenRequests);
             return observation;
+        }
+
+        public static DecisionFrame BuildDecisionFrame(
+            GameStateView view,
+            int observerPlayerId,
+            IReadOnlyList<InteractionView> openRequests = null)
+        {
+            if (view == null) throw new ArgumentNullException(nameof(view));
+            int maxRounds = view.MaxRounds > 0 ? view.MaxRounds : 8;
+            string primaryReqId = (openRequests != null && openRequests.Count > 0)
+                ? string.Join(",", openRequests.Where(r => r != null).Select(r => r.InteractionId).OrderBy(x => x, StringComparer.Ordinal))
+                : "main";
+            var frame = new DecisionFrame
+            {
+                GameId = view.GameId ?? string.Empty,
+                ObserverPlayerId = observerPlayerId,
+                ContentPackHash = view.ContentPackHash ?? string.Empty,
+                RuleConfiguration = view.RuleConfiguration,
+                StateRevision = view.StateRevision,
+                Round = view.Round,
+                MaxRounds = maxRounds,
+                Phase = view.Phase,
+                ActionRound = view.ActionRound,
+                WindowId = $"{view.GameId}|P{observerPlayerId}|R{view.Round}|{view.Phase}|AR{view.ActionRound}|rev{view.StateRevision}|{primaryReqId}"
+            };
+
+            if (view.Players != null)
+            {
+                for (int i = 0; i < view.Players.Count; i++)
+                {
+                    var p = view.Players[i];
+                    if (p == null) continue;
+                    bool isSelf = p.PlayerId == observerPlayerId;
+                    var res = p.Resources != null
+                        ? new ResourceSet
+                        {
+                            Originium = p.Resources.Originium,
+                            OriginiumShard = p.Resources.OriginiumShard,
+                            Iron = p.Resources.Iron,
+                            PureOriginium = p.Resources.PureOriginium,
+                            GoldVoucher = p.Resources.GoldVoucher
+                        }
+                        : new ResourceSet();
+
+                    var sf = new SeatFacts
+                    {
+                        PlayerId = p.PlayerId,
+                        IsSelf = isSelf,
+                        IsPublicOnly = !isSelf,
+                        Resources = res,
+                        LockedGoldVoucher = 0,
+                        InfluenceSupply = p.InfluenceSupply,
+                        Score = p.Score,
+                        CityLocationId = p.CityLocationId ?? string.Empty,
+                        HasMovedCityThisRound = p.HasMovedCityThisRound,
+                        ActionBudget = SeatActionBudgetFacts.FromPlayerView(
+                            p, view.Phase, view.Round, maxRounds, view.ActionRound, isSelf ? view : null)
+                    };
+                    if (!isSelf)
+                    {
+                        sf.UnknownFields.Add("private_hand_and_covered_cards");
+                        sf.UnknownFields.Add("unrevealed_enterprise_choices");
+                    }
+                    frame.SeatsByPlayerId[p.PlayerId] = sf;
+                }
+            }
+
+            return frame;
         }
     }
 }

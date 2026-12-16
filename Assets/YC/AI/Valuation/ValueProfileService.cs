@@ -204,12 +204,33 @@ namespace YC.AI.Valuation
                 }
             }
 
-            AccumulateAsset(AssetValueKind.Originium, delta.Originium);
-            AccumulateAsset(AssetValueKind.OriginiumShard, delta.OriginiumShard);
-            AccumulateAsset(AssetValueKind.Iron, delta.Iron);
-            AccumulateAsset(AssetValueKind.PureOriginium, delta.PureOriginium);
-            AccumulateAsset(AssetValueKind.GoldVoucher, delta.GoldVoucher);
-            AccumulateAsset(AssetValueKind.Score, delta.Score);
+            if (DynamicPricing != null && DynamicPricing.TryEvaluateTerminalConstrainedDelta(delta, this, out double constrainedVal))
+            {
+                if (isExchange)
+                {
+                    double baseSum = delta.Originium * GetBaseUnitPrice(AssetValueKind.Originium)
+                                   + delta.OriginiumShard * GetBaseUnitPrice(AssetValueKind.OriginiumShard)
+                                   + delta.Iron * GetBaseUnitPrice(AssetValueKind.Iron)
+                                   + delta.PureOriginium * GetBaseUnitPrice(AssetValueKind.PureOriginium)
+                                   + delta.GoldVoucher * GetBaseUnitPrice(AssetValueKind.GoldVoucher)
+                                   + delta.Score * GetBaseUnitPrice(AssetValueKind.Score);
+                    result.BaseNetValue += baseSum;
+                    result.ConversionDelta += constrainedVal - baseSum;
+                }
+                else
+                {
+                    result.BaseNetValue += constrainedVal;
+                }
+            }
+            else
+            {
+                AccumulateAsset(AssetValueKind.Originium, delta.Originium);
+                AccumulateAsset(AssetValueKind.OriginiumShard, delta.OriginiumShard);
+                AccumulateAsset(AssetValueKind.Iron, delta.Iron);
+                AccumulateAsset(AssetValueKind.PureOriginium, delta.PureOriginium);
+                AccumulateAsset(AssetValueKind.GoldVoucher, delta.GoldVoucher);
+                AccumulateAsset(AssetValueKind.Score, delta.Score);
+            }
 
             // 基础影响力与整体行动参考值（与子效果严格二选一；受第三层 EffectRoundCurves 回合调节，默认曲线为 0 时严格等于一层静态价）
             if (delta.ReplaceInfluenceCount != 0)

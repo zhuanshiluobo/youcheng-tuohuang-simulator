@@ -184,11 +184,9 @@ namespace YC.AI.Coordination
                 runtime.TurnMoveCityCostRejected = false;
             }
 
-            if (observation.OpenRequests.Count == 0 &&
-                runtime.OperationIntent != null &&
-                !string.IsNullOrEmpty(runtime.OperationIntent.RequestId))
+            if (runtime.OperationIntent != null && runtime.OperationIntent.IsActive)
             {
-                runtime.OperationIntent.Clear();
+                runtime.OperationIntent.ReconcileFromView(playerProjectedView, playerId, observation.OpenRequests);
             }
 
             // 自动同步 P4 交互账本（直接记账+去重）与 P5 长期上下文（按当前规则环境与席位企业家解析生效的第三层参数包）
@@ -212,24 +210,7 @@ namespace YC.AI.Coordination
                 tProf1 += Stopwatch.GetTimestamp() - tProf2Start;
             }
 
-            if (runtime.OperationIntent != null && runtime.OperationIntent.IsActive)
-            {
-                bool stale = observation.Round != runtime.OperationIntent.StartedRound ||
-                             (observation.OpenRequests.Count == 0 && observation.StateRevision != runtime.OperationIntent.StartedRevision);
-                if (!stale && observation.OpenRequests.Count > 0 && !string.IsNullOrEmpty(runtime.OperationIntent.SourceEffectId))
-                {
-                    bool anyMatching = observation.OpenRequests.Any(r => r != null && (
-                        r.OwnerEffectId == runtime.OperationIntent.SourceEffectId ||
-                        r.SourceNodeId == runtime.OperationIntent.SourceEffectId ||
-                        (!string.IsNullOrEmpty(runtime.OperationIntent.RequestId) && r.InteractionId == runtime.OperationIntent.RequestId)));
-                    if (!anyMatching)
-                        stale = true;
-                }
-                if (stale)
-                {
-                    runtime.OperationIntent.Clear();
-                }
-            }
+            // 操作进度已在决策前通过 ReconcileFromView 依据投影与收据核对，此处不再按粗糙 RequestId 盲清
 
             beforeDecision?.Invoke(runtime, observation);
 
@@ -248,14 +229,37 @@ namespace YC.AI.Coordination
             }
 
             List<BotCandidate> selectable;
+            var exclusions = new List<CandidateExclusionRecord>();
             if (observation.OpenRequests.Count == 0)
             {
-                selectable = candidates.Where(c =>
-                    c != null &&
-                    (candidateFilter == null || candidateFilter(c)) &&
-                    (!runtime.TurnMoveCityCostRejected || c.CommandKind != GameCommandKind.MoveCity) &&
-                    !IsMainWindowCandidateRejected(runtime, observation, c.CandidateId) &&
-                    (!runtime.TurnCandidateInvokeCounts.TryGetValue(c.CandidateId, out int cnt) || cnt < 6)).ToList();
+                selectable = new List<BotCandidate>(candidates.Count);
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var c = candidates[i];
+                    if (c == null) continue;
+                    if (candidateFilter != null && !candidateFilter(c))
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "external_filter" });
+                        continue;
+                    }
+                    if (runtime.TurnMoveCityCostRejected && c.CommandKind == GameCommandKind.MoveCity)
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "backoff:move_city_cost_rejected" });
+                        continue;
+                    }
+                    if (IsMainWindowCandidateRejected(runtime, observation, c.CandidateId))
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "backoff:rejected_in_window" });
+                        continue;
+                    }
+                    // 区分无进展循环与合法重复使用：仅当同类候选在当前窗口无实质状态跃迁重复次数过高时兜底拦截
+                    if (runtime.TurnCandidateInvokeCounts.TryGetValue(c.CandidateId, out int cnt) && cnt >= 12)
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "guard:repeat_loop_limit" });
+                        continue;
+                    }
+                    selectable.Add(c);
+                }
             }
             else
             {
@@ -267,13 +271,30 @@ namespace YC.AI.Coordination
                     r.PromptParameters?.Properties?.Any(p => p.Name == "canPay" && p.Value?.Kind == NormalizedValueKind.Boolean && !p.Value.BooleanValue) == true &&
                     r.PromptParameters?.Properties?.Any(p => p.Name == "canSubstitute" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true);
                 int maxInsertionCount = hasUnpayableSubstitutablePayment ? 3 : 1;
-                selectable = candidates.Where(c =>
-                    c != null &&
-                    (candidateFilter == null || candidateFilter(c)) &&
-                    !IsOpenRequestCandidateRejected(runtime, observation, c) &&
-                    (c.Category != "settlement.optional_insertion" ||
-                     !runtime.InteractionInsertionInvokeCounts.TryGetValue(BuildInsertionKey(c), out int cnt) ||
-                     cnt < maxInsertionCount)).ToList();
+                selectable = new List<BotCandidate>(candidates.Count);
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var c = candidates[i];
+                    if (c == null) continue;
+                    if (candidateFilter != null && !candidateFilter(c))
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "external_filter" });
+                        continue;
+                    }
+                    if (IsOpenRequestCandidateRejected(runtime, observation, c))
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "backoff:rejected_at_revision" });
+                        continue;
+                    }
+                    if (c.Category == "settlement.optional_insertion" &&
+                        runtime.InteractionInsertionInvokeCounts.TryGetValue(BuildInsertionKey(c), out int cnt) &&
+                        cnt >= maxInsertionCount)
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "guard:insertion_limit" });
+                        continue;
+                    }
+                    selectable.Add(c);
+                }
             }
             long tFilter1 = Stopwatch.GetTimestamp();
 
@@ -306,6 +327,30 @@ namespace YC.AI.Coordination
             var mintedCommand = GameCommandDto.FromCommand(selected.Command).ToCommand();
             mintedCommand.CommandId = $"bot-p{playerId}-r{observation.StateRevision}-n{++runtime.MintedCommandSequence}-{Guid.NewGuid():N}";
             long tMint1 = Stopwatch.GetTimestamp();
+
+            var budget = observation.ActionBudget;
+            string configFp = tacticalPolicy != null
+                ? tacticalPolicy.ComputeEffectiveConfigFingerprint(observation, runtime.StrategicContext)
+                : (runtime.Policy?.PolicyId ?? string.Empty);
+            if (observation.Frame != null)
+                observation.Frame.ConfigFingerprint = configFp;
+
+            chosenDecision.Diagnostic = new BotDecisionDiagnostic
+            {
+                ConfigFingerprint = configFp,
+                WindowId = observation.Frame?.WindowId ?? string.Empty,
+                RootOperationId = runtime.OperationIntent?.RootEffectId ?? string.Empty,
+                AvailableActionSummary = budget == null
+                    ? string.Empty
+                    : $"cur={budget.CurrentTotalAvailable},fut={budget.FutureRegularOpportunitiesThisRound},nonReg={budget.NonRegularOpportunities.Count}",
+                AllCandidateCount = candidates.Count,
+                SelectableCandidateCount = selectable.Count,
+                CandidateKeys = selectable.Select(c => c.CandidateId).OrderBy(k => k, StringComparer.Ordinal).ToList(),
+                ExcludedCandidates = exclusions,
+                ConfirmedSteps = runtime.OperationIntent?.ConfirmedReceipts?.Select(r => r.ReceiptId).ToList() ?? new List<string>(),
+                PendingCost = selected.KnownCost,
+                SubmittedCommandId = mintedCommand.CommandId
+            };
 
             prepared = new BotPreparedDecision
             {
@@ -361,6 +406,12 @@ namespace YC.AI.Coordination
             var observation = prepared.Observation;
             var selected = prepared.SelectedCandidate;
 
+            if (prepared.Decision?.Diagnostic != null)
+            {
+                prepared.Decision.Diagnostic.SubmissionAccepted = accepted;
+                prepared.Decision.Diagnostic.SubmissionError = accepted ? string.Empty : $"{errorCode}:{reason}";
+            }
+
             if (accepted)
             {
                 runtime.SubmittedCommands++;
@@ -375,7 +426,7 @@ namespace YC.AI.Coordination
                     runtime.InteractionInsertionInvokeCounts.TryGetValue(insKey, out int prev);
                     runtime.InteractionInsertionInvokeCounts[insKey] = prev + 1;
                 }
-                UpdateOperationIntentAfterCommit(runtime.OperationIntent, observation, selected);
+                UpdateOperationIntentAfterCommit(runtime.OperationIntent, observation, selected, prepared.MintedCommand?.CommandId);
                 traceRecorder?.Record(prepared.Decision);
                 return;
             }
@@ -646,7 +697,8 @@ namespace YC.AI.Coordination
         private static void UpdateOperationIntentAfterCommit(
             CurrentOperationIntent intent,
             BotObservation observation,
-            BotCandidate selected)
+            BotCandidate selected,
+            string commandId = "")
         {
             if (intent == null || selected == null) return;
             if (selected.Category == "end_action" || selected.Category == "collect_resource" ||
@@ -656,22 +708,33 @@ namespace YC.AI.Coordination
                 return;
             }
 
-            bool hasCommittedStep = selected.Category == "payment.choice" ||
-                                    selected.Category == "build_facility" ||
-                                    (selected.KnownCost != null && !selected.KnownCost.IsZero());
-            if (hasCommittedStep)
+            var reqView = string.IsNullOrEmpty(selected.RequestId) || observation?.OpenRequests == null
+                ? null
+                : observation.OpenRequests.FirstOrDefault(r => r != null && r.InteractionId == selected.RequestId);
+            string resolvedSourceEffect = !string.IsNullOrEmpty(reqView?.OwnerEffectId)
+                ? reqView.OwnerEffectId
+                : !string.IsNullOrEmpty(reqView?.SourceNodeId)
+                    ? reqView.SourceNodeId
+                    : selected.SourceId ?? string.Empty;
+            string resolvedRootEffect = CurrentOperationIntent.ResolveRootEffectId(observation?.View, resolvedSourceEffect);
+
+            bool hasPendingStep = selected.Category == "payment.choice" ||
+                                  selected.Category == "build_facility" ||
+                                  (selected.KnownCost != null && !selected.KnownCost.IsZero());
+            if (hasPendingStep)
             {
-                var reqView = string.IsNullOrEmpty(selected.RequestId) || observation?.OpenRequests == null
-                    ? null
-                    : observation.OpenRequests.FirstOrDefault(r => r != null && r.InteractionId == selected.RequestId);
-                string resolvedSourceEffect = !string.IsNullOrEmpty(reqView?.OwnerEffectId)
-                    ? reqView.OwnerEffectId
-                    : !string.IsNullOrEmpty(reqView?.SourceNodeId)
-                        ? reqView.SourceNodeId
-                        : selected.SourceId ?? string.Empty;
+                // 如果切换到了新的独立根操作，清空旧根操作的待核实与步骤记录，避免跨根操作串用
+                if (!string.IsNullOrEmpty(resolvedRootEffect) &&
+                    !string.IsNullOrEmpty(intent.RootEffectId) &&
+                    !string.Equals(intent.RootEffectId, resolvedRootEffect, StringComparison.Ordinal))
+                {
+                    intent.Clear();
+                }
 
                 if (string.IsNullOrEmpty(intent.OperationId))
-                    intent.OperationId = selected.CandidateId;
+                    intent.OperationId = !string.IsNullOrEmpty(resolvedRootEffect) ? resolvedRootEffect : selected.CandidateId;
+                if (!string.IsNullOrEmpty(resolvedRootEffect))
+                    intent.RootEffectId = resolvedRootEffect;
                 intent.RequestId = selected.RequestId ?? string.Empty;
                 if (!string.IsNullOrEmpty(resolvedSourceEffect))
                     intent.SourceEffectId = resolvedSourceEffect;
@@ -688,7 +751,17 @@ namespace YC.AI.Coordination
                 if (!string.IsNullOrEmpty(strippedKey) && !intent.SelectedSteps.Contains(strippedKey))
                     intent.SelectedSteps.Add(strippedKey);
 
-                intent.CommittedCost = selected.KnownCost ?? new AssetDelta();
+                // 主机接受命令只记为待核实步骤，绝不直接写入 CommittedCost/ConfirmedReceipts；待后续投影证明已支付后再晋升！
+                intent.PendingCommands.Add(new PendingOperationStep
+                {
+                    CommandId = commandId ?? string.Empty,
+                    RootEffectId = resolvedRootEffect ?? string.Empty,
+                    NodeEffectId = resolvedSourceEffect ?? string.Empty,
+                    RequestId = selected.RequestId ?? string.Empty,
+                    CandidateId = selected.CandidateId ?? string.Empty,
+                    SubmittedRevision = observation?.StateRevision ?? 0,
+                    ExpectedCost = selected.KnownCost ?? new AssetDelta()
+                });
                 intent.ExpectedSummary = selected.EffectSummary ?? new CandidateEffectSummary();
             }
             else if (observation != null && observation.OpenRequests.Count > 0 && intent.IsActive)

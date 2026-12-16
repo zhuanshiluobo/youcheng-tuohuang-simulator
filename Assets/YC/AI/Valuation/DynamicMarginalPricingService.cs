@@ -52,15 +52,135 @@ namespace YC.AI.Valuation
     /// </summary>
     public sealed class SeatDynamicPricingSnapshot
     {
+        public string GameId = string.Empty;
+        public int ObserverPlayerId;
         public int SeatPlayerId;
+        public string ContentPackHash = string.Empty;
+        public string ConfigFingerprint = string.Empty;
+        public int StateRevision;
         public int Round;
+        public int MaxRounds = 8;
         public GamePhase Phase;
         public int RemainingMainActionsInRound;
+        public SeatActionBudgetFacts ActionBudget;
+
+        /// <summary>
+        /// 处于最终回合且无剩余主行动的清算窗口（末轮采集/末轮收尾/终局计分）：
+        /// 超出可用收尾/快速出口的纯剩余资源直接按正式资源计分跨档清算，不给无条件零头奖励。
+        /// </summary>
+        public bool IsTerminalLiquidationWindow =>
+            Round >= (MaxRounds > 0 ? MaxRounds : 8) &&
+            RemainingMainActionsInRound <= 0 &&
+            (Phase == GamePhase.ResourceCollection ||
+             Phase == GamePhase.Cleanup ||
+             Phase == GamePhase.FinalScoring);
         public int InfluenceSupply;
         public double RemoveOwnTriggerBonusPerUse;
         public bool HasActivePersistentDoubleUse;
         public int SubstituteBasicTokenCount;
         public double PaymentSubstitutionMarkerValue;
+        public List<StructuredOutletSpec> StructuredOutlets = new List<StructuredOutletSpec>();
+
+        public bool HasActiveCleanupConstraintOutlets =>
+            IsTerminalLiquidationWindow &&
+            StructuredOutlets != null &&
+            StructuredOutlets.Any(o => o != null && o.IsCleanupOrQuick);
+
+        /// <summary>
+        /// 终局清算窗口且存在可用收尾/快速转换出口时，按联合约束求解器（固定费 + 合计费 + 互斥出口 + 剩余资源计分）
+        /// 精确计算整组资源变化 ΔV = V(after) - V(before)，避免各资源独立虚占同一出口或无条件零头失真。
+        /// </summary>
+        public bool TryEvaluateTerminalConstrainedDelta(AssetDelta delta, ValueProfileService vp, out double netValue)
+        {
+            netValue = 0.0;
+            if (!HasActiveCleanupConstraintOutlets || delta == null || vp == null)
+                return false;
+
+            double scorePrice = vp.GetBaseUnitPrice(AssetValueKind.Score);
+            var beforeInv = new ResourceSet
+            {
+                Originium = originiumCurve?.CurrentInventory ?? 0,
+                OriginiumShard = shardCurve?.CurrentInventory ?? 0,
+                Iron = ironCurve?.CurrentInventory ?? 0,
+                PureOriginium = pureOriginiumCurve?.CurrentInventory ?? 0,
+                GoldVoucher = goldCurve?.CurrentInventory ?? 0
+            };
+            var afterInv = new ResourceSet
+            {
+                Originium = Math.Max(0, beforeInv.Originium + delta.Originium),
+                OriginiumShard = Math.Max(0, beforeInv.OriginiumShard + delta.OriginiumShard),
+                Iron = Math.Max(0, beforeInv.Iron + delta.Iron),
+                PureOriginium = Math.Max(0, beforeInv.PureOriginium + delta.PureOriginium),
+                GoldVoucher = Math.Max(0, beforeInv.GoldVoucher + delta.GoldVoucher)
+            };
+
+            double EvalResidual(ResourceSet inv)
+            {
+                double v = 0.0;
+                double EvalCurve(ResourceMarginalCurve c, int qty)
+                {
+                    if (c == null || qty <= 0) return 0.0;
+                    if (c.Kind == AssetValueKind.GoldVoucher)
+                    {
+                        if (c.HasCustomEndgameRule && c.EndgameUnitsPerBatch > 0)
+                            return (qty / c.EndgameUnitsPerBatch) * c.EndgamePointsPerBatch * scorePrice + qty * 1e-4 * scorePrice;
+                        return qty * 1e-4 * scorePrice;
+                    }
+                    if (c.EndgameUnitsPerBatch <= 0) return 0.0;
+                    return (qty / c.EndgameUnitsPerBatch) * c.EndgamePointsPerBatch * scorePrice;
+                }
+                v += EvalCurve(originiumCurve, inv.Originium);
+                v += EvalCurve(shardCurve, inv.OriginiumShard);
+                v += EvalCurve(ironCurve, inv.Iron);
+                v += EvalCurve(pureOriginiumCurve, inv.PureOriginium);
+                v += EvalCurve(goldCurve, inv.GoldVoucher);
+                return v;
+            }
+
+            var opps = new List<ResourceUseOpportunity>();
+            for (int i = 0; i < StructuredOutlets.Count; i++)
+            {
+                var so = StructuredOutlets[i];
+                if (so == null || !so.IsCleanupOrQuick) continue;
+                opps.Add(new ResourceUseOpportunity
+                {
+                    OpportunityId = $"outlet:{i}:{so.SourceId}",
+                    SourceId = so.SourceId,
+                    FixedCost = so.FixedCost ?? new AssetDelta(),
+                    FlexibleTotalAmount = so.FlexibleTotalAmount,
+                    FlexibleAllowedKinds = so.FlexibleAllowedKinds ?? new List<AssetValueKind>(),
+                    MaxUses = Math.Max(1, so.MaxUses),
+                    OutputDelta = so.OutputDelta ?? new AssetDelta(),
+                    ExtraNonResourceOutputValue = Math.Max(0.0, so.DeliverableGrossValue - ((so.OutputDelta?.Score ?? 0) * scorePrice)),
+                    IsCleanupOrQuick = true
+                });
+            }
+
+            var beforeRes = ResourceConstraintSolver.Solve(beforeInv, opps, EvalResidual, scorePrice);
+            var afterRes = ResourceConstraintSolver.Solve(afterInv, opps, EvalResidual, scorePrice);
+            netValue = (afterRes.TotalOptimalValue - beforeRes.TotalOptimalValue) + delta.Score * scorePrice;
+            return true;
+        }
+
+        public bool MatchesWindowIdentity(
+            string gameId,
+            int observerPlayerId,
+            int seatPlayerId,
+            int round,
+            GamePhase phase,
+            int stateRevision,
+            string configFingerprint,
+            string contentPackHash = null)
+        {
+            return SeatPlayerId == seatPlayerId &&
+                   ObserverPlayerId == observerPlayerId &&
+                   Round == Math.Max(1, round) &&
+                   Phase == phase &&
+                   StateRevision == stateRevision &&
+                   string.Equals(GameId ?? string.Empty, gameId ?? string.Empty, StringComparison.Ordinal) &&
+                   string.Equals(ConfigFingerprint ?? string.Empty, configFingerprint ?? string.Empty, StringComparison.Ordinal) &&
+                   (contentPackHash == null || string.Equals(ContentPackHash ?? string.Empty, contentPackHash, StringComparison.Ordinal));
+        }
 
         private readonly ResourceMarginalCurve originiumCurve;
         private readonly ResourceMarginalCurve shardCurve;
@@ -234,6 +354,25 @@ namespace YC.AI.Valuation
             }
 
             // 5. R7-R8 终局阶梯凑整（6 铁 / 8 碎 / 9 岩 = 1VP，余金平局权重，或 P07 自定义倍率）
+            if (IsTerminalLiquidationWindow && u > curve.CleanupOrQuickOutletCap)
+            {
+                // 最终回合清算窗口（末轮采集/末轮收尾且无后续常规行动）：超出可用收尾/快速出口的部分严格按正式资源计分跨档计价，
+                // 撤掉无条件零头奖励；金券仅保留极小同分裁决权重，绝不压过任何整胜利分。
+                if (curve.Kind == AssetValueKind.GoldVoucher)
+                {
+                    if (curve.HasCustomEndgameRule && curve.EndgameUnitsPerBatch > 0)
+                    {
+                        double customBatch = curve.EndgamePointsPerBatch * scorePrice;
+                        return (u % curve.EndgameUnitsPerBatch == 0) ? customBatch : 1e-4 * scorePrice;
+                    }
+                    return 1e-4 * scorePrice;
+                }
+                int k = curve.EndgameUnitsPerBatch;
+                if (k <= 0) return 0.0;
+                double batchValue = curve.EndgamePointsPerBatch * scorePrice;
+                return (u % k == 0) ? batchValue : 0.0;
+            }
+
             if (round >= 7 && u > curve.CleanupOrQuickOutletCap)
             {
                 double stepVal = ComputeEndgameStepValue(curve, u, scorePrice, scoringCfg.TailFractionDiscount, scoringCfg.GoldVoucherTiebreakWeight);
@@ -242,7 +381,7 @@ namespace YC.AI.Valuation
                 {
                     if (RemainingMainActionsInRound <= 0)
                     {
-                        // R8 第二主行动已执行完毕或处于收尾：超出收尾/快速出口的剩余资源 100% 直接进入终局取整计分
+                        // R8 第二主行动已执行完毕但尚未进入清算窗口（如 AR2 刚行动完、还有采集）：高权重向终局阶梯收敛
                         wEnd = 1.0;
                     }
                     else if (RemainingMainActionsInRound == 1)
@@ -313,7 +452,10 @@ namespace YC.AI.Valuation
             if (view == null || playerId <= 0) return string.Empty;
             var sb = new StringBuilder(192);
             sb.Append(view.GameId ?? string.Empty).Append('|')
+              .Append(view.ContentPackHash ?? string.Empty).Append('|')
+              .Append(view.ViewerPlayerId).Append('|')
               .Append(Math.Max(1, view.Round)).Append('|')
+              .Append((int)view.Phase).Append('|')
               .Append(playerId).Append('|');
 
             var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
@@ -562,7 +704,7 @@ namespace YC.AI.Valuation
                                 ExtractConditionOutletsFromSpecs(
                                     clnSpecs, abId, isCleanupOrQuick: true, self?.InfluenceSupply ?? 10,
                                     view, playerId, r, staticVp, specAnalyzer, effectRegistry, previewState, overflowVal,
-                                    actionCostDiscount: 0.0, discountMultiplier: 1.0, plan.ResourceOutlets);
+                                    actionCostDiscount: 0.0, discountMultiplier: 1.0, plan.ResourceOutlets, plan.StructuredOutlets);
                             }
                         }
                     }
@@ -606,7 +748,7 @@ namespace YC.AI.Valuation
                                 ExtractConditionOutletsFromSpecs(
                                     srcSpecs, d.AbilityId, isCleanupOrQuick: true, self?.InfluenceSupply ?? 10,
                                     view, playerId, r, staticVp, specAnalyzer, effectRegistry, previewState, overflowVal,
-                                    actionCostDiscount: 0.0, discountMultiplier: 1.0, plan.ResourceOutlets);
+                                    actionCostDiscount: 0.0, discountMultiplier: 1.0, plan.ResourceOutlets, plan.StructuredOutlets);
                             }
                         }
                     }
@@ -649,7 +791,7 @@ namespace YC.AI.Valuation
                         ExtractConditionOutletsFromSpecs(
                             entSpecs, lvDef.AbilityId, isCleanupOrQuick: false, self?.InfluenceSupply ?? 10,
                             view, playerId, r, staticVp, specAnalyzer, effectRegistry, previewState, overflowVal,
-                            actionCostDiscount: overflowVal * 0.30, discountMultiplier: disc, plan.ResourceOutlets);
+                            actionCostDiscount: overflowVal * 0.30, discountMultiplier: disc, plan.ResourceOutlets, plan.StructuredOutlets);
                     }
                 }
             }
@@ -690,14 +832,14 @@ namespace YC.AI.Valuation
                                 var bodySum = specAnalyzer.AnalyzeSpecs(bodyList, view, playerId, r, staticVp,
                                     effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true, overflowActionValue: overflowVal, outerConsumesMainAction: true);
                                 double grossVal = EvaluatePositiveDeliverable(bodySum, staticVp, view, playerId, r, overflowVal) - overflowVal * 0.25;
-                                AddOutletsFromCostDelta(act.ActionId, costSum.SelfDelta, grossVal, isCleanupOrQuick: false, 1.0, staticVp, r, plan.ResourceOutlets);
+                                AddOutletsFromCostDelta(act.ActionId, costSum.SelfDelta, grossVal, isCleanupOrQuick: false, 1.0, staticVp, r, plan.ResourceOutlets, plan.StructuredOutlets, bodySum?.SelfDelta);
                             }
                             else if (bSpecs != null && bSpecs.Count > 0)
                             {
                                 ExtractConditionOutletsFromSpecs(
                                     bSpecs, act.ActionId, isCleanupOrQuick: false, self?.InfluenceSupply ?? 10,
                                     view, playerId, r, staticVp, specAnalyzer, effectRegistry, previewState, overflowVal,
-                                    actionCostDiscount: overflowVal * 0.25, discountMultiplier: 1.0, plan.ResourceOutlets);
+                                    actionCostDiscount: overflowVal * 0.25, discountMultiplier: 1.0, plan.ResourceOutlets, plan.StructuredOutlets);
                             }
                         }
                     }
@@ -760,18 +902,66 @@ namespace YC.AI.Valuation
             {
                 if (boardPlanCache.TryGetValue(cacheKey, out cachedPlan))
                     return true;
-                // 若复合 ProfileVersion 不同但同一盘面签名存在缓存，回退匹配盘面签名
-                string prefix = sig + "|";
-                foreach (var kv in boardPlanCache)
-                {
-                    if (kv.Key.StartsWith(prefix, StringComparison.Ordinal))
-                    {
-                        cachedPlan = kv.Value;
-                        return true;
-                    }
-                }
             }
             return false;
+        }
+
+        /// <summary>
+        /// 按目标席位公开事实构建独立动态定价快照，绝不复用行动者库存或私有引擎。
+        /// </summary>
+        public static ValueProfileService ForTarget(ValueProfileService actor, GameStateView view, int targetPlayerId)
+        {
+            if (actor == null) return new ValueProfileService();
+            var pricing = actor.DynamicPricing;
+            if (pricing == null || pricing.SeatPlayerId == targetPlayerId) return actor;
+            var target = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == targetPlayerId);
+            var basis = actor.WithoutDynamicPricing();
+            if (target?.Resources == null) return basis;
+            var targetBudget = SeatActionBudgetFacts.FromPlayerView(
+                target,
+                view?.Phase ?? pricing.Phase,
+                view?.Round ?? pricing.Round,
+                view?.MaxRounds ?? 8,
+                view?.ActionRound ?? 0,
+                view: null);
+            var obs = new BotObservation
+            {
+                GameId = view?.GameId ?? pricing.GameId,
+                ContentPackHash = view?.ContentPackHash ?? pricing.ContentPackHash,
+                StateRevision = view?.StateRevision ?? pricing.StateRevision,
+                SeatPlayerId = targetPlayerId,
+                Self = target,
+                Round = Math.Max(1, view?.Round ?? pricing.Round),
+                MaxRounds = view?.MaxRounds > 0 ? view.MaxRounds : 8,
+                Phase = view?.Phase ?? pricing.Phase,
+                ActionRound = view?.ActionRound ?? 0,
+                View = view,
+                Frame = new DecisionFrame
+                {
+                    GameId = view?.GameId ?? pricing.GameId,
+                    ObserverPlayerId = view?.ViewerPlayerId ?? pricing.ObserverPlayerId,
+                    ContentPackHash = view?.ContentPackHash ?? pricing.ContentPackHash,
+                    StateRevision = view?.StateRevision ?? pricing.StateRevision,
+                    Round = Math.Max(1, view?.Round ?? pricing.Round),
+                    MaxRounds = view?.MaxRounds > 0 ? view.MaxRounds : 8,
+                    Phase = view?.Phase ?? pricing.Phase,
+                    SeatsByPlayerId = new Dictionary<int, SeatFacts>
+                    {
+                        [targetPlayerId] = new SeatFacts
+                        {
+                            PlayerId = targetPlayerId,
+                            IsSelf = false,
+                            IsPublicOnly = true,
+                            Resources = target.Resources,
+                            InfluenceSupply = target.InfluenceSupply,
+                            Score = target.Score,
+                            CityLocationId = target.CityLocationId ?? string.Empty,
+                            ActionBudget = targetBudget
+                        }
+                    }
+                }
+            };
+            return basis.WithDynamicPricing(BuildSnapshotFromBoardPlan(basis, obs, null, null));
         }
 
         public static ValueProfileService BindObservation(
@@ -806,7 +996,12 @@ namespace YC.AI.Valuation
             var self = observation.Self;
             int round = Math.Max(1, observation.Round);
             var phase = observation.Phase;
-            int remMainActions = ComputeRemainingMainActionsInRound(phase, self?.ActedMainActionThisTurn ?? false);
+            var actionBudget = observation.ActionBudget
+                ?? SeatActionBudgetFacts.FromPlayerView(
+                    self, phase, round, observation.MaxRounds > 0 ? observation.MaxRounds : 8,
+                    observation.ActionRound,
+                    observation.View != null && observation.View.ViewerPlayerId == observation.SeatPlayerId ? observation.View : null);
+            int remMainActions = actionBudget.TotalRemainingMainActionsThisRound;
 
             double remOwnBonus = boardPlan?.ActiveRemoveOwnTriggerBonusPerUse
                                  ?? strategicContext?.ComboSynergy?.RemoveOwnTriggerBonusPerUse
@@ -954,7 +1149,7 @@ namespace YC.AI.Valuation
                     snapshot.PeekNextUnitMarginalValue(AssetValueKind.OriginiumShard, staticVp, round),
                     snapshot.PeekNextUnitMarginalValue(AssetValueKind.Iron, staticVp, round)));
 
-            return new SeatDynamicPricingSnapshot(
+            var finalSnapshot = new SeatDynamicPricingSnapshot(
                 observation.SeatPlayerId,
                 round,
                 phase,
@@ -969,6 +1164,18 @@ namespace YC.AI.Valuation
                 ironCurve,
                 goldCurve,
                 pureCurve);
+            finalSnapshot.GameId = observation.GameId ?? observation.View?.GameId ?? string.Empty;
+            finalSnapshot.ObserverPlayerId = observation.Frame?.ObserverPlayerId ?? observation.View?.ViewerPlayerId ?? observation.SeatPlayerId;
+            finalSnapshot.ContentPackHash = observation.ContentPackHash ?? observation.View?.ContentPackHash ?? string.Empty;
+            finalSnapshot.ConfigFingerprint = staticVp.Profile?.ProfileVersion ?? string.Empty;
+            finalSnapshot.StateRevision = observation.StateRevision;
+            finalSnapshot.MaxRounds = observation.MaxRounds > 0 ? observation.MaxRounds : (observation.View?.MaxRounds > 0 ? observation.View.MaxRounds : 8);
+            finalSnapshot.ActionBudget = actionBudget;
+            if (boardPlan?.StructuredOutlets != null && boardPlan.StructuredOutlets.Count > 0)
+            {
+                finalSnapshot.StructuredOutlets = new List<StructuredOutletSpec>(boardPlan.StructuredOutlets);
+            }
+            return finalSnapshot;
         }
 
         private static void ComputeNearSupplyFacilityDeficit(
@@ -1037,22 +1244,9 @@ namespace YC.AI.Valuation
             }
         }
 
-        private static int ComputeRemainingMainActionsInRound(GamePhase phase, bool actedMainActionThisTurn)
+        private static int ComputeRemainingMainActionsInRound(GamePhase phase, PlayerStateView self)
         {
-            switch (phase)
-            {
-                case GamePhase.Setup:
-                case GamePhase.Entrance:
-                case GamePhase.CharacterCover:
-                case GamePhase.ResourceCollection:
-                    return 2;
-                case GamePhase.ActionRound1:
-                    return actedMainActionThisTurn ? 1 : 2;
-                case GamePhase.ActionRound2:
-                    return actedMainActionThisTurn ? 0 : 1;
-                default:
-                    return 0;
-            }
+            return SeatActionBudgetFacts.FromPlayerView(self, phase, 1, 8, 0).TotalRemainingMainActionsThisRound;
         }
 
         private static void ExtractConditionOutletsFromSpecs(
@@ -1070,7 +1264,8 @@ namespace YC.AI.Valuation
             double overflowVal,
             double actionCostDiscount,
             double discountMultiplier,
-            List<DynamicResourceOutletSpec> output)
+            List<DynamicResourceOutletSpec> output,
+            List<StructuredOutletSpec> structuredOutput = null)
         {
             if (specs == null || specs.Count == 0 || output == null) return;
             for (int i = 0; i < specs.Count; i++)
@@ -1116,14 +1311,14 @@ namespace YC.AI.Valuation
                     double deliverable = EvaluatePositiveDeliverable(rightSum, staticVp, view, playerId, round, overflowVal) - actionCostDiscount;
                     if (deliverable > 0.5)
                     {
-                        AddOutletsFromLeftSpecsAndDelta(sourceId, leftSpecs, leftSum.SelfDelta, deliverable, isCleanupOrQuick, discountMultiplier, staticVp, round, output);
+                        AddOutletsFromLeftSpecsAndDelta(sourceId, leftSpecs, leftSum.SelfDelta, deliverable, isCleanupOrQuick, discountMultiplier, staticVp, round, output, structuredOutput, rightSum.SelfDelta);
                     }
                 }
 
                 if (sp.Children != null && sp.Children.Count > 0)
                 {
                     ExtractConditionOutletsFromSpecs(sp.Children, sourceId, isCleanupOrQuick, influenceSupply, view, playerId, round,
-                        staticVp, specAnalyzer, effectRegistry, previewState, overflowVal, actionCostDiscount, discountMultiplier, output);
+                        staticVp, specAnalyzer, effectRegistry, previewState, overflowVal, actionCostDiscount, discountMultiplier, output, structuredOutput);
                 }
             }
         }
@@ -1150,7 +1345,9 @@ namespace YC.AI.Valuation
             double discountMultiplier,
             ValueProfileService staticVp,
             int round,
-            List<DynamicResourceOutletSpec> output)
+            List<DynamicResourceOutletSpec> output,
+            List<StructuredOutletSpec> structuredOutput = null,
+            AssetDelta rightOutputDelta = null)
         {
             // 检查是否含复合动力系统类 flexible total 支付（allowedResourceTypes: ['Originium', 'Iron'], amount: 3, cost: { OriginiumShard: 1 }）
             if (leftSpecs != null)
@@ -1173,22 +1370,45 @@ namespace YC.AI.Valuation
                         int fixedShard = Math.Max(0, -costDelta.OriginiumShard);
                         int fixedOrig = Math.Max(0, -costDelta.Originium);
                         int fixedIron = Math.Max(0, -costDelta.Iron);
-                        int totalUnits = flexAmt + fixedShard + fixedOrig + fixedIron;
+                        int fixedGold = Math.Max(0, -costDelta.GoldVoucher);
+                        int totalUnits = flexAmt + fixedShard + fixedOrig + fixedIron + fixedGold;
                         if (totalUnits > 0 && allowedKinds.Count > 0)
                         {
+                            structuredOutput?.Add(new StructuredOutletSpec
+                            {
+                                SourceId = sourceId ?? string.Empty,
+                                FixedCost = new AssetDelta
+                                {
+                                    Originium = fixedOrig,
+                                    OriginiumShard = fixedShard,
+                                    Iron = fixedIron,
+                                    GoldVoucher = fixedGold
+                                },
+                                FlexibleTotalAmount = flexAmt,
+                                FlexibleAllowedKinds = new List<AssetValueKind>(allowedKinds),
+                                MaxUses = 1,
+                                OutputDelta = rightOutputDelta ?? new AssetDelta(),
+                                DeliverableGrossValue = deliverableVal * discountMultiplier,
+                                IsCleanupOrQuick = isCleanupOrQuick
+                            });
+
+                            // 仅在非清算曲线参考中保留完整 flexAmt 单色上限（实际合计争用由 StructuredOutlets + ResourceConstraintSolver 精确求解）
                             double unitShare = (deliverableVal / totalUnits) * 0.76 * discountMultiplier;
                             if (fixedShard > 0)
                                 EmitOutlet(sourceId, AssetValueKind.OriginiumShard, fixedShard, deliverableVal, unitShare * 1.15, isCleanupOrQuick, staticVp, round, output);
-                            int perFlexCap = Math.Max(1, (flexAmt + allowedKinds.Count - 1) / allowedKinds.Count);
+                            if (fixedOrig > 0)
+                                EmitOutlet(sourceId, AssetValueKind.Originium, fixedOrig, deliverableVal, unitShare * 1.15, isCleanupOrQuick, staticVp, round, output);
+                            if (fixedIron > 0)
+                                EmitOutlet(sourceId, AssetValueKind.Iron, fixedIron, deliverableVal, unitShare * 1.15, isCleanupOrQuick, staticVp, round, output);
                             foreach (var ak in allowedKinds)
-                                EmitOutlet(sourceId, ak, perFlexCap, deliverableVal, unitShare, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, ak, flexAmt, deliverableVal, unitShare, isCleanupOrQuick, staticVp, round, output);
                             return;
                         }
                     }
                 }
             }
 
-            AddOutletsFromCostDelta(sourceId, costDelta, deliverableVal, isCleanupOrQuick, discountMultiplier, staticVp, round, output);
+            AddOutletsFromCostDelta(sourceId, costDelta, deliverableVal, isCleanupOrQuick, discountMultiplier, staticVp, round, output, structuredOutput, rightOutputDelta);
         }
 
         private static void AddOutletsFromCostDelta(
@@ -1199,7 +1419,9 @@ namespace YC.AI.Valuation
             double discountMultiplier,
             ValueProfileService staticVp,
             int round,
-            List<DynamicResourceOutletSpec> output)
+            List<DynamicResourceOutletSpec> output,
+            List<StructuredOutletSpec> structuredOutput = null,
+            AssetDelta rightOutputDelta = null)
         {
             if (costDelta == null || deliverableVal <= 0.5) return;
             int cO = Math.Max(0, -costDelta.Originium);
@@ -1207,6 +1429,20 @@ namespace YC.AI.Valuation
             int cI = Math.Max(0, -costDelta.Iron);
             int cG = Math.Max(0, -costDelta.GoldVoucher);
             int totalBasic = cO + cS + cI;
+
+            if (totalBasic > 0 || cG > 0)
+            {
+                structuredOutput?.Add(new StructuredOutletSpec
+                {
+                    SourceId = sourceId ?? string.Empty,
+                    FixedCost = new AssetDelta { Originium = cO, OriginiumShard = cS, Iron = cI, GoldVoucher = cG },
+                    FlexibleTotalAmount = 0,
+                    MaxUses = 1,
+                    OutputDelta = rightOutputDelta ?? new AssetDelta(),
+                    DeliverableGrossValue = deliverableVal * discountMultiplier,
+                    IsCleanupOrQuick = isCleanupOrQuick
+                });
+            }
 
             if (totalBasic > 0 && cG == 0)
             {

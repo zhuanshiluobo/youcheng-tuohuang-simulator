@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using YC.AI.Config;
 using YC.AI.Contracts;
 using YC.AI.Coordination;
 using YC.AI.Tactical;
@@ -17,6 +18,7 @@ namespace YC.AI.Persistence
         public string DisplayName = string.Empty;
         public Dictionary<string, double> EffectValueOverrides = new Dictionary<string, double>(StringComparer.Ordinal);
         public string ValueProfileVersion = "yc.value_profile.l3_20261214";
+        public string ConfigFingerprint = string.Empty;
         public string StrategyVersion = "yc.strategy.v1";
         public int BotRngSeed;
         public ulong RandomState;
@@ -65,7 +67,11 @@ namespace YC.AI.Persistence
                     : (metaLookup != null ? metaLookup(kv.Key).Seed : kv.Key * 1009);
                 string route = cfg != null ? cfg.RouteStrategy.ToString().ToLowerInvariant() : "auto";
                 string displayName = cfg?.DisplayName ?? string.Empty;
-                string profileVersion = (rt.Policy as TacticalDecisionService)?.ValueProfile?.Profile?.ProfileVersion ?? "yc.value_profile.l3_20261214";
+                var tac = rt.Policy as TacticalDecisionService;
+                string profileVersion = tac?.ValueProfile?.Profile?.ProfileVersion ?? "yc.value_profile.l3_20261214";
+                string configFingerprint = tac != null
+                    ? BotConfigResolver.ComputeConfigFingerprint(tac.ValueProfile?.Profile, tac.Options, string.Empty, tac.Version, tac.PolicyId)
+                    : (rt.Policy?.PolicyId ?? string.Empty);
                 var overrides = cfg?.EffectValueOverrides != null && cfg.EffectValueOverrides.Count > 0
                     ? new Dictionary<string, double>(cfg.EffectValueOverrides, StringComparer.Ordinal)
                     : new Dictionary<string, double>(StringComparer.Ordinal);
@@ -79,6 +85,7 @@ namespace YC.AI.Persistence
                     DisplayName = displayName,
                     EffectValueOverrides = overrides,
                     ValueProfileVersion = profileVersion,
+                    ConfigFingerprint = configFingerprint,
                     StrategyVersion = rt.StrategicContext?.StrategyVersion ?? "yc.strategy.v1",
                     BotRngSeed = seed,
                     RandomState = rt.BotRandom?.State ?? 0UL,
@@ -125,9 +132,18 @@ namespace YC.AI.Persistence
             if (snapshot.OperationIntent != null)
             {
                 runtime.OperationIntent = snapshot.OperationIntent;
+                if (runtime.OperationIntent.ConfirmedReceipts == null)
+                    runtime.OperationIntent.ConfirmedReceipts = new List<ConfirmedPaymentReceipt>();
+                if (runtime.OperationIntent.PendingCommands == null)
+                    runtime.OperationIntent.PendingCommands = new List<PendingOperationStep>();
                 if (restoredStateRevision.HasValue && runtime.OperationIntent.StartedRevision > restoredStateRevision.Value)
                 {
                     runtime.OperationIntent.Clear();
+                }
+                else if (restoredStateRevision.HasValue)
+                {
+                    runtime.OperationIntent.ConfirmedReceipts.RemoveAll(r => r == null || r.ConfirmedAtRevision > restoredStateRevision.Value);
+                    runtime.OperationIntent.PendingCommands.RemoveAll(p => p == null || p.SubmittedRevision > restoredStateRevision.Value);
                 }
             }
             if (snapshot.Ledger != null)

@@ -273,6 +273,37 @@ namespace YC.AI.Contracts
     }
 
     [Serializable]
+    public sealed class StrategicGoalHypothesis
+    {
+        public string GoalKey = string.Empty;
+        public string Category = string.Empty; // city_style | enterprise | role_engine | resource_outlet
+        public string DefinitionId = string.Empty;
+        public int FinalTargetCount = 1;
+        public int CompletedCount;
+        public string NextStep = string.Empty;
+        public int MissingCells;
+        public int LatestUsefulRound = 8;
+        public bool IsFeasible = true;
+        public double ExpectedMarginalValue;
+        public List<int> RequiredBoardSlots = new List<int>();
+        public List<string> ExclusiveInstanceIds = new List<string>();
+        public List<string> InvalidationConditions = new List<string>();
+    }
+
+    [Serializable]
+    public sealed class StructuredOutletSpec
+    {
+        public string SourceId = string.Empty;
+        public AssetDelta FixedCost = new AssetDelta();
+        public int FlexibleTotalAmount;
+        public List<AssetValueKind> FlexibleAllowedKinds = new List<AssetValueKind>();
+        public int MaxUses = 1;
+        public AssetDelta OutputDelta = new AssetDelta();
+        public double DeliverableGrossValue;
+        public bool IsCleanupOrQuick;
+    }
+
+    [Serializable]
     public sealed class DynamicBoardEnginePlan
     {
         public string BoardSignature = string.Empty;
@@ -281,6 +312,7 @@ namespace YC.AI.Contracts
         public int SubstituteBasicTokenCount;
         public List<string> PaymentSubstitutionCardDefIds = new List<string>();
         public List<DynamicResourceOutletSpec> ResourceOutlets = new List<DynamicResourceOutletSpec>();
+        public List<StructuredOutletSpec> StructuredOutlets = new List<StructuredOutletSpec>();
         public bool HasCustomResourceScoringProfile;
         public List<CustomResourceScoringEntry> CustomResourceScoringEntries = new List<CustomResourceScoringEntry>();
         public int NearBuildOriginiumTarget;
@@ -321,6 +353,9 @@ namespace YC.AI.Contracts
         public List<EnterpriseComboEvaluation> EnterpriseComboScores = new List<EnterpriseComboEvaluation>();
         public StyleDirectionPlan PrimaryStyleDirection;
         public StyleDirectionPlan BackupStyleDirection;
+        public List<StrategicGoalHypothesis> ActiveGoals = new List<StrategicGoalHypothesis>();
+        public Dictionary<string, double> BaseRolePreferences = new Dictionary<string, double>(StringComparer.Ordinal);
+        public Dictionary<string, double> SynergyRolePreferences = new Dictionary<string, double>(StringComparer.Ordinal);
         public Dictionary<string, double> RolePreferences = new Dictionary<string, double>(StringComparer.Ordinal);
         public List<string> SynergyTags = new List<string>();
         public List<StrategicValueAdjustment> ValueAdjustments = new List<StrategicValueAdjustment>();
