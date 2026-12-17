@@ -648,9 +648,16 @@ namespace YC.AI.Tactical
 
             if (view.Map?.Facilities != null)
             {
+                // 同一槽位若存在叠放设施，按槽位仅保留顶层（最后出现）设施，避免被覆盖的底层颜色继续参与匹配
+                var topBySlot = new Dictionary<int, FacilityPlacementView>();
                 foreach (var f in view.Map.Facilities)
                 {
-                    if (f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
+                    if (f == null || f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
+                    topBySlot[f.CityBoardSlotIndex] = f;
+                }
+                foreach (var kv in topBySlot)
+                {
+                    var f = kv.Value;
                     // 若新落子叠放在该槽位，原槽位顶层设施被覆盖，不与新设施同时参与匹配
                     if (extraSlotIndex >= 0 && f.CityBoardSlotIndex == extraSlotIndex) continue;
 
@@ -800,12 +807,13 @@ namespace YC.AI.Tactical
             public double OpportunityCostDelta;
             public List<string> RemainingReachableStyleIds = new List<string>();
             public List<int> ConsumedSlots = new List<int>();
+            public List<string> ConsumedInstanceIds = new List<string>();
             public bool RequiresUnavailableBuild;
         }
 
         /// <summary>
         /// 统一约束下比较同一批设施可拼的互斥样式方案（T10 / 正式评分接入）：
-        /// 1. 同一设施实例不可二次使用；
+        /// 1. 同一设施实例不可二次使用（同时按实际 ContentInstanceId 与无编号槽位更新占用）；
         /// 2. 立即宣告某样式时，扣除其占用实例后再计算剩余实例的替代布局与剩余可达样式集合；
         /// 3. 计算消耗该批设施对所有竞争样式（含另一立即可宣样式或可补建到达的更高分样式）造成的精确机会成本 ForegoneAlternativeValue；
         /// 4. 无可用建设机会时彻底删除依赖补格的样式价值（不将不可达高分当损失，也不双计互斥样式）。
@@ -847,6 +855,7 @@ namespace YC.AI.Tactical
                 GameState stateProbe,
                 GameStateView viewRef,
                 HashSet<int> excludedSlots,
+                HashSet<string> excludedInstanceIds,
                 CityStyleDefinition styleDef,
                 out bool isImmediate,
                 out int missingCells,
@@ -865,7 +874,7 @@ namespace YC.AI.Tactical
                 }
 
                 isImmediate = false;
-                placementOut = FindBestPatternPlacementWithExcludedSlots(viewRef, playerId, styleDef, effectiveDefs, allowOverlay, excludedSlots);
+                placementOut = FindBestPatternPlacementWithExcludedSlots(viewRef, playerId, styleDef, effectiveDefs, allowOverlay, excludedSlots, excludedInstanceIds);
                 missingCells = placementOut != null ? placementOut.Missing : 99;
                 bool blocked = placementOut == null || (!allowOverlay && placementOut.BlockedSlots > 0);
                 bool enoughBuilds = remainingBuildOpportunities >= missingCells && missingCells > 0;
@@ -885,14 +894,14 @@ namespace YC.AI.Tactical
                     continue;
                 defsById[def.CityStyleId] = def;
                 double baseVal = EvaluateStyleReachableValue(
-                    probeState, view, usedSlots, def,
+                    probeState, view, usedSlots, usedInstanceIds, def,
                     out _, out _, out _, out var m, out var p);
                 baseReachableVal[def.CityStyleId] = baseVal;
                 if (m != null) baseMatchById[def.CityStyleId] = m;
                 if (p != null) basePlacementById[def.CityStyleId] = p;
             }
 
-            // 第二遍：逐一计算选择该样式（消耗其占用槽位）后，其余样式的剩余可达集合与被挤掉的精确机会成本
+            // 第二遍：逐一计算选择该样式（消耗其占用实例与槽位）后，其余样式的剩余可达集合与被挤掉的精确机会成本
             foreach (var kv in defsById.OrderBy(x => x.Key, StringComparer.Ordinal))
             {
                 var def = kv.Value;
@@ -912,8 +921,21 @@ namespace YC.AI.Tactical
                         : new List<int>();
 
                     var afterUsedSlots = new HashSet<int>(usedSlots);
-                    foreach (int s in eval.ConsumedSlots) afterUsedSlots.Add(s);
-                    var afterState = BuildLightweightProbeState(view, playerId, afterUsedSlots, usedInstanceIds, null, -1, effectiveDefs);
+                    var afterUsedInstanceIds = new HashSet<string>(usedInstanceIds, StringComparer.Ordinal);
+                    foreach (int s in eval.ConsumedSlots)
+                    {
+                        var matchedFac = probeState.Map.Facilities.FirstOrDefault(f =>
+                            f != null && f.PlayerId == playerId && f.CityBoardSlotIndex == s);
+                        if (matchedFac != null && !string.IsNullOrEmpty(matchedFac.ContentInstanceId))
+                        {
+                            eval.ConsumedInstanceIds.Add(matchedFac.ContentInstanceId);
+                            afterUsedInstanceIds.Add(matchedFac.ContentInstanceId);
+                        }
+                        afterUsedSlots.Add(s);
+                    }
+                    eval.ConsumedInstanceIds.Sort(StringComparer.Ordinal);
+
+                    var afterState = BuildLightweightProbeState(view, playerId, afterUsedSlots, afterUsedInstanceIds, null, -1, effectiveDefs);
 
                     double bestAltImmediate = 0.0;
                     string worstForegoneId = string.Empty;
@@ -927,7 +949,7 @@ namespace YC.AI.Tactical
 
                         double beforeOther = baseReachableVal.TryGetValue(otherDef.CityStyleId, out double bv) ? bv : 0.0;
                         double afterOther = EvaluateStyleReachableValue(
-                            afterState, view, afterUsedSlots, otherDef,
+                            afterState, view, afterUsedSlots, afterUsedInstanceIds, otherDef,
                             out bool afterImm, out _, out bool afterUnavail, out _, out _);
 
                         if (!afterUnavail && afterOther > 1e-6)
@@ -953,14 +975,13 @@ namespace YC.AI.Tactical
                     eval.NetOpportunityValue = eval.DirectScoreValue + bestAltImmediate;
                     eval.ForegoneAlternativeStyleId = worstForegoneId;
                     eval.ForegoneAlternativeValue = worstForegoneLoss;
-                    // 若存在被挤掉的替代样式，其净机会成本 = max(0, 被放弃替代样式损失 - 本样式未损失的并行余值)，由调用方结合直分比较
                     eval.OpportunityCostDelta = -worstForegoneLoss;
                 }
                 else
                 {
                     var placement = basePlacementById.TryGetValue(def.CityStyleId, out var bp)
                         ? bp
-                        : FindBestPatternPlacementWithExcludedSlots(view, playerId, def, effectiveDefs, allowOverlay, usedSlots);
+                        : FindBestPatternPlacementWithExcludedSlots(view, playerId, def, effectiveDefs, allowOverlay, usedSlots, usedInstanceIds);
                     eval.ImmediateReady = false;
                     eval.MissingCells = placement != null ? placement.Missing : 99;
                     bool blocked = placement == null || (!allowOverlay && placement.BlockedSlots > 0);
@@ -989,24 +1010,37 @@ namespace YC.AI.Tactical
             CityStyleDefinition style,
             GameContentDefinitions contentDefs,
             bool allowOverlay,
-            HashSet<int> extraExcludedSlots)
+            HashSet<int> extraExcludedSlots,
+            HashSet<string> extraExcludedInstanceIds = null)
         {
-            if (extraExcludedSlots == null || extraExcludedSlots.Count == 0)
+            if ((extraExcludedSlots == null || extraExcludedSlots.Count == 0) &&
+                (extraExcludedInstanceIds == null || extraExcludedInstanceIds.Count == 0))
                 return FindBestPatternPlacement(view, playerId, style, contentDefs, allowOverlay);
 
-            // 构造轻量视图副本，将已被宣告消耗的槽位加入已用集合，确保 FindBestPatternPlacement 严格排除它们
+            // 构造轻量视图副本：将本次宣告消耗的实例所在槽位统一并入已用槽位集合，确保 FindBestPatternPlacement 严格排除它们
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
             if (self == null) return new PatternPlacementMatch { Missing = 99 };
 
-            var mergedUsed = new List<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
-            foreach (int s in extraExcludedSlots)
+            var mergedUsed = new HashSet<int>(self.CityStyleUsedSlotIndexes ?? new List<int>());
+            if (extraExcludedSlots != null)
             {
-                if (!mergedUsed.Contains(s)) mergedUsed.Add(s);
+                foreach (int s in extraExcludedSlots) mergedUsed.Add(s);
+            }
+            if (extraExcludedInstanceIds != null && extraExcludedInstanceIds.Count > 0 && view?.Map?.Facilities != null)
+            {
+                foreach (var f in view.Map.Facilities)
+                {
+                    if (f != null && f.PlayerId == playerId && f.CityBoardSlotIndex >= 0 &&
+                        !string.IsNullOrEmpty(f.ContentInstanceId) && extraExcludedInstanceIds.Contains(f.ContentInstanceId))
+                    {
+                        mergedUsed.Add(f.CityBoardSlotIndex);
+                    }
+                }
             }
             var clonedSelf = new PlayerStateView
             {
                 PlayerId = self.PlayerId,
-                CityStyleUsedSlotIndexes = mergedUsed,
+                CityStyleUsedSlotIndexes = mergedUsed.ToList(),
                 DeclaredCityStyles = self.DeclaredCityStyles
             };
             var lightView = new GameStateView

@@ -1695,8 +1695,8 @@ def sync_specs_with_param_manifest(
     env: dict[str, str],
     cwd: str,
     tmp_dir: Path | None = None,
-) -> tuple[list[tuple[str, float, float, float, float]], int]:
-    """从 C# BotConfigResolver 导出的唯一参数清单同步搜索边界，避免 Python 参数表与 C# 清单漂移。"""
+) -> tuple[list[tuple[str, float, float, float, float]], dict[str, Any]]:
+    """从 C# BotConfigResolver 导出的唯一参数清单同步搜索边界，并显式报告未映射字段与边界冲突。"""
     import tempfile
     out_file = (tmp_dir / "_param_manifest_sync.json") if tmp_dir is not None else Path(tempfile.gettempdir()) / f"yc_param_manifest_{os.getpid()}.json"
     try:
@@ -1708,8 +1708,14 @@ def sync_specs_with_param_manifest(
             text=True,
         )
         if proc.returncode != 0 or not out_file.exists():
-            return specs, 0
-        doc = json.loads(out_file.read_text(encoding="utf-8"))
+            return specs, {
+                "synced": 0,
+                "mapped_count": 0,
+                "total_specs": len(specs),
+                "unmapped_keys": [k for k, *_ in specs],
+                "bound_conflicts": [],
+            }
+        doc = json.loads(out_file.read_text(encoding="utf-8-sig"))
     finally:
         out_file.unlink(missing_ok=True)
     manifest_map = {
@@ -1718,20 +1724,159 @@ def sync_specs_with_param_manifest(
         if isinstance(p, dict) and p.get("Key")
     }
     synced = 0
+    mapped_count = 0
+    unmapped_keys: list[str] = []
+    bound_conflicts: list[dict[str, Any]] = []
     updated: list[tuple[str, float, float, float, float]] = []
     for k, default, lo, hi, span in specs:
         mp = manifest_map.get(k)
         if mp is not None:
+            mapped_count += 1
             m_lo = float(mp.get("SearchMin", lo))
             m_hi = float(mp.get("SearchMax", hi))
-            new_lo = min(lo, m_lo)
-            new_hi = max(hi, m_hi)
+            legal_lo = float(mp.get("LegalMin", m_lo))
+            legal_hi = float(mp.get("LegalMax", m_hi))
+            if lo < legal_lo - 1e-9 or hi > legal_hi + 1e-9 or abs(m_lo - lo) > 1e-9 or abs(m_hi - hi) > 1e-9:
+                bound_conflicts.append({
+                    "key": k,
+                    "py_bounds": [lo, hi],
+                    "manifest_search": [m_lo, m_hi],
+                    "manifest_legal": [legal_lo, legal_hi],
+                })
+            new_lo = max(legal_lo, min(lo, m_lo))
+            new_hi = min(legal_hi, max(hi, m_hi))
             if abs(new_lo - lo) > 1e-9 or abs(new_hi - hi) > 1e-9:
                 synced += 1
             updated.append((k, default, new_lo, new_hi, span))
         else:
+            unmapped_keys.append(k)
             updated.append((k, default, lo, hi, span))
-    return updated, synced
+    return updated, {
+        "synced": synced,
+        "mapped_count": mapped_count,
+        "total_specs": len(specs),
+        "manifest_total": len(manifest_map),
+        "unmapped_keys": unmapped_keys,
+        "bound_conflicts": bound_conflicts,
+    }
+
+
+def _wilson_ci_95(successes: float, total: int) -> tuple[float, float]:
+    if total <= 0:
+        return (0.0, 0.0)
+    p = max(0.0, min(1.0, successes / total))
+    z = 1.959963984540054
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    half = (z / denom) * math.sqrt(max(0.0, (p * (1.0 - p) + z2 / (4.0 * total)) / total))
+    return (round(max(0.0, center - half), 4), round(min(1.0, center + half), 4))
+
+
+def evaluate_fixed_opponent_seat_rotation(
+    tag: str,
+    mode: str,
+    cand_vec: dict[str, float],
+    fixed_opp_vec: dict[str, float],
+    seeds: list[int],
+    work_dir: Path,
+    sim_cmd: list[str],
+    env: dict[str, str],
+    cwd: str,
+    governor: BuildQueueAwareCpuGovernor,
+    err_dir: Path,
+    hard_errors: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """固定对手 + 同种子全 4 席位轮换（1 候选 vs 3 固定基线）：
+    严格消除对手变化与席位先后手偏差，输出完整率、个人胜利份额（含 95% Wilson CI）、分差不确定性、P50/P95 耗时及失败清单。
+    """
+    rdir = work_dir / f"fixed_rot_{tag}"
+    rdir.mkdir(parents=True, exist_ok=True)
+    cfg_cand = rdir / "candidate.json"
+    cfg_opp = rdir / "fixed_opponent.json"
+    cfg_cand.write_text(json.dumps(build_highdim_bundle(mode, cand_vec, f"{tag}_cand"), ensure_ascii=False), encoding="utf-8")
+    cfg_opp.write_text(json.dumps(build_highdim_bundle(mode, fixed_opp_vec, f"{tag}_fixed_opp"), ensure_ascii=False), encoding="utf-8")
+
+    jobs: list[dict[str, Any]] = []
+    for s in seeds:
+        for seat in (1, 2, 3, 4):
+            seat_cfgs = [str(cfg_cand) if p == seat else str(cfg_opp) for p in (1, 2, 3, 4)]
+            jobs.append({
+                "arena": "fixed_rot",
+                "tag": f"{tag}_s{s}_p{seat}",
+                "seed": s,
+                "cand_seat": seat,
+                "seat_configs": seat_cfgs,
+                "out_json": rdir / f"rot_{s}_p{seat}.json",
+            })
+
+    rows = run_batch_jobs(sim_cmd, f"fixed_rot_{tag}", mode, jobs, env, cwd, governor, err_dir, hard_errors)
+    total_games = len(jobs)
+    succeeded = 0
+    win_shares: list[float] = []
+    cand_scores: list[float] = []
+    opp_scores: list[float] = []
+    score_deltas: list[float] = []
+    elapsed_ms: list[float] = []
+    failures: list[dict[str, Any]] = []
+
+    for job, res in rows:
+        if not res or not res.get("ok"):
+            failures.append({"tag": job["tag"], "seed": job["seed"], "seat": job["cand_seat"], "error": (res or {}).get("error", "missing_result")})
+            continue
+        doc = res.get("doc") or {}
+        games_detail = doc.get("GamesDetail") or []
+        if not games_detail or not games_detail[0].get("Succeeded"):
+            failures.append({"tag": job["tag"], "seed": job["seed"], "seat": job["cand_seat"], "error": (games_detail[0].get("FailureReason") if games_detail else "no_game_detail")})
+            continue
+        gd = games_detail[0]
+        succeeded += 1
+        elapsed_ms.append(float(gd.get("ElapsedSeconds", 0.0)) * 1000.0)
+        seat = int(job["cand_seat"])
+        winners = [int(w) for w in (gd.get("WinnerPlayerIds") or [])]
+        ws = (1.0 / len(winners)) if (seat in winners and len(winners) > 0) else 0.0
+        win_shares.append(ws)
+        players = gd.get("Players") or []
+        c_sc = [float(p.get("TotalScore", 0.0)) for p in players if int(p.get("PlayerId", -1)) == seat]
+        o_sc = [float(p.get("TotalScore", 0.0)) for p in players if int(p.get("PlayerId", -1)) != seat]
+        if c_sc and o_sc:
+            cm = sum(c_sc) / len(c_sc)
+            om = sum(o_sc) / len(o_sc)
+            cand_scores.append(cm)
+            opp_scores.append(om)
+            score_deltas.append(cm - om)
+
+    win_sum = sum(win_shares)
+    n = len(win_shares)
+    mean_ws = (win_sum / n) if n > 0 else 0.0
+    ci_lo, ci_hi = _wilson_ci_95(win_sum, n)
+    mean_delta = (sum(score_deltas) / len(score_deltas)) if score_deltas else 0.0
+    delta_se = 0.0
+    if len(score_deltas) > 1:
+        var = sum((x - mean_delta) ** 2 for x in score_deltas) / (len(score_deltas) - 1)
+        delta_se = math.sqrt(var / len(score_deltas))
+    sorted_ms = sorted(elapsed_ms)
+    p50_ms = sorted_ms[len(sorted_ms) // 2] if sorted_ms else 0.0
+    p95_ms = sorted_ms[min(len(sorted_ms) - 1, int(math.ceil(0.95 * len(sorted_ms))) - 1)] if sorted_ms else 0.0
+
+    return {
+        "tag": tag,
+        "mode": mode,
+        "seed_count": len(seeds),
+        "games_total": total_games,
+        "games_succeeded": succeeded,
+        "completion_rate": round(succeeded / max(1, total_games), 4),
+        "baseline_expected_win_share": 0.25,
+        "personal_win_share": round(mean_ws, 4),
+        "personal_win_share_ci95": [ci_lo, ci_hi],
+        "candidate_avg_score": round(sum(cand_scores) / max(1, len(cand_scores)), 3),
+        "opponent_avg_score": round(sum(opp_scores) / max(1, len(opp_scores)), 3),
+        "score_delta_mean": round(mean_delta, 3),
+        "score_delta_se": round(delta_se, 3),
+        "single_game_p50_ms": round(p50_ms, 1),
+        "single_game_p95_ms": round(p95_ms, 1),
+        "failures": failures,
+    }
 
 
 def select_best_checkpoints_including_gen0(
@@ -1741,7 +1886,14 @@ def select_best_checkpoints_including_gen0(
     if not ckpts:
         raise ValueError("ckpts must not be empty")
     best_s = max(ckpts, key=lambda item: float(item[0].get("score_bot_fitness", float("-inf"))))
-    best_w = max(ckpts, key=lambda item: float(item[0].get("win_bot_fitness", float("-inf"))))
+    best_w = max(
+        ckpts,
+        key=lambda item: (
+            float(item[0].get("win_bot_win_share", float("-inf"))),
+            float(item[0].get("win_bot_avg", float("-inf"))),
+            float(item[0].get("win_bot_fitness", float("-inf"))),
+        ),
+    )
     return best_s, best_w
 
 
@@ -1754,8 +1906,13 @@ def evaluate_promotion_gate(
     blind_cand: dict[str, Any],
     blind_gen0: dict[str, Any],
     hard_error_count: int,
+    fixed_opp_win_eval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """将候选选优与正式晋级分离：基于同种子独立盲测对照 gen0、Quiz 与硬报错零容忍裁定是否允许晋级。"""
+    """将候选选优与正式晋级分离：
+    - 胜率型严格以个人胜利份额（win_bot_win_share / 固定对手轮换 personal_win_share）为首要裁定指标，
+      严禁高均分抵消胜利份额下降；胜利份额持平时再按均分与净分差次级指标裁定。
+    - 任一门禁不通过（硬报错、Quiz 失败、无改善或退步）时保留 gen000 基线并记录全部拒晋原因。
+    """
     reasons_s: list[str] = []
     reasons_w: list[str] = []
 
@@ -1778,14 +1935,37 @@ def evaluate_promotion_gate(
     if cand_w_tag == gen0_tag:
         reasons_w.append("no_trained_candidate_beat_gen0_on_ckpt")
     else:
-        cand_w_fit = float(blind_cand.get("win_bot_fitness", 0.0))
-        base_w_fit = float(blind_gen0.get("win_bot_fitness", 0.0))
+        cand_w_share = float(blind_cand.get("win_bot_win_share", 0.0))
+        base_w_share = float(blind_gen0.get("win_bot_win_share", 0.0))
         cand_w_avg = float(blind_cand.get("win_bot_avg", 0.0))
         base_w_avg = float(blind_gen0.get("win_bot_avg", 0.0))
-        if cand_w_fit <= base_w_fit + 1e-6 or cand_w_avg < base_w_avg - 0.25:
-            reasons_w.append(
-                f"blind_win_not_improved:fit={cand_w_fit:.2f}vs{base_w_fit:.2f},avg={cand_w_avg:.2f}vs{base_w_avg:.2f}"
-            )
+        cand_w_margin = float(blind_cand.get("win_vs_score_margin", cand_w_avg - float(blind_cand.get("score_bot_avg", 0.0))))
+        base_w_margin = float(blind_gen0.get("win_vs_score_margin", base_w_avg - float(blind_gen0.get("score_bot_avg", 0.0))))
+
+        if cand_w_share < base_w_share - 1e-6:
+            reasons_w.append(f"blind_win_share_regressed:{cand_w_share:.4f}<{base_w_share:.4f}")
+        elif abs(cand_w_share - base_w_share) <= 1e-6:
+            # 首要胜利份额持平时，要求次级指标（均分与相对分差）严格改善且无退步
+            if cand_w_avg <= base_w_avg + 1e-6 or cand_w_margin < base_w_margin - 1e-6:
+                reasons_w.append(
+                    f"blind_win_share_tied_without_secondary_gain:share={cand_w_share:.4f},avg={cand_w_avg:.2f}vs{base_w_avg:.2f},margin={cand_w_margin:+.2f}vs{base_w_margin:+.2f}"
+                )
+        else:
+            # 首要胜利份额提升时，仍防止均分严重崩盘
+            if cand_w_avg < base_w_avg - 0.50:
+                reasons_w.append(f"blind_win_avg_collapsed:{cand_w_avg:.2f}<{base_w_avg - 0.50:.2f}")
+
+        if fixed_opp_win_eval is not None:
+            rot_comp = float(fixed_opp_win_eval.get("completion_rate", 0.0))
+            rot_share = float(fixed_opp_win_eval.get("personal_win_share", 0.0))
+            rot_base = float(fixed_opp_win_eval.get("baseline_expected_win_share", 0.25))
+            rot_delta = float(fixed_opp_win_eval.get("score_delta_mean", 0.0))
+            if rot_comp < 1.0 - 1e-6:
+                reasons_w.append(f"fixed_rot_incomplete:{rot_comp:.4f}<1.0")
+            if rot_share < rot_base - 1e-6:
+                reasons_w.append(f"fixed_rot_win_share_below_baseline:{rot_share:.4f}<{rot_base:.4f}")
+            elif abs(rot_share - rot_base) <= 1e-6 and rot_delta <= 0.0:
+                reasons_w.append(f"fixed_rot_tied_without_score_gain:share={rot_share:.4f},delta={rot_delta:+.2f}")
 
     return {
         "promoted_score": len(reasons_s) == 0,
@@ -1795,6 +1975,7 @@ def evaluate_promotion_gate(
         "candidate_score_tag": cand_s_tag,
         "candidate_win_tag": cand_w_tag,
         "retained_baseline_tag": gen0_tag,
+        "primary_win_criterion": "personal_win_share",
     }
 
 
@@ -1889,10 +2070,14 @@ def main() -> None:
     train_start_ts = time.time()
     deadline_ts = (train_start_ts + args.duration_hours * 3600.0) if args.duration_hours > 0.0 else None
 
-    # 先与 C# 唯一参数清单对齐搜索边界，再导出工厂配置热启动
-    specs, manifest_synced = sync_specs_with_param_manifest(sim_cmd, specs, env, args.cwd, tmp_dir=out_dir)
-    if manifest_synced > 0:
-        print(f"[MANIFEST] Synchronized {manifest_synced} parameter bounds from C# export-param-manifest", flush=True)
+    # 先与 C# 唯一参数清单对齐搜索边界并报告覆盖率/冲突，再导出工厂配置热启动
+    specs, manifest_report = sync_specs_with_param_manifest(sim_cmd, specs, env, args.cwd, tmp_dir=out_dir)
+    print(
+        f"[MANIFEST] mapped={manifest_report['mapped_count']}/{manifest_report['total_specs']} "
+        f"synced={manifest_report['synced']} unmapped={len(manifest_report['unmapped_keys'])} "
+        f"conflicts={len(manifest_report['bound_conflicts'])}",
+        flush=True,
+    )
 
     # 热启动：未在旧 summary 中出现的新增企业/样式条件维度自动回退各自 neutral/先验初值
     exp_path = out_dir / "_factory_export.json"
@@ -2269,9 +2454,10 @@ def main() -> None:
     quiz_w = run_quiz_gate(sim_cmd, cand_win_cfg, env, args.cwd)
     print(f"[QUIZ {mode}] ScoreBot({best_s_ck['tag']})={quiz_s[1]}/{quiz_s[2]} | WinBot({best_w_ck['tag']})={quiz_w[1]}/{quiz_w[2]}", flush=True)
 
-    # 2) 独立留出集同种子配对盲测：同时评估候选与 gen000 基线，严格分离候选选优与正式晋级
+    # 2) 独立留出集同种子配对盲测 + 固定对手(gen000)全 4 席位轮换晋级评估
     blind_seeds_4s = seed_gen.draw(args.blind_games)
     blind_seeds_2v2 = seed_gen.draw(args.blind_games)
+    fixed_rot_seeds = seed_gen.draw(max(2, args.blind_games // 4))
     final_eval = evaluate_dual_arena_checkpoint(
         "final_blind_cand", mode, cand_score_vec, cand_win_vec,
         args.blind_games, args.blind_games, out_dir, seed_gen, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
@@ -2282,10 +2468,15 @@ def main() -> None:
         args.blind_games, args.blind_games, out_dir, seed_gen, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
         fixed_seeds_4s=blind_seeds_4s, fixed_seeds_2v2=blind_seeds_2v2,
     )
+    fixed_opp_win_eval = evaluate_fixed_opponent_seat_rotation(
+        "win_vs_gen0", mode, cand_win_vec, gen0_win_vec, fixed_rot_seeds,
+        out_dir, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+    )
 
     promotion_gate = evaluate_promotion_gate(
         gen0_ck["tag"], best_s_ck["tag"], best_w_ck["tag"],
         quiz_s, quiz_w, final_eval, gen0_blind_eval, len(hard_errors),
+        fixed_opp_win_eval=fixed_opp_win_eval,
     )
 
     best_score_vec = cand_score_vec if promotion_gate["promoted_score"] else gen0_score_vec
@@ -2320,6 +2511,8 @@ def main() -> None:
         "best_win_ckpt_tag": promoted_w_tag,
         "candidate_score_ckpt_tag": best_s_ck["tag"],
         "candidate_win_ckpt_tag": best_w_ck["tag"],
+        "manifest_report": manifest_report,
+        "fixed_opponent_win_rotation_eval": fixed_opp_win_eval,
         "promotion_gate": promotion_gate,
         "gen0_eval": ckpts[0][0],
         "gen0_blind_eval": gen0_blind_eval,

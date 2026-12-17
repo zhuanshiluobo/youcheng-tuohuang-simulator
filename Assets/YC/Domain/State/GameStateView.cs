@@ -422,6 +422,19 @@ namespace YC.Domain.State
     }
 
     [Serializable]
+    public sealed class PaymentReceiptView
+    {
+        public int PayerPlayerId = -1;
+        public bool IsCommitted;
+        public bool HasFinalReceipt;
+        public ResourceSet GrossCost = new ResourceSet();
+        public ResourceSet FinalCost = new ResourceSet();
+        public ResourceSet SubstitutedAllocation = new ResourceSet();
+        public ResourceSet SubstituteActualResourceCost = new ResourceSet();
+        public List<string> ConsumedItemIds = new List<string>();
+    }
+
+    [Serializable]
     public sealed class EffectNodeView
     {
         public YC.Domain.Presentation.EffectPresentationDefinition Presentation;
@@ -434,6 +447,7 @@ namespace YC.Domain.State
         public string FlowStage = string.Empty;
         public NormalizedValue NormalizedArguments = NormalizedValue.CreateObject(new List<NormalizedValueEntry>());
         public NormalizedValue NormalizedResult = NormalizedValue.CreateNull();
+        public PaymentReceiptView PaymentReceipt;
         public List<string> ChildEffectIds = new List<string>();
         public List<string> BlockerIds = new List<string>();
     }
@@ -1461,6 +1475,56 @@ namespace YC.Domain.State
                     ? (source.PlayerId >= 0 ? GameStateVisibilityPolicy.Owner : GameStateVisibilityPolicy.Public)
                     : source.Visibility;
                 if (!GameStateVisibilityPolicy.IsVisible(visibility, source.PlayerId, viewer)) continue;
+                PaymentReceiptView paymentReceipt = null;
+                if (source.Payment != null)
+                {
+                    int payerId = source.Payment.PlayerId > 0 ? source.Payment.PlayerId : source.PlayerId;
+                    bool canSeeReceipt = viewer.Role == GameStateViewerRole.Host ||
+                                         (viewer.Role == GameStateViewerRole.Player && payerId > 0 && viewer.PlayerId == payerId);
+                    if (canSeeReceipt)
+                    {
+                        var finalRec = source.Payment.FinalReceipt;
+                        var subActualCost = new ResourceSet();
+                        var consumedItems = new List<string>();
+                        if (source.Payment.SourceReceipts != null)
+                        {
+                            var seenItems = new HashSet<string>(StringComparer.Ordinal);
+                            for (int srIdx = 0; srIdx < source.Payment.SourceReceipts.Count; srIdx++)
+                            {
+                                var sr = source.Payment.SourceReceipts[srIdx];
+                                if (sr == null) continue;
+                                if (sr.ActualResourceCost != null)
+                                {
+                                    subActualCost.Originium += Math.Max(0, sr.ActualResourceCost.Originium);
+                                    subActualCost.OriginiumShard += Math.Max(0, sr.ActualResourceCost.OriginiumShard);
+                                    subActualCost.Iron += Math.Max(0, sr.ActualResourceCost.Iron);
+                                    subActualCost.PureOriginium += Math.Max(0, sr.ActualResourceCost.PureOriginium);
+                                    subActualCost.GoldVoucher += Math.Max(0, sr.ActualResourceCost.GoldVoucher);
+                                }
+                                if (sr.ItemIds != null)
+                                {
+                                    for (int ii = 0; ii < sr.ItemIds.Count; ii++)
+                                    {
+                                        string iid = sr.ItemIds[ii];
+                                        if (!string.IsNullOrEmpty(iid) && seenItems.Add(iid))
+                                            consumedItems.Add(iid);
+                                    }
+                                }
+                            }
+                        }
+                        paymentReceipt = new PaymentReceiptView
+                        {
+                            PayerPlayerId = payerId,
+                            IsCommitted = source.Payment.IsCommitted,
+                            HasFinalReceipt = finalRec != null,
+                            GrossCost = (finalRec?.GrossCost ?? source.Payment.GrossCost ?? source.Payment.PaymentCost)?.Clone() ?? new ResourceSet(),
+                            FinalCost = (finalRec?.FinalCost ?? source.Payment.FinalCost)?.Clone() ?? new ResourceSet(),
+                            SubstitutedAllocation = (finalRec?.SelectedAllocation ?? source.Payment.SelectedAllocation)?.Clone() ?? new ResourceSet(),
+                            SubstituteActualResourceCost = subActualCost,
+                            ConsumedItemIds = consumedItems
+                        };
+                    }
+                }
                 destination.Add(new EffectNodeView
                 {
                     Presentation = YC.Domain.Presentation.GameplayPresentationNormalizer.Clone(source.Presentation),
@@ -1473,6 +1537,7 @@ namespace YC.Domain.State
                     FlowStage = source.FlowStage ?? string.Empty,
                     NormalizedArguments = source.NormalizedArguments == null ? NormalizedValue.CreateNull() : source.NormalizedArguments.Clone(),
                     NormalizedResult = source.NormalizedResult == null ? NormalizedValue.CreateNull() : source.NormalizedResult.Clone(),
+                    PaymentReceipt = paymentReceipt,
                     ChildEffectIds = source.ChildEffectIds == null ? new List<string>() : new List<string>(source.ChildEffectIds),
                     BlockerIds = source.BlockerIds == null ? new List<string>() : new List<string>(source.BlockerIds)
                 });

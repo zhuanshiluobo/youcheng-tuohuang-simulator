@@ -69,12 +69,13 @@ namespace YC.AI.Persistence
                 string displayName = cfg?.DisplayName ?? string.Empty;
                 var tac = rt.Policy as TacticalDecisionService;
                 string profileVersion = tac?.ValueProfile?.Profile?.ProfileVersion ?? "yc.value_profile.l3_20261214";
-                string configFingerprint = tac != null
-                    ? BotConfigResolver.ComputeConfigFingerprint(tac.ValueProfile?.Profile, tac.Options, string.Empty, tac.Version, tac.PolicyId)
-                    : (rt.Policy?.PolicyId ?? string.Empty);
                 var overrides = cfg?.EffectValueOverrides != null && cfg.EffectValueOverrides.Count > 0
                     ? new Dictionary<string, double>(cfg.EffectValueOverrides, StringComparer.Ordinal)
                     : new Dictionary<string, double>(StringComparer.Ordinal);
+                string extraKey = BuildSeatExtraFingerprintKey(tac?.PolicyId ?? diff, overrides);
+                string configFingerprint = tac != null
+                    ? BotConfigResolver.ComputeConfigFingerprint(tac.ValueProfile?.Profile, tac.Options, string.Empty, tac.Version, extraKey)
+                    : (rt.Policy?.PolicyId ?? string.Empty);
 
                 dto.Seats.Add(new BotSeatSnapshotDto
                 {
@@ -124,8 +125,9 @@ namespace YC.AI.Persistence
                 }
                 var tac = runtime.Policy as TacticalDecisionService;
                 string currentProfileVersion = tac?.ValueProfile?.Profile?.ProfileVersion;
+                string extraKey = BuildSeatExtraFingerprintKey(tac?.PolicyId ?? snapshot.DifficultyId, snapshot.EffectValueOverrides);
                 string currentFingerprint = tac != null
-                    ? BotConfigResolver.ComputeConfigFingerprint(tac.ValueProfile?.Profile, tac.Options, string.Empty, tac.Version, tac.PolicyId)
+                    ? BotConfigResolver.ComputeConfigFingerprint(tac.ValueProfile?.Profile, tac.Options, string.Empty, tac.Version, extraKey)
                     : (runtime.Policy?.PolicyId ?? string.Empty);
                 bool versionMismatch = !string.IsNullOrEmpty(currentProfileVersion) &&
                     !string.Equals(snapshot.ValueProfileVersion, currentProfileVersion, StringComparison.Ordinal);
@@ -171,6 +173,22 @@ namespace YC.AI.Persistence
             runtime.BotRandom = SerializableBotRandom.FromRawState(
                 snapshot.RandomState,
                 snapshot.BotRngSeed + Math.Max(0, snapshot.SubmittedCommands));
+        }
+        private static string BuildSeatExtraFingerprintKey(string policyId, Dictionary<string, double> effectOverrides)
+        {
+            if (effectOverrides == null || effectOverrides.Count == 0)
+                return policyId ?? string.Empty;
+            var sb = new System.Text.StringBuilder(policyId ?? string.Empty);
+            sb.Append("|ov=");
+            var keys = new List<string>(effectOverrides.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                string k = keys[i];
+                if (i > 0) sb.Append(',');
+                sb.Append(k).Append(':').Append(effectOverrides[k].ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
         }
     }
 }

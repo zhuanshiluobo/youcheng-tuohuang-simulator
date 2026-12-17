@@ -313,7 +313,7 @@ namespace NoMadCity.AiSim
         {
             var factory = ValueProfileFactory.CreateDefault();
             var manifest = BotConfigResolver.ExportParameterManifest(factory);
-            Assert(manifest.Parameters.Count >= 5, "Manifest should export parameter definitions");
+            Assert(manifest.Parameters.Count >= 480, $"Manifest should export full trainable parameter definitions (>=480), got {manifest.Parameters.Count}");
 
             // 校验 infected 工厂值 0.0268 与 -4.9659 在搜索域内无截断
             var inf = factory.EnvironmentProfiles["infected"];
@@ -774,6 +774,83 @@ namespace NoMadCity.AiSim
             var rightWithIntent = policy.ScoreCandidate(rightObs, candRight, null, null, intentC);
             Assert(rightWithIntent.FinalScore > rightCtrl.FinalScore + 1.0 && rightWithIntent.Sources.Contains("intent:exclude_confirmed_paid_receipt"),
                 $"Positive case: right-side follow-up inside same cond-c should exclude already-confirmed pay-c1 cost: ctrl={rightCtrl.FinalScore:F3}, got={rightWithIntent.FinalScore:F3}");
+
+            // 复审反例 2：复合支付正式投影传递 Payment.FinalReceipt.FinalCost（3/2/0），区分“已确认实付为 0”与“缺证据”，含替代源实耗与隐私隔离
+            var projMethod = typeof(GameStateViewProjector).GetMethod(
+                "ProjectEffects",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(projMethod != null, "Expected GameStateViewProjector.ProjectEffects");
+            foreach (int actual in new[] { 3, 2, 0 })
+            {
+                var rt = new EffectRuntimeState();
+                var gross = new ResourceSet { GoldVoucher = 3 };
+                var final = new ResourceSet { GoldVoucher = actual };
+                var rootNode = new EffectNodeRuntimeState { EffectId = "c", EffectTypeId = EffectTypeIds.Condition, PlayerId = 1, Status = EffectNodeStatus.Blocked };
+                var payNode = new EffectNodeRuntimeState
+                {
+                    EffectId = "p",
+                    ParentEffectId = "c",
+                    PlayerId = 1,
+                    EffectTypeId = ResourceEffectTypeIds.Pay,
+                    Status = EffectNodeStatus.Completed,
+                    FlowStage = "payment_finished",
+                    NormalizedArguments = ResourceEffectSpecFactory.Pay(1, gross).NormalizedArguments,
+                    NormalizedResult = NormalizedValue.CreateString("paid"),
+                    Payment = new ResourcePaymentRuntimeState
+                    {
+                        PaymentProtocolVersion = 2,
+                        PlayerId = 1,
+                        IsCommitted = true,
+                        PaymentCost = gross,
+                        GrossCost = gross,
+                        FinalCost = final,
+                        SelectedAllocation = new ResourceSet { GoldVoucher = 3 - actual },
+                        FinalReceipt = new PaymentFinalReceipt
+                        {
+                            GrossCost = gross,
+                            FinalCost = final,
+                            SelectedAllocation = new ResourceSet { GoldVoucher = 3 - actual }
+                        },
+                        SourceReceipts = actual < 3
+                            ? new List<PaymentSourceReceipt>
+                            {
+                                new PaymentSourceReceipt
+                                {
+                                    ReceiptId = "sr-1",
+                                    ItemIds = new List<string> { "sub-marker-1" },
+                                    ActualResourceCost = actual == 0 ? new ResourceSet { Iron = 1 } : new ResourceSet()
+                                }
+                            }
+                            : new List<PaymentSourceReceipt>()
+                    }
+                };
+                rootNode.ChildEffectIds.Add("p");
+                rt.EffectNodes.Add(rootNode);
+                rt.EffectNodes.Add(payNode);
+
+                // 付款人（玩家 1）投影能看到真实 FinalReceipt；其他玩家（玩家 2）不可见
+                var p1View = new GameStateView { GameId = "t07-final-rec", Round = 3, ViewerPlayerId = 1, ViewerRole = GameStateViewerRole.Player, StateRevision = 20 };
+                projMethod.Invoke(null, new object[] { rt, GameStateViewer.Player(1), p1View.Effects });
+                var p2View = new GameStateView { GameId = "t07-final-rec", Round = 3, ViewerPlayerId = 2, ViewerRole = GameStateViewerRole.Player, StateRevision = 20 };
+                projMethod.Invoke(null, new object[] { rt, GameStateViewer.Player(2), p2View.Effects });
+                Assert(p2View.Effects.All(e => e.PaymentReceipt == null), "Other players must NOT receive private PaymentReceipt");
+
+                var recIntent = new CurrentOperationIntent { OperationId = "c", RootEffectId = "c", StartedRound = 3 };
+                var openRight = new[] { new InteractionView { InteractionId = "right", OwnerEffectId = "c", Status = "open", AnsweringPlayerId = 1 } };
+                recIntent.ReconcileFromView(p1View, 1, openRight);
+                // 重复对账（重试/读档）仅确认一次
+                recIntent.ReconcileFromView(p1View, 1, openRight);
+                Assert(recIntent.ConfirmedReceipts.Count == 1 && recIntent.ConfirmedReceipts[0].HasConfirmedFinalReceipt,
+                    $"Expected 1 confirmed final receipt for actual={actual}, got count={recIntent.ConfirmedReceipts.Count}");
+                Assert(recIntent.CommittedCost.GoldVoucher == actual,
+                    $"Expected aiPaid GoldVoucher={actual} from FinalReceipt (gross=3), got {recIntent.CommittedCost.GoldVoucher}");
+                if (actual == 0)
+                {
+                    Assert(recIntent.CommittedCost.Iron == 1 && recIntent.ConfirmedReceipts[0].UsedSubstitution &&
+                           recIntent.ConfirmedReceipts[0].ConsumedItemIds.Contains("sub-marker-1"),
+                        $"Full substitution must record substitute ActualResourceCost(1 Iron) & consumed item once, got iron={recIntent.CommittedCost.Iron}");
+                }
+            }
         }
 
         private static void TestT08ResourceConstraintSolver()
@@ -967,26 +1044,105 @@ namespace NoMadCity.AiSim
             Assert(!bdR8.Sources.Any(s => s.StartsWith("style_exclusivity:foregone:city_style_core_commercial_area", StringComparison.Ordinal)),
                 $"Unreachable incomplete style at R8 Cleanup must not incur foregone penalty, got [{string.Join(",", bdR8.Sources)}]");
 
-            // 两立即可宣样式争用同一设施（槽位 0,1,4,5 凑齐两个就绪样式），正式 SelectDecision 必须选中高分样式并对低分样式记出明确放弃损失
-            viewR8.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facYellow, CityBoardSlotIndex = 3 });
-            var bothReadyObs = BotObservationBuilder.Build(viewR8, 1);
-            bothReadyObs.PublicDefinitions = defs;
-            var declCore = new BotCandidate
+            // 复审反例 1：修正真实布局（蓝0、蓝1、红2、黄4），确保核心商业区(0,1,2)与物资中继站(1,4)均 ImmediateReady 且争用槽位 1 同一实例，
+            // 分别测试无编号(hasId=false)与带唯一 ContentInstanceId(hasId=true)——两者均不得双用 fac-1，精确损失 24 与 36，剩余可达集均为空！
+            string facRed = defs.Facilities.First(f => string.Equals(f.Color, "red", StringComparison.OrdinalIgnoreCase)).FacilityId;
+            foreach (bool hasId in new[] { false, true })
             {
-                CandidateId = "declare_style:city_style_core_commercial_area",
-                Category = "declare_city_style",
-                CommandKind = GameCommandKind.DeclareCityStyle,
-                TargetId = "city_style_core_commercial_area",
-                EffectSummary = new CandidateEffectSummary
+                var shareView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                shareView.Round = 8;
+                shareView.MaxRounds = 8;
+                shareView.Phase = GamePhase.Cleanup;
+                shareView.Interactions.Clear();
+                var shareSelf = shareView.Players.Single(p => p.PlayerId == 1);
+                shareSelf.ActedMainActionThisTurn = true;
+                shareSelf.RemainingMainActionsThisTurn = 0;
+                shareView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                foreach (int slot in new[] { 0, 1, 2, 4 })
                 {
-                    SourceCategory = "declare_city_style",
-                    CityStyleId = "city_style_core_commercial_area",
-                    SelfDelta = new AssetDelta { Score = 3 }
+                    string fid = slot <= 1 ? facBlue : (slot == 2 ? facRed : facYellow);
+                    shareView.Map.Facilities.Add(new FacilityPlacementView
+                    {
+                        PlayerId = 1,
+                        FacilityCardId = fid,
+                        CityBoardSlotIndex = slot,
+                        ContentInstanceId = hasId ? $"fac-{slot}" : string.Empty
+                    });
                 }
-            };
-            var formalChoice = formalPolicy.SelectDecision(bothReadyObs, new[] { declSmall, declCore }, sCtx, null, null, new Random(1));
-            Assert(formalChoice.SelectedCandidateId == declCore.CandidateId,
-                $"When two ready styles compete for shared facilities, formal SelectDecision must pick higher-score style, got {formalChoice.SelectedCandidateId}");
+                var shareRes = eval.EvaluateMutuallyExclusiveStyleChoices(shareView, 1, styles, 12.0, 0, 8.0, defs);
+                var coreShare = shareRes.Single(x => x.StyleId == "city_style_core_commercial_area");
+                var relayShare = shareRes.Single(x => x.StyleId == "city_style_material_relay_station");
+                Assert(coreShare.ImmediateReady && relayShare.ImmediateReady,
+                    $"Both styles must be ImmediateReady on [0:B,1:B,2:R,4:Y] (hasId={hasId}): core={coreShare.ImmediateReady}, relay={relayShare.ImmediateReady}");
+                Assert(coreShare.ConsumedSlots.Contains(1) && relayShare.ConsumedSlots.Contains(1),
+                    $"Both styles must share slot 1 (hasId={hasId})");
+                if (hasId)
+                {
+                    Assert(coreShare.ConsumedInstanceIds.Contains("fac-1") && relayShare.ConsumedInstanceIds.Contains("fac-1"),
+                        "Both styles must record shared instance fac-1 in ConsumedInstanceIds");
+                }
+                Assert(Math.Abs(coreShare.ForegoneAlternativeValue - 24.0) < 1e-6 && coreShare.RemainingReachableStyleIds.Count == 0,
+                    $"Declaring core(3VP) must forfeit relay(24) with 0 remaining (hasId={hasId}), got loss={coreShare.ForegoneAlternativeValue}, rem=[{string.Join(",", coreShare.RemainingReachableStyleIds)}]");
+                Assert(Math.Abs(relayShare.ForegoneAlternativeValue - 36.0) < 1e-6 && relayShare.RemainingReachableStyleIds.Count == 0,
+                    $"Declaring relay(2VP) must forfeit core(36) with 0 remaining (hasId={hasId}), got loss={relayShare.ForegoneAlternativeValue}, rem=[{string.Join(",", relayShare.RemainingReachableStyleIds)}]");
+
+                // 正式决策 SelectDecision 验证：带唯一实例编号时必须选中高分核心商业区，且低分中继站明细包含明确放弃损失
+                var bothReadyObs = BotObservationBuilder.Build(shareView, 1);
+                bothReadyObs.PublicDefinitions = defs;
+                var declCore = new BotCandidate
+                {
+                    CandidateId = "declare_style:city_style_core_commercial_area",
+                    Category = "declare_city_style",
+                    CommandKind = GameCommandKind.DeclareCityStyle,
+                    TargetId = "city_style_core_commercial_area",
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "declare_city_style",
+                        CityStyleId = "city_style_core_commercial_area",
+                        SelfDelta = new AssetDelta { Score = 3 }
+                    }
+                };
+                var formalChoice = formalPolicy.SelectDecision(bothReadyObs, new[] { declSmall, declCore }, sCtx, null, null, new Random(1));
+                Assert(formalChoice.SelectedCandidateId == declCore.CandidateId,
+                    $"Formal SelectDecision must pick core(3VP) over relay(2VP) sharing fac-1 (hasId={hasId}), got {formalChoice.SelectedCandidateId}");
+            }
+
+            // 对照 1：提供独立替代设施（额外在槽位 3 放蓝、槽位 6 放黄），宣告核心商业区(0,1,2)后物资中继站仍可经(3,6)独立宣告，损失必须为 0！
+            var altView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            altView.Round = 8; altView.MaxRounds = 8; altView.Phase = GamePhase.Cleanup;
+            altView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+            foreach (var (slot, fid) in new[] { (0, facBlue), (1, facBlue), (2, facRed), (4, facYellow), (3, facBlue), (6, facYellow) })
+            {
+                altView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = fid, CityBoardSlotIndex = slot, ContentInstanceId = $"alt-fac-{slot}" });
+            }
+            var altRes = eval.EvaluateMutuallyExclusiveStyleChoices(altView, 1, styles, 12.0, 0, 8.0, defs);
+            var coreWithAlt = altRes.Single(x => x.StyleId == "city_style_core_commercial_area");
+            Assert(Math.Abs(coreWithAlt.ForegoneAlternativeValue) < 1e-6 &&
+                   coreWithAlt.RemainingReachableStyleIds.Contains("city_style_material_relay_station"),
+                $"Independent alternative facilities (3,6) must keep relay reachable with 0 foregone loss, got loss={coreWithAlt.ForegoneAlternativeValue}, rem=[{string.Join(",", coreWithAlt.RemainingReachableStyleIds)}]");
+
+            // 对照 1b：合法重复宣告（物资中继站 MaxDeclarationsPerPlayer > 1），两套独立蓝+黄配对(1,4)与(3,6)下宣告一次后自身仍留在可达集合
+            var relayWithAlt = altRes.Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(relayWithAlt.ImmediateReady && relayWithAlt.RemainingReachableStyleIds.Contains("city_style_material_relay_station"),
+                $"Repeatable style with second disjoint pair must remain reachable after 1st declaration, got rem=[{string.Join(",", relayWithAlt.RemainingReachableStyleIds)}]");
+
+            // 对照 2：叠放换顶——在槽位 1 蓝设施上叠放红设施，底层蓝不再参与匹配：
+            // 需(蓝,蓝,红)的核心商业区失去匹配(ImmediateReady=false)，而支持(蓝/红+黄)的物资中继站改用顶层 st-1-top 匹配且损失归 0
+            var stackView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            stackView.Round = 8; stackView.MaxRounds = 8; stackView.Phase = GamePhase.Cleanup;
+            stackView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+            stackView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 0, ContentInstanceId = "st-0" });
+            stackView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 1, ContentInstanceId = "st-1-bottom" });
+            stackView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facRed, CityBoardSlotIndex = 1, ContentInstanceId = "st-1-top" });
+            stackView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facRed, CityBoardSlotIndex = 2, ContentInstanceId = "st-2" });
+            stackView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facYellow, CityBoardSlotIndex = 4, ContentInstanceId = "st-4" });
+            var stackRes = eval.EvaluateMutuallyExclusiveStyleChoices(stackView, 1, styles, 12.0, 0, 8.0, defs);
+            var stackCore = stackRes.Single(x => x.StyleId == "city_style_core_commercial_area");
+            var stackRelay = stackRes.Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(!stackCore.ImmediateReady && stackRelay.ImmediateReady &&
+                   stackRelay.ConsumedInstanceIds.Contains("st-1-top") && !stackRelay.ConsumedInstanceIds.Contains("st-1-bottom") &&
+                   Math.Abs(stackRelay.ForegoneAlternativeValue) < 1e-6,
+                $"Overlay red on slot 1 must hide st-1-bottom (core ready={stackCore.ImmediateReady}) and match relay via st-1-top (consumed=[{string.Join(",", stackRelay.ConsumedInstanceIds)}], loss={stackRelay.ForegoneAlternativeValue})");
         }
 
         private static void TestT11TerminalZeroFutureHarvest()
@@ -1137,6 +1293,38 @@ namespace NoMadCity.AiSim
                 new StrategicContext { CardTracker = new PublicCardTracker { UnrevealedRedLocations = 0 } });
             Assert(!coldAt6.HasRedZoneShardDemand && !warmAt6.HasRedZoneShardDemand,
                 $"Warm cache must match cold cache when UnrevealedRedLocations drops to 0: warm={warmAt6.HasRedZoneShardDemand}, cold={coldAt6.HasRedZoneShardDemand}");
+
+            // 复审反例 3：仅改变模式覆盖层 EnvironmentProfiles[env].Ar1CharacterHoldThresholdScale（0.1 vs 0.9），
+            // 运行时指纹与存档指纹均必须变化，且跨模式参数读档必须标脏并清空派生盘面缓存
+            var envProbeView = new GameStateView { GameId = "t12-env-fp", ViewerPlayerId = 1, ViewerRole = GameStateViewerRole.Player, Round = 3, Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1 } } };
+            var envProbeObs = new BotObservation { View = envProbeView, SeatPlayerId = 1, Round = 3 };
+            string envKey = ValueProfileFactory.ResolveRuleEnvironmentKey(envProbeView);
+
+            var vpEnvA = ValueProfileFactory.CreateDefault();
+            vpEnvA.EnvironmentProfiles[envKey].Ar1CharacterHoldThresholdScale = 0.1;
+            var polEnvA = new TacticalDecisionService(session.MapQuery, vpEnvA);
+            var coordEnvA = new BotSeatCoordinator(session.MapQuery);
+            coordEnvA.RegisterBotSeat(1, polEnvA, 42, envProbeView.GameId);
+            coordEnvA.Seats[1].StrategicContext = new StrategicContext { SeatPlayerId = 1, LastUpdatedRevision = 5, Dirty = false, DynamicBoardEngines = new DynamicBoardEnginePlan() };
+            var dtoEnvA = BotPersistenceState.Deserialize(BotPersistenceState.Serialize(envProbeView.GameId, coordEnvA));
+
+            var vpEnvB = ValueProfileFactory.CreateDefault();
+            vpEnvB.EnvironmentProfiles[envKey].Ar1CharacterHoldThresholdScale = 0.9;
+            var polEnvB = new TacticalDecisionService(session.MapQuery, vpEnvB);
+            var coordEnvB = new BotSeatCoordinator(session.MapQuery);
+            coordEnvB.RegisterBotSeat(1, polEnvB, 42, envProbeView.GameId);
+            var dtoEnvB = BotPersistenceState.Deserialize(BotPersistenceState.Serialize(envProbeView.GameId, coordEnvB));
+
+            string rtFpA = polEnvA.ComputeEffectiveConfigFingerprint(envProbeObs, null);
+            string rtFpB = polEnvB.ComputeEffectiveConfigFingerprint(envProbeObs, null);
+            Assert(rtFpA != rtFpB, $"Runtime fingerprint must differ for env ar1=0.1 vs 0.9: {rtFpA} vs {rtFpB}");
+            Assert(dtoEnvA.Seats[0].ConfigFingerprint != dtoEnvB.Seats[0].ConfigFingerprint,
+                $"Saved persistence ConfigFingerprint must differ for env ar1=0.1 vs 0.9 (both={dtoEnvA.Seats[0].ConfigFingerprint})");
+
+            // 将 0.1 存档恢复到 0.9 策略上：必须识别指纹不一致、标脏战略上下文并清空旧派生盘面缓存
+            BotPersistenceState.RestoreSeatState(coordEnvB.Seats[1], dtoEnvA.Seats[0], restoredStateRevision: 5, maxEventSequence: 50);
+            Assert(coordEnvB.Seats[1].StrategicContext.Dirty && coordEnvB.Seats[1].StrategicContext.DynamicBoardEngines == null,
+                "Restoring save with different EnvironmentProfiles override must mark StrategicContext dirty and clear DynamicBoardEngines");
         }
 
         private static void TestT13OrderInvarianceAndFrozenBreakdown()

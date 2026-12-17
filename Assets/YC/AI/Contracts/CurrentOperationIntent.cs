@@ -16,9 +16,13 @@ namespace YC.AI.Contracts
         public string NodeEffectId = string.Empty;
         public string RequestId = string.Empty;
         public int PayerPlayerId;
+        public bool HasConfirmedFinalReceipt;
         public bool UsedSubstitution;
         public int ConfirmedAtRevision;
         public AssetDelta PaidDelta = new AssetDelta();
+        public AssetDelta GrossDelta = new AssetDelta();
+        public AssetDelta SubstitutedDelta = new AssetDelta();
+        public List<string> ConsumedItemIds = new List<string>();
     }
 
     [Serializable]
@@ -317,8 +321,16 @@ namespace YC.AI.Contracts
                     if (!knownNodes.Add(node.EffectId) || !knownReceipts.Add(receiptId))
                         continue;
 
-                    var paid = ExtractActualPaidDeltaFromNode(node, view, out bool usedSub);
-                    if (!paid.IsZero())
+                    var paid = ExtractActualPaidDeltaFromNode(
+                        node, view,
+                        out bool hasConfirmedFinalReceipt,
+                        out bool usedSub,
+                        out var grossDelta,
+                        out var substitutedDelta,
+                        out var consumedItemIds);
+                    // 若存在正式 PaymentFinalReceipt，即使实付为 0（例如全额替代支付）也必须写入收据记录，
+                    // 严格区分“已确认实付为零”与“缺少收据证据”，且不再回退读取原始总价
+                    if (hasConfirmedFinalReceipt || !paid.IsZero())
                     {
                         ConfirmedReceipts.Add(new ConfirmedPaymentReceipt
                         {
@@ -327,9 +339,13 @@ namespace YC.AI.Contracts
                             OperationScopeEffectId = nodeScope,
                             NodeEffectId = node.EffectId,
                             PayerPlayerId = nodePayer > 0 ? nodePayer : seatPlayerId,
+                            HasConfirmedFinalReceipt = hasConfirmedFinalReceipt,
                             UsedSubstitution = usedSub,
                             ConfirmedAtRevision = view.StateRevision,
-                            PaidDelta = paid
+                            PaidDelta = paid,
+                            GrossDelta = grossDelta,
+                            SubstitutedDelta = substitutedDelta,
+                            ConsumedItemIds = consumedItemIds ?? new List<string>()
                         });
                     }
                 }
@@ -439,25 +455,61 @@ namespace YC.AI.Contracts
             return -1;
         }
 
-        private static AssetDelta ExtractActualPaidDeltaFromNode(EffectNodeView node, GameStateView view, out bool usedSubstitution)
+        private static AssetDelta ExtractActualPaidDeltaFromNode(
+            EffectNodeView node,
+            GameStateView view,
+            out bool hasConfirmedFinalReceipt,
+            out bool usedSubstitution,
+            out AssetDelta grossDelta,
+            out AssetDelta substitutedDelta,
+            out List<string> consumedItemIds)
         {
+            hasConfirmedFinalReceipt = false;
             usedSubstitution = false;
+            grossDelta = new AssetDelta();
+            substitutedDelta = new AssetDelta();
+            consumedItemIds = new List<string>();
             var delta = new AssetDelta();
             if (node == null) return delta;
 
-            // 1. 优先读取节点已完成后的真实结算结果 NormalizedResult
+            // 1. 最高优先级：付款人可见投影中的正式 PaymentReceipt（含 FinalReceipt.FinalCost 与替代源实耗）
+            //    若 FinalReceipt 已存在，即使 FinalCost 全为 0 也直接采信，严禁回退原始总费用！
+            if (node.PaymentReceipt != null && (node.PaymentReceipt.HasFinalReceipt || node.PaymentReceipt.IsCommitted))
+            {
+                hasConfirmedFinalReceipt = true;
+                AddResourceSetToAssetDelta(node.PaymentReceipt.GrossCost, grossDelta);
+                AddResourceSetToAssetDelta(node.PaymentReceipt.FinalCost, delta);
+                // 若替代物自身消耗了额外资源（SourceReceipts.ActualResourceCost），并入真实资源实付额
+                AddResourceSetToAssetDelta(node.PaymentReceipt.SubstituteActualResourceCost, delta);
+                AddResourceSetToAssetDelta(node.PaymentReceipt.SubstitutedAllocation, substitutedDelta);
+                if (node.PaymentReceipt.ConsumedItemIds != null && node.PaymentReceipt.ConsumedItemIds.Count > 0)
+                {
+                    consumedItemIds.AddRange(node.PaymentReceipt.ConsumedItemIds);
+                }
+                usedSubstitution = !substitutedDelta.IsZero() ||
+                                   consumedItemIds.Count > 0 ||
+                                   HasStrictReduction(grossDelta, node.PaymentReceipt.FinalCost);
+                return delta;
+            }
+
+            // 2. 其次读取节点已完成后的结构化结算结果 NormalizedResult
             if (node.NormalizedResult?.Kind == NormalizedValueKind.Object && node.NormalizedResult.Properties != null)
             {
                 ExtractResourcesFromNormalizedObject(node.NormalizedResult, delta, ref usedSubstitution);
             }
 
-            // 2. 若 NormalizedResult 未携带资源细目（例如未显式填充 Result 的轻量投影），回退读取 NormalizedArguments
+            // 3. 仅当既无正式 PaymentReceipt 又无结构化 NormalizedResult 资源细目时，才回退读取 NormalizedArguments
             if (delta.IsZero())
             {
                 ExtractResourcesFromNormalizedObject(node.NormalizedArguments, delta, ref usedSubstitution);
+                grossDelta.Originium = delta.Originium;
+                grossDelta.OriginiumShard = delta.OriginiumShard;
+                grossDelta.Iron = delta.Iron;
+                grossDelta.PureOriginium = delta.PureOriginium;
+                grossDelta.GoldVoucher = delta.GoldVoucher;
             }
 
-            // 3. 若该支付节点下存在已完成的替代支付子节点，按实际替代量扣减直接资源消耗（保留实际消耗核对）
+            // 4. 若该支付节点下存在已完成的替代支付子节点，按实际替代量扣减直接资源消耗（保留实际消耗核对）
             if (view?.Effects != null && !string.IsNullOrEmpty(node.EffectId))
             {
                 for (int i = 0; i < view.Effects.Count; i++)
@@ -477,6 +529,11 @@ namespace YC.AI.Contracts
                             ExtractResourcesFromNormalizedObject(child.NormalizedArguments, subDelta, ref dummy);
                         if (!subDelta.IsZero())
                         {
+                            substitutedDelta.Originium += subDelta.Originium;
+                            substitutedDelta.OriginiumShard += subDelta.OriginiumShard;
+                            substitutedDelta.Iron += subDelta.Iron;
+                            substitutedDelta.PureOriginium += subDelta.PureOriginium;
+                            substitutedDelta.GoldVoucher += subDelta.GoldVoucher;
                             delta.Originium = Math.Max(0, delta.Originium - subDelta.Originium);
                             delta.OriginiumShard = Math.Max(0, delta.OriginiumShard - subDelta.OriginiumShard);
                             delta.Iron = Math.Max(0, delta.Iron - subDelta.Iron);
@@ -487,6 +544,26 @@ namespace YC.AI.Contracts
                 }
             }
             return delta;
+        }
+
+        private static void AddResourceSetToAssetDelta(ResourceSet src, AssetDelta dst)
+        {
+            if (src == null || dst == null) return;
+            dst.Originium += Math.Max(0, src.Originium);
+            dst.OriginiumShard += Math.Max(0, src.OriginiumShard);
+            dst.Iron += Math.Max(0, src.Iron);
+            dst.PureOriginium += Math.Max(0, src.PureOriginium);
+            dst.GoldVoucher += Math.Max(0, src.GoldVoucher);
+        }
+
+        private static bool HasStrictReduction(AssetDelta gross, ResourceSet finalCost)
+        {
+            if (gross == null || finalCost == null) return false;
+            return finalCost.Originium < gross.Originium ||
+                   finalCost.OriginiumShard < gross.OriginiumShard ||
+                   finalCost.Iron < gross.Iron ||
+                   finalCost.PureOriginium < gross.PureOriginium ||
+                   finalCost.GoldVoucher < gross.GoldVoucher;
         }
 
         private static void ExtractResourcesFromNormalizedObject(NormalizedValue obj, AssetDelta delta, ref bool usedSubstitution)
