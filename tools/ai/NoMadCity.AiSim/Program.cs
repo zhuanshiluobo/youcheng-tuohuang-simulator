@@ -57,13 +57,27 @@ namespace NoMadCity.AiSim
                 case "quiz":
                     return RunQuiz(opts);
                 case "probe-values":
+                {
+                    if (!TryResolveExplicitConfigPath(opts, "policy-config", out _, out string probeCfgErr))
+                    {
+                        Console.Error.WriteLine(probeCfgErr);
+                        return 1;
+                    }
                     return ValueProbeRunner.Run(opts);
+                }
                 case "self-test":
                     return AiSelfTestRunner.Run(opts);
                 case "refactor-test":
                     return RefactorAcceptanceTests.Run(opts);
                 case "audit-architecture":
-                    return ArchitectureAudit.Run(GetStr(opts, "policy-config", null), GetBool(opts, "assert"));
+                {
+                    if (!TryResolveExplicitConfigPath(opts, "policy-config", out string auditCfg, out string auditCfgErr))
+                    {
+                        Console.Error.WriteLine(auditCfgErr);
+                        return 1;
+                    }
+                    return ArchitectureAudit.Run(auditCfg, GetBool(opts, "assert"));
+                }
                 case "audit-actions":
                     return RunAuditActions(opts);
                 case "export-profiles":
@@ -132,6 +146,28 @@ namespace NoMadCity.AiSim
         internal static string GetStr(Dictionary<string, string> opts, string key, string def)
             => opts.TryGetValue(key, out string v) && !string.IsNullOrWhiteSpace(v) ? v : def;
 
+        internal static bool TryResolveExplicitConfigPath(Dictionary<string, string> opts, string key, out string resolvedPath, out string error)
+        {
+            resolvedPath = null;
+            error = null;
+            if (!opts.TryGetValue(key, out string raw))
+            {
+                return true;
+            }
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                error = $"Explicit --{key} path must not be empty.";
+                return false;
+            }
+            if (!File.Exists(raw))
+            {
+                error = $"Explicit --{key} file not found: {raw}";
+                return false;
+            }
+            resolvedPath = Path.GetFullPath(raw);
+            return true;
+        }
+
         internal static string ResolveContentRoot(Dictionary<string, string> opts)
         {
             string explicitRoot = GetStr(opts, "content", null);
@@ -199,8 +235,10 @@ namespace NoMadCity.AiSim
 
         internal static IBotPolicy CreatePolicy(string policyId, IMapQueryService mapQuery, string configPath = null)
         {
-            if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
+            if (!string.IsNullOrWhiteSpace(configPath))
             {
+                if (!File.Exists(configPath))
+                    throw new FileNotFoundException($"Explicit --policy-config file not found: {configPath}", configPath);
                 var bundle = BotConfigResolver.LoadBundleFromJson(File.ReadAllText(configPath));
                 return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, bundle.DifficultyId ?? "tuned");
             }
@@ -377,8 +415,17 @@ namespace NoMadCity.AiSim
             int players = GetInt(opts, "players", 4);
             var modeCfg = ResolveModeConfig(opts, "entrepreneur");
             string policyId = GetStr(opts, "policy", "random_baseline");
-            string policyConfig = GetStr(opts, "policy-config", null);
+            if (!TryResolveExplicitConfigPath(opts, "policy-config", out string policyConfig, out string policyCfgErr))
+            {
+                Console.Error.WriteLine(policyCfgErr);
+                return 1;
+            }
             string seatConfigsRaw = GetStr(opts, "seat-configs", null);
+            if (opts.ContainsKey("seat-configs") && string.IsNullOrWhiteSpace(seatConfigsRaw))
+            {
+                Console.Error.WriteLine("Explicit --seat-configs must not be empty.");
+                return 1;
+            }
             List<string> seatConfigSpecs = !string.IsNullOrWhiteSpace(seatConfigsRaw)
                 ? seatConfigsRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).ToList()
                 : null;
@@ -865,7 +912,11 @@ namespace NoMadCity.AiSim
         private static int RunDuel(Dictionary<string, string> opts)
         {
             string candidateId = GetStr(opts, "candidate", "hard");
-            string candidateConfig = GetStr(opts, "candidate-config", null);
+            if (!TryResolveExplicitConfigPath(opts, "candidate-config", out string candidateConfig, out string candCfgErr))
+            {
+                Console.Error.WriteLine(candCfgErr);
+                return 1;
+            }
             string baselineId = GetStr(opts, "baseline", "random_baseline");
             string seedsRaw = GetStr(opts, "seeds", "101,102");
             int rotations = Math.Max(1, Math.Min(4, GetInt(opts, "rotations", 4)));
@@ -1064,6 +1115,11 @@ namespace NoMadCity.AiSim
         private static int RunGauntlet(Dictionary<string, string> opts)
         {
             string candidateId = GetStr(opts, "candidate", "hard");
+            if (!TryResolveExplicitConfigPath(opts, "candidate-config", out _, out string gauntletCfgErr))
+            {
+                Console.Error.WriteLine(gauntletCfgErr);
+                return 1;
+            }
             string seedsRaw = GetStr(opts, "seeds", "201,202");
             int parallel = Math.Max(1, GetInt(opts, "parallel", 4));
             string outPath = GetStr(opts, "out", null);
@@ -1117,17 +1173,58 @@ namespace NoMadCity.AiSim
         {
             string file = GetStr(opts, "file", Path.Combine("tools", "ai", "benchmarks", "key_positions.json"));
             string policyId = GetStr(opts, "policy", "hard");
-            string policyConfig = GetStr(opts, "policy-config", null);
             if (!File.Exists(file))
             {
                 Console.Error.WriteLine("Quiz file not found: " + file);
                 return 1;
             }
+            if (!TryResolveExplicitConfigPath(opts, "policy-config", out string policyConfig, out string quizCfgErr))
+            {
+                Console.Error.WriteLine(quizCfgErr);
+                return 1;
+            }
 
             var map = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
             var mapQuery = new MapQueryService(map);
-            var tactical = CreatePolicy(policyId, mapQuery, policyConfig) as TacticalDecisionService
-                ?? new TacticalDecisionService(mapQuery, ValueProfileFactory.CreateDefault());
+            TacticalDecisionService tactical;
+            bool configLoaded = false;
+            string configSha256 = null;
+            string bundleVersion = null;
+            if (!string.IsNullOrWhiteSpace(policyConfig))
+            {
+                if (!File.Exists(policyConfig))
+                {
+                    Console.Error.WriteLine("Policy config file not found: " + policyConfig);
+                    return 1;
+                }
+                try
+                {
+                    byte[] rawBytes = File.ReadAllBytes(policyConfig);
+                    configSha256 = Convert.ToHexString(SHA256.HashData(rawBytes)).ToLowerInvariant();
+                    string rawText = (rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF)
+                        ? System.Text.Encoding.UTF8.GetString(rawBytes, 3, rawBytes.Length - 3)
+                        : System.Text.Encoding.UTF8.GetString(rawBytes);
+                    var bundle = BotConfigResolver.LoadBundleFromJson(rawText);
+                    if (bundle == null || bundle.ValueProfile == null)
+                    {
+                        Console.Error.WriteLine("Invalid policy config bundle: " + policyConfig);
+                        return 1;
+                    }
+                    bundleVersion = bundle.BundleVersion;
+                    configLoaded = true;
+                    tactical = new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, bundle.DifficultyId ?? "tuned");
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("Failed to load policy config '" + policyConfig + "': " + ex.Message);
+                    return 1;
+                }
+            }
+            else
+            {
+                tactical = CreatePolicy(policyId, mapQuery, null) as TacticalDecisionService
+                    ?? new TacticalDecisionService(mapQuery, ValueProfileFactory.CreateDefault());
+            }
 
             var doc = JObject.Parse(File.ReadAllText(file));
             var positions = (JArray)doc["Positions"];
@@ -1258,6 +1355,9 @@ namespace NoMadCity.AiSim
             var summary = new
             {
                 Policy = policyId,
+                ConfigLoaded = configLoaded,
+                ConfigSha256 = configSha256,
+                BundleVersion = bundleVersion,
                 Total = positions.Count,
                 Passed = passed,
                 PassRate = Math.Round((double)passed / Math.Max(1, positions.Count), 4),
@@ -1292,7 +1392,11 @@ namespace NoMadCity.AiSim
         {
             var modeCfg = ResolveModeConfig(opts, "enterprise");
             string policyId = GetStr(opts, "policy", "hard_mix");
-            string policyConfig = GetStr(opts, "policy-config", null);
+            if (!TryResolveExplicitConfigPath(opts, "policy-config", out string policyConfig, out string auditActCfgErr))
+            {
+                Console.Error.WriteLine(auditActCfgErr);
+                return 1;
+            }
             int players = GetInt(opts, "players", 4);
             int seed = GetInt(opts, "seed", 0);
             if (seed <= 0) seed = RandomNumberGenerator.GetInt32(100000, 99999999);

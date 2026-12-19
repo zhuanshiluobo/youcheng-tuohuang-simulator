@@ -88,12 +88,13 @@ namespace YC.AI.Config
         /// <summary>
         /// 仅基于实际生效的 ValueProfile 全部数值字段生成规范化指纹，供定价缓存、窗口身份与同版本参数隔离使用。
         /// 任意影响估值的价格、曲线、公式、战略或激活叠加参数变化均必改变指纹；等价配置严格产生相同指纹。
+        /// 运行时单环境已合成配置不再重复遍历休眠的多模式母包字典，避免热路径反射分配膨胀。
         /// </summary>
         public static string ComputeProfileFingerprint(ValueProfile effectiveProfile)
         {
             var sb = new StringBuilder(2048);
             sb.Append("mv=").Append(ManifestVersion);
-            AppendCanonicalProfile(sb, effectiveProfile);
+            AppendCanonicalProfile(sb, effectiveProfile, envKey: null, includeMultiEnvBundle: false);
             return HashShortSha256(sb.ToString());
         }
 
@@ -104,13 +105,14 @@ namespace YC.AI.Config
             string policyVersion,
             string extraKey = "")
         {
-            var sb = new StringBuilder(4096);
+            bool includeMultiEnvBundle = string.IsNullOrEmpty(envKey);
+            var sb = new StringBuilder(includeMultiEnvBundle ? 4096 : 2560);
             sb.Append("mv=").Append(ManifestVersion)
               .Append("|pv=").Append(policyVersion ?? string.Empty)
               .Append("|env=").Append(envKey ?? string.Empty)
               .Append("|extra=").Append(extraKey ?? string.Empty);
 
-            AppendCanonicalProfile(sb, effectiveProfile, envKey);
+            AppendCanonicalProfile(sb, effectiveProfile, envKey, includeMultiEnvBundle);
 
             if (options != null)
             {
@@ -127,12 +129,22 @@ namespace YC.AI.Config
                   .Append("|t=").Append(options.Temperature.ToString("R", CultureInfo.InvariantCulture))
                   .Append("|erl=").Append(effRel.ToString("R", CultureInfo.InvariantCulture))
                   .Append("|frs=").Append((int)options.FixedRouteStance);
+                if (options.RedZoneOverlay != null)
+                {
+                    sb.Append("|rzo=");
+                    AppendCanonicalObject(sb, options.RedZoneOverlay);
+                }
+                if (options.CampOverlay != null)
+                {
+                    sb.Append("|cpo=");
+                    AppendCanonicalObject(sb, options.CampOverlay);
+                }
             }
 
             return HashShortSha256(sb.ToString());
         }
 
-        private static void AppendCanonicalProfile(StringBuilder sb, ValueProfile effectiveProfile, string envKey = null)
+        private static void AppendCanonicalProfile(StringBuilder sb, ValueProfile effectiveProfile, string envKey = null, bool includeMultiEnvBundle = false)
         {
             if (effectiveProfile == null)
             {
@@ -252,26 +264,28 @@ namespace YC.AI.Config
                 sb.Append("|aStyle=");
                 AppendCanonicalObject(sb, effectiveProfile.ActiveCityStyleProfiles);
             }
-            // 5. 若当前持有未合成的多模式/企业家母包（例如存档序列化或基础配置对象），必须把模式与企业家覆盖层纳入指纹，
-            //    确保改动任一 EnvironmentProfiles 或 EntrepreneurProfiles 参数均必改变存档与运行时指纹
-            if (effectiveProfile.EnvironmentProfiles != null && effectiveProfile.EnvironmentProfiles.Count > 0)
+            // 5. 当计算完整母包持久化指纹（includeMultiEnvBundle=true，如 BotPersistenceState）或显式指定单环境键时，
+            //    纳入对应模式与企业家覆盖层，确保改动任一 EnvironmentProfiles / EntrepreneurProfiles 必变存档指纹，
+            //    同时避免已合成运行时配置在热路径中重复序列化全部 4 套休眠环境字典。
+            if (includeMultiEnvBundle)
             {
-                if (!string.IsNullOrEmpty(envKey) && effectiveProfile.EnvironmentProfiles.TryGetValue(envKey, out var envOverride))
-                {
-                    sb.Append("|envOv[").Append(envKey).Append("]=");
-                    AppendCanonicalObject(sb, envOverride);
-                }
-                else
+                if (effectiveProfile.EnvironmentProfiles != null && effectiveProfile.EnvironmentProfiles.Count > 0)
                 {
                     sb.Append("|envProfs=");
                     AppendCanonicalObject(sb, effectiveProfile.EnvironmentProfiles);
                 }
+                if (effectiveProfile.EntrepreneurProfiles != null && effectiveProfile.EntrepreneurProfiles.Count > 0)
+                {
+                    sb.Append("|entProfs=");
+                    AppendCanonicalObject(sb, effectiveProfile.EntrepreneurProfiles);
+                }
             }
-            if (effectiveProfile.EntrepreneurProfiles != null && effectiveProfile.EntrepreneurProfiles.Count > 0 &&
-                effectiveProfile.ActiveEntrepreneurTuning == null)
+            else if (!string.IsNullOrEmpty(envKey) &&
+                     effectiveProfile.EnvironmentProfiles != null &&
+                     effectiveProfile.EnvironmentProfiles.TryGetValue(envKey, out var envOverride))
             {
-                sb.Append("|entProfs=");
-                AppendCanonicalObject(sb, effectiveProfile.EntrepreneurProfiles);
+                sb.Append("|envOv[").Append(envKey).Append("]=");
+                AppendCanonicalObject(sb, envOverride);
             }
         }
 

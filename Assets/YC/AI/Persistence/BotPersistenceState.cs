@@ -32,7 +32,8 @@ namespace YC.AI.Persistence
     [Serializable]
     public sealed class BotMatchPersistenceDto
     {
-        public int SchemaVersion = 1;
+        public const int CurrentSchemaVersion = 2;
+        public int SchemaVersion = CurrentSchemaVersion;
         public string GameId = string.Empty;
         public List<BotSeatSnapshotDto> Seats = new List<BotSeatSnapshotDto>();
     }
@@ -110,7 +111,8 @@ namespace YC.AI.Persistence
             BotSeatRuntime runtime,
             BotSeatSnapshotDto snapshot,
             int? restoredStateRevision = null,
-            int? maxEventSequence = null)
+            int? maxEventSequence = null,
+            int snapshotSchemaVersion = BotMatchPersistenceDto.CurrentSchemaVersion)
         {
             if (runtime == null || snapshot == null) return;
             if (snapshot.StrategicContext != null)
@@ -156,6 +158,33 @@ namespace YC.AI.Persistence
                 {
                     runtime.OperationIntent.ConfirmedReceipts.RemoveAll(r => r == null || r.ConfirmedAtRevision > restoredStateRevision.Value);
                     runtime.OperationIntent.PendingCommands.RemoveAll(p => p == null || p.SubmittedRevision > restoredStateRevision.Value);
+                }
+
+                // 兼容旧版存档（SchemaVersion < 2 或收据未记录 ReceiptSchemaVersion >= 2）：
+                // 标记 NeedsOfficialReconcile=true，以便首次 ReconcileFromView 用正式投影幂等纠正可能双计的替代实付额；
+                // 若历史投影已不可见，则保留明确的待核实状态供上层识别。
+                bool isLegacyMatchSchema = snapshotSchemaVersion < BotMatchPersistenceDto.CurrentSchemaVersion;
+                bool anyMarkedUnreconciled = false;
+                for (int i = 0; i < runtime.OperationIntent.ConfirmedReceipts.Count; i++)
+                {
+                    var rec = runtime.OperationIntent.ConfirmedReceipts[i];
+                    if (rec == null) continue;
+                    if (rec.SubstituteResourceCostDelta == null)
+                        rec.SubstituteResourceCostDelta = new AssetDelta();
+                    if (rec.ConsumedItemIds == null)
+                        rec.ConsumedItemIds = new List<string>();
+                    if (isLegacyMatchSchema || rec.ReceiptSchemaVersion < ConfirmedPaymentReceipt.CurrentReceiptSchemaVersion)
+                    {
+                        rec.NeedsOfficialReconcile = true;
+                        anyMarkedUnreconciled = true;
+                    }
+                }
+                if (anyMarkedUnreconciled)
+                {
+                    runtime.OperationIntent.CommittedCost = runtime.OperationIntent.TryGetConfirmedPaidForRoot(
+                        runtime.OperationIntent.RootEffectId, out var verifiedPaid)
+                        ? verifiedPaid
+                        : new AssetDelta();
                 }
             }
             if (snapshot.Ledger != null)

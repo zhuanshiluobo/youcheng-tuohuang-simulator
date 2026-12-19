@@ -10,18 +10,23 @@ namespace YC.AI.Contracts
     [Serializable]
     public sealed class ConfirmedPaymentReceipt
     {
+        public const int CurrentReceiptSchemaVersion = 2;
+
         public string ReceiptId = string.Empty;
         public string RootEffectId = string.Empty;
         public string OperationScopeEffectId = string.Empty;
         public string NodeEffectId = string.Empty;
         public string RequestId = string.Empty;
         public int PayerPlayerId;
+        public int ReceiptSchemaVersion;
+        public bool NeedsOfficialReconcile;
         public bool HasConfirmedFinalReceipt;
         public bool UsedSubstitution;
         public int ConfirmedAtRevision;
         public AssetDelta PaidDelta = new AssetDelta();
         public AssetDelta GrossDelta = new AssetDelta();
         public AssetDelta SubstitutedDelta = new AssetDelta();
+        public AssetDelta SubstituteResourceCostDelta = new AssetDelta();
         public List<string> ConsumedItemIds = new List<string>();
     }
 
@@ -136,6 +141,71 @@ namespace YC.AI.Contracts
                    t.IndexOf("root", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        private string ResolveCandidateScopeId(
+            GameStateView view,
+            BotCandidate candidate,
+            InteractionView openRequest,
+            out string ownerEffectId)
+        {
+            // 1) 优先取当前交互请求显式绑定的 OwnerEffectId / SourceNodeId
+            string explicitOwner = !string.IsNullOrEmpty(openRequest?.OwnerEffectId)
+                ? openRequest.OwnerEffectId
+                : openRequest?.SourceNodeId;
+            if (!string.IsNullOrEmpty(explicitOwner))
+            {
+                ownerEffectId = explicitOwner;
+                bool ownerPresentInView = view?.Effects != null &&
+                    view.Effects.Any(e => e != null && string.Equals(e.EffectId, explicitOwner, StringComparison.Ordinal));
+                if (!ownerPresentInView &&
+                    !string.IsNullOrEmpty(RootEffectId) &&
+                    string.Equals(explicitOwner, SourceEffectId, StringComparison.Ordinal))
+                {
+                    return RootEffectId;
+                }
+                return ResolveRootEffectId(view, explicitOwner);
+            }
+
+            // 2) 若无 openRequest（或请求未携带归属节点），仅在候选自身携带明确归属证据时才关联当前意图作用域，
+            //    禁止将无 RequestId/SourceId 的独立动作（如 build_facility）错误落回 this.RootEffectId。
+            string candSource = candidate?.SourceId;
+            if (!string.IsNullOrEmpty(candSource))
+            {
+                if ((!string.IsNullOrEmpty(SourceEffectId) && string.Equals(candSource, SourceEffectId, StringComparison.Ordinal)) ||
+                    (!string.IsNullOrEmpty(RootEffectId) && string.Equals(candSource, RootEffectId, StringComparison.Ordinal)))
+                {
+                    ownerEffectId = candSource;
+                    return !string.IsNullOrEmpty(RootEffectId) ? RootEffectId : ResolveRootEffectId(view, candSource);
+                }
+
+                if (view?.Effects != null &&
+                    view.Effects.Any(e => e != null && string.Equals(e.EffectId, candSource, StringComparison.Ordinal)))
+                {
+                    ownerEffectId = candSource;
+                    return ResolveRootEffectId(view, candSource);
+                }
+            }
+
+            bool linkedByRequest = !string.IsNullOrEmpty(candidate?.RequestId) &&
+                                   !string.IsNullOrEmpty(RequestId) &&
+                                   string.Equals(candidate.RequestId, RequestId, StringComparison.Ordinal);
+            if (linkedByRequest)
+            {
+                ownerEffectId = SourceEffectId ?? string.Empty;
+                if (string.IsNullOrEmpty(ownerEffectId))
+                    return RootEffectId ?? string.Empty;
+
+                string resolvedOwner = ownerEffectId;
+                bool ownerPresentInView = view?.Effects != null &&
+                    view.Effects.Any(e => e != null && string.Equals(e.EffectId, resolvedOwner, StringComparison.Ordinal));
+                if (!ownerPresentInView && !string.IsNullOrEmpty(RootEffectId))
+                    return RootEffectId;
+                return ResolveRootEffectId(view, ownerEffectId);
+            }
+
+            ownerEffectId = string.Empty;
+            return string.Empty;
+        }
+
         public bool TryGetApplicableConfirmedPaid(
             GameStateView view,
             int seatPlayerId,
@@ -147,12 +217,7 @@ namespace YC.AI.Contracts
             if (candidate == null || ConfirmedReceipts == null || ConfirmedReceipts.Count == 0)
                 return false;
 
-            string ownerEffectId = !string.IsNullOrEmpty(openRequest?.OwnerEffectId)
-                ? openRequest.OwnerEffectId
-                : (!string.IsNullOrEmpty(openRequest?.SourceNodeId) ? openRequest.SourceNodeId : SourceEffectId);
-            string candScopeId = !string.IsNullOrEmpty(ownerEffectId)
-                ? ResolveRootEffectId(view, ownerEffectId)
-                : RootEffectId;
+            string candScopeId = ResolveCandidateScopeId(view, candidate, openRequest, out string ownerEffectId);
             if (string.IsNullOrEmpty(candScopeId))
                 return false;
 
@@ -162,7 +227,8 @@ namespace YC.AI.Contracts
             for (int i = 0; i < ConfirmedReceipts.Count; i++)
             {
                 var r = ConfirmedReceipts[i];
-                if (r == null || r.PaidDelta == null || r.PaidDelta.IsZero())
+                // 未经正式投影核实的旧版待核实收据绝不直接参与实付抵扣，防止旧版双计金额污染决策
+                if (r == null || r.NeedsOfficialReconcile || r.PaidDelta == null || r.PaidDelta.IsZero())
                     continue;
                 // 严格校验付款人：其他玩家的付款绝不可抵扣当前席位费用
                 if (r.PayerPlayerId > 0 && seatPlayerId > 0 && r.PayerPlayerId != seatPlayerId)
@@ -232,7 +298,7 @@ namespace YC.AI.Contracts
             for (int i = 0; i < ConfirmedReceipts.Count; i++)
             {
                 var r = ConfirmedReceipts[i];
-                if (r == null || !string.Equals(r.RootEffectId, rootEffectId, StringComparison.Ordinal) || r.PaidDelta == null)
+                if (r == null || r.NeedsOfficialReconcile || !string.Equals(r.RootEffectId, rootEffectId, StringComparison.Ordinal) || r.PaidDelta == null)
                     continue;
                 totalPaid.Originium += r.PaidDelta.Originium;
                 totalPaid.OriginiumShard += r.PaidDelta.OriginiumShard;
@@ -245,13 +311,68 @@ namespace YC.AI.Contracts
             return any && !totalPaid.IsZero();
         }
 
+        public bool HasUnreconciledLegacyReceiptsForRoot(string rootEffectId)
+        {
+            if (ConfirmedReceipts == null || ConfirmedReceipts.Count == 0) return false;
+            for (int i = 0; i < ConfirmedReceipts.Count; i++)
+            {
+                var r = ConfirmedReceipts[i];
+                if (r == null || !r.NeedsOfficialReconcile) continue;
+                if (string.IsNullOrEmpty(rootEffectId) ||
+                    string.Equals(r.RootEffectId, rootEffectId, StringComparison.Ordinal) ||
+                    string.Equals(r.OperationScopeEffectId, rootEffectId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool HasApplicableUnreconciledLegacyReceipts(
+            GameStateView view,
+            int seatPlayerId,
+            BotCandidate candidate,
+            InteractionView openRequest)
+        {
+            if (candidate == null || ConfirmedReceipts == null || ConfirmedReceipts.Count == 0)
+                return false;
+
+            string candScopeId = ResolveCandidateScopeId(view, candidate, openRequest, out string ownerEffectId);
+            if (string.IsNullOrEmpty(candScopeId))
+                return false;
+
+            bool isNewPaymentPrompt = IsPaymentPromptCandidate(view, candidate, openRequest, ownerEffectId);
+            for (int i = 0; i < ConfirmedReceipts.Count; i++)
+            {
+                var r = ConfirmedReceipts[i];
+                if (r == null || !r.NeedsOfficialReconcile)
+                    continue;
+                if (r.PayerPlayerId > 0 && seatPlayerId > 0 && r.PayerPlayerId != seatPlayerId)
+                    continue;
+                string receiptScope = !string.IsNullOrEmpty(r.OperationScopeEffectId) ? r.OperationScopeEffectId : r.RootEffectId;
+                if (!string.Equals(receiptScope, candScopeId, StringComparison.Ordinal))
+                    continue;
+                if (isNewPaymentPrompt)
+                {
+                    bool sameStep = (!string.IsNullOrEmpty(ownerEffectId) && !string.IsNullOrEmpty(r.NodeEffectId) &&
+                                     string.Equals(r.NodeEffectId, ownerEffectId, StringComparison.Ordinal)) ||
+                                    (!string.IsNullOrEmpty(candidate.RequestId) && !string.IsNullOrEmpty(r.RequestId) &&
+                                     string.Equals(r.RequestId, candidate.RequestId, StringComparison.Ordinal));
+                    if (!sameStep)
+                        continue;
+                }
+                return true;
+            }
+            return false;
+        }
+
         public bool HasConfirmedReceiptForNode(string rootEffectId, string nodeEffectId)
         {
             if (string.IsNullOrEmpty(rootEffectId) || ConfirmedReceipts == null) return false;
             for (int i = 0; i < ConfirmedReceipts.Count; i++)
             {
                 var r = ConfirmedReceipts[i];
-                if (r == null || !string.Equals(r.RootEffectId, rootEffectId, StringComparison.Ordinal))
+                if (r == null || r.NeedsOfficialReconcile || !string.Equals(r.RootEffectId, rootEffectId, StringComparison.Ordinal))
                     continue;
                 if (string.IsNullOrEmpty(nodeEffectId) || string.Equals(r.NodeEffectId, nodeEffectId, StringComparison.Ordinal))
                     return true;
@@ -285,28 +406,38 @@ namespace YC.AI.Contracts
             }
             else if (!string.IsNullOrEmpty(SourceEffectId))
             {
-                // 确保 RootEffectId 严格收敛到独立操作边界（避免旧数据指向共享上层容器）
-                string refined = ResolveRootEffectId(view, SourceEffectId);
-                if (!string.IsNullOrEmpty(refined))
-                    RootEffectId = refined;
+                // 仅当 SourceEffectId 仍存在于当前投影树中时才收敛 RootEffectId；
+                // 若原支付子节点已不可见，必须保留先前已知的真实操作根，防止退化覆盖为已消失子节点 ID
+                bool sourcePresentInView = view.Effects != null &&
+                    view.Effects.Any(e => e != null && string.Equals(e.EffectId, SourceEffectId, StringComparison.Ordinal));
+                if (sourcePresentInView)
+                {
+                    string refined = ResolveRootEffectId(view, SourceEffectId);
+                    if (!string.IsNullOrEmpty(refined))
+                        RootEffectId = refined;
+                }
             }
 
-            // 扫描投影中的已完成支付节点：严格校验付款人、独立操作边界与步骤唯一性，按实际结算结果提取实付额
+            // 扫描投影中的已提交/已完成支付节点：
+            // 1) 若节点携带付款人可见的正式已提交 PaymentReceipt（IsCommitted / HasFinalReceipt）且未失败/异常，
+            //    即使父支付节点仍处于 Blocked 等待物品移动或插入响应，也立即按正式扣款事实确认收据；
+            // 2) 无正式收据的旧路径仍严格要求 node.Status == Completed；
+            // 3) 若该节点已有旧收据（如旧存档 v1 恢复），存在正式投影时执行幂等覆写纠正，避免旧版双计实付延续。
             if (view.Effects != null && !string.IsNullOrEmpty(RootEffectId))
             {
-                var knownNodes = new HashSet<string>(
-                    ConfirmedReceipts.Where(r => r != null && !string.IsNullOrEmpty(r.NodeEffectId)).Select(r => r.NodeEffectId),
-                    StringComparer.Ordinal);
-                var knownReceipts = new HashSet<string>(
-                    ConfirmedReceipts.Where(r => r != null && !string.IsNullOrEmpty(r.ReceiptId)).Select(r => r.ReceiptId),
-                    StringComparer.Ordinal);
-
                 for (int i = 0; i < view.Effects.Count; i++)
                 {
                     var node = view.Effects[i];
-                    if (node == null || node.Status != EffectNodeStatus.Completed || string.IsNullOrEmpty(node.EffectId))
+                    if (node == null || string.IsNullOrEmpty(node.EffectId))
                         continue;
                     if (!IsPaymentEffectType(node.EffectTypeId))
+                        continue;
+
+                    bool hasOfficialCommittedPayment = node.PaymentReceipt != null &&
+                        (node.PaymentReceipt.HasFinalReceipt || node.PaymentReceipt.IsCommitted) &&
+                        node.Status != EffectNodeStatus.Failed &&
+                        node.Status != EffectNodeStatus.Faulted;
+                    if (node.Status != EffectNodeStatus.Completed && !hasOfficialCommittedPayment)
                         continue;
 
                     int nodePayer = ResolvePayerPlayerId(node);
@@ -318,7 +449,20 @@ namespace YC.AI.Contracts
                         continue;
 
                     string receiptId = $"node:{node.EffectId}";
-                    if (!knownNodes.Add(node.EffectId) || !knownReceipts.Add(receiptId))
+                    ConfirmedPaymentReceipt existing = null;
+                    for (int rIdx = 0; rIdx < ConfirmedReceipts.Count; rIdx++)
+                    {
+                        var r = ConfirmedReceipts[rIdx];
+                        if (r != null &&
+                            (string.Equals(r.NodeEffectId, node.EffectId, StringComparison.Ordinal) ||
+                             string.Equals(r.ReceiptId, receiptId, StringComparison.Ordinal)))
+                        {
+                            existing = r;
+                            break;
+                        }
+                    }
+
+                    if (existing != null && !hasOfficialCommittedPayment)
                         continue;
 
                     var paid = ExtractActualPaidDeltaFromNode(
@@ -327,8 +471,33 @@ namespace YC.AI.Contracts
                         out bool usedSub,
                         out var grossDelta,
                         out var substitutedDelta,
+                        out var substituteResourceCostDelta,
                         out var consumedItemIds);
-                    // 若存在正式 PaymentFinalReceipt，即使实付为 0（例如全额替代支付）也必须写入收据记录，
+
+                    if (existing != null)
+                    {
+                        // 幂等纠正：以当前投影中的正式 PaymentReceipt 为唯一真相覆写旧收据
+                        if (hasConfirmedFinalReceipt)
+                        {
+                            existing.ReceiptId = receiptId;
+                            existing.RootEffectId = RootEffectId;
+                            existing.OperationScopeEffectId = nodeScope;
+                            existing.NodeEffectId = node.EffectId;
+                            existing.PayerPlayerId = nodePayer > 0 ? nodePayer : seatPlayerId;
+                            existing.ReceiptSchemaVersion = ConfirmedPaymentReceipt.CurrentReceiptSchemaVersion;
+                            existing.NeedsOfficialReconcile = false;
+                            existing.HasConfirmedFinalReceipt = true;
+                            existing.UsedSubstitution = usedSub;
+                            existing.PaidDelta = paid;
+                            existing.GrossDelta = grossDelta;
+                            existing.SubstitutedDelta = substitutedDelta;
+                            existing.SubstituteResourceCostDelta = substituteResourceCostDelta;
+                            existing.ConsumedItemIds = consumedItemIds ?? new List<string>();
+                        }
+                        continue;
+                    }
+
+                    // 若存在正式 PaymentFinalReceipt / 已提交收据，即使实付为 0（例如全额替代支付）也必须写入收据记录，
                     // 严格区分“已确认实付为零”与“缺少收据证据”，且不再回退读取原始总价
                     if (hasConfirmedFinalReceipt || !paid.IsZero())
                     {
@@ -339,12 +508,15 @@ namespace YC.AI.Contracts
                             OperationScopeEffectId = nodeScope,
                             NodeEffectId = node.EffectId,
                             PayerPlayerId = nodePayer > 0 ? nodePayer : seatPlayerId,
+                            ReceiptSchemaVersion = ConfirmedPaymentReceipt.CurrentReceiptSchemaVersion,
+                            NeedsOfficialReconcile = false,
                             HasConfirmedFinalReceipt = hasConfirmedFinalReceipt,
                             UsedSubstitution = usedSub,
                             ConfirmedAtRevision = view.StateRevision,
                             PaidDelta = paid,
                             GrossDelta = grossDelta,
                             SubstitutedDelta = substitutedDelta,
+                            SubstituteResourceCostDelta = substituteResourceCostDelta,
                             ConsumedItemIds = consumedItemIds ?? new List<string>()
                         });
                     }
@@ -462,31 +634,35 @@ namespace YC.AI.Contracts
             out bool usedSubstitution,
             out AssetDelta grossDelta,
             out AssetDelta substitutedDelta,
+            out AssetDelta substituteResourceCostDelta,
             out List<string> consumedItemIds)
         {
             hasConfirmedFinalReceipt = false;
             usedSubstitution = false;
             grossDelta = new AssetDelta();
             substitutedDelta = new AssetDelta();
+            substituteResourceCostDelta = new AssetDelta();
             consumedItemIds = new List<string>();
             var delta = new AssetDelta();
             if (node == null) return delta;
 
-            // 1. 最高优先级：付款人可见投影中的正式 PaymentReceipt（含 FinalReceipt.FinalCost 与替代源实耗）
-            //    若 FinalReceipt 已存在，即使 FinalCost 全为 0 也直接采信，严禁回退原始总费用！
+            // 1. 最高优先级：付款人可见投影中的正式 PaymentReceipt（含 FinalReceipt.FinalCost 与替代源明细）
+            //    内核 ResourcePaymentPlanService 计算 FinalCost 时已完成“原费用 - 替代量 + 替代源资源成本”，
+            //    故此处严格以 FinalCost 作为唯一实付总额（绝不二次叠加 SubstituteActualResourceCost），
+            //    即使 FinalCost 全为 0 也直接采信，严禁回退原始总费用！
             if (node.PaymentReceipt != null && (node.PaymentReceipt.HasFinalReceipt || node.PaymentReceipt.IsCommitted))
             {
                 hasConfirmedFinalReceipt = true;
                 AddResourceSetToAssetDelta(node.PaymentReceipt.GrossCost, grossDelta);
                 AddResourceSetToAssetDelta(node.PaymentReceipt.FinalCost, delta);
-                // 若替代物自身消耗了额外资源（SourceReceipts.ActualResourceCost），并入真实资源实付额
-                AddResourceSetToAssetDelta(node.PaymentReceipt.SubstituteActualResourceCost, delta);
                 AddResourceSetToAssetDelta(node.PaymentReceipt.SubstitutedAllocation, substitutedDelta);
+                AddResourceSetToAssetDelta(node.PaymentReceipt.SubstituteActualResourceCost, substituteResourceCostDelta);
                 if (node.PaymentReceipt.ConsumedItemIds != null && node.PaymentReceipt.ConsumedItemIds.Count > 0)
                 {
                     consumedItemIds.AddRange(node.PaymentReceipt.ConsumedItemIds);
                 }
                 usedSubstitution = !substitutedDelta.IsZero() ||
+                                   !substituteResourceCostDelta.IsZero() ||
                                    consumedItemIds.Count > 0 ||
                                    HasStrictReduction(grossDelta, node.PaymentReceipt.FinalCost);
                 return delta;

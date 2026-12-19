@@ -34,8 +34,12 @@ namespace YC.AI.Strategic
         private readonly ContentCapabilityInspector capabilityInspector;
         private readonly Dictionary<string, int> redZoneDistances;
         private ValueProfileService activeProfile;
+        private string activeProfileFingerprint;
 
         private ValueProfileService ActiveProfile => activeProfile ?? valueProfile;
+        private string ActiveProfileFingerprint => !string.IsNullOrEmpty(activeProfileFingerprint)
+            ? activeProfileFingerprint
+            : YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(ActiveProfile.Profile);
         private StrategicTuningParams ActiveTuning => ActiveProfile.Profile?.StrategicTuning ?? DefaultTuning;
 
         public StrategicContextService(
@@ -219,7 +223,9 @@ namespace YC.AI.Strategic
             if (trigger == StrategicTriggerNode.None) return ctx;
 
             var prevActive = activeProfile;
+            var prevFp = activeProfileFingerprint;
             activeProfile = activeProfileOverride ?? valueProfile;
+            activeProfileFingerprint = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(ActiveProfile.Profile);
             var previewState = TryCreatePreviewState(obs.View);
             try
             {
@@ -309,6 +315,7 @@ namespace YC.AI.Strategic
             finally
             {
                 activeProfile = prevActive;
+                activeProfileFingerprint = prevFp;
             }
 
             ctx.LastTriggerNode = trigger;
@@ -705,7 +712,7 @@ namespace YC.AI.Strategic
                 foreach (var f in view.Map.Facilities)
                 {
                     if (f == null || f.PlayerId != self.PlayerId || string.IsNullOrEmpty(f.FacilityCardId)) continue;
-                    var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _, profileFingerprint: ActiveProfileFingerprint);
                     if (fFeat.HasAdjacencySynergy) { shouldReserveAdjacency = true; break; }
                 }
             }
@@ -717,7 +724,7 @@ namespace YC.AI.Strategic
                 {
                     if (f == null || f.PlayerId != self.PlayerId || f.CityBoardSlotIndex < 0) continue;
                     occupiedBySelf.Add(f.CityBoardSlotIndex);
-                    var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _, profileFingerprint: ActiveProfileFingerprint);
                     if (fFeat.HasAdjacencySynergy || fFeat.HasFreeCityMove)
                         anchors.Add(f.CityBoardSlotIndex);
                 }
@@ -799,7 +806,7 @@ namespace YC.AI.Strategic
                 foreach (var f in view.Map.Facilities)
                 {
                     if (f == null || f.PlayerId != self.PlayerId || string.IsNullOrEmpty(f.FacilityCardId)) continue;
-                    var ff = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    var ff = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _, profileFingerprint: ActiveProfileFingerprint);
                     if (ff.IsResourceProducer) builtResourceProducers++;
                 }
             }
@@ -977,6 +984,7 @@ namespace YC.AI.Strategic
                     StringComparer.Ordinal);
 
                 var inspectedDefs = new HashSet<string>(StringComparer.Ordinal);
+                string windowProfileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint((ActiveProfile ?? new ValueProfileService()).WithoutDynamicPricing().Profile);
                 foreach (var it in view.ItemZones.Items)
                 {
                     if (it == null || !ownDeckZones.Contains(it.ZoneId) || string.IsNullOrEmpty(it.DefinitionId))
@@ -985,7 +993,8 @@ namespace YC.AI.Strategic
 
                     capabilityInspector.InspectCharacterDeckCapabilities(
                         previewState, view, self.PlayerId, round, ActiveProfile, it.DefinitionId,
-                        out bool isEarlyEco, out bool isHighGoldFinisher, out _, out _, out _);
+                        out bool isEarlyEco, out bool isHighGoldFinisher, out _, out _, out _,
+                        profileFingerprint: windowProfileFp);
 
                     if (round <= 3 && isEarlyEco)
                     {
@@ -1136,7 +1145,7 @@ namespace YC.AI.Strategic
                 foreach (var f in view.Map.Facilities)
                 {
                     if (f == null || f.PlayerId != self.PlayerId || string.IsNullOrEmpty(f.FacilityCardId)) continue;
-                    var ff = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    var ff = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _, profileFingerprint: ActiveProfileFingerprint);
                     if (ff.IsResourceProducer) builtResourceProducers++;
                 }
             }
@@ -1357,6 +1366,7 @@ namespace YC.AI.Strategic
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
                 var checkedDefs = new HashSet<string>(StringComparer.Ordinal);
+                string resWindowProfileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint((ActiveProfile ?? new ValueProfileService()).WithoutDynamicPricing().Profile);
                 foreach (var it in view.ItemZones.Items)
                 {
                     if (it == null || !ownCardZones.Contains(it.ZoneId) || string.IsNullOrEmpty(it.DefinitionId))
@@ -1365,7 +1375,8 @@ namespace YC.AI.Strategic
 
                     capabilityInspector.InspectCharacterDeckCapabilities(
                         previewState, view, self.PlayerId, round, ActiveProfile, it.DefinitionId,
-                        out _, out bool isHighGold, out int gTarget, out _, out _);
+                        out _, out bool isHighGold, out int gTarget, out _, out _,
+                        profileFingerprint: resWindowProfileFp);
                     if (isHighGold)
                     {
                         hasHighGoldConvertCard = true;
@@ -1626,7 +1637,7 @@ namespace YC.AI.Strategic
                     foreach (var bf in view.Map.Facilities)
                     {
                         if (bf == null || bf.PlayerId != self.PlayerId || string.IsNullOrEmpty(bf.FacilityCardId)) continue;
-                        var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, bf.FacilityCardId, ActiveProfile, out _);
+                        var fFeat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, bf.FacilityCardId, ActiveProfile, out _, profileFingerprint: ActiveProfileFingerprint);
                         if (fFeat.HasFreeCityMove) freeMoveBuilt++;
                     }
                 }
@@ -1769,6 +1780,7 @@ namespace YC.AI.Strategic
 
             if (view.ItemZones?.Items != null)
             {
+                string remWindowProfileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint((ActiveProfile ?? new ValueProfileService()).WithoutDynamicPricing().Profile);
                 foreach (var it in view.ItemZones.Items)
                 {
                     if (it == null || string.IsNullOrEmpty(it.DefinitionId)) continue;
@@ -1779,7 +1791,8 @@ namespace YC.AI.Strategic
 
                     capabilityInspector.InspectCharacterDeckCapabilities(
                         previewState, view, self.PlayerId, round, ActiveProfile, defId,
-                        out _, out _, out _, out bool isSelfRem, out double remTriggerBonus);
+                        out _, out _, out _, out bool isSelfRem, out double remTriggerBonus,
+                        profileFingerprint: remWindowProfileFp);
 
                     if (inActive && remTriggerBonus > 0.0)
                     {
@@ -1938,7 +1951,7 @@ namespace YC.AI.Strategic
                     if (it == null || string.IsNullOrEmpty(it.DefinitionId)) continue;
                     if (supplyZoneIds.Contains(it.ZoneId))
                     {
-                        var feat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, it.DefinitionId, ActiveProfile, out var fDef);
+                        var feat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, it.DefinitionId, ActiveProfile, out var fDef, profileFingerprint: ActiveProfileFingerprint);
                         if (feat.HasEnterpriseSpecialTrigger) tracker.SupplyEnterpriseSpecialFacilityCount++;
                         if (feat.HasFreeCityMove) tracker.SupplyFreeMoveFacilityCount++;
                         if (feat.HasExtraBuild) tracker.SupplyExtraBuildFacilityCount++;
@@ -1988,7 +2001,7 @@ namespace YC.AI.Strategic
                 foreach (var f in view.Map.Facilities)
                 {
                     if (f == null || string.IsNullOrEmpty(f.FacilityCardId)) continue;
-                    var feat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _);
+                    var feat = capabilityInspector.ClassifyFacility(previewState, view, self.PlayerId, round, f.FacilityCardId, ActiveProfile, out _, profileFingerprint: ActiveProfileFingerprint);
                     if (feat.HasEnterpriseSpecialTrigger) tracker.BuiltEnterpriseSpecialFacilityCount++;
                     if (feat.HasFreeCityMove) tracker.BuiltFreeMoveFacilityCount++;
                     if (f.PlayerId == self.PlayerId)

@@ -1246,7 +1246,7 @@ namespace NoMadCity.AiSim
                 Round = 5,
                 Phase = GamePhase.ActionRound1,
                 Decks = new PublicDeckStateView { PublicCityStyleSupplyIds = new List<string> { diyStyleDef.CityStyleId } },
-                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1, Resources = new ResourceSet() } },
+                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1, InfluenceSupply = 1, Resources = new ResourceSet() } },
                 Map = new PublicMapStateView
                 {
                     Facilities = Enumerable.Range(0, BuildFacilityService.CityBoardSlotCount).Select(slot => new FacilityPlacementView

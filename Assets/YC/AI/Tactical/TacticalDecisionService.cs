@@ -283,7 +283,7 @@ namespace YC.AI.Tactical
             InteractionLedger ledger,
             CurrentOperationIntent operationIntent)
         {
-            return ScoreCandidateCore(observation, candidate, strategicContext, ledger, operationIntent, compositeMainFloorByCategory: null, freezeBreakdown: true);
+            return ScoreCandidateCore(observation, candidate, strategicContext, ledger, operationIntent, compositeMainFloorByCategory: null, freezeBreakdown: true, preResolvedProfileSvc: null);
         }
 
         private ScoreBreakdown ScoreCandidateCore(
@@ -293,18 +293,20 @@ namespace YC.AI.Tactical
             InteractionLedger ledger,
             CurrentOperationIntent operationIntent,
             IReadOnlyDictionary<string, double> compositeMainFloorByCategory,
-            bool freezeBreakdown)
+            bool freezeBreakdown,
+            ValueProfileService preResolvedProfileSvc = null)
         {
             var breakdown = new ScoreBreakdown();
             if (observation == null || candidate == null) return breakdown;
 
             int round = Math.Max(1, observation.Round);
             var summary = candidate.EffectSummary ?? new CandidateEffectSummary();
-            var routeProfileSvc = ResolveProfileForObservation(observation, strategicContext);
+            var routeProfileSvc = preResolvedProfileSvc ?? ResolveProfileForObservation(observation, strategicContext);
 
             // 严格按付款人、独立操作边界与具体费用步骤核对投影已确认收据：
             // 兄弟条件式、其他玩家、未提交/失败/已取消步骤及同操作下的另一笔独立费用绝不抵扣当前候选
             AssetDelta confirmedPaidForCurrentRoot = null;
+            bool hasUnreconciledLegacyReceipt = false;
             if (operationIntent != null && operationIntent.IsActive)
             {
                 var reqView = !string.IsNullOrEmpty(candidate.RequestId)
@@ -314,6 +316,12 @@ namespace YC.AI.Tactical
                     observation.View, observation.SeatPlayerId, candidate, reqView, out var paidDelta))
                 {
                     confirmedPaidForCurrentRoot = paidDelta;
+                }
+                // 混合收据（同根并存已核实 + 待核实旧收据）必须独立记录缺口标记，绝不因存在已核实收据而静默跳过
+                if (operationIntent.HasApplicableUnreconciledLegacyReceipts(
+                    observation.View, observation.SeatPlayerId, candidate, reqView))
+                {
+                    hasUnreconciledLegacyReceipt = true;
                 }
             }
 
@@ -356,6 +364,10 @@ namespace YC.AI.Tactical
                     breakdown.BaseNetValue += alreadyPaidVal.BaseNetValue;
                     breakdown.Sources.Add("intent:exclude_confirmed_paid_receipt");
                 }
+            }
+            if (hasUnreconciledLegacyReceipt)
+            {
+                breakdown.Sources.Add("intent:legacy_receipt_unreconciled_gap");
             }
 
             if (!string.IsNullOrEmpty(core.ExtraBudgetSourceTag) && Math.Abs(core.ExtraBudgetValue) > 1e-9)
@@ -450,8 +462,35 @@ namespace YC.AI.Tactical
                     if (candidateStyleIds.Count > 1)
                     {
                         double scoreUnitVal = routeProfileSvc.GetBaseUnitPrice(AssetValueKind.Score);
-                        double estBuildNetCost = Math.Max(4.0, routeProfileSvc.GetEffectReferenceValue("facility.build") * 0.25);
+                        double estBuildNetCost = Math.Max(4.0, routeProfileSvc.GetEffectReferenceValue("facility.build") * 0.35);
                         bool allowOverlay = strategicContext?.StyleBoardPlan?.PreferDeclareBeforeOverlay == true;
+                        Dictionary<string, IReadOnlyList<int>> explicitSlotsMap = null;
+                        if (candidate.Command?.Parameters != null &&
+                            candidate.Command.Parameters.TryGetValue("usedCityBoardSlotIndexes", out string rawSlotCsv))
+                        {
+                            var parsedSlots = new List<int>();
+                            var seenSlots = new HashSet<int>();
+                            bool allTokensValid = !string.IsNullOrWhiteSpace(rawSlotCsv);
+                            if (allTokensValid)
+                            {
+                                foreach (string tok in rawSlotCsv.Split(','))
+                                {
+                                    string trimmed = tok.Trim();
+                                    if (!int.TryParse(trimmed, out int sIdx) || !seenSlots.Add(sIdx))
+                                    {
+                                        allTokensValid = false;
+                                        break;
+                                    }
+                                    parsedSlots.Add(sIdx);
+                                }
+                            }
+                            explicitSlotsMap = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+                            {
+                                [summary.CityStyleId] = (allTokensValid && parsedSlots.Count > 0)
+                                    ? (IReadOnlyList<int>)parsedSlots
+                                    : Array.Empty<int>()
+                            };
+                        }
                         var exclusives = styleEvaluator.EvaluateMutuallyExclusiveStyleChoices(
                             observation.View,
                             observation.SeatPlayerId,
@@ -460,7 +499,8 @@ namespace YC.AI.Tactical
                             estRemainingBuildOpps,
                             estBuildNetCost,
                             observation.PublicDefinitions,
-                            allowOverlay);
+                            allowOverlay,
+                            explicitSlotsMap);
                         var selfEval = exclusives.FirstOrDefault(e =>
                             e != null && string.Equals(e.StyleId, summary.CityStyleId, StringComparison.Ordinal));
                         if (selfEval != null && selfEval.ImmediateReady)
@@ -906,6 +946,9 @@ namespace YC.AI.Tactical
             // 规范序排序确保同分与采样结果与输入候选乱序完全无关（T13）
             eligible.Sort((a, b) => string.CompareOrdinal(a.CandidateId, b.CandidateId));
 
+            // 同一决策窗口内配置、动态定价快照与指纹只需解析一次，严禁在逐候选循环中重复构图与反射求哈希
+            var windowProfileSvc = ResolveProfileForObservation(observation, strategicContext);
+
             // 在冻结前先评估基础主行动毛值，供复合特殊行动在 ScoreCandidateCore 内一次完成基准对齐（无选择后二次抬分）
             Dictionary<string, double> bestMainGrossByCat = null;
             bool hasCompositeSpecial = observation.OpenRequests.Count == 0 && eligible.Any(c =>
@@ -920,7 +963,7 @@ namespace YC.AI.Tactical
                 {
                     var c = eligible[i];
                     if (!IsBasicMainActionCategory(c.Category)) continue;
-                    var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, null, freezeBreakdown: true);
+                    var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, null, freezeBreakdown: true, preResolvedProfileSvc: windowProfileSvc);
                     preScoredBasic[c.CandidateId] = bd;
                     double gross = bd.FinalScore + bd.ActionOpportunityCost;
                     if (!bestMainGrossByCat.TryGetValue(c.Category, out double prev) || gross > prev)
@@ -938,7 +981,7 @@ namespace YC.AI.Tactical
                 }
                 else
                 {
-                    var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, bestMainGrossByCat, freezeBreakdown: true);
+                    var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, bestMainGrossByCat, freezeBreakdown: true, preResolvedProfileSvc: windowProfileSvc);
                     scored.Add((c, bd));
                 }
             }
@@ -1197,20 +1240,20 @@ namespace YC.AI.Tactical
             if (!string.IsNullOrEmpty(currentStyleId))
                 ids.Add(currentStyleId);
 
-            if (observation?.View?.Decks?.PublicCityStyleSupplyIds != null)
+            bool hasLiveSupplyFacts = false;
+            var liveSupplySet = new HashSet<string>(StringComparer.Ordinal);
+
+            if (observation?.View?.Decks?.PublicCityStyleSupplyIds != null &&
+                observation.View.Decks.PublicCityStyleSupplyIds.Count > 0)
             {
+                hasLiveSupplyFacts = true;
                 foreach (string stId in observation.View.Decks.PublicCityStyleSupplyIds)
                 {
                     if (!string.IsNullOrEmpty(stId))
+                    {
+                        liveSupplySet.Add(stId);
                         ids.Add(stId);
-                }
-            }
-            if (observation?.PublicDefinitions?.CityStyles != null)
-            {
-                foreach (var st in observation.PublicDefinitions.CityStyles)
-                {
-                    if (st != null && !string.IsNullOrEmpty(st.CityStyleId))
-                        ids.Add(st.CityStyleId);
+                    }
                 }
             }
             if (observation?.View?.ItemZones?.Items != null && observation.View.ItemZones.Zones != null)
@@ -1222,26 +1265,47 @@ namespace YC.AI.Tactical
                                      (z.Zone.LocalZoneId != null && z.Zone.LocalZoneId.IndexOf("city_style", StringComparison.OrdinalIgnoreCase) >= 0)))
                         .Select(z => z.Zone.ZoneId),
                     StringComparer.Ordinal);
-                foreach (var it in observation.View.ItemZones.Items)
+                if (styleSupplyZones.Count > 0)
                 {
-                    if (it != null && styleSupplyZones.Contains(it.ZoneId) && !string.IsNullOrEmpty(it.DefinitionId))
-                        ids.Add(it.DefinitionId);
+                    hasLiveSupplyFacts = true;
+                    foreach (var it in observation.View.ItemZones.Items)
+                    {
+                        if (it != null && styleSupplyZones.Contains(it.ZoneId) && !string.IsNullOrEmpty(it.DefinitionId))
+                        {
+                            liveSupplySet.Add(it.DefinitionId);
+                            ids.Add(it.DefinitionId);
+                        }
+                    }
                 }
             }
+
+            // 仅当观测视图中未携带实际样式供应信息（如轻量合成视图）时，才回退扫描 PublicDefinitions.CityStyles
+            if (!hasLiveSupplyFacts && observation?.PublicDefinitions?.CityStyles != null)
+            {
+                foreach (var st in observation.PublicDefinitions.CityStyles)
+                {
+                    if (st != null && !string.IsNullOrEmpty(st.CityStyleId))
+                        ids.Add(st.CityStyleId);
+                }
+            }
+
+            bool AllowedBySupply(string styleId) => !hasLiveSupplyFacts || liveSupplySet.Contains(styleId);
             if (strategicContext?.ActiveGoals != null)
             {
                 foreach (var g in strategicContext.ActiveGoals)
                 {
                     if (g != null && g.IsFeasible && string.Equals(g.Category, "city_style", StringComparison.Ordinal) &&
-                        !string.IsNullOrEmpty(g.DefinitionId))
+                        !string.IsNullOrEmpty(g.DefinitionId) && AllowedBySupply(g.DefinitionId))
                     {
                         ids.Add(g.DefinitionId);
                     }
                 }
             }
-            if (!string.IsNullOrEmpty(strategicContext?.PrimaryStyleDirection?.CityStyleId))
+            if (!string.IsNullOrEmpty(strategicContext?.PrimaryStyleDirection?.CityStyleId) &&
+                AllowedBySupply(strategicContext.PrimaryStyleDirection.CityStyleId))
                 ids.Add(strategicContext.PrimaryStyleDirection.CityStyleId);
-            if (!string.IsNullOrEmpty(strategicContext?.StyleBoardPlan?.TargetLevel2StyleId))
+            if (!string.IsNullOrEmpty(strategicContext?.StyleBoardPlan?.TargetLevel2StyleId) &&
+                AllowedBySupply(strategicContext.StyleBoardPlan.TargetLevel2StyleId))
                 ids.Add(strategicContext.StyleBoardPlan.TargetLevel2StyleId);
 
             return ids.OrderBy(s => s, StringComparer.Ordinal).ToList();

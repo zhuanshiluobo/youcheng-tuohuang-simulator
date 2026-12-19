@@ -1484,6 +1484,7 @@ namespace YC.Domain.State
                     if (canSeeReceipt)
                     {
                         var finalRec = source.Payment.FinalReceipt;
+                        var substitutedAlloc = new ResourceSet();
                         var subActualCost = new ResourceSet();
                         var consumedItems = new List<string>();
                         if (source.Payment.SourceReceipts != null)
@@ -1493,6 +1494,14 @@ namespace YC.Domain.State
                             {
                                 var sr = source.Payment.SourceReceipts[srIdx];
                                 if (sr == null) continue;
+                                if (sr.Allocation != null)
+                                {
+                                    substitutedAlloc.Originium += Math.Max(0, sr.Allocation.Originium);
+                                    substitutedAlloc.OriginiumShard += Math.Max(0, sr.Allocation.OriginiumShard);
+                                    substitutedAlloc.Iron += Math.Max(0, sr.Allocation.Iron);
+                                    substitutedAlloc.PureOriginium += Math.Max(0, sr.Allocation.PureOriginium);
+                                    substitutedAlloc.GoldVoucher += Math.Max(0, sr.Allocation.GoldVoucher);
+                                }
                                 if (sr.ActualResourceCost != null)
                                 {
                                     subActualCost.Originium += Math.Max(0, sr.ActualResourceCost.Originium);
@@ -1519,7 +1528,7 @@ namespace YC.Domain.State
                             HasFinalReceipt = finalRec != null,
                             GrossCost = (finalRec?.GrossCost ?? source.Payment.GrossCost ?? source.Payment.PaymentCost)?.Clone() ?? new ResourceSet(),
                             FinalCost = (finalRec?.FinalCost ?? source.Payment.FinalCost)?.Clone() ?? new ResourceSet(),
-                            SubstitutedAllocation = (finalRec?.SelectedAllocation ?? source.Payment.SelectedAllocation)?.Clone() ?? new ResourceSet(),
+                            SubstitutedAllocation = substitutedAlloc,
                             SubstituteActualResourceCost = subActualCost,
                             ConsumedItemIds = consumedItems
                         };

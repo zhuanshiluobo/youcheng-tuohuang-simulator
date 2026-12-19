@@ -765,11 +765,19 @@ namespace YC.AI.Valuation
         {
             if (string.IsNullOrEmpty(cardDefId)) return false;
             bool canCache = effectRegistry == null || previewState != null;
+            string entSpecialKey = canCache
+                ? ((view?.GameId ?? string.Empty) + "|" +
+                   (view?.ContentPackHash ?? string.Empty) + "|" +
+                   (view?.StateRevision ?? 0).ToString(CultureInfo.InvariantCulture) + "|" +
+                   Math.Max(1, view?.Round ?? 1).ToString(CultureInfo.InvariantCulture) + "|" +
+                   playerId.ToString(CultureInfo.InvariantCulture) + "|" +
+                   cardDefId)
+                : string.Empty;
             if (canCache)
             {
                 lock (staticCacheLock)
                 {
-                    if (charEntSpecialCache.TryGetValue(cardDefId, out bool cachedSpecial))
+                    if (charEntSpecialCache.TryGetValue(entSpecialKey, out bool cachedSpecial))
                         return cachedSpecial;
                 }
             }
@@ -799,7 +807,9 @@ namespace YC.AI.Valuation
             {
                 lock (staticCacheLock)
                 {
-                    charEntSpecialCache[cardDefId] = found;
+                    if (charEntSpecialCache.Count >= 512)
+                        charEntSpecialCache.Clear();
+                    charEntSpecialCache[entSpecialKey] = found;
                 }
             }
             return found;
@@ -816,7 +826,8 @@ namespace YC.AI.Valuation
             out bool isHighGoldFinisher,
             out int goldTarget,
             out bool hasSelfRemoveSource,
-            out double removeTriggerBonusPerUse)
+            out double removeTriggerBonusPerUse,
+            string profileFingerprint = null)
         {
             isEarlyEconomyOrDeploy = false;
             isHighGoldFinisher = false;
@@ -827,7 +838,20 @@ namespace YC.AI.Valuation
 
             var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             bool canCache = effectRegistry == null || previewState != null;
-            string capCacheKey = canCache ? (cardDefId + "|" + (effVp.Profile?.ProfileVersion ?? string.Empty)) : string.Empty;
+            string effFp = canCache
+                ? (!string.IsNullOrEmpty(profileFingerprint)
+                    ? profileFingerprint
+                    : YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(effVp.Profile))
+                : string.Empty;
+            string capCacheKey = canCache
+                ? ((view?.GameId ?? string.Empty) + "|" +
+                   (view?.ContentPackHash ?? string.Empty) + "|" +
+                   (view?.StateRevision ?? 0).ToString(CultureInfo.InvariantCulture) + "|" +
+                   round.ToString(CultureInfo.InvariantCulture) + "|" +
+                   playerId.ToString(CultureInfo.InvariantCulture) + "|" +
+                   cardDefId + "|" +
+                   effFp)
+                : string.Empty;
             if (canCache)
             {
                 lock (staticCacheLock)
@@ -984,6 +1008,8 @@ namespace YC.AI.Valuation
             {
                 lock (staticCacheLock)
                 {
+                    if (charDeckCapCache.Count >= 512)
+                        charDeckCapCache.Clear();
                     charDeckCapCache[capCacheKey] = (isEarlyEconomyOrDeploy, isHighGoldFinisher, goldTarget, hasSelfRemoveSource, removeTriggerBonusPerUse);
                 }
             }
@@ -1747,18 +1773,34 @@ namespace YC.AI.Valuation
             int round,
             string facilityDefId,
             ValueProfileService vp,
-            out FacilityCardDefinition facDef)
+            out FacilityCardDefinition facDef,
+            string profileFingerprint = null)
         {
             var feat = new FacilityStructuralFeatures();
             facDef = null;
             if (string.IsNullOrEmpty(facilityDefId)) return feat;
 
+            var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
             bool canCache = effectRegistry == null || previewState != null;
+            string effFp = canCache
+                ? (!string.IsNullOrEmpty(profileFingerprint)
+                    ? profileFingerprint
+                    : YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(effVp.Profile))
+                : string.Empty;
+            string facCacheKey = canCache
+                ? ((view?.GameId ?? string.Empty) + "|" +
+                   (view?.ContentPackHash ?? string.Empty) + "|" +
+                   (view?.StateRevision ?? 0).ToString(CultureInfo.InvariantCulture) + "|" +
+                   Math.Max(1, round).ToString(CultureInfo.InvariantCulture) + "|" +
+                   playerId.ToString(CultureInfo.InvariantCulture) + "|" +
+                   facilityDefId + "|" +
+                   effFp)
+                : string.Empty;
             if (canCache)
             {
                 lock (staticCacheLock)
                 {
-                    if (facilityFeatureCache.TryGetValue(facilityDefId, out var cachedFac))
+                    if (facilityFeatureCache.TryGetValue(facCacheKey, out var cachedFac))
                     {
                         facDef = cachedFac.Def;
                         return cachedFac.Feat;
@@ -1801,7 +1843,7 @@ namespace YC.AI.Valuation
                 entrySpecs != null && entrySpecs.Count > 0)
             {
                 InspectFacilitySpecs(entrySpecs, feat);
-                var entrySum = specAnalyzer.AnalyzeSpecs(entrySpecs, view, playerId, Math.Max(1, round), vp ?? new ValueProfileService(),
+                var entrySum = specAnalyzer.AnalyzeSpecs(entrySpecs, view, playerId, Math.Max(1, round), effVp,
                     cacheKey: "fac_cap:" + facilityDefId, effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true);
                 if (entrySum != null &&
                     (entrySum.SelfDelta.Originium + entrySum.SelfDelta.OriginiumShard + entrySum.SelfDelta.Iron >= 3 ||
@@ -1845,7 +1887,9 @@ namespace YC.AI.Valuation
             {
                 lock (staticCacheLock)
                 {
-                    facilityFeatureCache[facilityDefId] = (feat, facDef);
+                    if (facilityFeatureCache.Count >= 512)
+                        facilityFeatureCache.Clear();
+                    facilityFeatureCache[facCacheKey] = (feat, facDef);
                 }
             }
 

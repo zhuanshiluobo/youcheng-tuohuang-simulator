@@ -20,6 +20,7 @@ using YC.Domain.Cards;
 using YC.Domain.CityStyles;
 using YC.Domain.Commands;
 using YC.Domain.Effects;
+using YC.Domain.Facilities;
 using YC.Domain.Items;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
@@ -775,81 +776,678 @@ namespace NoMadCity.AiSim
             Assert(rightWithIntent.FinalScore > rightCtrl.FinalScore + 1.0 && rightWithIntent.Sources.Contains("intent:exclude_confirmed_paid_receipt"),
                 $"Positive case: right-side follow-up inside same cond-c should exclude already-confirmed pay-c1 cost: ctrl={rightCtrl.FinalScore:F3}, got={rightWithIntent.FinalScore:F3}");
 
-            // 复审反例 2：复合支付正式投影传递 Payment.FinalReceipt.FinalCost（3/2/0），区分“已确认实付为 0”与“缺证据”，含替代源实耗与隐私隔离
-            var projMethod = typeof(GameStateViewProjector).GetMethod(
-                "ProjectEffects",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-            Assert(projMethod != null, "Expected GameStateViewProjector.ProjectEffects");
-            foreach (int actual in new[] { 3, 2, 0 })
+            // M-04 / M-02 / M-03：真实领域 ResourcePaymentPlanService 集成测试（真实余额扣减 + 真实 FinalReceipt/SourceReceipts + 真实 GameStateViewProjector.Project + 真实存读档往返）
             {
-                var rt = new EffectRuntimeState();
-                var gross = new ResourceSet { GoldVoucher = 3 };
-                var final = new ResourceSet { GoldVoucher = actual };
-                var rootNode = new EffectNodeRuntimeState { EffectId = "c", EffectTypeId = EffectTypeIds.Condition, PlayerId = 1, Status = EffectNodeStatus.Blocked };
-                var payNode = new EffectNodeRuntimeState
+                var payTestMap = new GameMapDefinition
                 {
-                    EffectId = "p",
-                    ParentEffectId = "c",
-                    PlayerId = 1,
-                    EffectTypeId = ResourceEffectTypeIds.Pay,
-                    Status = EffectNodeStatus.Completed,
-                    FlowStage = "payment_finished",
-                    NormalizedArguments = ResourceEffectSpecFactory.Pay(1, gross).NormalizedArguments,
-                    NormalizedResult = NormalizedValue.CreateString("paid"),
-                    Payment = new ResourcePaymentRuntimeState
-                    {
-                        PaymentProtocolVersion = 2,
-                        PlayerId = 1,
-                        IsCommitted = true,
-                        PaymentCost = gross,
-                        GrossCost = gross,
-                        FinalCost = final,
-                        SelectedAllocation = new ResourceSet { GoldVoucher = 3 - actual },
-                        FinalReceipt = new PaymentFinalReceipt
-                        {
-                            GrossCost = gross,
-                            FinalCost = final,
-                            SelectedAllocation = new ResourceSet { GoldVoucher = 3 - actual }
-                        },
-                        SourceReceipts = actual < 3
-                            ? new List<PaymentSourceReceipt>
-                            {
-                                new PaymentSourceReceipt
-                                {
-                                    ReceiptId = "sr-1",
-                                    ItemIds = new List<string> { "sub-marker-1" },
-                                    ActualResourceCost = actual == 0 ? new ResourceSet { Iron = 1 } : new ResourceSet()
-                                }
-                            }
-                            : new List<PaymentSourceReceipt>()
-                    }
+                    MapId = StaticMapDefinitions.FourPlayerMapId,
+                    MinPlayers = 2,
+                    MaxPlayers = 4,
+                    Regions = new List<MapRegionDefinition> { new MapRegionDefinition { RegionId = "harbor_region" } },
+                    Locations = new List<MapLocationDefinition> { new MapLocationDefinition { LocationId = "harbor", RegionId = "harbor_region", CanDockCity = true, InfluenceSlotCount = 2 } }
                 };
-                rootNode.ChildEffectIds.Add("p");
-                rt.EffectNodes.Add(rootNode);
-                rt.EffectNodes.Add(payNode);
+                var payTestMapQuery = new MapQueryService(StaticMapDefinitions.CreateFourPlayerMap());
 
-                // 付款人（玩家 1）投影能看到真实 FinalReceipt；其他玩家（玩家 2）不可见
-                var p1View = new GameStateView { GameId = "t07-final-rec", Round = 3, ViewerPlayerId = 1, ViewerRole = GameStateViewerRole.Player, StateRevision = 20 };
-                projMethod.Invoke(null, new object[] { rt, GameStateViewer.Player(1), p1View.Effects });
-                var p2View = new GameStateView { GameId = "t07-final-rec", Round = 3, ViewerPlayerId = 2, ViewerRole = GameStateViewerRole.Player, StateRevision = 20 };
-                projMethod.Invoke(null, new object[] { rt, GameStateViewer.Player(2), p2View.Effects });
-                Assert(p2View.Effects.All(e => e.PaymentReceipt == null), "Other players must NOT receive private PaymentReceipt");
-
-                var recIntent = new CurrentOperationIntent { OperationId = "c", RootEffectId = "c", StartedRound = 3 };
-                var openRight = new[] { new InteractionView { InteractionId = "right", OwnerEffectId = "c", Status = "open", AnsweringPlayerId = 1 } };
-                recIntent.ReconcileFromView(p1View, 1, openRight);
-                // 重复对账（重试/读档）仅确认一次
-                recIntent.ReconcileFromView(p1View, 1, openRight);
-                Assert(recIntent.ConfirmedReceipts.Count == 1 && recIntent.ConfirmedReceipts[0].HasConfirmedFinalReceipt,
-                    $"Expected 1 confirmed final receipt for actual={actual}, got count={recIntent.ConfirmedReceipts.Count}");
-                Assert(recIntent.CommittedCost.GoldVoucher == actual,
-                    $"Expected aiPaid GoldVoucher={actual} from FinalReceipt (gross=3), got {recIntent.CommittedCost.GoldVoucher}");
-                if (actual == 0)
+                void RunRealPaymentScenario(
+                    string scenarioId,
+                    ResourcePaymentDemandState demand,
+                    ResourceSet selectedAlloc,
+                    ResourceSet grossCost,
+                    List<(string ruleId, ResourceSet unitCost, int maxUnits, ResourceSet alloc, bool useItemCost)> sourceSpecs,
+                    ResourceSet expectedFinalCost,
+                    ResourceSet expectedSubAlloc,
+                    ResourceSet expectedSubExtraCost,
+                    bool expectedUsedSub,
+                    bool testLegacySaveRecovery = false,
+                    bool testBlockedCommittedWindow = false)
                 {
-                    Assert(recIntent.CommittedCost.Iron == 1 && recIntent.ConfirmedReceipts[0].UsedSubstitution &&
-                           recIntent.ConfirmedReceipts[0].ConsumedItemIds.Contains("sub-marker-1"),
-                        $"Full substitution must record substitute ActualResourceCost(1 Iron) & consumed item once, got iron={recIntent.CommittedCost.Iron}");
+                    var input = new GameState
+                    {
+                        GameId = "t07-real-" + scenarioId,
+                        MapId = payTestMap.MapId,
+                        ContentPackHash = "content.t07.real",
+                        RuleConfiguration = new GameRuleConfiguration { MapId = payTestMap.MapId, PlayerCount = 2, ContentPackHash = "content.t07.real" },
+                        Players = new List<PlayerState>
+                        {
+                            new PlayerState
+                            {
+                                PlayerId = 1,
+                                Name = "P1",
+                                RemainingMainActionsThisTurn = 1,
+                                Resources = new ResourceSet { GoldVoucher = 20, Originium = 20, OriginiumShard = 20, Iron = 20, PureOriginium = 20 }
+                            },
+                            new PlayerState { PlayerId = 2, Name = "P2" }
+                        },
+                        Round = 3,
+                        ActionRound = 1,
+                        Phase = GamePhase.ActionRound1,
+                        CurrentPlayerId = 1,
+                        StartPlayerId = 1
+                    };
+                    input.RandomRuntime = GameplayRandomRuntime.Create(input.GameId);
+                    var recipe = new List<ItemRecipeEntry>
+                    {
+                        new ItemRecipeEntry { EntryId = "markers", DefinitionId = "component.marker", TypeId = "core.player_marker", Quantity = 6, PerPlayer = true, InitialZoneRole = "supply" }
+                    };
+                    for (int idx = 0; idx < sourceSpecs.Count; idx++)
+                    {
+                        recipe.Add(new ItemRecipeEntry { EntryId = "src_" + idx, DefinitionId = "test.t07.source_" + idx, TypeId = "core.basic_character_card", Quantity = 1, PerPlayer = true, InitialZoneRole = "hand" });
+                    }
+                    var st = new ItemZoneStateFactory().CreateForSetup(input, payTestMap, recipe);
+                    st.ContentDefinitions = new GameContentDefinitions();
+                    var reg = new EffectRegistry { ContentPackHash = st.ContentPackHash };
+                    ItemTransferEffectExecutor.Register(reg);
+                    ResourceEffectExecutor.Register(reg);
+                    ResourcePaymentSourceService.Register(reg);
+
+                    var handZone = st.ItemZones.Zones.Single(z => z.LocalZoneId == "hand" && z.OwnerPlayerId == 1);
+                    var declarations = new List<AbilitySourceDeclaration>();
+                    var createdMarkerIds = new Dictionary<int, List<string>>();
+                    for (int idx = 0; idx < sourceSpecs.Count; idx++)
+                    {
+                        var spec = sourceSpecs[idx];
+                        string handler = "test.t07.handler_" + idx;
+                        var decl = new AbilitySourceDeclaration
+                        {
+                            DefinitionId = "test.t07.source_" + idx,
+                            AbilityId = "test.t07.ability_" + idx,
+                            HandlerRef = handler,
+                            DeclarationVersion = "1.0.0",
+                            Kind = "ruleQuery",
+                            AuthorizationPolicy = "controller",
+                            EffectiveZones = new List<string> { handZone.TemplateId },
+                            QueryKinds = new List<string> { ResourcePaymentSourceService.QueryKind },
+                            PresentationRef = "test.t07.source_" + idx
+                        };
+                        if (spec.useItemCost)
+                        {
+                            var srcCard = st.ItemZones.Items.Single(it => it.DefinitionId == decl.DefinitionId && it.ControllerSubject.PlayerId == 1);
+                            Assert(new ItemZoneStateFactory().TryCreateCardZone(st, srcCard.ItemId, new CardZoneDefinition
+                            {
+                                LocalZoneId = "markers",
+                                ZoneTemplateId = "core.zone.card_cube_storage",
+                                AcceptedItemKinds = new List<ItemPhysicalKind> { ItemPhysicalKind.Cube },
+                                AcceptedTypeIds = new List<string> { "core.player_marker" },
+                                EntryPolicyId = "core.explicit_transfer",
+                                ExitPolicyId = "core.explicit_transfer",
+                                CapacityPolicy = "unbounded",
+                                OrderingKind = ZoneOrderingKind.Unordered,
+                                VisibilityPolicyId = "core.public_items",
+                                CarrierExitPolicyId = "core.preserve_contents"
+                            }, out string markerZoneId, out string zReason), $"CreateCardZone failed: {zReason}");
+                            var moveMethod = typeof(ItemZoneStateMigrator).GetMethod("SetPosition", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                            Assert(moveMethod != null, "Expected ItemZoneStateMigrator.SetPosition");
+                            var picked = st.ItemZones.Items
+                                .Where(it => it.TypeId == "core.player_marker" && it.OwnerSubject.PlayerId == 1 && it.ZoneId != markerZoneId)
+                                .OrderBy(it => it.ItemId, StringComparer.Ordinal)
+                                .Take(Math.Max(1, spec.maxUnits))
+                                .ToList();
+                            foreach (var mk in picked) moveMethod.Invoke(null, new object[] { st, mk, markerZoneId });
+                            createdMarkerIds[idx] = picked.Select(m => m.ItemId).ToList();
+                            decl.AllowedOperations.Add($"carrier.transfer.original_supply:{decl.DefinitionId}:markers:core.player_marker");
+                        }
+                        declarations.Add(decl);
+                        reg.RegisterAbilityHandler(handler, "t07.hash." + idx, _ => Array.Empty<EffectSpec>());
+                        var capturedSpec = spec;
+                        reg.RegisterAbilityPureHandler(handler, (call, query) =>
+                        {
+                            var ruleObj = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                            {
+                                new NormalizedValueEntry { Name = "allowedResourceTypes", Value = NormalizedValue.CreateArray(new[] { NormalizedValue.CreateString("GoldVoucher"), NormalizedValue.CreateString("Originium"), NormalizedValue.CreateString("OriginiumShard"), NormalizedValue.CreateString("Iron"), NormalizedValue.CreateString("PureOriginium") }) },
+                                new NormalizedValueEntry { Name = "maxUnits", Value = NormalizedValue.CreateInteger(capturedSpec.maxUnits) },
+                                new NormalizedValueEntry { Name = "purposeKind", Value = NormalizedValue.CreateString("payment") },
+                                new NormalizedValueEntry { Name = "quotaGroupId", Value = NormalizedValue.CreateString("q_" + capturedSpec.ruleId) },
+                                new NormalizedValueEntry { Name = "quotaLimit", Value = NormalizedValue.CreateInteger(capturedSpec.maxUnits) },
+                                new NormalizedValueEntry { Name = "quotaScope", Value = NormalizedValue.CreateString("payment") },
+                                new NormalizedValueEntry { Name = "ruleId", Value = NormalizedValue.CreateString(capturedSpec.ruleId) },
+                                new NormalizedValueEntry { Name = "unitResourceCost", Value = PaymentResources.Write(capturedSpec.unitCost) }
+                            });
+                            if (capturedSpec.useItemCost)
+                            {
+                                ruleObj.Properties.Add(new NormalizedValueEntry
+                                {
+                                    Name = "itemCost",
+                                    Value = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                                    {
+                                        new NormalizedValueEntry { Name = "countPerUnit", Value = NormalizedValue.CreateInteger(1) },
+                                        new NormalizedValueEntry { Name = "destinationKind", Value = NormalizedValue.CreateString("original_supply") },
+                                        new NormalizedValueEntry { Name = "localZoneId", Value = NormalizedValue.CreateString("markers") }
+                                    })
+                                });
+                            }
+                            ruleObj.Properties.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+                            return NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                            {
+                                new NormalizedValueEntry { Name = "basisDigest", Value = NormalizedValue.CreateString(query.FactsDigest) },
+                                new NormalizedValueEntry { Name = "items", Value = NormalizedValue.CreateArray(new[] { ruleObj }) },
+                                new NormalizedValueEntry { Name = "queryId", Value = NormalizedValue.CreateString(query.QueryId) }
+                            });
+                        });
+                    }
+                    reg.FreezeAbilityCatalog(declarations);
+                    st.ContentDefinitions.AbilitySources = declarations;
+
+                    // 构造公开可见的条件根节点 + 支付子节点（Visibility = Public，用于同时验证非付款人可见节点但绝不可见 PaymentReceipt）
+                    var rootNode = new EffectNodeRuntimeState
+                    {
+                        EffectId = "cond-" + scenarioId,
+                        EffectTypeId = EffectTypeIds.Condition,
+                        PlayerId = 1,
+                        Visibility = GameStateVisibilityPolicy.Public,
+                        Status = EffectNodeStatus.Blocked
+                    };
+                    var payNode = new EffectNodeRuntimeState
+                    {
+                        EffectId = "pay-" + scenarioId,
+                        ParentEffectId = rootNode.EffectId,
+                        PlayerId = 1,
+                        EffectTypeId = ResourceEffectTypeIds.Pay,
+                        Visibility = GameStateVisibilityPolicy.Public,
+                        Status = EffectNodeStatus.Blocked,
+                        DefinitionVersion = ResourceEffectExecutor.PaymentDefinitionVersion,
+                        NormalizedArguments = ResourceEffectSpecFactory.Pay(1, grossCost).NormalizedArguments,
+                        Payment = new ResourcePaymentRuntimeState
+                        {
+                            PaymentProtocolVersion = 2,
+                            PaymentId = "pay-" + scenarioId,
+                            OwnerEffectId = "pay-" + scenarioId,
+                            PlayerId = 1,
+                            PaymentGeneration = 1,
+                            BeforePaymentReady = true,
+                            AllowsSubstitution = sourceSpecs.Count > 0,
+                            IsCommitRequested = true,
+                            Demand = demand,
+                            SelectedAllocation = selectedAlloc.Clone(),
+                            PaymentCost = grossCost.Clone(),
+                            GrossCost = grossCost.Clone()
+                        }
+                    };
+                    rootNode.ChildEffectIds.Add(payNode.EffectId);
+                    st.EffectRuntime.EffectNodes.Add(rootNode);
+                    st.EffectRuntime.EffectNodes.Add(payNode);
+
+                    if (sourceSpecs.Count > 0)
+                    {
+                        var queriedRules = ResourcePaymentSourceService.Query(st, reg, payNode, grossCost).ToList();
+                        Assert(queriedRules.Count == sourceSpecs.Count, $"[{scenarioId}] Expected {sourceSpecs.Count} payment rules, got {queriedRules.Count}");
+                        for (int idx = 0; idx < sourceSpecs.Count; idx++)
+                        {
+                            var spec = sourceSpecs[idx];
+                            var rule = queriedRules.Single(r => r.RuleId == spec.ruleId);
+                            int units = PaymentResources.Total(spec.alloc);
+                            var selItems = spec.useItemCost ? createdMarkerIds[idx].Take(units).ToList() : new List<string>();
+                            payNode.Payment.SourceDrafts.Add(new PaymentSourceDraft
+                            {
+                                PaymentId = payNode.Payment.PaymentId,
+                                PaymentGeneration = payNode.Payment.PaymentGeneration,
+                                Status = "valid",
+                                Rule = rule,
+                                Allocation = spec.alloc.Clone(),
+                                SelectedItemIds = selItems,
+                                BuildIdentity = ResourcePaymentSourceService.BuildIdentity(st, payNode)
+                            });
+                        }
+                    }
+
+                    // 1) 记录真实扣款前余额，调用真实 ResourcePaymentPlanService.TryBuild + Commit
+                    var p1Before = st.FindPlayer(1).Resources.Clone();
+                    Assert(ResourcePaymentPlanService.TryBuild(st, reg, payNode, out var plan, out string planReason),
+                        $"[{scenarioId}] ResourcePaymentPlanService.TryBuild failed: {planReason}");
+                    Assert(PaymentResources.Same(plan.FinalCost, expectedFinalCost),
+                        $"[{scenarioId}] Plan FinalCost mismatch: got G={plan.FinalCost.GoldVoucher},O={plan.FinalCost.Originium},I={plan.FinalCost.Iron}");
+
+                    bool hasItemTransfer = sourceSpecs.Any(s => s.useItemCost);
+                    if (!hasItemTransfer)
+                    {
+                        var commitStep = ResourcePaymentPlanService.Commit(new EffectExecutionContext(st, payNode, reg, EffectRuntimeLimits.Default), NormalizedValue.CreateString("paid"));
+                        Assert(commitStep.PendingOutcome == EffectPendingOutcome.Completed && payNode.Payment.IsCommitted && payNode.Payment.FinalReceipt != null,
+                            $"[{scenarioId}] ResourcePaymentPlanService.Commit failed: outcome={commitStep.PendingOutcome}, reason={commitStep.FailureReason}");
+                        payNode.Status = testBlockedCommittedWindow ? EffectNodeStatus.Blocked : EffectNodeStatus.Completed;
+                    }
+                    else
+                    {
+                        // 物品替代路径：挂接等待中的响应子节点以保持根条件与父支付节点处于真实 Blocked 状态，
+                        // 通过真实 EffectTreeExecutor 走 Commit -> 子节点 ExecuteItemCost -> RecordPayment
+                        var commitStep = ResourcePaymentPlanService.Commit(new EffectExecutionContext(st, payNode, reg, EffectRuntimeLimits.Default), NormalizedValue.CreateString("paid"));
+                        Assert(commitStep.ChildEffects.Count == 1,
+                            $"[{scenarioId}] Expected item-cost child effect from Commit, got children={commitStep.ChildEffects.Count}, reason={commitStep.FailureReason}");
+                        payNode.FlowStage = commitStep.FlowStage;
+                        var childSpec = commitStep.ChildEffects[0];
+                        string childId = ResourcePaymentPlanService.MovementId(payNode, payNode.ChildEffectIds.Count);
+                        var moveNode = new EffectNodeRuntimeState
+                        {
+                            EffectId = childId,
+                            ParentEffectId = payNode.EffectId,
+                            PlayerId = 1,
+                            EffectTypeId = childSpec.EffectTypeId,
+                            DefinitionVersion = childSpec.DefinitionVersion,
+                            Visibility = childSpec.Visibility,
+                            NormalizedArguments = childSpec.NormalizedArguments,
+                            Status = EffectNodeStatus.Created
+                        };
+                        payNode.ChildEffectIds.Add(childId);
+                        st.EffectRuntime.EffectNodes.Add(moveNode);
+
+                        // 挂接等待中的响应子节点（通过开放真实交互请求阻塞），使父支付节点在 ExecuteItemCost->RecordPayment 后保持真实 Blocked
+                        if (testBlockedCommittedWindow)
+                        {
+                            reg.Register("test.wait.response", ctx =>
+                                ctx.Node.FlowStage == "awaiting_response"
+                                    ? EffectStepResult.Completed(NormalizedValue.CreateString("responded"))
+                                    : EffectStepResult.Continue("awaiting_response").AddInteraction(new EffectInteractionSpec
+                                    {
+                                        InteractionTypeId = "test.resp",
+                                        AnsweringPlayerId = 1,
+                                        MinSelections = 1,
+                                        MaxSelections = 1,
+                                        CandidateIds = { "ok" }
+                                    }));
+                            var respWaitNode = new EffectNodeRuntimeState
+                            {
+                                EffectId = "resp-wait-" + scenarioId,
+                                ParentEffectId = payNode.EffectId,
+                                PlayerId = 1,
+                                EffectTypeId = "test.wait.response",
+                                Status = EffectNodeStatus.Created
+                            };
+                            payNode.ChildEffectIds.Add(respWaitNode.EffectId);
+                            st.EffectRuntime.EffectNodes.Add(respWaitNode);
+                        }
+
+                        // 暂从 EffectRuntime 移除壳条件根节点并解除父引用，仅由真实 EffectTreeExecutor 驱动 payNode/moveNode 完整执行 ExecuteItemCost -> RecordPayment
+                        st.EffectRuntime.EffectNodes.Remove(rootNode);
+                        payNode.ParentEffectId = string.Empty;
+                        var engine = new EffectTreeExecutor(st, reg);
+                        Assert(engine.TryAddBlocker(payNode.EffectId, moveNode.EffectId, "child", "wait_item_cost", out _),
+                            $"[{scenarioId}] Failed to add child blocker for moveNode");
+                        if (testBlockedCommittedWindow)
+                        {
+                            string respChildId = "resp-wait-" + scenarioId;
+                            Assert(engine.TryAddBlocker(payNode.EffectId, respChildId, "child", "wait_response_child", out _),
+                                $"[{scenarioId}] Failed to add child blocker for respWaitNode");
+                        }
+                        var runRes = engine.RunUntilQuiescent();
+                        payNode.ParentEffectId = rootNode.EffectId;
+                        st.EffectRuntime.EffectNodes.Insert(0, rootNode);
+                        Assert(!runRes.Faulted && payNode.Payment.IsCommitted && payNode.Payment.FinalReceipt != null,
+                            $"[{scenarioId}] Item-cost Commit/ExecuteItemCost failed: fault={st.EffectRuntime.LastFaultMessage}");
+                        if (testBlockedCommittedWindow)
+                        {
+                            Assert(payNode.Status == EffectNodeStatus.Blocked,
+                                $"[{scenarioId}] Expected payNode to remain Blocked while response child interaction is open, got {payNode.Status}");
+                        }
+                    }
+
+                    // 2) 核心余额恒等校验：支付前余额 - 支付后余额 == FinalReceipt.FinalCost
+                    var p1After = st.FindPlayer(1).Resources;
+                    var balanceDiff = new ResourceSet
+                    {
+                        GoldVoucher = p1Before.GoldVoucher - p1After.GoldVoucher,
+                        Originium = p1Before.Originium - p1After.Originium,
+                        OriginiumShard = p1Before.OriginiumShard - p1After.OriginiumShard,
+                        Iron = p1Before.Iron - p1After.Iron,
+                        PureOriginium = p1Before.PureOriginium - p1After.PureOriginium
+                    };
+                    Assert(PaymentResources.Same(balanceDiff, payNode.Payment.FinalReceipt.FinalCost),
+                        $"[{scenarioId}] Balance diff must equal FinalReceipt.FinalCost");
+                    Assert(payNode.Payment.FinalReceipt.SourceReceiptIds.Count == sourceSpecs.Count,
+                        $"[{scenarioId}] FinalReceipt.SourceReceiptIds count mismatch");
+
+                    // 3) 真实投影：付款人可见 PaymentReceipt；其他玩家可见公开节点但 PaymentReceipt 必须为 null
+                    var p1View = GameStateViewProjector.Project(st, GameStateViewer.Player(1));
+                    var p2View = GameStateViewProjector.Project(st, GameStateViewer.Player(2));
+                    Assert(p2View.Effects.Any(e => e.EffectId == payNode.EffectId),
+                        $"[{scenarioId}] Public payment node itself must be visible to P2 so privacy check is non-vacuous");
+                    Assert(p2View.Effects.All(e => e.PaymentReceipt == null),
+                        $"[{scenarioId}] Non-payer P2 must NEVER receive private PaymentReceipt");
+
+                    // 4) AI 对账 + 重复对账 + M-02（Blocked/Ready->真实回答响应->Completed 跃迁仅确认一次）
+                    var openRight = new[] { new InteractionView { InteractionId = "right-" + scenarioId, OwnerEffectId = rootNode.EffectId, Status = "open", AnsweringPlayerId = 1 } };
+                    var recIntent = new CurrentOperationIntent { OperationId = rootNode.EffectId, RootEffectId = rootNode.EffectId, StartedRound = 3, StartedRevision = p1View.StateRevision };
+                    recIntent.ReconcileFromView(p1View, 1, openRight);
+                    recIntent.ReconcileFromView(p1View, 1, openRight);
+                    Assert(recIntent.ConfirmedReceipts.Count == 1, $"[{scenarioId}] Expected strictly 1 confirmed receipt, got {recIntent.ConfirmedReceipts.Count}");
+                    if (testBlockedCommittedWindow)
+                    {
+                        // 通过真实 EffectTreeExecutor 回答开放的响应交互，使父支付节点沿正常领域流完成为 Completed，再次对账仍严格只有 1 条收据且金额不变
+                        st.EffectRuntime.EffectNodes.Remove(rootNode);
+                        payNode.ParentEffectId = string.Empty;
+                        var openResp = st.EffectRuntime.InteractionRequests.Single(iq => iq.Status == "open" && iq.InteractionTypeId == "test.resp");
+                        var resumeEngine = new EffectTreeExecutor(st, reg);
+                        Assert(resumeEngine.TrySubmitInteraction(openResp.GetStableInteractionId(), 1, openResp.StateRevision, NormalizedValue.CreateString("ok"), out string respErr),
+                            $"[{scenarioId}] TrySubmitInteraction failed: {respErr}");
+                        var resumeRes = resumeEngine.RunUntilQuiescent();
+                        payNode.ParentEffectId = rootNode.EffectId;
+                        st.EffectRuntime.EffectNodes.Insert(0, rootNode);
+                        Assert(!resumeRes.Faulted && payNode.Status == EffectNodeStatus.Completed,
+                            $"[{scenarioId}] Expected payNode to complete naturally after response answered, got status={payNode.Status}, fault={st.EffectRuntime.LastFaultMessage}");
+                        var p1ViewDone = GameStateViewProjector.Project(st, GameStateViewer.Player(1));
+                        p1ViewDone.StateRevision = p1View.StateRevision + 1;
+                        recIntent.ReconcileFromView(p1ViewDone, 1, openRight);
+                        Assert(recIntent.ConfirmedReceipts.Count == 1, $"[{scenarioId}] Transition non-completed->Completed must not duplicate receipt");
+                    }
+
+                    var rec = recIntent.ConfirmedReceipts.Single();
+                    Assert(rec.HasConfirmedFinalReceipt && !rec.NeedsOfficialReconcile && rec.ReceiptSchemaVersion == ConfirmedPaymentReceipt.CurrentReceiptSchemaVersion,
+                        $"[{scenarioId}] Expected official reconciled v2 receipt");
+                    Assert(rec.PaidDelta.GoldVoucher == balanceDiff.GoldVoucher &&
+                           rec.PaidDelta.Originium == balanceDiff.Originium &&
+                           rec.PaidDelta.OriginiumShard == balanceDiff.OriginiumShard &&
+                           rec.PaidDelta.Iron == balanceDiff.Iron &&
+                           rec.PaidDelta.PureOriginium == balanceDiff.PureOriginium,
+                        $"[{scenarioId}] ConfirmedReceipt.PaidDelta must equal actual balance diff");
+                    Assert(recIntent.CommittedCost.GoldVoucher == balanceDiff.GoldVoucher &&
+                           recIntent.CommittedCost.Originium == balanceDiff.Originium &&
+                           recIntent.CommittedCost.OriginiumShard == balanceDiff.OriginiumShard &&
+                           recIntent.CommittedCost.Iron == balanceDiff.Iron &&
+                           recIntent.CommittedCost.PureOriginium == balanceDiff.PureOriginium,
+                        $"[{scenarioId}] CommittedCost must equal actual balance diff");
+                    Assert(rec.SubstitutedDelta.GoldVoucher == expectedSubAlloc.GoldVoucher &&
+                           rec.SubstitutedDelta.Originium == expectedSubAlloc.Originium &&
+                           rec.SubstitutedDelta.Iron == expectedSubAlloc.Iron,
+                        $"[{scenarioId}] SubstitutedDelta mismatch");
+                    Assert(rec.SubstituteResourceCostDelta.GoldVoucher == expectedSubExtraCost.GoldVoucher &&
+                           rec.SubstituteResourceCostDelta.Originium == expectedSubExtraCost.Originium &&
+                           rec.SubstituteResourceCostDelta.Iron == expectedSubExtraCost.Iron,
+                        $"[{scenarioId}] SubstituteResourceCostDelta mismatch");
+                    Assert(rec.UsedSubstitution == expectedUsedSub, $"[{scenarioId}] UsedSubstitution expected {expectedUsedSub}, got {rec.UsedSubstitution}");
+                    if (hasItemTransfer)
+                    {
+                        var expectedItemIds = new List<string>();
+                        for (int sIdx = 0; sIdx < sourceSpecs.Count; sIdx++)
+                        {
+                            if (!sourceSpecs[sIdx].useItemCost) continue;
+                            int u = PaymentResources.Total(sourceSpecs[sIdx].alloc);
+                            expectedItemIds.AddRange(createdMarkerIds[sIdx].Take(u));
+                        }
+                        expectedItemIds.Sort(StringComparer.Ordinal);
+                        var actualItemIds = rec.ConsumedItemIds.OrderBy(x => x, StringComparer.Ordinal).ToList();
+                        Assert(expectedItemIds.SequenceEqual(actualItemIds),
+                            $"[{scenarioId}] ConsumedItemIds exact set mismatch: expected=[{string.Join(",", expectedItemIds)}], got=[{string.Join(",", actualItemIds)}]");
+                        var supplyZone = st.ItemZones.Zones.Single(z => z.LocalZoneId == "supply" && z.OwnerPlayerId == 1);
+                        var sourcePositionIds = payNode.Payment.SourceReceipts
+                            .SelectMany(sr => sr.PositionChanges ?? new List<ItemPositionChange>())
+                            .Select(ch => ch.ItemId)
+                            .OrderBy(x => x, StringComparer.Ordinal)
+                            .ToList();
+                        Assert(expectedItemIds.SequenceEqual(sourcePositionIds),
+                            $"[{scenarioId}] Formal SourceReceipts.PositionChanges item IDs must match consumed items");
+                        foreach (string movedId in expectedItemIds)
+                        {
+                            var itemState = st.ItemZones.Items.Single(it => it.ItemId == movedId);
+                            Assert(itemState.ZoneId == supplyZone.ZoneId,
+                                $"[{scenarioId}] Consumed item {movedId} must have moved to P1 supply zone ({supplyZone.ZoneId}), got {itemState.ZoneId}");
+                        }
+                    }
+
+                    // 5) 真实 BotPersistenceState 序列化往返 + M-03/M5-02 旧版 v1 双计存档安全隔离与自动纠正
+                    if (testLegacySaveRecovery)
+                    {
+                        var coord = new BotSeatCoordinator(payTestMapQuery);
+                        coord.RegisterBotSeat(1, BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, payTestMapQuery), 77, st.GameId);
+                        coord.Seats[1].OperationIntent = recIntent;
+                        string v2Json = BotPersistenceState.Serialize(st.GameId, coord);
+                        var v2Dto = BotPersistenceState.Deserialize(v2Json);
+                        Assert(v2Dto != null && v2Dto.SchemaVersion == BotMatchPersistenceDto.CurrentSchemaVersion, "Expected v2 persistence schema");
+                        var rtV2 = new BotSeatRuntime { PlayerId = 1, Policy = coord.Seats[1].Policy };
+                        BotPersistenceState.RestoreSeatState(rtV2, v2Dto.Seats[0], p1View.StateRevision, snapshotSchemaVersion: v2Dto.SchemaVersion);
+                        rtV2.OperationIntent.ReconcileFromView(p1View, 1, openRight);
+                        Assert(rtV2.OperationIntent.ConfirmedReceipts.Count == 1 && rtV2.OperationIntent.CommittedCost.Iron == balanceDiff.Iron,
+                            "v2 save round-trip must preserve exact receipt once");
+
+                        // 模拟 f4ea9062 旧版 v1 存档：PaidDelta.Iron 被双计为 2*expected（如 6 而非 3），且无 ReceiptSchemaVersion
+                        var legacyDto = JsonConvert.DeserializeObject<BotMatchPersistenceDto>(v2Json);
+                        legacyDto.SchemaVersion = 1;
+                        var legacyRec = legacyDto.Seats[0].OperationIntent.ConfirmedReceipts[0];
+                        legacyRec.ReceiptSchemaVersion = 0;
+                        legacyRec.PaidDelta.Iron += expectedSubExtraCost.Iron;
+                        legacyDto.Seats[0].OperationIntent.CommittedCost.Iron = legacyRec.PaidDelta.Iron;
+                        string legacyJson = JsonConvert.SerializeObject(legacyDto);
+
+                        var loadedLegacy = BotPersistenceState.Deserialize(legacyJson);
+                        var rtLegacy = new BotSeatRuntime { PlayerId = 1, Policy = coord.Seats[1].Policy };
+                        BotPersistenceState.RestoreSeatState(rtLegacy, loadedLegacy.Seats[0], p1View.StateRevision, snapshotSchemaVersion: loadedLegacy.SchemaVersion);
+                        Assert(rtLegacy.OperationIntent.ConfirmedReceipts[0].NeedsOfficialReconcile,
+                            "Legacy v1 restored receipt must be flagged NeedsOfficialReconcile=true");
+
+                        // M5-02 & M6-04：真实设置 SourceEffectId=payNode.EffectId (!= RootEffectId)，在原支付子节点从投影消失且修订号推进时：
+                        // 1) 必须保留真实操作根 RootEffectId，不得退化覆盖为已消失的支付子节点 ID 或提前 Clear()；
+                        // 2) 未核实旧收据不得进入 CommittedCost、HasConfirmedReceiptForNode 返回 false、不参与费用抵扣且标记缺口；
+                        // 3) 同根混合收据（1条已核实 + 1条待核实）必须同时抵扣已核实部分并独立保留缺口标记；
+                        // 4) 异根候选绝不误享抵扣也不误打缺口标记。
+                        rtLegacy.OperationIntent.SourceEffectId = payNode.EffectId;
+                        Assert(rtLegacy.OperationIntent.CommittedCost.IsZero() &&
+                               !rtLegacy.OperationIntent.HasConfirmedReceiptForNode(rootNode.EffectId, payNode.EffectId),
+                            $"Unreconciled legacy v1 receipt must NOT populate CommittedCost or HasConfirmedReceiptForNode, got Iron={rtLegacy.OperationIntent.CommittedCost.Iron}");
+                        var missingPayNodeView = new GameStateView
+                        {
+                            GameId = p1View.GameId, Round = 3, ViewerPlayerId = 1, ViewerRole = GameStateViewerRole.Player, StateRevision = p1View.StateRevision + 1,
+                            Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1 } },
+                            Effects = new List<EffectNodeView> { new EffectNodeView { EffectId = rootNode.EffectId, EffectTypeId = EffectTypeIds.Condition, PlayerId = 1, Status = EffectNodeStatus.Blocked } }
+                        };
+                        rtLegacy.OperationIntent.ReconcileFromView(missingPayNodeView, 1, openRight);
+                        Assert(rtLegacy.OperationIntent.IsActive &&
+                               rtLegacy.OperationIntent.RootEffectId == rootNode.EffectId &&
+                               rtLegacy.OperationIntent.ConfirmedReceipts.Count == 1 &&
+                               rtLegacy.OperationIntent.ConfirmedReceipts[0].NeedsOfficialReconcile &&
+                               !rtLegacy.OperationIntent.TryGetConfirmedPaidForRoot(rootNode.EffectId, out _),
+                            $"Missing payNode + revision advance must preserve real RootEffectId={rootNode.EffectId}, got active={rtLegacy.OperationIntent.IsActive}, root={rtLegacy.OperationIntent.RootEffectId}");
+                        var legacyObs = new BotObservation { View = missingPayNodeView, SeatPlayerId = 1, Round = 3, OpenRequests = new List<InteractionView>(openRight) };
+                        var legacyCand = new BotCandidate
+                        {
+                            CandidateId = "choice:right_legacy",
+                            RequestId = openRight[0].InteractionId,
+                            Category = "effect.choice",
+                            KnownCost = new AssetDelta { Iron = 6 },
+                            EffectSummary = new CandidateEffectSummary { SourceCategory = "effect_choice", SelfDelta = new AssetDelta { Iron = -6, Score = 1 } }
+                        };
+                        var tacLegacy = (TacticalDecisionService)coord.Seats[1].Policy;
+                        var bdWithoutIntent = tacLegacy.ScoreCandidate(legacyObs, legacyCand, null, null, null);
+                        var bdWithUnreconciled = tacLegacy.ScoreCandidate(legacyObs, legacyCand, null, null, rtLegacy.OperationIntent);
+                        Assert(Math.Abs(bdWithUnreconciled.FinalScore - bdWithoutIntent.FinalScore) < 1e-6 &&
+                               !bdWithUnreconciled.Sources.Contains("intent:exclude_confirmed_paid_receipt") &&
+                               bdWithUnreconciled.Sources.Contains("intent:legacy_receipt_unreconciled_gap"),
+                            $"Unreconciled v1 receipt must NOT discount candidate cost and must tag gap: noIntent={bdWithoutIntent.FinalScore:F3}, got={bdWithUnreconciled.FinalScore:F3}, src=[{string.Join(",", bdWithUnreconciled.Sources)}]");
+
+                        // M6-04 混合收据：同一根下同时存在 1 条已核实收据（2铁）和 1 条待核实 v1 收据，必须既抵扣已核实部分又保留缺口标记
+                        var mixedIntent = JsonConvert.DeserializeObject<CurrentOperationIntent>(JsonConvert.SerializeObject(rtLegacy.OperationIntent));
+                        mixedIntent.ConfirmedReceipts.Add(new ConfirmedPaymentReceipt
+                        {
+                            ReceiptId = "verified-partial-receipt",
+                            RootEffectId = rootNode.EffectId,
+                            OperationScopeEffectId = rootNode.EffectId,
+                            NodeEffectId = "pay-verified-step",
+                            PayerPlayerId = 1,
+                            PaidDelta = new AssetDelta { Iron = 2 },
+                            HasConfirmedFinalReceipt = true,
+                            NeedsOfficialReconcile = false,
+                            ReceiptSchemaVersion = ConfirmedPaymentReceipt.CurrentReceiptSchemaVersion
+                        });
+                        var bdMixed = tacLegacy.ScoreCandidate(legacyObs, legacyCand, null, null, mixedIntent);
+                        Assert(bdMixed.FinalScore > bdWithoutIntent.FinalScore + 1e-6 &&
+                               bdMixed.Sources.Contains("intent:exclude_confirmed_paid_receipt") &&
+                               bdMixed.Sources.Contains("intent:legacy_receipt_unreconciled_gap"),
+                            $"Mixed receipts on same root must both apply verified discount AND emit legacy gap tag: base={bdWithoutIntent.FinalScore:F3}, mixed={bdMixed.FinalScore:F3}, src=[{string.Join(",", bdMixed.Sources)}]");
+
+                        // M6-04 异根隔离：另一独立根操作下的候选既不可抵扣也不可误打缺口标签
+                        var otherRootReq = new InteractionView { InteractionId = "other-root-req", OwnerEffectId = "other-cond-root", Status = "open", AnsweringPlayerId = 1 };
+                        var otherRootObs = new BotObservation { View = missingPayNodeView, SeatPlayerId = 1, Round = 3, OpenRequests = new List<InteractionView> { otherRootReq } };
+                        var otherRootCand = new BotCandidate
+                        {
+                            CandidateId = "choice:other_root",
+                            RequestId = otherRootReq.InteractionId,
+                            Category = "effect.choice",
+                            KnownCost = new AssetDelta { Iron = 6 },
+                            EffectSummary = new CandidateEffectSummary { SourceCategory = "effect_choice", SelfDelta = new AssetDelta { Iron = -6, Score = 1 } }
+                        };
+                        var bdOtherRoot = tacLegacy.ScoreCandidate(otherRootObs, otherRootCand, null, null, mixedIntent);
+                        Assert(Math.Abs(bdOtherRoot.FinalScore - bdWithoutIntent.FinalScore) < 1e-6 &&
+                               !bdOtherRoot.Sources.Contains("intent:exclude_confirmed_paid_receipt") &&
+                               !bdOtherRoot.Sources.Contains("intent:legacy_receipt_unreconciled_gap"),
+                            $"Different root candidate must get neither discount nor gap tag: src=[{string.Join(",", bdOtherRoot.Sources)}]");
+
+                        // M7-04：无 openRequest（或 openRequest 无归属节点）时，无 RequestId/SourceId 证据的独立动作（如 build_facility）
+                        // 与不匹配 RequestId 的候选绝不可误落回 this.RootEffectId 获取实付抵扣或遗留缺口标签
+                        var noOpenReqObs = new BotObservation { View = missingPayNodeView, SeatPlayerId = 1, Round = 3, OpenRequests = new List<InteractionView>() };
+                        var indepBuildCand = new BotCandidate
+                        {
+                            CandidateId = "build_facility:indep_iron",
+                            Category = "build_facility",
+                            SourceId = "fac_card_unrelated_def",
+                            KnownCost = new AssetDelta { Iron = 6 },
+                            EffectSummary = new CandidateEffectSummary { SourceCategory = "build_facility", SelfDelta = new AssetDelta { Iron = -6, Score = 1 } }
+                        };
+                        Assert(!mixedIntent.TryGetApplicableConfirmedPaid(missingPayNodeView, 1, indepBuildCand, null, out _) &&
+                               !mixedIntent.HasApplicableUnreconciledLegacyReceipts(missingPayNodeView, 1, indepBuildCand, null),
+                            "Independent build_facility candidate without openRequest or effect linkage must NOT match CurrentOperationIntent");
+                        var bdIndepBase = tacLegacy.ScoreCandidate(noOpenReqObs, indepBuildCand, null, null, null);
+                        var bdIndepWithIntent = tacLegacy.ScoreCandidate(noOpenReqObs, indepBuildCand, null, null, mixedIntent);
+                        Assert(Math.Abs(bdIndepWithIntent.FinalScore - bdIndepBase.FinalScore) < 1e-6 &&
+                               !bdIndepWithIntent.Sources.Contains("intent:exclude_confirmed_paid_receipt") &&
+                               !bdIndepWithIntent.Sources.Contains("intent:legacy_receipt_unreconciled_gap"),
+                            $"Independent build_facility must get neither discount nor gap tag: base={bdIndepBase.FinalScore:F3}, withIntent={bdIndepWithIntent.FinalScore:F3}, src=[{string.Join(",", bdIndepWithIntent.Sources)}]");
+
+                        var unmatchedReqCand = new BotCandidate
+                        {
+                            CandidateId = "choice:unmatched_req",
+                            RequestId = "req-completely-other",
+                            Category = "effect.choice",
+                            KnownCost = new AssetDelta { Iron = 6 },
+                            EffectSummary = new CandidateEffectSummary { SourceCategory = "effect_choice", SelfDelta = new AssetDelta { Iron = -6, Score = 1 } }
+                        };
+                        Assert(!mixedIntent.TryGetApplicableConfirmedPaid(missingPayNodeView, 1, unmatchedReqCand, null, out _) &&
+                               !mixedIntent.HasApplicableUnreconciledLegacyReceipts(missingPayNodeView, 1, unmatchedReqCand, null),
+                            "Candidate with unmatched RequestId and no openRequest must NOT match CurrentOperationIntent");
+
+                        mixedIntent.RequestId = "req-linked-step";
+                        var linkedStepCand = new BotCandidate
+                        {
+                            CandidateId = "choice:linked_step",
+                            RequestId = "req-linked-step",
+                            Category = "effect.choice",
+                            KnownCost = new AssetDelta { Iron = 6 },
+                            EffectSummary = new CandidateEffectSummary { SourceCategory = "effect_choice", SelfDelta = new AssetDelta { Iron = -6, Score = 1 } }
+                        };
+                        Assert(mixedIntent.TryGetApplicableConfirmedPaid(missingPayNodeView, 1, linkedStepCand, null, out var linkedPaid) &&
+                               linkedPaid.Iron == 2 &&
+                               mixedIntent.HasApplicableUnreconciledLegacyReceipts(missingPayNodeView, 1, linkedStepCand, null),
+                            "Candidate explicitly linked by matching RequestId must still resolve verified discount and unreconciled gap");
+
+                        // m7-02：BotSeatCoordinator 诊断字段 ConfirmedSteps 必须过滤 NeedsOfficialReconcile=true 的待核实旧收据
+                        var diagSession = CreateStandardSession(202607);
+                        int diagSeat = diagSession.Session.State.CurrentPlayerId > 0 ? diagSession.Session.State.CurrentPlayerId : 1;
+                        var diagView = diagSession.Session.ProjectFor(GameStateViewer.Player(diagSeat));
+                        var coordDiag = new BotSeatCoordinator(diagSession.MapQuery, diagSession.ActiveCatalog.ContentDefinitions, effectRegistry: diagSession.EffectRegistry);
+                        coordDiag.RegisterBotSeat(diagSeat, Program.CreatePolicy("hard", diagSession.MapQuery), 79, diagView.GameId);
+                        string unreconciledId = rtLegacy.OperationIntent.ConfirmedReceipts[0].ReceiptId;
+                        Assert(coordDiag.TryPrepareDecision(diagView, diagSeat, out var diagPrep, out string diagSkip,
+                               beforeDecision: (rt, _) =>
+                               {
+                                   rt.OperationIntent = JsonConvert.DeserializeObject<CurrentOperationIntent>(JsonConvert.SerializeObject(mixedIntent));
+                               }),
+                            $"Expected diagnostic TryPrepareDecision to succeed on fresh session, skip={diagSkip}");
+                        Assert(diagPrep?.Decision?.Diagnostic?.ConfirmedSteps != null &&
+                               diagPrep.Decision.Diagnostic.ConfirmedSteps.Contains("verified-partial-receipt") &&
+                               !diagPrep.Decision.Diagnostic.ConfirmedSteps.Contains(unreconciledId),
+                            $"Diagnostic ConfirmedSteps must include verified receipt and exclude unreconciled legacy receipt: [{string.Join(",", diagPrep?.Decision?.Diagnostic?.ConfirmedSteps ?? new List<string>())}]");
+
+                        // 首次可见正式投影对账后，必须幂等纠正旧存档的双计实付并清除 NeedsOfficialReconcile，且仅留 1 条收据
+                        rtLegacy.OperationIntent.ReconcileFromView(p1View, 1, openRight);
+                        Assert(rtLegacy.OperationIntent.ConfirmedReceipts.Count == 1 &&
+                               !rtLegacy.OperationIntent.ConfirmedReceipts[0].NeedsOfficialReconcile &&
+                               rtLegacy.OperationIntent.HasConfirmedReceiptForNode(rootNode.EffectId, payNode.EffectId) &&
+                               rtLegacy.OperationIntent.ConfirmedReceipts[0].PaidDelta.Iron == balanceDiff.Iron &&
+                               rtLegacy.OperationIntent.CommittedCost.Iron == balanceDiff.Iron,
+                            $"Legacy v1 double-counted receipt must be reconciled back to actual Iron={balanceDiff.Iron}, got {rtLegacy.OperationIntent.CommittedCost.Iron}");
+                    }
                 }
+
+                // 场景 1：固定费无替代（gross=3金 => final=3金）
+                RunRealPaymentScenario(
+                    "fixed_no_sub",
+                    new ResourcePaymentDemandState { ProtocolVersion = 1, Mode = "fixed", FixedCost = new ResourceSet { GoldVoucher = 3 } },
+                    new ResourceSet(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new List<(string, ResourceSet, int, ResourceSet, bool)>(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new ResourceSet(),
+                    new ResourceSet(),
+                    expectedUsedSub: false);
+
+                // 场景 2：弹性合计费无替代（Mode=total, TotalCount=2, SelectedAllocation=2铁 => Substituted=0, UsedSub=false）
+                RunRealPaymentScenario(
+                    "flex_total_no_sub",
+                    new ResourcePaymentDemandState { ProtocolVersion = 1, Mode = "total", TotalCount = 2, AllowedResourceTypes = new List<ResourceType> { ResourceType.Originium, ResourceType.Iron } },
+                    new ResourceSet { Iron = 2 },
+                    new ResourceSet { Iron = 2 },
+                    new List<(string, ResourceSet, int, ResourceSet, bool)>(),
+                    new ResourceSet { Iron = 2 },
+                    new ResourceSet(),
+                    new ResourceSet(),
+                    expectedUsedSub: false);
+
+                // 场景 3：部分替代 + 按单位付额外资源（3金替代1金，单位成本1铁 => final=2金+1铁）
+                RunRealPaymentScenario(
+                    "partial_sub_unit_cost",
+                    new ResourcePaymentDemandState { ProtocolVersion = 1, Mode = "fixed", FixedCost = new ResourceSet { GoldVoucher = 3 } },
+                    new ResourceSet(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new List<(string, ResourceSet, int, ResourceSet, bool)>
+                    {
+                        ("sub_iron_1", new ResourceSet { Iron = 1 }, 3, new ResourceSet { GoldVoucher = 1 }, false)
+                    },
+                    new ResourceSet { GoldVoucher = 2, Iron = 1 },
+                    new ResourceSet { GoldVoucher = 1 },
+                    new ResourceSet { Iron = 1 },
+                    expectedUsedSub: true);
+
+                // 场景 4：全额替代且最终资源实付为 0（3金全部由免费源替代 => final 全 0，区分实付 0 与缺证据）
+                RunRealPaymentScenario(
+                    "full_sub_zero_final",
+                    new ResourcePaymentDemandState { ProtocolVersion = 1, Mode = "fixed", FixedCost = new ResourceSet { GoldVoucher = 3 } },
+                    new ResourceSet(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new List<(string, ResourceSet, int, ResourceSet, bool)>
+                    {
+                        ("sub_free_3", new ResourceSet(), 3, new ResourceSet { GoldVoucher = 3 }, false)
+                    },
+                    new ResourceSet(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new ResourceSet(),
+                    expectedUsedSub: true);
+
+                // 场景 5：全额替代 + 按单位缩放额外资源（3金全替代，单位成本1铁 => final=3铁，严禁双计成6铁）+ M-03 旧存档双计纠正
+                RunRealPaymentScenario(
+                    "full_sub_unit_scaled",
+                    new ResourcePaymentDemandState { ProtocolVersion = 1, Mode = "fixed", FixedCost = new ResourceSet { GoldVoucher = 3 } },
+                    new ResourceSet(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new List<(string, ResourceSet, int, ResourceSet, bool)>
+                    {
+                        ("sub_iron_3", new ResourceSet { Iron = 1 }, 3, new ResourceSet { GoldVoucher = 3 }, false)
+                    },
+                    new ResourceSet { Iron = 3 },
+                    new ResourceSet { GoldVoucher = 3 },
+                    new ResourceSet { Iron = 3 },
+                    expectedUsedSub: true,
+                    testLegacySaveRecovery: true);
+
+                // 场景 6：多来源替代 + 真实物品移动 + M-02 提交后父节点 Blocked 期间立即确认、完成后不重复
+                RunRealPaymentScenario(
+                    "multi_source_item_blocked",
+                    new ResourcePaymentDemandState { ProtocolVersion = 1, Mode = "fixed", FixedCost = new ResourceSet { GoldVoucher = 3 } },
+                    new ResourceSet(),
+                    new ResourceSet { GoldVoucher = 3 },
+                    new List<(string, ResourceSet, int, ResourceSet, bool)>
+                    {
+                        ("sub_s1", new ResourceSet { Iron = 1 }, 2, new ResourceSet { GoldVoucher = 1 }, false),
+                        ("sub_s2_item", new ResourceSet { Originium = 1 }, 2, new ResourceSet { GoldVoucher = 2 }, true)
+                    },
+                    new ResourceSet { Iron = 1, Originium = 2 },
+                    new ResourceSet { GoldVoucher = 3 },
+                    new ResourceSet { Iron = 1, Originium = 2 },
+                    expectedUsedSub: true,
+                    testBlockedCommittedWindow: true);
             }
         }
 
@@ -958,6 +1556,17 @@ namespace NoMadCity.AiSim
 
             var eval = new OneStepCityStyleEvaluator(defs);
             var styles = new[] { "city_style_core_commercial_area", "city_style_material_relay_station" };
+            void EnsureStylesInSupply(GameStateView v, params string[] ids)
+            {
+                if (v.Decks.PublicCityStyleSupplyIds == null)
+                    v.Decks.PublicCityStyleSupplyIds = new List<string>();
+                foreach (var sid in ids)
+                {
+                    if (!v.Decks.PublicCityStyleSupplyIds.Contains(sid))
+                        v.Decks.PublicCityStyleSupplyIds.Add(sid);
+                }
+            }
+            EnsureStylesInSupply(view, styles);
 
             // 无剩余建设机会时，缺 1 格大样式净机会值必须归零（不虚留全额分）
             var noBuild = eval.EvaluateMutuallyExclusiveStyleChoices(view, 1, styles, 12.0, remainingBuildOpportunities: 0, estimatedSingleBuildNetCost: 8.0, defs);
@@ -1050,6 +1659,7 @@ namespace NoMadCity.AiSim
             foreach (bool hasId in new[] { false, true })
             {
                 var shareView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                EnsureStylesInSupply(shareView, styles);
                 shareView.Round = 8;
                 shareView.MaxRounds = 8;
                 shareView.Phase = GamePhase.Cleanup;
@@ -1109,6 +1719,7 @@ namespace NoMadCity.AiSim
 
             // 对照 1：提供独立替代设施（额外在槽位 3 放蓝、槽位 6 放黄），宣告核心商业区(0,1,2)后物资中继站仍可经(3,6)独立宣告，损失必须为 0！
             var altView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            EnsureStylesInSupply(altView, styles);
             altView.Round = 8; altView.MaxRounds = 8; altView.Phase = GamePhase.Cleanup;
             altView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
             foreach (var (slot, fid) in new[] { (0, facBlue), (1, facBlue), (2, facRed), (4, facYellow), (3, facBlue), (6, facYellow) })
@@ -1126,9 +1737,92 @@ namespace NoMadCity.AiSim
             Assert(relayWithAlt.ImmediateReady && relayWithAlt.RemainingReachableStyleIds.Contains("city_style_material_relay_station"),
                 $"Repeatable style with second disjoint pair must remain reachable after 1st declaration, got rem=[{string.Join(",", relayWithAlt.RemainingReachableStyleIds)}]");
 
+            // M6-05 反向替代选槽一致性：当候选构建器为保护核心商业区 (0,1,2) 而实际选择非重叠槽位 (3,6) 宣告物资中继站时，
+            // 互斥估值必须严格使用实际采用的 (3,6) 构造消耗后状态（核心商业区保持 0 机会损失）；而采用冲突槽 (1,4) 时才计入对核心商业区的正损失！
+            var explicitDisjoint = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+            {
+                ["city_style_material_relay_station"] = new[] { 3, 6 }
+            };
+            var relayDisjointRes = eval.EvaluateMutuallyExclusiveStyleChoices(altView, 1, styles, 12.0, 0, 8.0, defs, allowOverlay: false, explicitMatchedSlotsByStyleId: explicitDisjoint);
+            var relayDisjointEval = relayDisjointRes.Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(relayDisjointEval.ImmediateReady &&
+                   relayDisjointEval.ConsumedSlots.OrderBy(x => x).SequenceEqual(new[] { 3, 6 }) &&
+                   relayDisjointEval.ConsumedInstanceIds.OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "alt-fac-3", "alt-fac-6" }) &&
+                   Math.Abs(relayDisjointEval.ForegoneAlternativeValue) < 1e-6 &&
+                   relayDisjointEval.RemainingReachableStyleIds.Contains("city_style_core_commercial_area"),
+                $"Explicit non-conflicting slots (3,6) must preserve Core Commercial with 0 loss, got slots=[{string.Join(",", relayDisjointEval.ConsumedSlots)}], loss={relayDisjointEval.ForegoneAlternativeValue}");
+
+            var explicitConflicting = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+            {
+                ["city_style_material_relay_station"] = new[] { 1, 4 }
+            };
+            var relayConflictRes = eval.EvaluateMutuallyExclusiveStyleChoices(altView, 1, styles, 12.0, 0, 8.0, defs, allowOverlay: false, explicitMatchedSlotsByStyleId: explicitConflicting);
+            var relayConflictEval = relayConflictRes.Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(relayConflictEval.ImmediateReady &&
+                   relayConflictEval.ConsumedSlots.OrderBy(x => x).SequenceEqual(new[] { 1, 4 }) &&
+                   relayConflictEval.ForegoneAlternativeStyleId == "city_style_core_commercial_area" &&
+                   relayConflictEval.ForegoneAlternativeValue > 10.0,
+                $"Explicit conflicting slots (1,4) must report positive foregone loss on Core Commercial, got foregone={relayConflictEval.ForegoneAlternativeStyleId}:{relayConflictEval.ForegoneAlternativeValue}");
+
+            // m7-03：显式槽位负例——数量不足 [0]、颜色/几何非法 [0,1,4]、重复槽位 [1,1] 必须经官方 MatchSelected 拒绝并标记不可立即宣告，严禁静默回退默认 Match()
+            foreach (var invalidSlots in new[] { new[] { 0 }, new[] { 0, 1, 4 } })
+            {
+                var invMap = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+                {
+                    ["city_style_core_commercial_area"] = invalidSlots
+                };
+                var invRes = eval.EvaluateMutuallyExclusiveStyleChoices(altView, 1, styles, 12.0, 0, 8.0, defs, allowOverlay: false, explicitMatchedSlotsByStyleId: invMap);
+                var invCore = invRes.Single(x => x.StyleId == "city_style_core_commercial_area");
+                Assert(!invCore.ImmediateReady && invCore.RequiresUnavailableBuild,
+                    $"Invalid explicit slots [{string.Join(",", invalidSlots)}] for Core Commercial must NOT fall back to default match, got ready={invCore.ImmediateReady}");
+            }
+            var dupRelayMap = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+            {
+                ["city_style_material_relay_station"] = new[] { 1, 1 }
+            };
+            var dupRelayEval = eval.EvaluateMutuallyExclusiveStyleChoices(altView, 1, styles, 12.0, 0, 8.0, defs, allowOverlay: false, explicitMatchedSlotsByStyleId: dupRelayMap)
+                .Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(!dupRelayEval.ImmediateReady && dupRelayEval.RequiresUnavailableBuild,
+                $"Duplicate explicit slots [1,1] for Material Relay must be rejected by MatchSelected, got ready={dupRelayEval.ImmediateReady}");
+
+            // m7-03 / m8-02：TacticalDecisionService 遇到显式空白/null/含非法 token/有效前缀加非法尾项/重复槽位的 usedCityBoardSlotIndexes
+            // 均必须拒绝而不静默回退到默认冲突槽位 (1,4)
+            var altObs = BotObservationBuilder.Build(altView, 1);
+            altObs.PublicDefinitions = defs;
+            foreach (string badCsv in new[] { null, "", "   ", "1,bad", "1,4,bad", "1,1" })
+            {
+                var malformedSlotCand = new BotCandidate
+                {
+                    CandidateId = "declare_style:relay_malformed_slots",
+                    Category = "declare_city_style",
+                    CommandKind = GameCommandKind.DeclareCityStyle,
+                    TargetId = "city_style_material_relay_station",
+                    Command = new GameCommand
+                    {
+                        Kind = GameCommandKind.DeclareCityStyle,
+                        PlayerId = 1,
+                        Parameters = new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["cityStyleId"] = "city_style_material_relay_station",
+                            ["usedCityBoardSlotIndexes"] = badCsv
+                        }
+                    },
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "declare_city_style",
+                        CityStyleId = "city_style_material_relay_station",
+                        SelfDelta = new AssetDelta { Score = 2 }
+                    }
+                };
+                var bdMalformedSlots = formalPolicy.ScoreCandidate(altObs, malformedSlotCand, sCtx, null, null);
+                Assert(!bdMalformedSlots.Sources.Any(s => s.StartsWith("style_exclusivity:foregone:", StringComparison.Ordinal)),
+                    $"Malformed/blank usedCityBoardSlotIndexes='{badCsv ?? "<null>"}' must NOT silently fall back to default conflicting match, got [{string.Join(",", bdMalformedSlots.Sources)}]");
+            }
+
             // 对照 2：叠放换顶——在槽位 1 蓝设施上叠放红设施，底层蓝不再参与匹配：
             // 需(蓝,蓝,红)的核心商业区失去匹配(ImmediateReady=false)，而支持(蓝/红+黄)的物资中继站改用顶层 st-1-top 匹配且损失归 0
             var stackView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            EnsureStylesInSupply(stackView, styles);
             stackView.Round = 8; stackView.MaxRounds = 8; stackView.Phase = GamePhase.Cleanup;
             stackView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
             stackView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 0, ContentInstanceId = "st-0" });
@@ -1143,6 +1837,210 @@ namespace NoMadCity.AiSim
                    stackRelay.ConsumedInstanceIds.Contains("st-1-top") && !stackRelay.ConsumedInstanceIds.Contains("st-1-bottom") &&
                    Math.Abs(stackRelay.ForegoneAlternativeValue) < 1e-6,
                 $"Overlay red on slot 1 must hide st-1-bottom (core ready={stackCore.ImmediateReady}) and match relay via st-1-top (consumed=[{string.Join(",", stackRelay.ConsumedInstanceIds)}], loss={stackRelay.ForegoneAlternativeValue})");
+
+            // 第三轮反例 4：尚可补建 1 次时（R5 AR1，槽位 0:B、1:B、4:Y），宣告物资中继站消耗槽 1/4 后，
+            // 无论无编号还是带唯一 ContentInstanceId，未来补建推演均不得复用 fac-1，核心商业区均不可达、损失严格为 28（3*12-8）！
+            foreach (bool hasId in new[] { false, true })
+            {
+                var build1View = session.Session.ProjectFor(GameStateViewer.Player(1));
+                EnsureStylesInSupply(build1View, styles);
+                build1View.Round = 5;
+                build1View.MaxRounds = 8;
+                build1View.Phase = GamePhase.ActionRound1;
+                build1View.Interactions.Clear();
+                var b1Self = build1View.Players.Single(p => p.PlayerId == 1);
+                b1Self.ActedMainActionThisTurn = false;
+                b1Self.RemainingMainActionsThisTurn = 1;
+                build1View.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                foreach (int slot in new[] { 0, 1, 4 })
+                {
+                    string fid = slot <= 1 ? facBlue : facYellow;
+                    build1View.Map.Facilities.Add(new FacilityPlacementView
+                    {
+                        PlayerId = 1,
+                        FacilityCardId = fid,
+                        CityBoardSlotIndex = slot,
+                        ContentInstanceId = hasId ? $"fac-{slot}" : string.Empty
+                    });
+                }
+                var b1Relay = eval.EvaluateMutuallyExclusiveStyleChoices(build1View, 1, styles, 12.0, 1, 8.0, defs)
+                    .Single(x => x.StyleId == "city_style_material_relay_station");
+                Assert(Math.Abs(b1Relay.ForegoneAlternativeValue - 28.0) < 1e-6 &&
+                       !b1Relay.RemainingReachableStyleIds.Contains("city_style_core_commercial_area"),
+                    $"With 1 remaining build (hasId={hasId}), declaring relay must forfeit core(loss=28) and remove it from remaining, got loss={b1Relay.ForegoneAlternativeValue}, rem=[{string.Join(",", b1Relay.RemainingReachableStyleIds)}]");
+            }
+
+            // M-05 / M5-03 / M5-04：实体模式 MarkerArea 计数上限（MaxDeclarationsPerPlayer=2：1 条非空 + 1 条空 MarkerArea => 领域计数=1，仍可宣第 2 次并在此后封顶）+ 供应与最后一枚影响力机会损失
+            {
+                var cap2Style = new CityStyleDefinition
+                {
+                    CityStyleId = "test_style_cap2",
+                    Score = 2,
+                    MaxDeclarationsPerPlayer = 2,
+                    DeclarationRequirement = defs.CityStyles.Single(s => s.CityStyleId == "city_style_material_relay_station").DeclarationRequirement
+                };
+                var capDefs = new GameContentDefinitions
+                {
+                    Facilities = defs.Facilities.ToList(),
+                    CityStyles = defs.CityStyles.Concat(new[] { cap2Style }).ToList()
+                };
+                var capView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                capView.Round = 8; capView.MaxRounds = 8; capView.Phase = GamePhase.Cleanup;
+                var capSelf = capView.Players.Single(p => p.PlayerId == 1);
+                // 实体模式：1 条有效 MarkerArea 非空 + 1 条空 MarkerArea 历史记录 => 有效宣告次数应为 1（仍可宣第 2 次，宣完后达上限 2）
+                capSelf.DeclaredCityStyles.Add(new CityStyleDeclarationView { CityStyleId = "test_style_cap2", MarkerArea = CityStyleMarkerAreas.Declared });
+                capSelf.DeclaredCityStyles.Add(new CityStyleDeclarationView { CityStyleId = "test_style_cap2", MarkerArea = string.Empty });
+                capView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                foreach (var (slot, fid) in new[] { (1, facBlue), (4, facYellow), (3, facBlue), (6, facYellow) })
+                {
+                    capView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = fid, CityBoardSlotIndex = slot, ContentInstanceId = $"cap-{slot}" });
+                }
+                capView.Decks.PublicCityStyleSupplyIds = new List<string> { "test_style_cap2" };
+                var capRes = eval.EvaluateMutuallyExclusiveStyleChoices(capView, 1, new[] { "test_style_cap2" }, 12.0, 0, 8.0, capDefs);
+                var capEval = capRes.Single(x => x.StyleId == "test_style_cap2");
+                Assert(capEval.ImmediateReady && !capEval.RemainingReachableStyleIds.Contains("test_style_cap2"),
+                    $"Entity mode (1 active MarkerArea + 1 empty MarkerArea) must allow 2nd declaration and then hit cap=2, got ready={capEval.ImmediateReady}, rem=[{string.Join(",", capEval.RemainingReachableStyleIds)}]");
+
+                // M5-04：仅剩 1 枚影响力，且两样式 A(2VP=24) 与 B(3VP=36) 均在供应且使用互不重叠的独立设施——
+                // 消耗最后 1 枚影响力宣告 A 必然放弃 B，损失必须严格为 36（绝不可因提前 continue 漏算为 0）！
+                var lastInfView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                lastInfView.Round = 8; lastInfView.MaxRounds = 8; lastInfView.Phase = GamePhase.Cleanup;
+                lastInfView.Players.Single(p => p.PlayerId == 1).InfluenceSupply = 1;
+                lastInfView.Decks.PublicCityStyleSupplyIds = new List<string> { "city_style_core_commercial_area", "city_style_material_relay_station" };
+                lastInfView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                // 核心商业区用 [0:B, 1:B, 2:R]，物资中继站用独立 [3:B, 6:Y]——完全无设施冲突，唯一稀缺资源是最后 1 枚影响力
+                foreach (var (slot, fid) in new[] { (0, facBlue), (1, facBlue), (2, facRed), (3, facBlue), (6, facYellow) })
+                {
+                    lastInfView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = fid, CityBoardSlotIndex = slot, ContentInstanceId = $"li-{slot}" });
+                }
+                var lastInfRes = eval.EvaluateMutuallyExclusiveStyleChoices(lastInfView, 1, styles, 12.0, 0, 8.0, defs);
+                var lastInfRelay = lastInfRes.Single(x => x.StyleId == "city_style_material_relay_station");
+                var lastInfCore = lastInfRes.Single(x => x.StyleId == "city_style_core_commercial_area");
+                Assert(lastInfRelay.ImmediateReady && lastInfCore.ImmediateReady &&
+                       lastInfRelay.ForegoneAlternativeStyleId == "city_style_core_commercial_area" &&
+                       Math.Abs(lastInfRelay.ForegoneAlternativeValue - 36.0) < 1e-6 &&
+                       lastInfRelay.RemainingReachableStyleIds.Count == 0,
+                    $"Last influence marker on disjoint A(24) vs B(36) must record foregone loss=36 for core, got id={lastInfRelay.ForegoneAlternativeStyleId}, loss={lastInfRelay.ForegoneAlternativeValue}, rem=[{string.Join(",", lastInfRelay.RemainingReachableStyleIds)}]");
+                Assert(lastInfCore.ForegoneAlternativeStyleId == "city_style_material_relay_station" &&
+                       Math.Abs(lastInfCore.ForegoneAlternativeValue - 24.0) < 1e-6,
+                    $"Last influence marker declaring core(36) must record foregone loss=24 for relay, got loss={lastInfCore.ForegoneAlternativeValue}");
+
+                // 供应仅含中继站、不含核心商业区（玩家影响力充足）：仅隔离测试“未入供应”这一单一负例
+                var supView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                supView.Round = 5; supView.MaxRounds = 8; supView.Phase = GamePhase.ActionRound1;
+                supView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                foreach (var (slot, fid) in new[] { (0, facBlue), (1, facBlue), (4, facYellow), (3, facBlue), (6, facYellow) })
+                {
+                    supView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = fid, CityBoardSlotIndex = slot, ContentInstanceId = $"sup-{slot}" });
+                }
+                supView.Decks.PublicCityStyleSupplyIds = new List<string> { "city_style_material_relay_station" };
+                var supRes = eval.EvaluateMutuallyExclusiveStyleChoices(supView, 1, styles, 12.0, 2, 8.0, defs);
+                var supRelay = supRes.Single(x => x.StyleId == "city_style_material_relay_station");
+                var supCore = supRes.Single(x => x.StyleId == "city_style_core_commercial_area");
+                Assert(supCore.RequiresUnavailableBuild && Math.Abs(supCore.NetOpportunityValue) < 1e-6,
+                    "Style absent from match supply must be unavailable with 0 net opportunity value");
+                Assert(supRelay.ImmediateReady && Math.Abs(supRelay.ForegoneAlternativeValue) < 1e-6,
+                    $"Absent-supply core must not incur foregone loss on relay, got loss={supRelay.ForegoneAlternativeValue}");
+            }
+
+            // M-06 / M5-05 / m5-03 / m-04：非图案同行约束（含 EvaluatePlacement）+ 剩余影响力=0不给立即宣告奖励 + 几何不可达独立负例 + 顶层已宣告不被底层未宣告抵消
+            {
+                var sameRowStyle = new CityStyleDefinition
+                {
+                    CityStyleId = "test_same_row_3",
+                    Score = 3,
+                    MaxDeclarationsPerPlayer = 1,
+                    DeclarationRequirement = new CityStyleRequirement
+                    {
+                        RequiredFacilityCount = 3,
+                        RequireSameCityBoardRow = true
+                    }
+                };
+                var impossibleGeoStyle = new CityStyleDefinition
+                {
+                    CityStyleId = "test_impossible_row_4",
+                    Score = 5,
+                    MaxDeclarationsPerPlayer = 1,
+                    DeclarationRequirement = new CityStyleRequirement
+                    {
+                        RequiredFacilityCount = BuildFacilityService.CityBoardSlotCountPerRow + 1,
+                        RequireSameCityBoardRow = true
+                    }
+                };
+                var geoDefs = new GameContentDefinitions
+                {
+                    Facilities = defs.Facilities.ToList(),
+                    CityStyles = defs.CityStyles.Concat(new[] { sameRowStyle, impossibleGeoStyle }).ToList()
+                };
+                var rowView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                rowView.Decks.PublicCityStyleSupplyIds = new List<string> { "test_same_row_3", "test_impossible_row_4" };
+                rowView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                int cols = BuildFacilityService.CityBoardSlotCountPerRow;
+                // 3 座设施分散在不同行（第 0、1、2 行首列），绝不能被误判为 Missing=0
+                rowView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 0, ContentInstanceId = "r0" });
+                rowView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = cols, ContentInstanceId = "r1" });
+                rowView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = cols * 2, ContentInstanceId = "r2" });
+                var rowPlacement = OneStepCityStyleEvaluator.FindBestPatternPlacement(rowView, 1, sameRowStyle, geoDefs, allowOverlay: false);
+                Assert(rowPlacement.HasValidGeometry && rowPlacement.Matched == 1 && rowPlacement.Missing == 2,
+                    $"RequireSameCityBoardRow must evaluate per row (expected matched=1, missing=2), got matched={rowPlacement.Matched}, missing={rowPlacement.Missing}");
+
+                // M5-05：建设落子评估在已有两设施分处两行时，于第 0 行补建第 2 座（slot=1）必须识别同行缺口收窄（BestGapReduction=1）
+                var rowTwoView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                rowTwoView.Decks.PublicCityStyleSupplyIds = new List<string> { "test_same_row_3" };
+                rowTwoView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                rowTwoView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 0, ContentInstanceId = "rt0" });
+                rowTwoView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = cols, ContentInstanceId = "rt1" });
+                var rowPlaceEval = eval.EvaluatePlacement(rowTwoView, 1, facBlue, slotIndex: 1, contentDefs: geoDefs);
+                Assert(rowPlaceEval.BestGapReduction == 1,
+                    $"EvaluatePlacement with RequireSameCityBoardRow must detect row gap reduction (1->2 => BestGapReduction=1), got {rowPlaceEval.BestGapReduction}");
+
+                // M5-05：玩家剩余影响力为 0 时，落子凑齐图案不得报告 ImmediateDeclarationReady=true
+                var zeroInfBuildView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                zeroInfBuildView.Decks.PublicCityStyleSupplyIds = new List<string> { "city_style_material_relay_station" };
+                zeroInfBuildView.Players.Single(p => p.PlayerId == 1).InfluenceSupply = 0;
+                zeroInfBuildView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                zeroInfBuildView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 1, ContentInstanceId = "zi-1" });
+                var zeroInfPlaceEval = eval.EvaluatePlacement(zeroInfBuildView, 1, facYellow, slotIndex: 4, contentDefs: defs);
+                Assert(!zeroInfPlaceEval.ImmediateDeclarationReady,
+                    "EvaluatePlacement must NOT mark ImmediateDeclarationReady=true when InfluenceSupply == 0");
+
+                // m5-03：几何不可达样式（已显式加入供应且玩家影响力充足，仅违反几何约束）即便 allowOverlay=true 且剩余 10 次建设，仍必须不可达且收益为 0
+                Assert(rowView.Decks.PublicCityStyleSupplyIds.Contains("test_impossible_row_4") &&
+                       rowView.Players.Single(p => p.PlayerId == 1).InfluenceSupply > 0,
+                    "Sanity: impossible geometry test must satisfy supply & influence preconditions");
+                var geoPlacement = OneStepCityStyleEvaluator.FindBestPatternPlacement(rowView, 1, impossibleGeoStyle, geoDefs, allowOverlay: true);
+                Assert(!geoPlacement.HasValidGeometry, "Geometrically impossible style must report HasValidGeometry=false");
+                var geoRes = eval.EvaluateMutuallyExclusiveStyleChoices(rowView, 1, new[] { "test_impossible_row_4" }, 12.0, 10, 0.0, geoDefs, allowOverlay: true)
+                    .Single();
+                Assert(geoRes.RequiresUnavailableBuild && Math.Abs(geoRes.NetOpportunityValue) < 1e-6,
+                    $"allowOverlay=true must NOT bypass geometric impossibility, got unavail={geoRes.RequiresUnavailableBuild}, val={geoRes.NetOpportunityValue}");
+
+                // m-04：槽位 1 底层未宣告、顶层已宣告时，槽位 1 必须判为阻塞（底层不得抵消顶层已宣告态）
+                var layerView = session.Session.ProjectFor(GameStateViewer.Player(1));
+                layerView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+                layerView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 1, ContentInstanceId = "bot-undecl" });
+                layerView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facRed, CityBoardSlotIndex = 1, ContentInstanceId = "top-decl" });
+                var layerSelf = layerView.Players.Single(p => p.PlayerId == 1);
+                layerSelf.DeclaredCityStyles.Add(new CityStyleDeclarationView
+                {
+                    CityStyleId = "test_prev_style",
+                    UsedFacilityIds = new List<string> { "top-decl" }
+                });
+                var singleSlotStyle = new CityStyleDefinition
+                {
+                    CityStyleId = "test_slot1_only",
+                    Score = 2,
+                    MaxDeclarationsPerPlayer = 1,
+                    DeclarationRequirement = new CityStyleRequirement
+                    {
+                        RequiredFacilityCount = 1,
+                        RequiredCityBoardSlotIndexes = new List<int> { 1 }
+                    }
+                };
+                var layerPlacement = OneStepCityStyleEvaluator.FindBestPatternPlacement(layerView, 1, singleSlotStyle, geoDefs, allowOverlay: false);
+                Assert(layerPlacement.Matched == 0 && layerPlacement.BlockedSlots == 1,
+                    $"Declared top-layer facility must block slot 1 even if bottom layer was undeclared, got matched={layerPlacement.Matched}, blocked={layerPlacement.BlockedSlots}");
+            }
         }
 
         private static void TestT11TerminalZeroFutureHarvest()
@@ -1325,6 +2223,266 @@ namespace NoMadCity.AiSim
             BotPersistenceState.RestoreSeatState(coordEnvB.Seats[1], dtoEnvA.Seats[0], restoredStateRevision: 5, maxEventSequence: 50);
             Assert(coordEnvB.Seats[1].StrategicContext.Dirty && coordEnvB.Seats[1].StrategicContext.DynamicBoardEngines == null,
                 "Restoring save with different EnvironmentProfiles override must mark StrategicContext dirty and clear DynamicBoardEngines");
+
+            // m-03：已合成携带 ActiveEntrepreneurTuning 的配置在完整持久化指纹（envKey=""）中仍须感知其他企业家覆盖层改动，
+            // 且自定义 RedZoneOverlay / CampOverlay 改动必变 ConfigFingerprint
+            var composedA = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "entrepreneur", "rk_01");
+            var composedB = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "entrepreneur", "rk_01");
+            Assert(composedA.ActiveEntrepreneurTuning != null && composedA.EntrepreneurProfiles != null && composedA.EntrepreneurProfiles.Count >= 2,
+                "Expected composed entrepreneur profile with ActiveEntrepreneurTuning and full EntrepreneurProfiles");
+            string otherEntKey = composedB.EntrepreneurProfiles.Keys.First(k => !string.Equals(k, "rk_01", StringComparison.OrdinalIgnoreCase));
+            composedB.EntrepreneurProfiles[otherEntKey].AbilityActionFocusBonus += 0.37;
+            string fpEntFullA = BotConfigResolver.ComputeConfigFingerprint(composedA, pol.Options, string.Empty, pol.Version);
+            string fpEntFullB = BotConfigResolver.ComputeConfigFingerprint(composedB, pol.Options, string.Empty, pol.Version);
+            Assert(fpEntFullA != fpEntFullB,
+                $"Full persistence fingerprint must detect other entrepreneur overlay change even when ActiveEntrepreneurTuning != null (both={fpEntFullA})");
+
+            var optRzA = new TacticalScoringOptions { RedZoneOverlay = RouteStanceOverlayParams.CreateDefaultRedZone(), CampOverlay = RouteStanceOverlayParams.CreateDefaultCamp() };
+            var optRzB = new TacticalScoringOptions { RedZoneOverlay = RouteStanceOverlayParams.CreateDefaultRedZone(), CampOverlay = RouteStanceOverlayParams.CreateDefaultCamp() };
+            optRzB.RedZoneOverlay.CityMoveBaseBonus += 0.5;
+            var optCpB = new TacticalScoringOptions { RedZoneOverlay = RouteStanceOverlayParams.CreateDefaultRedZone(), CampOverlay = RouteStanceOverlayParams.CreateDefaultCamp() };
+            optCpB.CampOverlay.CityStyleGapScale += 0.5;
+            string fpOptBase = BotConfigResolver.ComputeConfigFingerprint(sameVerBase, optRzA, string.Empty, pol.Version);
+            string fpOptRz = BotConfigResolver.ComputeConfigFingerprint(sameVerBase, optRzB, string.Empty, pol.Version);
+            string fpOptCp = BotConfigResolver.ComputeConfigFingerprint(sameVerBase, optCpB, string.Empty, pol.Version);
+            Assert(fpOptBase != fpOptRz && fpOptBase != fpOptCp,
+                "Mutating RedZoneOverlay or CampOverlay in TacticalScoringOptions must change ConfigFingerprint");
+
+            // N-01 / m5-02：窗口级配置复用（SelectDecision）与逐候选独立 ScoreCandidate 全候选完整分解一致（覆盖多候选剥离、复合特殊行动预评分、同一实例 RedZone/Camp 切换与跨企业家隔离）
+            var parityObs = BotObservationBuilder.Build(viewP1, 1);
+            parityObs.PublicDefinitions = session.ActiveCatalog.ContentDefinitions;
+            parityObs.OpenRequests.Clear();
+            var parityCands = new List<BotCandidate>
+            {
+                new BotCandidate { CandidateId = "p:gain_gold", Category = "effect.choice", EffectSummary = new CandidateEffectSummary { SelfDelta = new AssetDelta { GoldVoucher = 3 } } },
+                new BotCandidate { CandidateId = "p:gain_iron", Category = "effect.choice", EffectSummary = new CandidateEffectSummary { SelfDelta = new AssetDelta { Iron = 2 } } },
+                new BotCandidate { CandidateId = "p:gain_vp", Category = "effect.choice", EffectSummary = new CandidateEffectSummary { SelfDelta = new AssetDelta { Score = 1 } } },
+                new BotCandidate { CandidateId = "p:decline", Category = "effect.choice", EffectSummary = new CandidateEffectSummary { IsDeclineOrEnd = true } }
+            };
+            foreach (var stance in new[] { StrategicRouteStance.RedZone, StrategicRouteStance.Camp })
+            {
+                var parityCtx = new StrategicContext { SeatPlayerId = 1, RouteStance = stance };
+                var remaining = new List<BotCandidate>(parityCands);
+                // 逐轮从候选中剔除上一轮胜出者，验证全部 4 个候选在批量 SelectDecision 下的完整冻结 ScoreBreakdown 均与独立 ScoreCandidate 严格一致
+                while (remaining.Count > 0)
+                {
+                    var batchDec = pol.SelectDecision(parityObs, remaining, parityCtx, null, null, new Random(1));
+                    var chosenCand = remaining.Single(c => c.CandidateId == batchDec.SelectedCandidateId);
+                    var iso = pol.ScoreCandidate(parityObs, chosenCand, parityCtx, null, null);
+                    var b = batchDec.Breakdown;
+                    Assert(iso != null && iso.IsFrozen && iso.ValidateIntegrity(out string isoErr) &&
+                           b != null && b.IsFrozen && b.ValidateIntegrity(out string bErr) &&
+                           Math.Abs(iso.FinalScore - b.FinalScore) < 1e-9 &&
+                           Math.Abs(iso.BaseNetValue - b.BaseNetValue) < 1e-9 &&
+                           Math.Abs(iso.ConversionDelta - b.ConversionDelta) < 1e-9 &&
+                           Math.Abs(iso.LocalSpatialBonus - b.LocalSpatialBonus) < 1e-9 &&
+                           Math.Abs(iso.StyleMatchBonus - b.StyleMatchBonus) < 1e-9 &&
+                           Math.Abs(iso.StrategicBonus - b.StrategicBonus) < 1e-9 &&
+                           Math.Abs(iso.RelationBonus - b.RelationBonus) < 1e-9 &&
+                           Math.Abs(iso.ActionOpportunityCost - b.ActionOpportunityCost) < 1e-9 &&
+                           Math.Abs(iso.PriorFallbackValue - b.PriorFallbackValue) < 1e-9 &&
+                           Math.Abs(iso.CoverageRatio - b.CoverageRatio) < 1e-9 &&
+                           iso.Sources.SequenceEqual(b.Sources) &&
+                           iso.CoverageGaps.SequenceEqual(b.CoverageGaps) &&
+                           iso.Entries.Count == b.Entries.Count &&
+                           iso.Entries.Zip(b.Entries, (le, re) =>
+                               le.SourcePath == re.SourcePath &&
+                               le.Dimension == re.Dimension &&
+                               le.SubjectPlayerId == re.SubjectPlayerId &&
+                               Math.Abs(le.Value - re.Value) < 1e-9 &&
+                               le.IsDirectScore == re.IsDirectScore &&
+                               le.Certainty == re.Certainty &&
+                               le.ReplacedSource == re.ReplacedSource &&
+                               le.CoverageGap == re.CoverageGap &&
+                               le.IncludedInTotal == re.IncludedInTotal).All(eq => eq),
+                        $"Batch vs isolated full 14-field breakdown / 9-field entry mismatch for {chosenCand.CandidateId} ({stance}): iso={iso?.FinalScore:F6}, batch={b?.FinalScore:F6}");
+                    var expectedTop = remaining.OrderByDescending(c => pol.ScoreCandidate(parityObs, c, parityCtx, null, null).FinalScore)
+                        .ThenBy(c => c.CandidateId, StringComparer.Ordinal).First();
+                    Assert(batchDec.SelectedCandidateId == expectedTop.CandidateId,
+                        $"Batch winner ({batchDec.SelectedCandidateId}) must match isolated argmax ({expectedTop.CandidateId}) under {stance}");
+                    remaining.Remove(chosenCand);
+                }
+            }
+
+            // 复合特殊行动 + 基础主行动预评分路径（hasCompositeSpecial=true）：按正式公式精确核验正向补差与冻结一致性
+            var compObs = BotObservationBuilder.Build(viewP1, 1);
+            compObs.PublicDefinitions = session.ActiveCatalog.ContentDefinitions;
+            compObs.OpenRequests.Clear();
+            var compCtx = new StrategicContext { SeatPlayerId = 1, RouteStance = StrategicRouteStance.RedZone };
+            var compCands = new List<BotCandidate>
+            {
+                new BotCandidate
+                {
+                    CandidateId = "m:explore_base",
+                    Category = "explore_location",
+                    CommandKind = GameCommandKind.ExploreLocation,
+                    EffectSummary = new CandidateEffectSummary { ConsumesMainAction = true, SelfDelta = new AssetDelta { Score = 4 } }
+                },
+                new BotCandidate
+                {
+                    CandidateId = "s:special_with_explore",
+                    Category = "ability_action",
+                    CommandKind = GameCommandKind.UseSpecialAction,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        ConsumesMainAction = true,
+                        SelfDelta = new AssetDelta { Score = 2, MainActionCount = 1 }
+                    }
+                }
+            };
+            var compBatch = pol.SelectDecision(compObs, compCands, compCtx, null, null, new Random(1));
+            var compBaseIso = pol.ScoreCandidate(compObs, compCands[0], compCtx, null, null);
+            var compSpecialNoFloor = pol.ScoreCandidate(compObs, compCands[1], compCtx, null, null);
+            double compBestAllowedGross = compBaseIso.FinalScore + compBaseIso.ActionOpportunityCost;
+            double compMainRef = pol.ValueProfile.Profile.EffectReferenceValues.TryGetValue("action.main", out var compMainRefEntry) && compMainRefEntry != null
+                ? compMainRefEntry.DefaultValue
+                : 20.0;
+            double compSpecialScale = compSpecialNoFloor.Sources.Contains("profile:special_action_scale")
+                ? pol.ResolveProfileForObservation(compObs, compCtx).Profile.SpecialActionScale
+                : 1.0;
+            double expectedCompUplift = Math.Max(0.0, compBestAllowedGross - compMainRef * compSpecialScale);
+            Assert(expectedCompUplift > 10.0 &&
+                   compBatch.SelectedCandidateId == "s:special_with_explore" &&
+                   compBatch.Breakdown != null &&
+                   compBatch.Breakdown.IsFrozen &&
+                   compBatch.Breakdown.ValidateIntegrity(out string compBatchErr) &&
+                   compSpecialNoFloor.ValidateIntegrity(out string compNoFloorErr) &&
+                   compBatch.Breakdown.Sources.Contains("composite_special:best_main_floor") &&
+                   Math.Abs((compBatch.Breakdown.FinalScore - compSpecialNoFloor.FinalScore) - expectedCompUplift) < 1e-6 &&
+                   Math.Abs((compBatch.Breakdown.BaseNetValue - compSpecialNoFloor.BaseNetValue) - expectedCompUplift) < 1e-6,
+                $"Composite special pre-scoring uplift must match exact formula ({expectedCompUplift:F6}): sel={compBatch.SelectedCandidateId}, lifted={compBatch.Breakdown?.FinalScore:F6}, noFloor={compSpecialNoFloor.FinalScore:F6}, baseGross={compBestAllowedGross:F6}, src=[{string.Join(",", compBatch.Breakdown?.Sources ?? new List<string>())}]");
+
+            // m6-01 / m7-04 / m7-05 能力缓存单变量控制隔离验证：
+            // 1) 同席位/同回合/同修订号 + 同 ProfileVersion 但不同数值权重；
+            // 2) 同配置/同回合/同修订号 + 不同席位；
+            // 3) 同配置/同席位/同修订号 + 不同回合；
+            // 全 7 项 FacilityStructuralFeatures 与 CharacterContainsEnterpriseSpecial 均须冷热及回查逐项一致！
+            static void AssertFacilityFeaturesEqual(FacilityStructuralFeatures actual, FacilityStructuralFeatures expected, string label)
+            {
+                Assert(actual.HasEnterpriseSpecialTrigger == expected.HasEnterpriseSpecialTrigger &&
+                       actual.HasFreeCityMove == expected.HasFreeCityMove &&
+                       actual.HasExtraBuild == expected.HasExtraBuild &&
+                       actual.IsWildcardRetirable == expected.IsWildcardRetirable &&
+                       actual.IsBlueprintPreferredColor == expected.IsBlueprintPreferredColor &&
+                       actual.HasAdjacencySynergy == expected.HasAdjacencySynergy &&
+                       actual.IsResourceProducer == expected.IsResourceProducer,
+                    $"{label}: 7-field FacilityStructuralFeatures mismatch");
+            }
+
+            var sharedCap = new ContentCapabilityInspector(session.ActiveCatalog.ContentDefinitions, session.EffectRegistry);
+            var capProfSameVerA = ValueProfileFactory.CreateDefault("cap-same-ver");
+            var capProfSameVerB = ValueProfileFactory.CreateDefault("cap-same-ver");
+            capProfSameVerB.ReferencePrices[AssetValueKind.GoldVoucher] = 19.5;
+            capProfSameVerB.ReferencePrices[AssetValueKind.Iron] = 27.0;
+            capProfSameVerB.EffectReferenceValues["influence.place"].DefaultValue = 35.0;
+            var capVpSameVerA = new ValueProfileService(capProfSameVerA);
+            var capVpSameVerB = new ValueProfileService(capProfSameVerB);
+            var capViewP1R1 = session.Session.ProjectFor(GameStateViewer.Player(1));
+            capViewP1R1.GameId = "t12-cap-warm";
+            capViewP1R1.Round = 1;
+            var capViewP2R1 = session.Session.ProjectFor(GameStateViewer.Player(2));
+            capViewP2R1.GameId = "t12-cap-warm";
+            capViewP2R1.Round = 1;
+            var capViewP1R6 = session.Session.ProjectFor(GameStateViewer.Player(1));
+            capViewP1R6.GameId = "t12-cap-warm";
+            capViewP1R6.Round = 6;
+
+            var coldViewP1R1_A = session.Session.ProjectFor(GameStateViewer.Player(1));
+            coldViewP1R1_A.GameId = "t12-cap-cold-a";
+            coldViewP1R1_A.Round = 1;
+            var coldViewP1R1_B = session.Session.ProjectFor(GameStateViewer.Player(1));
+            coldViewP1R1_B.GameId = "t12-cap-cold-b";
+            coldViewP1R1_B.Round = 1;
+            var coldViewP2R1 = session.Session.ProjectFor(GameStateViewer.Player(2));
+            coldViewP2R1.GameId = "t12-cap-cold-p2";
+            coldViewP2R1.Round = 1;
+            var coldViewP1R6 = session.Session.ProjectFor(GameStateViewer.Player(1));
+            coldViewP1R6.GameId = "t12-cap-cold-r6";
+            coldViewP1R6.Round = 6;
+
+            var coldCapA = new ContentCapabilityInspector(session.ActiveCatalog.ContentDefinitions, session.EffectRegistry);
+            var coldCapB = new ContentCapabilityInspector(session.ActiveCatalog.ContentDefinitions, session.EffectRegistry);
+            string sampleCharId = string.Empty;
+            bool cA_E = false, cA_H = false, cA_S = false, cB_E = false, cB_H = false, cB_S = false;
+            int cA_G = 0, cB_G = 0;
+            double cA_R = 0.0, cB_R = 0.0;
+            foreach (var ch in session.ActiveCatalog.ContentDefinitions.Characters)
+            {
+                if (ch == null || string.IsNullOrEmpty(ch.CardId)) continue;
+                coldCapA.InspectCharacterDeckCapabilities(session.Session.State, coldViewP1R1_A, 1, 1, capVpSameVerA, ch.CardId, out bool tA_E, out bool tA_H, out int tA_G, out bool tA_S, out double tA_R);
+                coldCapB.InspectCharacterDeckCapabilities(session.Session.State, coldViewP1R1_B, 1, 1, capVpSameVerB, ch.CardId, out bool tB_E, out bool tB_H, out int tB_G, out bool tB_S, out double tB_R);
+                if (Math.Abs(tA_R - tB_R) > 1e-6)
+                {
+                    sampleCharId = ch.CardId;
+                    cA_E = tA_E; cA_H = tA_H; cA_G = tA_G; cA_S = tA_S; cA_R = tA_R;
+                    cB_E = tB_E; cB_H = tB_H; cB_G = tB_G; cB_S = tB_S; cB_R = tB_R;
+                    break;
+                }
+            }
+            Assert(!string.IsNullOrEmpty(sampleCharId),
+                "Non-vacuous check: catalog must contain at least one character whose raw capability value responds to numeric weight changes under identical ProfileVersion");
+            string sampleFacId = session.ActiveCatalog.ContentDefinitions.Facilities.First().FacilityId;
+
+            // 控制组 1：同席位/同回合/同修订号 + 同 ProfileVersion 不同权重（验证权重指纹隔离，非空验证 rawVal 确有变化）
+            sharedCap.InspectCharacterDeckCapabilities(session.Session.State, capViewP1R1, 1, 1, capVpSameVerA, sampleCharId, out bool wA_E, out bool wA_H, out int wA_G, out bool wA_S, out double wA_R);
+            sharedCap.InspectCharacterDeckCapabilities(session.Session.State, capViewP1R1, 1, 1, capVpSameVerB, sampleCharId, out bool wB_E, out bool wB_H, out int wB_G, out bool wB_S, out double wB_R);
+            sharedCap.InspectCharacterDeckCapabilities(session.Session.State, capViewP1R1, 1, 1, capVpSameVerA, sampleCharId, out bool wA2_E, out bool wA2_H, out int wA2_G, out bool wA2_S, out double wA2_R);
+            Assert(Math.Abs(cA_R - cB_R) > 1e-6,
+                $"Non-vacuous check: distinct numeric weights under identical ProfileVersion must change raw capability value (cA={cA_R:F4}, cB={cB_R:F4})");
+            Assert(wA_E == cA_E && wA_H == cA_H && wA_G == cA_G && wA_S == cA_S && Math.Abs(wA_R - cA_R) < 1e-9 &&
+                   wA2_E == cA_E && wA2_H == cA_H && wA2_G == cA_G && wA2_S == cA_S && Math.Abs(wA2_R - cA_R) < 1e-9 &&
+                   wB_E == cB_E && wB_H == cB_H && wB_G == cB_G && wB_S == cB_S && Math.Abs(wB_R - cB_R) < 1e-9,
+                "Same-ProfileVersion / different-weights cache isolation failed for charDeckCapCache");
+
+            var wfSameA = sharedCap.ClassifyFacility(session.Session.State, capViewP1R1, 1, 1, sampleFacId, capVpSameVerA, out _);
+            var wfSameB = sharedCap.ClassifyFacility(session.Session.State, capViewP1R1, 1, 1, sampleFacId, capVpSameVerB, out _);
+            var wfSameA2 = sharedCap.ClassifyFacility(session.Session.State, capViewP1R1, 1, 1, sampleFacId, capVpSameVerA, out _);
+            AssertFacilityFeaturesEqual(wfSameA, coldCapA.ClassifyFacility(session.Session.State, coldViewP1R1_A, 1, 1, sampleFacId, capVpSameVerA, out _), "same-ver-A");
+            AssertFacilityFeaturesEqual(wfSameA2, coldCapA.ClassifyFacility(session.Session.State, coldViewP1R1_A, 1, 1, sampleFacId, capVpSameVerA, out _), "same-ver-A-requery");
+            AssertFacilityFeaturesEqual(wfSameB, coldCapB.ClassifyFacility(session.Session.State, coldViewP1R1_B, 1, 1, sampleFacId, capVpSameVerB, out _), "same-ver-B");
+
+            // 控制组 2：同配置/同回合/同修订号 + 不同席位（P1 vs P2）
+            sharedCap.InspectCharacterDeckCapabilities(session.Session.State, capViewP2R1, 2, 1, capVpSameVerA, sampleCharId, out bool wP2_E, out bool wP2_H, out int wP2_G, out bool wP2_S, out double wP2_R);
+            var coldCapP2 = new ContentCapabilityInspector(session.ActiveCatalog.ContentDefinitions, session.EffectRegistry);
+            coldCapP2.InspectCharacterDeckCapabilities(session.Session.State, coldViewP2R1, 2, 1, capVpSameVerA, sampleCharId, out bool cP2_E, out bool cP2_H, out int cP2_G, out bool cP2_S, out double cP2_R);
+            Assert(wP2_E == cP2_E && wP2_H == cP2_H && wP2_G == cP2_G && wP2_S == cP2_S && Math.Abs(wP2_R - cP2_R) < 1e-9,
+                "Cross-seat single-variable isolation failed for charDeckCapCache");
+            var wfP2 = sharedCap.ClassifyFacility(session.Session.State, capViewP2R1, 2, 1, sampleFacId, capVpSameVerA, out _);
+            AssertFacilityFeaturesEqual(wfP2, coldCapP2.ClassifyFacility(session.Session.State, coldViewP2R1, 2, 1, sampleFacId, capVpSameVerA, out _), "cross-seat-P2");
+
+            // 控制组 3：同配置/同席位/同修订号 + 不同回合（R1 vs R6）
+            sharedCap.InspectCharacterDeckCapabilities(session.Session.State, capViewP1R6, 1, 6, capVpSameVerA, sampleCharId, out bool wR6_E, out bool wR6_H, out int wR6_G, out bool wR6_S, out double wR6_R);
+            var coldCapR6 = new ContentCapabilityInspector(session.ActiveCatalog.ContentDefinitions, session.EffectRegistry);
+            coldCapR6.InspectCharacterDeckCapabilities(session.Session.State, coldViewP1R6, 1, 6, capVpSameVerA, sampleCharId, out bool cR6_E, out bool cR6_H, out int cR6_G, out bool cR6_S, out double cR6_R);
+            Assert(wR6_E == cR6_E && wR6_H == cR6_H && wR6_G == cR6_G && wR6_S == cR6_S && Math.Abs(wR6_R - cR6_R) < 1e-9,
+                "Cross-round single-variable isolation failed for charDeckCapCache");
+            var wfR6 = sharedCap.ClassifyFacility(session.Session.State, capViewP1R6, 1, 6, sampleFacId, capVpSameVerA, out _);
+            AssertFacilityFeaturesEqual(wfR6, coldCapR6.ClassifyFacility(session.Session.State, coldViewP1R6, 1, 6, sampleFacId, capVpSameVerA, out _), "cross-round-R6");
+
+            // CharacterContainsEnterpriseSpecial 跨席位/跨回合冷热及回查一致性
+            bool wSpP1R1 = sharedCap.CharacterContainsEnterpriseSpecial(session.Session.State, capViewP1R1, 1, sampleCharId, capVpSameVerA);
+            bool wSpP2R1 = sharedCap.CharacterContainsEnterpriseSpecial(session.Session.State, capViewP2R1, 2, sampleCharId, capVpSameVerA);
+            bool wSpP1R6 = sharedCap.CharacterContainsEnterpriseSpecial(session.Session.State, capViewP1R6, 1, sampleCharId, capVpSameVerA);
+            bool wSpP1R1Again = sharedCap.CharacterContainsEnterpriseSpecial(session.Session.State, capViewP1R1, 1, sampleCharId, capVpSameVerA);
+            bool cSpP1R1 = coldCapA.CharacterContainsEnterpriseSpecial(session.Session.State, coldViewP1R1_A, 1, sampleCharId, capVpSameVerA);
+            bool cSpP2R1 = coldCapP2.CharacterContainsEnterpriseSpecial(session.Session.State, coldViewP2R1, 2, sampleCharId, capVpSameVerA);
+            bool cSpP1R6 = coldCapR6.CharacterContainsEnterpriseSpecial(session.Session.State, coldViewP1R6, 1, sampleCharId, capVpSameVerA);
+            Assert(wSpP1R1 == cSpP1R1 && wSpP1R1Again == cSpP1R1 && wSpP2R1 == cSpP2R1 && wSpP1R6 == cSpP1R6,
+                "Shared ContentCapabilityInspector charEntSpecialCache must match cold inspector across seats, rounds, and warm re-query");
+
+            // 不同官方企业家（entrepreneur.ability.A01 vs entrepreneur.ability.D09）在同一策略实例上的配置指纹隔离
+            var entView = new GameStateView
+            {
+                GameId = "t12-ent-iso",
+                RuleConfiguration = new GameRuleConfiguration { RuleModeId = "entrepreneur" },
+                ViewerPlayerId = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                Round = 3,
+                Players = new List<PlayerStateView> { new PlayerStateView { PlayerId = 1 } }
+            };
+            string entFp1 = pol.ComputeEffectiveConfigFingerprint(new BotObservation { View = entView, SeatPlayerId = 1, Round = 3 }, new StrategicContext { SeatPlayerId = 1, SelectedEntrepreneurId = "entrepreneur.ability.A01" });
+            string entFp2 = pol.ComputeEffectiveConfigFingerprint(new BotObservation { View = entView, SeatPlayerId = 1, Round = 3 }, new StrategicContext { SeatPlayerId = 1, SelectedEntrepreneurId = "entrepreneur.ability.D09" });
+            Assert(entFp1 != entFp2, $"Distinct entrepreneurs A01 vs D09 must resolve distinct runtime fingerprints on same policy instance (both={entFp1})");
         }
 
         private static void TestT13OrderInvarianceAndFrozenBreakdown()

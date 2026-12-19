@@ -539,8 +539,7 @@ namespace YC.AI.Adapters
                 }
                 double declStratBonus = 0.0;
                 var boardPlan = boardPlanOuter;
-                int alreadyDeclared = ctx.Self?.DeclaredCityStyles?.Count(d =>
-                    d != null && string.Equals(d.CityStyleId, def.CityStyleId, StringComparison.Ordinal)) ?? 0;
+                int alreadyDeclared = YC.AI.Tactical.OneStepCityStyleEvaluator.CountPlayerDeclarations(ctx.View, ctx.Self, def);
 
                 // 1) 首次解锁发动机样式（含 4~7 分 II 级强力特动样式与早中期起步特动）计入未来特动生命周期固有价值
                 // 注：设施互斥机会成本、目标规划对齐（ActiveGoals）与主攻样式加分统一由 TacticalDecisionService 在单源评分中核算，
@@ -574,11 +573,14 @@ namespace YC.AI.Adapters
                 if (competingStyleIds.Count > 1)
                 {
                     double scoreUnitVal = ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score);
-                    double estBuildNetCost = Math.Max(4.0, ctx.ValueProfile.GetEffectReferenceValue("facility.build") * 0.25);
+                    double estBuildNetCost = Math.Max(4.0, ctx.ValueProfile.GetEffectReferenceValue("facility.build") * 0.35);
                     int remBuildOpps = YC.AI.Tactical.TacticalDecisionService.EstimateRemainingBuildOpportunities(ctx.Observation);
                     bool allowOverlay = boardPlan?.PreferDeclareBeforeOverlay == true;
+                    var explicitSlotsMap = match.UsedCityBoardSlotIndexes != null && match.UsedCityBoardSlotIndexes.Count > 0
+                        ? new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal) { [def.CityStyleId] = match.UsedCityBoardSlotIndexes }
+                        : null;
                     var exclusives = ctx.StyleEvaluator.EvaluateMutuallyExclusiveStyleChoices(
-                        ctx.View, ctx.PlayerId, competingStyleIds, scoreUnitVal, remBuildOpps, estBuildNetCost, ctx.PublicDefinitions, allowOverlay);
+                        ctx.View, ctx.PlayerId, competingStyleIds, scoreUnitVal, remBuildOpps, estBuildNetCost, ctx.PublicDefinitions, allowOverlay, explicitSlotsMap);
                     var selfEval = exclusives.FirstOrDefault(e =>
                         e != null && string.Equals(e.StyleId, def.CityStyleId, StringComparison.Ordinal));
                     if (selfEval != null && selfEval.ImmediateReady)
@@ -651,9 +653,20 @@ namespace YC.AI.Adapters
             bool entityState = ItemZoneLegacyProjection.IsActive(clientState);
             var usedInstances = entityState ? FacilityLayerQuery.DeclaredItemIds(clientState, playerId) : null;
 
+            // 与 OneStepCityStyleEvaluator 统一顶层设施口径：按合法槽位 [0, CityBoardSlotCount) 仅保留每格顶层设施
+            var topBySlot = new Dictionary<int, FacilityPlacement>();
             foreach (var f in clientState.Map.Facilities)
             {
-                if (f == null || f.PlayerId != playerId || f.CityBoardSlotIndex < 0) continue;
+                if (f == null || f.PlayerId != playerId ||
+                    f.CityBoardSlotIndex < 0 || f.CityBoardSlotIndex >= BuildFacilityService.CityBoardSlotCount)
+                {
+                    continue;
+                }
+                topBySlot[f.CityBoardSlotIndex] = f;
+            }
+            foreach (var kv in topBySlot)
+            {
+                var f = kv.Value;
                 if (reservedSet.Contains(f.CityBoardSlotIndex)) continue;
                 bool alreadyDeclared = entityState
                     ? (!string.IsNullOrEmpty(f.ContentInstanceId) && usedInstances != null && usedInstances.Contains(f.ContentInstanceId))
@@ -736,15 +749,24 @@ namespace YC.AI.Adapters
             if (boardPlanBuild?.PreferDeclareBeforeOverlay == true)
             {
                 readyDeclarableSlots = new HashSet<int>();
-                var readyMatcher = new CityStylePatternMatcher();
-                foreach (string stId in clientState.Decks.CityStyleSupply)
+                var readyPlayer = clientState.FindPlayer(ctx.PlayerId);
+                if (readyPlayer != null && readyPlayer.InfluenceSupply > 0)
                 {
-                    var stDef = CityStyleDatabase.Get(clientState, stId);
-                    if (stDef == null) continue;
-                    var m = readyMatcher.Match(clientState, ctx.PlayerId, stDef);
-                    if (m.Succeeded && m.UsedCityBoardSlotIndexes != null)
+                    bool entityActive = ItemZoneLegacyProjection.IsActive(clientState);
+                    var readyMatcher = new CityStylePatternMatcher();
+                    foreach (string stId in clientState.Decks.CityStyleSupply)
                     {
-                        foreach (int sl in m.UsedCityBoardSlotIndexes) readyDeclarableSlots.Add(sl);
+                        var stDef = CityStyleDatabase.Get(clientState, stId);
+                        if (stDef == null) continue;
+                        int declCount = entityActive
+                            ? readyPlayer.DeclaredCityStyles.Count(d => d != null && d.CityStyleId == stDef.CityStyleId && d.MarkerArea.Length > 0)
+                            : readyPlayer.DeclaredCityStyles.Count(d => d != null && d.CityStyleId == stDef.CityStyleId);
+                        if (declCount >= stDef.MaxDeclarationsPerPlayer) continue;
+                        var m = readyMatcher.Match(clientState, ctx.PlayerId, stDef);
+                        if (m.Succeeded && m.UsedCityBoardSlotIndexes != null)
+                        {
+                            foreach (int sl in m.UsedCityBoardSlotIndexes) readyDeclarableSlots.Add(sl);
+                        }
                     }
                 }
             }
@@ -763,11 +785,12 @@ namespace YC.AI.Adapters
             {
                 buildService.WithReadOnlyQuery(clientState, ctx.PlayerId, supplyIds.ToArray(), q =>
                 {
+                    string facProfileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(ctx.ValueProfile?.Profile);
                     foreach (string facilityItemId in candidateFacilityIds)
                     {
                         if (!q.ValidateFacility(facilityItemId).IsValid) continue;
                         string defId = CandidateEvaluationContext.ResolveItemDefinitionId(ctx.View, facilityItemId);
-                        var facFeat = ctx.CapabilityInspector.ClassifyFacility(previewState, ctx.View, ctx.PlayerId, ctx.Round, defId, ctx.ValueProfile, out var facilityDef);
+                        var facFeat = ctx.CapabilityInspector.ClassifyFacility(previewState, ctx.View, ctx.PlayerId, ctx.Round, defId, ctx.ValueProfile, out var facilityDef, profileFingerprint: facProfileFp);
                         if (facilityDef == null) FacilityCardDatabase.TryGet(clientState, facilityItemId, out facilityDef);
 
                         var validPayModes = new List<string>(2);

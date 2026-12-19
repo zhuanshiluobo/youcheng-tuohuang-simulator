@@ -347,7 +347,10 @@ namespace YC.AI.Coordination
                 SelectableCandidateCount = selectable.Count,
                 CandidateKeys = selectable.Select(c => c.CandidateId).OrderBy(k => k, StringComparer.Ordinal).ToList(),
                 ExcludedCandidates = exclusions,
-                ConfirmedSteps = runtime.OperationIntent?.ConfirmedReceipts?.Select(r => r.ReceiptId).ToList() ?? new List<string>(),
+                ConfirmedSteps = runtime.OperationIntent?.ConfirmedReceipts?
+                    .Where(r => r != null && !r.NeedsOfficialReconcile)
+                    .Select(r => r.ReceiptId)
+                    .ToList() ?? new List<string>(),
                 PendingCost = selected.KnownCost,
                 SubmittedCommandId = mintedCommand.CommandId
             };
