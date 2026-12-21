@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""高维（enterprise=463 维）双赛场（4 分数人机纯引擎赛场 + 2v2 分数/胜率对抗赛场）大胆共演化训练器：
+"""高维（enterprise=468 维）双赛场（4 分数人机纯引擎赛场 + 2v2 分数/胜率对抗赛场）大胆共演化训练器：
 
 核心架构（专为 40 小时连续后台演进与服务器增量编译队列礼貌共存设计）：
-1. 按企业与城市样式动态调节的条件策略参数层（enterprise 扩展至 463 维）：
-   - 311 维全局 8 回合独立资源/效果曲线 + 路线姿态 + 战术公式（含大额金券直兑分数机会成本比 GoldToScoreOutletCostRatio 与慢热企业前瞻补偿）；
+1. 按企业与城市样式动态调节的条件策略参数层（enterprise 扩展至 468 维）：
+   - 316 维全局 8 回合独立资源/效果曲线 + 路线姿态 + 战术公式（含企业 4×5 轨距 DP、补动/亏动统一倍率、大额金券直兑分数机会成本比与慢热企业前瞻补偿）；
    - 64 维按 8 家企业专属策略叠加层（选企偏好、升级重心、特效倍率、后期金券曲线偏移、前期矿产曲线偏移、建设驱动、红区路线偏移、变现囤金激进度）；
    - 28 维 8 家企业两两开局双留与双轨协同矩阵（如罗德岛+约翰老妈、富森银行+约翰老妈、海德兄弟+雷神工业等）；
    - 60 维按 12 张城市样式专属策略叠加层（主攻锁定优先级、宣告紧迫度、样式特动发动倍率、摆图节奏驱动、路线偏移）。
@@ -86,7 +86,7 @@ def _enterprise_overlay_specs() -> list[tuple[str, float, float, float, float, s
         is_mj = ent_id == "enterprise.mama_johns"
         out.extend([
             (f"{pfx}_draft",  0.0,              -18.0, 26.0, 4.0,  "ent_cond"),
-            (f"{pfx}_upg",    5.0 if is_mj else 0.0, -16.0, 26.0, 4.0,  "ent_cond"),
+            (f"{pfx}_upg",    5.0 if is_mj else 0.0, -5.0,  14.0, 2.5,  "ent_cond"),
             (f"{pfx}_spec_m", 1.25 if is_mj else 1.0,  0.30,  2.80, 0.36, "ent_cond"),
             (f"{pfx}_lgold",  0.65 if is_mj else 0.0, -0.85,  2.40, 0.44, "ent_cond"),
             (f"{pfx}_bres",   0.0,              -0.75,  1.80, 0.35, "ent_cond"),
@@ -116,7 +116,7 @@ def _city_style_overlay_specs() -> list[tuple[str, float, float, float, float, s
 
 
 # ==============================================================================
-# 1. 全量高维可配置参数目录（enterprise=463 维）
+# 1. 全量高维可配置参数目录（enterprise=468 维）
 # ==============================================================================
 HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     # --- A. 5 条资源 8 回合独立转化曲线 (40 维) ---
@@ -261,8 +261,9 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("ft_sty_resv_prot",     4.00,   0.00, 14.00, 1.60, "all"),
     ("ft_prim_sty_act_b",    6.00,   0.00, 18.00, 2.00, "all"),
 
-    # --- E6. 主行动机会成本、租期配对与交互关系账本 (6 维) ---
+    # --- E6. 主行动机会成本、边际亏动倍率、租期配对与交互关系账本 (7 维) ---
     ("ft_main_opp_base",     4.00,   0.00, 12.00, 1.40, "all"),
+    ("ft_lost_act_mult",     1.08,   0.85,  1.50, 0.10, "all"),
     ("ft_rent_early",        3.00,   0.00, 10.00, 1.20, "all"),
     ("ft_rent_late",         2.00,   0.00,  8.00, 1.00, "all"),
     ("ft_rel_lambda",        5.00,   0.00, 15.00, 1.60, "all"),
@@ -282,8 +283,8 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("ft_ent_fut_slope",     0.34,   0.08,  0.90, 0.11, "ent"),
     ("ft_ent_step2_d",       0.42,   0.10,  0.90, 0.11, "ent"),
     ("ft_ent_step3_d",       0.26,   0.05,  0.75, 0.09, "ent"),
-    ("ft_ent_neu_mult",      1.15,   0.50,  2.20, 0.20, "ent"),
-    ("ft_ent_prog_scale",    0.55,   0.10,  1.60, 0.18, "ent"),
+    ("ft_ent_neu_mult",      0.95,   0.50,  2.20, 0.20, "ent"),
+    ("ft_ent_prog_scale",    0.70,   0.10,  1.60, 0.18, "ent"),
     ("ft_t1_track_scale",    0.55,   0.10,  1.60, 0.18, "ent"),
     ("ft_t1_lv1_w",          1.25,   0.10,  3.40, 0.38, "ent"),
     ("ft_t1_accel_b",        4.00,  -8.00, 22.00, 3.00, "ent"),
@@ -298,7 +299,11 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("ft_zero_vp_scar_p",    5.50,   0.00, 18.00, 2.00, "all"),
     ("ft_gold_liq_bld_s",    1.00,   0.10,  2.60, 0.28, "all"),
     ("ft_gold_outlet_cost_r",0.62,   0.18,  1.15, 0.14, "ent"),
-    ("ft_ent_empty_lv1_b",   4.50,  -4.00, 22.00, 3.20, "ent"),
+    ("ft_ent_empty_lv1_b",   4.50,   0.00,  8.00, 1.50, "ent"),
+    ("ft_ent_budg_scale",    1.00,   0.45,  1.65, 0.18, "ent"),
+    ("ft_ent_opp_spill",     0.18,   0.00,  0.50, 0.08, "ent"),
+    ("ft_ent_early_ord",     0.14,   0.00,  0.40, 0.06, "ent"),
+    ("ft_ent_disp_scale",    1.00,   0.40,  1.80, 0.22, "ent"),
 
     # --- F. 按 8 家企业策略叠加层 (64 维) + 28 组双企协同矩阵 (28 维) + 12 张城市样式叠加层 (60 维) = 152 维 ---
     *_enterprise_overlay_specs(),
@@ -351,7 +356,7 @@ def atomic_write_json(path: Path, data: Any, indent: int | None = 2) -> None:
 
 
 def build_strategic_blocks(specs: list[tuple[str, float, float, float, float]]) -> dict[str, list[int]]:
-    """将 463 维空间划分为高内聚功能模块，支持大胆模块跳变（Macro-Block Jump）与精英块交叉（Block Crossover）。"""
+    """将高维参数空间划分为高内聚功能模块，支持大胆模块跳变（Macro-Block Jump）与精英块交叉（Block Crossover）。"""
     blocks: dict[str, list[int]] = {
         "ent_overlays_pairs": [],
         "style_overlays_board": [],
@@ -601,6 +606,7 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
         "StyleReservedSlotProtectPenalty": float(vec["ft_sty_resv_prot"]),
         "PrimaryStyleActionBonus": float(vec["ft_prim_sty_act_b"]),
         "MainActionOpportunityBaseCost": float(vec["ft_main_opp_base"]),
+        "LostActionValueMultiplier": float(vec["ft_lost_act_mult"]),
         "DelayedRemoveRentalBonusEarly": float(vec["ft_rent_early"]),
         "DelayedRemoveRentalBonusLate": float(vec["ft_rent_late"]),
         "RelationLambda": float(vec["ft_rel_lambda"]),
@@ -618,8 +624,8 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
         "EnterpriseFutureTriggerSlope": float(vec.get("ft_ent_fut_slope", 0.34)),
         "EnterpriseStep2Discount": float(vec.get("ft_ent_step2_d", 0.42)),
         "EnterpriseStep3Discount": float(vec.get("ft_ent_step3_d", 0.26)),
-        "EnterpriseProgressionNeutralMult": float(vec.get("ft_ent_neu_mult", 1.15)),
-        "EnterpriseProgressionDeltaScale": float(vec.get("ft_ent_prog_scale", 0.55)),
+        "EnterpriseProgressionNeutralMult": float(vec.get("ft_ent_neu_mult", 0.95)),
+        "EnterpriseProgressionDeltaScale": float(vec.get("ft_ent_prog_scale", 0.70)),
         "T1EnterpriseTrackScoreScale": float(vec.get("ft_t1_track_scale", 0.55)),
         "T1InitialLevel1Weight": float(vec.get("ft_t1_lv1_w", 1.25)),
         "T1EarlyAcceleratorBonus": float(vec.get("ft_t1_accel_b", 4.00)),
@@ -635,6 +641,10 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
         "ExcessGoldBuildLiquidationScale": float(vec.get("ft_gold_liq_bld_s", 1.00)),
         "GoldToScoreOutletCostRatio": float(vec.get("ft_gold_outlet_cost_r", 0.62)),
         "EnterpriseEmptyLv1LookaheadBoost": float(vec.get("ft_ent_empty_lv1_b", 4.50)),
+        "EnterpriseUpgradeBudgetScale": float(vec.get("ft_ent_budg_scale", 1.00)),
+        "EnterpriseOppSpilloverRate": float(vec.get("ft_ent_opp_spill", 0.18)),
+        "EnterpriseEarlySpecialOrderWeight": float(vec.get("ft_ent_early_ord", 0.14)),
+        "EnterpriseExtraDispatchScale": float(vec.get("ft_ent_disp_scale", 1.00)),
     }
     strat_tuning = {
         "RouteStanceRedZoneBias": float(vec["route_rz_bias"]),
@@ -871,6 +881,7 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
         ("StyleImmediateFlatBonus", "ft_sty_imm_flat"), ("StyleMultiDeclareMult", "ft_sty_multi_mult"),
         ("StyleReservedSlotImproveBonus", "ft_sty_resv_imp"), ("StyleReservedSlotProtectPenalty", "ft_sty_resv_prot"),
         ("PrimaryStyleActionBonus", "ft_prim_sty_act_b"), ("MainActionOpportunityBaseCost", "ft_main_opp_base"),
+        ("LostActionValueMultiplier", "ft_lost_act_mult"),
         ("DelayedRemoveRentalBonusEarly", "ft_rent_early"), ("DelayedRemoveRentalBonusLate", "ft_rent_late"),
         ("RelationLambda", "ft_rel_lambda"), ("RelationHalfScale", "ft_rel_half"),
         ("RelationClampLimit", "ft_rel_clamp"), ("SaleLiqWithOutletRate", "ft_sale_out_rate"),
@@ -891,6 +902,10 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
         ("ExcessGoldBuildLiquidationScale", "ft_gold_liq_bld_s"),
         ("GoldToScoreOutletCostRatio", "ft_gold_outlet_cost_r"),
         ("EnterpriseEmptyLv1LookaheadBoost", "ft_ent_empty_lv1_b"),
+        ("EnterpriseUpgradeBudgetScale", "ft_ent_budg_scale"),
+        ("EnterpriseOppSpilloverRate", "ft_ent_opp_spill"),
+        ("EnterpriseEarlySpecialOrderWeight", "ft_ent_early_ord"),
+        ("EnterpriseExtraDispatchScale", "ft_ent_disp_scale"),
     ]
     for json_k, vec_k in ft_pairs:
         if json_k in ft and vec_k in vec:
@@ -1966,6 +1981,23 @@ def _expected_sim_identity(mode: str) -> tuple[str, str, list[str]] | None:
     return None
 
 
+_CLI_JOB_TIMEOUT_OVERRIDE_SEC: float = 0.0
+
+
+def _resolve_job_active_timeout_sec(mode: str, explicit_timeout: float | None = None) -> float:
+    """按模式与显式覆写解析单局活跃超时阈值，避免复杂模式（尤其 entrepreneur/infected）被 240s 误杀。"""
+    if explicit_timeout is not None:
+        return float(explicit_timeout)
+    if _CLI_JOB_TIMEOUT_OVERRIDE_SEC > 0.0:
+        return float(_CLI_JOB_TIMEOUT_OVERRIDE_SEC)
+    m = (mode or "").strip().lower()
+    if m == "entrepreneur":
+        return 900.0
+    if m in ("infected", "standard", "enterprise", "enterprise_infected"):
+        return 600.0
+    return 360.0
+
+
 def run_batch_jobs(
     sim_cmd: list[str],
     stage: str,
@@ -1976,10 +2008,11 @@ def run_batch_jobs(
     governor: BuildQueueAwareCpuGovernor,
     err_dir: Path,
     hard_errors: list[dict[str, Any]],
-    job_active_timeout_sec: float = 240.0,
+    job_active_timeout_sec: float | None = None,
 ) -> list[dict[str, Any]]:
     """支持单进程单种子或多子批处理（seeds 列表）+ 编译队列瞬时 SIGSTOP/SIGCONT 弹性让核队列。"""
     t0 = time.time()
+    eff_timeout_sec = _resolve_job_active_timeout_sec(mode, job_active_timeout_sec)
     pending = list(jobs)
     running: list[RunningWorker] = []
     finished: list[dict[str, Any]] = []
@@ -1992,7 +2025,7 @@ def run_batch_jobs(
         for w in running:
             rc = w.proc.poll()
             if rc is None:
-                if w.active_elapsed(now) > job_active_timeout_sec:
+                if w.active_elapsed(now) > eff_timeout_sec:
                     w.force_kill()
                     w.proc.wait(timeout=5)
                     rc = -999
@@ -7851,7 +7884,7 @@ def evaluate_promotion_gate(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="高维（enterprise=463 维）4S纯引擎 + 2v2对抗双赛场大胆共演化 ES 训练器（支持 40 小时连续演进）")
+    p = argparse.ArgumentParser(description="高维（enterprise=468 维）4S纯引擎 + 2v2对抗双赛场大胆共演化 ES 训练器（支持 40 小时连续演进）")
     p.add_argument("--mode", required=True, help="core | enterprise | infected | entrepreneur")
     p.add_argument("--init", choices=["factory", "neutral", "random"], default="factory")
     p.add_argument("--init-summary", default="", help="可选：从既有 summary.json / summary_live.json 热启动")
@@ -7881,11 +7914,15 @@ def main() -> None:
     p.add_argument("--cwd", default="/ext/wang_zilong/NoMadCity")
     p.add_argument("--idle-max-cores", type=int, default=46, help="无编译任务空闲时最大并发核数（56 线程机器默认 46）")
     p.add_argument("--build-max-cores", type=int, default=20, help="增量编译队列运行期间尾部偷闲最大核数上限")
-    p.add_argument("--build-cpu-cap-pct", type=float, default=71.0, help="增量编译队列运行期间整机总 CPU 百分比红线（必须 < load_guard 80%）")
+    p.add_argument("--build-cpu-cap-pct", type=float, default=71.0, help="增量编译队列运行期间整机总 CPU 百分比红线（必须 < load_guard 80%%）")
     p.add_argument("--min-mem-gib", type=float, default=24.0, help="低于该可用内存 GiB 时暂停派生（高于 load_guard 20 GiB）")
+    p.add_argument("--job-timeout-sec", type=float, default=0.0, help="单局活跃超时秒数（<=0 时按模式自动选择：core=360s / enterprise,infected=600s / entrepreneur=900s）")
     p.add_argument("--seed", type=int, default=20261212)
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
+
+    global _CLI_JOB_TIMEOUT_OVERRIDE_SEC
+    _CLI_JOB_TIMEOUT_OVERRIDE_SEC = float(args.job_timeout_sec) if args.job_timeout_sec and args.job_timeout_sec > 0.0 else 0.0
 
     signal.signal(signal.SIGTERM, _cleanup_all_workers_on_signal)
     signal.signal(signal.SIGINT, _cleanup_all_workers_on_signal)

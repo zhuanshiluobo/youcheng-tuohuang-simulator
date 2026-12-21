@@ -842,6 +842,7 @@ namespace YC.AI.Config
                 ("ft_sty_resv_prot", ft.StyleReservedSlotProtectPenalty, 0.00, 14.00, "FormulaTuning.StyleReservedSlotProtectPenalty", allModes),
                 ("ft_prim_sty_act_b", ft.PrimaryStyleActionBonus, 0.00, 18.00, "FormulaTuning.PrimaryStyleActionBonus", allModes),
                 ("ft_main_opp_base", ft.MainActionOpportunityBaseCost, 0.00, 12.00, "FormulaTuning.MainActionOpportunityBaseCost", allModes),
+                ("ft_lost_act_mult", ft.LostActionValueMultiplier, 0.85, 1.50, "FormulaTuning.LostActionValueMultiplier", allModes),
                 ("ft_rent_early", ft.DelayedRemoveRentalBonusEarly, 0.00, 10.00, "FormulaTuning.DelayedRemoveRentalBonusEarly", allModes),
                 ("ft_rent_late", ft.DelayedRemoveRentalBonusLate, 0.00, 8.00, "FormulaTuning.DelayedRemoveRentalBonusLate", allModes),
                 ("ft_rel_lambda", ft.RelationLambda, 0.00, 15.00, "FormulaTuning.RelationLambda", allModes),
@@ -875,7 +876,11 @@ namespace YC.AI.Config
                 ("ft_zero_vp_scar_p", ft.ZeroVpSlotScarcityPenalty, 0.00, 18.00, "FormulaTuning.ZeroVpSlotScarcityPenalty", allModes),
                 ("ft_gold_liq_bld_s", ft.ExcessGoldBuildLiquidationScale, 0.10, 2.60, "FormulaTuning.ExcessGoldBuildLiquidationScale", allModes),
                 ("ft_gold_outlet_cost_r", ft.GoldToScoreOutletCostRatio, 0.18, 1.15, "FormulaTuning.GoldToScoreOutletCostRatio", entModes),
-                ("ft_ent_empty_lv1_b", ft.EnterpriseEmptyLv1LookaheadBoost, -4.00, 22.00, "FormulaTuning.EnterpriseEmptyLv1LookaheadBoost", entModes),
+                ("ft_ent_empty_lv1_b", ft.EnterpriseEmptyLv1LookaheadBoost, 0.00, 8.00, "FormulaTuning.EnterpriseEmptyLv1LookaheadBoost", entModes),
+                ("ft_ent_budg_scale", ft.EnterpriseUpgradeBudgetScale, 0.45, 1.65, "FormulaTuning.EnterpriseUpgradeBudgetScale", entModes),
+                ("ft_ent_opp_spill", ft.EnterpriseOppSpilloverRate, 0.00, 0.50, "FormulaTuning.EnterpriseOppSpilloverRate", entModes),
+                ("ft_ent_early_ord", ft.EnterpriseEarlySpecialOrderWeight, 0.00, 0.40, "FormulaTuning.EnterpriseEarlySpecialOrderWeight", entModes),
+                ("ft_ent_disp_scale", ft.EnterpriseExtraDispatchScale, 0.40, 1.80, "FormulaTuning.EnterpriseExtraDispatchScale", entModes),
             };
             foreach (var f in formulaSpecs)
             {
@@ -903,7 +908,7 @@ namespace YC.AI.Config
             {
                 bool isMj = ek.Id == "enterprise.mama_johns";
                 Add($"{ek.Pfx}_draft", $"企业叠加 {ek.Id} DraftPreference", "value_unit", "PhaseDecisionService", 0.0, -30.0, 40.0, -18.0, 26.0, "override", $"EnterpriseProfiles[{ek.Id}].DraftPreference", entOnlyModes);
-                Add($"{ek.Pfx}_upg", $"企业叠加 {ek.Id} UpgradePriority", "value_unit", "EnterpriseAndFacilityValuationService", isMj ? 5.0 : 0.0, -30.0, 40.0, -16.0, 26.0, "override", $"EnterpriseProfiles[{ek.Id}].UpgradePriority", entOnlyModes);
+                Add($"{ek.Pfx}_upg", $"企业叠加 {ek.Id} UpgradePriority", "value_unit", "EnterpriseAndFacilityValuationService", isMj ? 5.0 : 0.0, -10.0, 20.0, -5.0, 14.0, "override", $"EnterpriseProfiles[{ek.Id}].UpgradePriority", entOnlyModes);
                 Add($"{ek.Pfx}_spec_m", $"企业叠加 {ek.Id} SpecialActionScale", "multiplier", "EnterpriseAndFacilityValuationService", isMj ? 1.25 : 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"EnterpriseProfiles[{ek.Id}].SpecialActionScale", entOnlyModes);
                 Add($"{ek.Pfx}_lgold", $"企业叠加 {ek.Id} LateGoldBonus", "ratio", "ValueProfileService", isMj ? 0.65 : 0.0, -1.5, 4.0, -0.85, 2.40, "override", $"EnterpriseProfiles[{ek.Id}].LateGoldBonus", entOnlyModes);
                 Add($"{ek.Pfx}_bres", $"企业叠加 {ek.Id} BasicResourceCurveOffset", "ratio", "ValueProfileService", 0.0, -1.5, 3.0, -0.75, 1.80, "override", $"EnterpriseProfiles[{ek.Id}].BasicResourceCurveOffset", entOnlyModes);

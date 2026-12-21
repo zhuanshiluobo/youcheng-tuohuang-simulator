@@ -191,9 +191,12 @@ namespace YC.AI.Valuation
             if (effectRegistry == null || previewState == null || string.IsNullOrEmpty(abilityId))
                 return false;
 
-            if (effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out var specs) &&
-                specs != null && specs.Count > 0)
+            bool previewedSpecs = effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out var specs);
+            bool onlyIncompletePlaceholder = previewedSpecs && specs != null && specs.Count > 0 &&
+                                             specs.All(sp => sp != null && string.Equals(sp.EffectTypeId, "effect.enterprise.incomplete", StringComparison.Ordinal));
+            if (previewedSpecs && specs != null && specs.Count > 0 && !onlyIncompletePlaceholder)
             {
+                string specCacheKey = $"ent_ability:{enterpriseItemId ?? string.Empty}:{abilityId}:r{round}:{(ignoreCurrentAffordability ? "ign" : "live")}:{(preserveDirectConditionNetValue ? "pcond" : "std")}";
                 summary = specAnalyzer.AnalyzeSpecs(
                     specs,
                     view,
@@ -202,7 +205,7 @@ namespace YC.AI.Valuation
                     vp,
                     isCleanupContext: false,
                     defaultAsCost: false,
-                    cacheKey: "ent_ability:" + (enterpriseItemId ?? string.Empty) + ":" + abilityId,
+                    cacheKey: specCacheKey,
                     sourceCategory: "enterprise.ability",
                     sourceDefinitionId: abilityId,
                     effectRegistry: effectRegistry,
@@ -216,12 +219,12 @@ namespace YC.AI.Valuation
             if (effectRegistry.TryPreviewStructuredValuation(previewState, playerId, abilityId, out var pvNode, sourceItemId: enterpriseItemId ?? string.Empty) &&
                 pvNode != null)
             {
-                if (!ignoreCurrentAffordability && specs != null && specs.Count == 0 &&
-                    effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out _))
+                if (!ignoreCurrentAffordability && (onlyIncompletePlaceholder || (previewedSpecs && specs != null && specs.Count == 0)))
                 {
                     // 脚本实际可执行但因当前牌面前置不满足（如弃牌区为空）显式返回空规格时，实战不回退静态前瞻估值
                     return false;
                 }
+                string pvCacheKey = $"ent_ability_pv:{enterpriseItemId ?? string.Empty}:{abilityId}:r{round}:{(ignoreCurrentAffordability ? "ign" : "live")}:{(preserveDirectConditionNetValue ? "pcond" : "std")}";
                 summary = specAnalyzer.AnalyzePreviewNode(
                     pvNode,
                     view,
@@ -229,7 +232,7 @@ namespace YC.AI.Valuation
                     round,
                     vp,
                     isCleanupContext: false,
-                    cacheKey: "ent_ability_pv:" + (enterpriseItemId ?? string.Empty) + ":" + abilityId,
+                    cacheKey: pvCacheKey,
                     sourceCategory: "enterprise.ability",
                     sourceDefinitionId: abilityId,
                     effectRegistry: effectRegistry,
@@ -257,7 +260,31 @@ namespace YC.AI.Valuation
         {
             return EvaluateEnterpriseLevelDetails(
                 previewState, view, playerId, entItemId, entDefId, level, vp,
-                out isSpecial, out isReward, out _, overflowActionValue);
+                out isSpecial, out isReward, out _, out _, out _, overflowActionValue);
+        }
+
+        internal double EvaluateEnterpriseLevelForCapability(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            string entItemId,
+            string entDefId,
+            int level,
+            ValueProfileService vp,
+            int currentLevelOverride,
+            out bool isSpecial,
+            out bool isReward,
+            out CandidateEffectSummary bestSummary,
+            out IList<EffectSpec> rawSpecs,
+            double overflowActionValue = 10.0)
+        {
+            return EvaluateEnterpriseLevelDetails(
+                previewState, view, playerId, entItemId, entDefId, level, vp,
+                out isSpecial, out isReward, out _, out bestSummary, out rawSpecs,
+                overflowActionValue: overflowActionValue,
+                currentLevelOverride: currentLevelOverride,
+                forceIgnoreAffordability: true,
+                includeSpecialLevelBonus: false);
         }
 
         private double EvaluateEnterpriseLevelDetails(
@@ -273,9 +300,35 @@ namespace YC.AI.Valuation
             out bool isExtraActionSpecial,
             double overflowActionValue = 10.0)
         {
+            return EvaluateEnterpriseLevelDetails(
+                previewState, view, playerId, entItemId, entDefId, level, vp,
+                out isSpecial, out isReward, out isExtraActionSpecial, out _, out _,
+                overflowActionValue: overflowActionValue);
+        }
+
+        private double EvaluateEnterpriseLevelDetails(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            string entItemId,
+            string entDefId,
+            int level,
+            ValueProfileService vp,
+            out bool isSpecial,
+            out bool isReward,
+            out bool isExtraActionSpecial,
+            out CandidateEffectSummary resolvedSummary,
+            out IList<EffectSpec> resolvedRawSpecs,
+            double overflowActionValue = 10.0,
+            int? currentLevelOverride = null,
+            bool forceIgnoreAffordability = false,
+            bool includeSpecialLevelBonus = true)
+        {
             isSpecial = false;
             isReward = false;
             isExtraActionSpecial = false;
+            resolvedSummary = null;
+            resolvedRawSpecs = null;
             if (string.IsNullOrEmpty(entDefId) || level < 1 || level > 5) return 0.0;
 
             int round = Math.Max(1, view?.Round ?? 1);
@@ -293,23 +346,119 @@ namespace YC.AI.Valuation
             }
 
             double specVal = 0.0;
-            int curEntLevel = GetPlayerEnterpriseLevel(view, playerId, entItemId);
-            bool ignoreAff = curEntLevel < 0 || level > curEntLevel;
-            string abId = ResolveEnterpriseLevelAbilityId(view, entItemId, entDef, level);
-            if (!string.IsNullOrEmpty(abId) &&
-                TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, round, entItemId, abId, vp, out var abilitySum,
-                    ignoreCurrentAffordability: ignoreAff, overflowActionValue: overflowActionValue) &&
-                abilitySum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+            int curEntLevel = currentLevelOverride ?? GetPlayerEnterpriseLevel(view, playerId, entItemId);
+            bool isLocked = curEntLevel < 0 || level > curEntLevel;
+            bool ignoreAff = forceIgnoreAffordability || isLocked;
+            int stepsAway = curEntLevel < 0 ? Math.Max(1, level) : Math.Max(0, level - curEntLevel);
+            // 立即下一步升级（stepsAway == 1）本回合即可解锁；更远里程碑按 stepsAway - 1 推演解锁回合
+            int unlockRound = isLocked ? Math.Min(8, round + Math.Max(0, stepsAway - 1)) : round;
+            double EvaluateHorizonNet(string targetAbId, bool specialFlag, out CandidateEffectSummary bestSum, out IList<EffectSpec> rawSpecsOut)
             {
-                double raw = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(abilitySum, vp, view, playerId, round, overflowActionValue);
-                if (raw > 0.0) specVal = raw;
-                isExtraActionSpecial = isSpecial && (abilitySum.ExtraActionCount > 0 ||
-                                                     abilitySum.SelfDelta.BuildFacilityCount > 0 ||
-                                                     abilitySum.UnboundCityMoveCount > 0 ||
-                                                     abilitySum.UnboundExploreCount > 0);
+                bestSum = null;
+                rawSpecsOut = null;
+                if (string.IsNullOrEmpty(targetAbId)) return 0.0;
+                if (effectRegistry != null && previewState != null)
+                {
+                    effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, targetAbId, out rawSpecsOut);
+                }
+
+                if (!ignoreAff)
+                {
+                    if (!TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, round, entItemId, targetAbId, vp, out var liveSum,
+                            ignoreCurrentAffordability: false, preserveDirectConditionNetValue: false, overflowActionValue: overflowActionValue) ||
+                        liveSum == null || liveSum.CoverageLevel == ValuationCoverageLevel.Uncovered)
+                        return 0.0;
+                    bestSum = liveSum;
+                    return Math.Max(0.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(liveSum, vp, view, playerId, round, overflowActionValue));
+                }
+
+                if (!specialFlag || !isLocked)
+                {
+                    // 非循环一次性奖励或已解锁能力的纯能力特征提取：按目标轮次重算（保留直接条件净值，避免在 R1 高金价被提前裁空）
+                    if (!TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, unlockRound, entItemId, targetAbId, vp, out var futSum,
+                            ignoreCurrentAffordability: true, preserveDirectConditionNetValue: true, overflowActionValue: overflowActionValue) ||
+                        futSum == null || futSum.CoverageLevel == ValuationCoverageLevel.Uncovered)
+                        return 0.0;
+                    bestSum = futSum;
+                    return Math.Max(0.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(futSum, vp, view, playerId, unlockRound, overflowActionValue));
+                }
+
+                // 可重复触发的锁定企业特效：在解锁窗口 [unlockRound..8] 内按锚点轮次重算条件分支与回合机制分（不复用当轮裁空或固化的摘要）
+                double best = 0.0;
+                var anchorRounds = new List<int>(3) { unlockRound };
+                int midR = Math.Min(8, Math.Max(unlockRound + 2, 6));
+                if (midR > unlockRound) anchorRounds.Add(midR);
+                if (8 > anchorRounds[anchorRounds.Count - 1]) anchorRounds.Add(8);
+
+                for (int ai = 0; ai < anchorRounds.Count; ai++)
+                {
+                    int r = anchorRounds[ai];
+                    if (!TryPreviewEnterpriseAbilitySummary(previewState, view, playerId, r, entItemId, targetAbId, vp, out var rSum,
+                            ignoreCurrentAffordability: true, preserveDirectConditionNetValue: true, overflowActionValue: overflowActionValue) ||
+                        rSum == null || rSum.CoverageLevel == ValuationCoverageLevel.Uncovered)
+                        continue;
+                    double val = Math.Max(0.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(rSum, vp, view, playerId, r, overflowActionValue));
+                    double discounted = val * (1.0 - 0.03 * (r - unlockRound));
+                    if (discounted > best || bestSum == null)
+                    {
+                        if (discounted > best) best = discounted;
+                        if (bestSum == null || discounted >= best) bestSum = rSum;
+                    }
+                }
+                return best;
             }
 
-            if (isSpecial && specVal > 0.0)
+            string abId = ResolveEnterpriseLevelAbilityId(view, entItemId, entDef, level);
+            if (!string.IsNullOrEmpty(abId))
+            {
+                double raw = EvaluateHorizonNet(abId, isSpecial, out var abilitySum, out var abRawSpecs);
+                if (raw > 0.0) specVal = raw;
+                resolvedSummary = abilitySum;
+                resolvedRawSpecs = abRawSpecs;
+                isExtraActionSpecial = isSpecial && abilitySum != null &&
+                                       (abilitySum.ExtraActionCount > 0 ||
+                                        abilitySum.SelfDelta.BuildFacilityCount > 0 ||
+                                        abilitySum.UnboundCityMoveCount > 0 ||
+                                        abilitySum.UnboundExploreCount > 0);
+            }
+            else if (string.IsNullOrEmpty(abId) &&
+                     lvDef != null &&
+                     string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase) &&
+                     entDef != null &&
+                     effectRegistry?.EnterpriseDefinitions != null)
+            {
+                // 选企阶段或尚未绑定当前科室板时，按全部可选科室板在该级的期望收益估值（兼顾均值与择优切换弹性）
+                var depts = effectRegistry.EnterpriseDefinitions.GetDepartmentsForEnterprise(entDef.RuntimeId);
+                if (depts != null && depts.Count > 0)
+                {
+                    double sumDept = 0.0;
+                    double maxDept = -1.0;
+                    int validDept = 0;
+                    for (int i = 0; i < depts.Count; i++)
+                    {
+                        var rew = depts[i]?.Rewards?.FirstOrDefault(r => r != null && r.Level == level);
+                        if (rew == null || string.IsNullOrEmpty(rew.AbilityId)) continue;
+                        double dv = EvaluateHorizonNet(rew.AbilityId, false, out var deptSum, out var deptRawSpecs);
+                        if (deptSum != null && deptSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                        {
+                            sumDept += dv;
+                            if (dv > maxDept)
+                            {
+                                maxDept = dv;
+                                resolvedSummary = deptSum;
+                                resolvedRawSpecs = deptRawSpecs;
+                            }
+                            validDept++;
+                        }
+                    }
+                    if (validDept > 0)
+                    {
+                        specVal = (sumDept / validDept) * 0.65 + Math.Max(0.0, maxDept) * 0.35;
+                    }
+                }
+            }
+
+            if (includeSpecialLevelBonus && isSpecial && specVal > 0.0)
             {
                 return specVal + level * 0.4;
             }
@@ -474,7 +623,7 @@ namespace YC.AI.Valuation
             double baseFutureTriggers = Math.Max(0.45, Math.Min(2.0, (9 - round) * futSlope));
 
             double raw = 0.0;
-            bool lv1Empty = false;
+            bool nextLvEmpty = false;
             bool hasHighUpperPayoff = false;
             for (int lv = curLevel + 1; lv <= 5; lv++)
             {
@@ -484,7 +633,7 @@ namespace YC.AI.Valuation
                     out bool isSpec, out bool isRew, out bool isExtraActionSpecial, overflowActionValue);
                 if (!isSpec && !isRew)
                 {
-                    if (lv == 1) lv1Empty = true;
+                    if (dist == 1) nextLvEmpty = true;
                     continue;
                 }
                 if (lv >= 3 && v >= 12.0) hasHighUpperPayoff = true;
@@ -506,7 +655,8 @@ namespace YC.AI.Valuation
                         delayedTriggers += 0.45;
                     }
                     double specialGain = Math.Max(0.0, effV - curBestSpecial);
-                    milestoneVal = Math.Min(52.0, specialGain * delayedTriggers + effV * 0.18);
+                    // 不同企业的特效具备不同局面出口与互补价值，即使低于当前最高单项特效，仍保留 0.36 互补系数避免二三线企业升级熄火
+                    milestoneVal = Math.Min(52.0, specialGain * delayedTriggers + effV * 0.36);
                 }
 
                 double stepWeight = dist == 1 ? 1.00
@@ -521,7 +671,7 @@ namespace YC.AI.Valuation
                 raw += milestoneVal * stepWeight;
             }
 
-            if (curLevel == 0 && lv1Empty && hasHighUpperPayoff && round <= 5)
+            if (nextLvEmpty && hasHighUpperPayoff && round <= 5)
             {
                 raw += ft?.EnterpriseEmptyLv1LookaheadBoost ?? 4.50;
             }
@@ -533,6 +683,303 @@ namespace YC.AI.Valuation
             return raw;
         }
 
+        public sealed class EnterpriseTrackPlan
+        {
+            public readonly int Round;
+            public readonly int TotalRemainingCapacity;
+            public readonly List<EnterpriseTrackEntry> Entries = new List<EnterpriseTrackEntry>();
+            public readonly double[] MaxTotalByBudget;
+
+            public EnterpriseTrackPlan(int round, int totalCap, double[] dp)
+            {
+                Round = round;
+                TotalRemainingCapacity = totalCap;
+                MaxTotalByBudget = dp;
+            }
+
+            public double SolveMaxTotal(double budget)
+            {
+                if (TotalRemainingCapacity <= 0 || MaxTotalByBudget == null || MaxTotalByBudget.Length == 0)
+                    return 0.0;
+                double clamped = Math.Max(0.0, Math.Min(TotalRemainingCapacity, budget));
+                int lo = (int)Math.Floor(clamped);
+                int hi = Math.Min(TotalRemainingCapacity, (int)Math.Ceiling(clamped));
+                if (lo == hi) return MaxTotalByBudget[lo];
+                double frac = clamped - lo;
+                return MaxTotalByBudget[lo] + frac * (MaxTotalByBudget[hi] - MaxTotalByBudget[lo]);
+            }
+        }
+
+        public sealed class EnterpriseTrackEntry
+        {
+            public string ItemId = string.Empty;
+            public string DefId = string.Empty;
+            public int CurrentLevel;
+            public int RemainingCapacity;
+            /// <summary>索引 1..RemainingCapacity 表示从 CurrentLevel 连续升 k 步的累计净价值，PrefixGain[0] = 0。</summary>
+            public double[] PrefixGain = Array.Empty<double>();
+            public double[] StepValue = Array.Empty<double>();
+            public bool[] StepIsSpecial = Array.Empty<bool>();
+            public bool[] StepIsReward = Array.Empty<bool>();
+            public bool[] StepIsEmpty = Array.Empty<bool>();
+            public bool HasHighUpperPayoff;
+        }
+
+        public static double EstimateFallbackUpgradeBudgetByRound(int round)
+        {
+            int r = Math.Max(1, Math.Min(8, round));
+            if (r <= 2) return 9.0;
+            if (r == 3) return 7.5;
+            if (r == 4) return 6.0;
+            if (r == 5) return 4.5;
+            if (r == 6) return 3.0;
+            if (r == 7) return 1.8;
+            return 1.0;
+        }
+
+        public EnterpriseTrackPlan BuildUpgradeTrackPlan(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            IReadOnlyList<EnterpriseSeatState> allStates,
+            ValueProfileService vp,
+            double overflowActionValue = 10.0,
+            bool hasOfficeSpecialSynergy = false)
+        {
+            int round = Math.Max(1, view?.Round ?? 1);
+            if (allStates == null || allStates.Count == 0)
+                return new EnterpriseTrackPlan(round, 0, new[] { 0.0 });
+
+            var ft = vp?.Profile?.FormulaTuning;
+            double futSlope = ft?.EnterpriseFutureTriggerSlope ?? 0.34;
+            double d2 = ft?.EnterpriseStep2Discount ?? 0.42;
+            double d3 = ft?.EnterpriseStep3Discount ?? 0.26;
+            double progScale = ft?.EnterpriseProgressionDeltaScale ?? 0.70;
+            double specialMod = Math.Max(0.45, Math.Min(1.60, progScale / 0.70));
+            double baseFutureTriggers = Math.Max(0.40, Math.Min(2.0, (9 - round) * futSlope));
+            double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(previewState, view, playerId, allStates, vp, overflowActionValue);
+
+            var entries = new List<EnterpriseTrackEntry>(allStates.Count);
+            int totalCap = 0;
+
+            for (int i = 0; i < allStates.Count; i++)
+            {
+                var st = allStates[i];
+                int cap = st.Level >= 0 && st.Level < 5 ? (5 - st.Level) : 0;
+                var entry = new EnterpriseTrackEntry
+                {
+                    ItemId = st.ItemId ?? string.Empty,
+                    DefId = st.DefId ?? string.Empty,
+                    CurrentLevel = st.Level,
+                    RemainingCapacity = cap,
+                    PrefixGain = new double[cap + 1],
+                    StepValue = new double[cap + 1],
+                    StepIsSpecial = new bool[cap + 1],
+                    StepIsReward = new bool[cap + 1],
+                    StepIsEmpty = new bool[cap + 1]
+                };
+
+                if (cap > 0)
+                {
+                    var entOv = vp?.Profile?.ResolveEnterpriseOverlay(st.DefId);
+                    double biasTotal = (entOv != null && round <= 7)
+                        ? entOv.UpgradeFocusBias * (round <= 4 ? 1.0 : 0.65)
+                        : 0.0;
+                    double running = 0.0;
+                    double trackBestSpecial = curBestSpecial;
+                    int specialsUnlockedOnTrack = 0;
+                    for (int s = 1; s <= cap; s++)
+                    {
+                        int lv = st.Level + s;
+                        double v = EvaluateEnterpriseLevelDetails(
+                            previewState, view, playerId, st.ItemId, st.DefId, lv, vp,
+                            out bool isSpec, out bool isRew, out bool isExtraActionSpecial, overflowActionValue);
+                        entry.StepIsSpecial[s] = isSpec;
+                        entry.StepIsReward[s] = isRew;
+                        entry.StepIsEmpty[s] = !isSpec && !isRew;
+                        if (lv >= 3 && v >= 12.0) entry.HasHighUpperPayoff = true;
+
+                        double stepVal = 0.0;
+                        if (isRew)
+                        {
+                            // 一次性奖励（含立即加分）：全额计入矩阵，不额外打折
+                            stepVal = Math.Min(56.0, Math.Max(0.0, v));
+                        }
+                        else if (isSpec)
+                        {
+                            double effV = (entOv != null && Math.Abs(entOv.SpecialPriorityMult - 1.0) > 1e-6)
+                                ? v * Math.Max(0.25, entOv.SpecialPriorityMult)
+                                : v;
+                            double delayedTriggers = Math.Max(0.30, baseFutureTriggers - (s - 1) * 0.25);
+                            if (hasOfficeSpecialSynergy && isExtraActionSpecial)
+                            {
+                                delayedTriggers += 0.45;
+                            }
+                            // 同轨多级新特效共享有限企业特效触发机会，第 2 个及以上按 0.78 饱和衰减并更新同轨基准特效，避免重复计价
+                            double sharedTriggerSat = specialsUnlockedOnTrack == 0 ? 1.0 : Math.Pow(0.78, specialsUnlockedOnTrack);
+                            double specialGain = Math.Max(0.0, effV - trackBestSpecial);
+                            stepVal = Math.Min(56.0, (specialGain * delayedTriggers * sharedTriggerSat + effV * 0.36 * sharedTriggerSat) * specialMod);
+                            if (effV > trackBestSpecial) trackBestSpecial = effV;
+                            specialsUnlockedOnTrack++;
+                        }
+
+                        // 将单企业偏好温和分配到各非空里程碑，避免压垮高直分格
+                        if (Math.Abs(biasTotal) > 1e-6 && !entry.StepIsEmpty[s])
+                        {
+                            stepVal = Math.Max(0.0, stepVal + (biasTotal / cap));
+                        }
+
+                        // s == 1（当前一步，含所有差 1 步立即直分）严格保持 1.0 不打折；
+                        // s >= 2 的多步远期里程碑由可训参数 EnterpriseStep2Discount / EnterpriseStep3Discount 做温和时间/可达性折现
+                        double stepDiscount = s == 1 ? 1.0
+                            : s == 2 ? (0.78 + 0.22 * d2)
+                            : s == 3 ? (0.72 + 0.28 * d3)
+                            : (0.68 + 0.28 * d3);
+                        stepVal *= Math.Max(0.45, Math.Min(1.05, stepDiscount));
+
+                        entry.StepValue[s] = stepVal;
+                        running += stepVal;
+                        entry.PrefixGain[s] = running;
+                    }
+                    totalCap += cap;
+                }
+
+                entries.Add(entry);
+            }
+
+            // 4×5 多重选择背包 DP：dp[b] = 将至多 b 次升级分配给全部企业可获得的最大累计价值
+            var dp = new double[totalCap + 1];
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (entry.RemainingCapacity <= 0) continue;
+                var nextDp = (double[])dp.Clone();
+                for (int b = 0; b <= totalCap; b++)
+                {
+                    double baseVal = dp[b];
+                    int maxK = Math.Min(entry.RemainingCapacity, totalCap - b);
+                    for (int k = 1; k <= maxK; k++)
+                    {
+                        double cand = baseVal + entry.PrefixGain[k];
+                        if (cand > nextDp[b + k]) nextDp[b + k] = cand;
+                    }
+                }
+                dp = nextDp;
+            }
+            for (int b = 1; b <= totalCap; b++)
+            {
+                if (dp[b] < dp[b - 1]) dp[b] = dp[b - 1];
+            }
+
+            var plan = new EnterpriseTrackPlan(round, totalCap, dp);
+            plan.Entries.AddRange(entries);
+            return plan;
+        }
+
+        public double EvaluateUpgradeTargetScoreWithPlan(
+            EnterpriseTrackPlan plan,
+            string enterpriseItemId,
+            double remainingBudgetIncludingThisStep,
+            ValueProfileService vp,
+            int forcedStepsThisChoice = 1)
+        {
+            if (plan == null || plan.Entries.Count == 0 || string.IsNullOrEmpty(enterpriseItemId))
+                return -5.0;
+
+            int targetIdx = -1;
+            for (int i = 0; i < plan.Entries.Count; i++)
+            {
+                if (string.Equals(plan.Entries[i].ItemId, enterpriseItemId, StringComparison.Ordinal))
+                {
+                    targetIdx = i;
+                    break;
+                }
+            }
+            if (targetIdx < 0) return -5.0;
+            var target = plan.Entries[targetIdx];
+            if (target.RemainingCapacity <= 0) return -5.0;
+
+            int requestedSteps = Math.Max(1, forcedStepsThisChoice);
+            int actualMinSteps = Math.Min(target.RemainingCapacity, requestedSteps);
+            int wastedSteps = requestedSteps - actualMinSteps;
+            double effBudget = Math.Max(requestedSteps, Math.Min(plan.TotalRemainingCapacity + wastedSteps, remainingBudgetIncludingThisStep));
+            int hiB = Math.Min(plan.TotalRemainingCapacity + wastedSteps, (int)Math.Ceiling(effBudget));
+            int loB = Math.Max(requestedSteps, (int)Math.Floor(effBudget));
+
+            // 计算排除 target 后的其他企业背包 DP
+            var otherDp = new double[hiB + 1];
+            for (int i = 0; i < plan.Entries.Count; i++)
+            {
+                if (i == targetIdx) continue;
+                var e = plan.Entries[i];
+                if (e.RemainingCapacity <= 0) continue;
+                var nextDp = (double[])otherDp.Clone();
+                for (int b = 0; b <= hiB; b++)
+                {
+                    double baseVal = otherDp[b];
+                    int maxK = Math.Min(e.RemainingCapacity, hiB - b);
+                    for (int k = 1; k <= maxK; k++)
+                    {
+                        double cand = baseVal + e.PrefixGain[k];
+                        if (cand > nextDp[b + k]) nextDp[b + k] = cand;
+                    }
+                }
+                otherDp = nextDp;
+            }
+            for (int b = 1; b <= hiB; b++)
+            {
+                if (otherDp[b] < otherDp[b - 1]) otherDp[b] = otherDp[b - 1];
+            }
+
+            double BestTotalForcingTarget(int budgetInt)
+            {
+                double best = double.NegativeInfinity;
+                int usableBudget = Math.Max(actualMinSteps, budgetInt - wastedSteps);
+                int maxK = Math.Min(target.RemainingCapacity, usableBudget);
+                for (int k = actualMinSteps; k <= maxK; k++)
+                {
+                    int remForOthers = Math.Max(0, usableBudget - k);
+                    double v = target.PrefixGain[k] + otherDp[Math.Min(hiB, remForOthers)];
+                    if (v > best) best = v;
+                }
+                return double.IsNegativeInfinity(best) ? 0.0 : best;
+            }
+
+            double totalLo = BestTotalForcingTarget(loB);
+            double totalHi = loB == hiB ? totalLo : BestTotalForcingTarget(hiB);
+            double totalIfPick = totalLo + (effBudget - loB) * (totalHi - totalLo);
+
+            // 以“不选这一步的剩余预算最佳总值”为基准，得到本步投给 target 的相对规划价值
+            double baselineBefore = plan.SolveMaxTotal(Math.Max(0.0, effBudget - requestedSteps));
+            double score = totalIfPick - baselineBefore;
+
+            // 执行顺序偏置（仅在两家企业都能放进预算、totalIfPick 接近时发挥作用）：
+            // 前期优先解锁可重复触发的高级特效（以及通向高阶特效的空级过桥），不急于提前兑现纯立即分；
+            // 尾盘（R7-R8）或预算吃紧（effBudget <= 2）时衰减至 0，严格由 DP 总收益保证优先吃满立即直分！
+            int round = plan.Round;
+            if (round <= 6 && effBudget > 2.0)
+            {
+                double earlyFactor = Math.Max(0.0, (7.0 - round) / 6.0);
+                double slackFactor = Math.Min(1.0, (effBudget - 2.0) / 2.5);
+                double earlyOrdWeight = Math.Max(0.0, vp?.Profile?.FormulaTuning?.EnterpriseEarlySpecialOrderWeight ?? 0.14);
+                if (target.StepIsSpecial[1] && target.StepValue[1] > 0.0)
+                {
+                    score += Math.Min(8.0, target.StepValue[1] * earlyOrdWeight) * earlyFactor * slackFactor;
+                }
+                else if (target.StepIsEmpty[1] && target.HasHighUpperPayoff && effBudget >= 2.0)
+                {
+                    double lookBoost = vp?.Profile?.FormulaTuning?.EnterpriseEmptyLv1LookaheadBoost ?? 4.50;
+                    score += lookBoost * 0.55 * earlyFactor * slackFactor;
+                }
+                else if (target.RemainingCapacity >= 2 && target.StepIsSpecial[2] && !target.StepIsReward[1] && effBudget >= 2.0)
+                {
+                    score += Math.Min(5.0, target.StepValue[2] * (earlyOrdWeight * 0.57)) * earlyFactor * slackFactor;
+                }
+            }
+
+            return score;
+        }
+
         public double EvaluateBestEnterpriseUpgradeProgressionDelta(
             GameState previewState,
             GameStateView view,
@@ -541,33 +988,56 @@ namespace YC.AI.Valuation
             ValueProfileService vp,
             int upgradeCount,
             double overflowActionValue = 10.0,
-            bool hasOfficeSpecialSynergy = false)
+            bool hasOfficeSpecialSynergy = false,
+            double estimatedRemainingUpgrades = -1.0,
+            bool isExtraAcquisition = false,
+            EnterpriseTrackPlan precomputedPlan = null,
+            bool isImmediateExecution = true)
         {
             if (upgradeCount <= 0 || allStates == null || allStates.Count == 0) return 0.0;
-            int clampedCount = Math.Min(2, upgradeCount);
             int round = Math.Max(1, view?.Round ?? 1);
             double baseRef = vp.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, isExchange: false).TotalValue;
 
             if (!allStates.Any(s => s.Level >= 0 && s.Level < 5))
-                return -baseRef * clampedCount;
+                return -baseRef * upgradeCount;
 
-            double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(previewState, view, playerId, allStates, vp, overflowActionValue);
-            double bestRawProg = 0.0;
-            foreach (var st in allStates)
-            {
-                if (st.Level < 0 || st.Level >= 5) continue;
-                double raw = EvaluateEnterpriseUpgradeRawProgressionValue(
-                    previewState, view, playerId, st.ItemId, st.DefId, st.Level, curBestSpecial, vp,
-                    overflowActionValue, hasOfficeSpecialSynergy);
-                if (raw > bestRawProg) bestRawProg = raw;
-            }
+            var plan = precomputedPlan ?? BuildUpgradeTrackPlan(
+                previewState, view, playerId, allStates, vp, overflowActionValue, hasOfficeSpecialSynergy);
+            if (plan.TotalRemainingCapacity <= 0)
+                return -baseRef * upgradeCount;
+
+            int effectiveSteps = Math.Min(upgradeCount, plan.TotalRemainingCapacity);
+            int overflowSteps = Math.Max(0, upgradeCount - effectiveSteps);
+
+            double effBudget = estimatedRemainingUpgrades >= 0.0
+                ? estimatedRemainingUpgrades
+                : EstimateFallbackUpgradeBudgetByRound(round);
 
             var ft = vp?.Profile?.FormulaTuning;
-            double neutralMult = ft?.EnterpriseProgressionNeutralMult ?? 1.15;
-            double progScale = ft?.EnterpriseProgressionDeltaScale ?? 0.55;
+            double dpGain;
+            if (isExtraAcquisition)
+            {
+                // 干员特派获取额外升级能力：预算从 B 推高到 B + k 的真实边际增益（受可训倍率调节）
+                double dispScale = Math.Max(0.20, ft?.EnterpriseExtraDispatchScale ?? 1.00);
+                dpGain = (plan.SolveMaxTotal(effBudget + effectiveSteps) - plan.SolveMaxTotal(effBudget)) * dispScale;
+            }
+            else
+            {
+                // 当前确定执行的升级操作至少能兑现 effectiveSteps；未来已有来源的退回/保留价值仅按当前实际预算 B 结算机会成本
+                double bHigh = isImmediateExecution
+                    ? Math.Min(plan.TotalRemainingCapacity, Math.Max(effectiveSteps, effBudget))
+                    : Math.Min(plan.TotalRemainingCapacity, Math.Max(0.0, effBudget));
+                double bLow = Math.Max(0.0, bHigh - effectiveSteps);
+                dpGain = plan.SolveMaxTotal(bHigh) - plan.SolveMaxTotal(bLow);
+            }
+
+            double neutralMult = ft?.EnterpriseProgressionNeutralMult ?? 0.95;
             double neutralRef = baseRef * neutralMult;
-            double perUpgradeDelta = Math.Min(18.0, (bestRawProg - neutralRef) * progScale);
-            return perUpgradeDelta * clampedCount;
+            // 先对有效升级部分做幅值限幅，再独立冲销超出剩余容量的溢出升级底价，杜绝高倍/高收益限幅吞掉溢出冲销
+            double effectiveDelta = Math.Max(
+                -baseRef * effectiveSteps,
+                Math.Min(46.0 * effectiveSteps, dpGain - neutralRef * effectiveSteps));
+            return effectiveDelta - baseRef * overflowSteps;
         }
 
         public bool TryEvaluateFacilityEntry(

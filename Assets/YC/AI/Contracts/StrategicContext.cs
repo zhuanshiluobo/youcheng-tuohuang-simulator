@@ -68,6 +68,11 @@ namespace YC.AI.Contracts
         public int AcceleratorTargetLevel;
         public Dictionary<string, double> EnterpriseTrackScores = new Dictionary<string, double>(StringComparer.Ordinal);
         public string SwitchCondition = string.Empty;
+        /// <summary>基于当前可见牌面、角色循环、样式剩余次数与规则里程碑估算的本局剩余企业升级预算（<0 表示未估算）。</summary>
+        public double EstimatedRemainingUpgrades = -1.0;
+        public double UpgradeBudgetFromCharacters;
+        public double UpgradeBudgetFromStylesAndSpecials;
+        public double UpgradeBudgetFromRuleAndSpillover;
     }
 
     [Serializable]
@@ -202,8 +207,23 @@ namespace YC.AI.Contracts
     [Serializable]
     public sealed class OverflowActionPlan
     {
+        /// <summary>边际补 1 动（+1 动，执行溢出队列第 N+1 位动作）的净价值。</summary>
         public double MarginalActionValue = 10.0;
+        /// <summary>边际亏 1 动（-1 动，挤掉计划队列第 N 位动作）的损失价值；&lt; 0 表示未显式设置（派生自 MarginalActionValue），>= 0（含显式 0.0）直接使用。</summary>
+        public double LostActionValue = -1.0;
         public string BestOverflowPurpose = string.Empty;
+
+        /// <summary>统一动数增减计价：正数走补动（+MarginalActionValue），负数走亏动（-LostActionValue）。</summary>
+        public double EvaluateActionDelta(double deltaActions)
+        {
+            if (deltaActions > 0.0) return deltaActions * Math.Max(0.0, MarginalActionValue);
+            if (deltaActions < 0.0)
+            {
+                double lostUnit = LostActionValue >= 0.0 ? LostActionValue : Math.Max(0.0, MarginalActionValue);
+                return deltaActions * lostUnit;
+            }
+            return 0.0;
+        }
     }
 
     public enum TempoVariationKind

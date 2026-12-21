@@ -1500,16 +1500,15 @@ namespace YC.AI.Adapters
                 if (level >= 0)
                 {
                     string entDefId = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
-                    var allEntStates = ctx.GetPlayerEnterpriseStates();
-                    var preview = ctx.PreviewStateOrNull;
-                    double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
-                    double curBestSpecial = ctx.EntFacValuation.ComputeBestUnlockedEnterpriseSpecialValue(preview, view, playerId, allEntStates, vp, overflowVal);
-                    int maxNonFullLevel = 0;
-                    foreach (var st in allEntStates)
+                    int forcedSteps = 1;
+                    var ownerNode = view.Effects?.FirstOrDefault(e => e != null && string.Equals(e.EffectId, request.OwnerEffectId, StringComparison.Ordinal));
+                    if (ownerNode?.NormalizedArguments != null)
                     {
-                        if (st.Level < 5 && st.Level > maxNonFullLevel) maxNonFullLevel = st.Level;
+                        var lvProp = ownerNode.NormalizedArguments.Properties?.FirstOrDefault(p => string.Equals(p.Name, "levels", StringComparison.Ordinal))?.Value;
+                        if (lvProp?.Kind == NormalizedValueKind.Integer && lvProp.IntegerValue >= 2)
+                            forcedSteps = (int)Math.Min(5, lvProp.IntegerValue);
                     }
-                    summary.MechanismScoreBonus = EvaluateEnterpriseUpgradeTargetScore(ctx, preview, cid, entDefId, level, maxNonFullLevel, curBestSpecial);
+                    summary.MechanismScoreBonus = EvaluateEnterpriseUpgradeTargetScore(ctx, cid, entDefId, level, forcedSteps);
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                     summary.CoverageGaps.Clear();
                     return;
@@ -1636,7 +1635,8 @@ namespace YC.AI.Adapters
             {
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
                 double candVal = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
-                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext,
+                    checkCurrentAffordability: false, isExtraUpgradeAcquisition: true);
                 double minReturnVal = EstimateWeakestReturnableCharacterValue(ctx);
                 int deckCount = ctx.StrategicContext?.CardTracker?.OwnTotalCharacterCount ?? 6;
                 double expectedUses = StrategicContextService.GetOperatorDispatchExpectedUses(ctx.Round, view?.Phase ?? GamePhase.ActionRound1, deckCount);
@@ -1652,7 +1652,8 @@ namespace YC.AI.Adapters
             {
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
                 summary.MechanismScoreBonus = -ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
-                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext,
+                    checkCurrentAffordability: false, isExtraUpgradeAcquisition: false);
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;
@@ -1661,7 +1662,8 @@ namespace YC.AI.Adapters
             {
                 string charDef = !string.IsNullOrEmpty(defId) ? defId : CandidateEvaluationContext.ResolveItemDefinitionId(view, cid);
                 summary.MechanismScoreBonus = -ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
-                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext, checkCurrentAffordability: false);
+                    ctx.PreviewStateOrNull, view, playerId, charDef, vp, ctx.StrategicContext,
+                    checkCurrentAffordability: false, isExtraUpgradeAcquisition: false);
                 summary.CoverageLevel = ValuationCoverageLevel.Full;
                 summary.CoverageGaps.Clear();
                 return;
@@ -1871,27 +1873,34 @@ namespace YC.AI.Adapters
 
         private static double EvaluateEnterpriseUpgradeTargetScore(
             CandidateEvaluationContext ctx,
-            GameState previewState,
             string entItemId,
             string entDefId,
             int curLevel,
-            int maxNonFullLevel,
-            double curBestSpecial)
+            int forcedStepsThisChoice = 1)
         {
             if (curLevel < 0 || curLevel >= 5) return -5.0;
-            double overflowVal = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
-            bool hasOfficeSynergy = (ctx.StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
-            double score = ctx.EntFacValuation.EvaluateEnterpriseUpgradeRawProgressionValue(
-                previewState, ctx.View, ctx.PlayerId, entItemId, entDefId, curLevel, curBestSpecial, ctx.ValueProfile,
-                overflowVal, hasOfficeSynergy);
+            var plan = ctx.GetEnterpriseTrackPlan();
+            double estBudget = ctx.StrategicContext?.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0;
+            if (estBudget < 0.0)
+            {
+                estBudget = EnterpriseAndFacilityValuationService.EstimateFallbackUpgradeBudgetByRound(ctx.Round);
+            }
+            // 当前正处于一次明确的升级决策中，预算下界至少覆盖本次升级步数
+            double budgetIncludingThis = Math.Max(forcedStepsThisChoice, estBudget);
+            double score = ctx.EntFacValuation.EvaluateUpgradeTargetScoreWithPlan(
+                plan, entItemId, budgetIncludingThis, ctx.ValueProfile, forcedStepsThisChoice);
 
             var focus = ctx.StrategicContext?.EnterpriseFocus;
             if (focus != null && !string.IsNullOrEmpty(entDefId))
             {
-                if (string.Equals(entDefId, focus.PrimaryEnterpriseDefId, StringComparison.Ordinal))
-                    score += 4.5;
-                else if (string.Equals(entDefId, focus.SecondaryEnterpriseDefId, StringComparison.Ordinal))
-                    score += 1.5;
+                // 仅在中前期预算充裕时给予温和的主副攻一致性微调；尾盘 R7-R8 由 DP 预算精确收割直分，绝不强压立即奖励
+                if (ctx.Round <= 6 && budgetIncludingThis > 1.5)
+                {
+                    if (string.Equals(entDefId, focus.PrimaryEnterpriseDefId, StringComparison.Ordinal))
+                        score += 1.8;
+                    else if (string.Equals(entDefId, focus.SecondaryEnterpriseDefId, StringComparison.Ordinal))
+                        score += 0.6;
+                }
 
                 if (!string.IsNullOrEmpty(focus.OpeningAcceleratorDefId) &&
                     string.Equals(entDefId, focus.OpeningAcceleratorDefId, StringComparison.Ordinal) &&
@@ -1909,11 +1918,6 @@ namespace YC.AI.Adapters
                 }
             }
 
-            if (maxNonFullLevel > 0)
-            {
-                if (curLevel == maxNonFullLevel) score += 3.5 + curLevel * 1.5;
-                else if (curLevel > 0) score += curLevel * 0.8;
-            }
             return score;
         }
 
@@ -1946,7 +1950,8 @@ namespace YC.AI.Adapters
                 if (!CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(it.TypeId, "core.character_card_use"))
                     continue;
                 double v = ctx.CapabilityInspector.EstimateCharacterDefinitionValue(
-                    preview, view, playerId, it.DefinitionId, ctx.ValueProfile, ctx.StrategicContext, checkCurrentAffordability: false);
+                    preview, view, playerId, it.DefinitionId, ctx.ValueProfile, ctx.StrategicContext,
+                    checkCurrentAffordability: false, isExtraUpgradeAcquisition: false);
                 if (v < minVal) minVal = v;
             }
             return double.IsPositiveInfinity(minVal) ? 14.0 : minVal;
@@ -2068,32 +2073,134 @@ namespace YC.AI.Adapters
 
             // 结构化评估每个 Allocation row 选项的单步净值（零中文文本解析）
             var optSummaries = new Dictionary<string, CandidateEffectSummary>(StringComparer.Ordinal);
+            var optUpfrontCosts = new Dictionary<string, AssetDelta>(StringComparer.Ordinal);
             var optStepScores = new Dictionary<string, double>(StringComparer.Ordinal);
+            var optDirectPayable = new Dictionary<string, bool>(StringComparer.Ordinal);
+            bool resolvedAllRows = ctx.SpecAnalyzer.TryResolveAllocationOptionSpecs(
+                ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, out var optionSpecsById);
+            if (!resolvedAllRows || optionSpecsById == null)
+                optionSpecsById = new Dictionary<string, List<EffectSpec>>(StringComparer.Ordinal);
 
-            ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
-                ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, vp, out var allocOverall);
+            CandidateEffectSummary allocOverall = null;
+            if (!resolvedAllRows && !allowEnd)
+            {
+                // allowEnd=true 且行身份未通过原子校验时，禁止用整体摘要把未验证候选强行升级为 Full
+                ctx.SpecAnalyzer.TryAnalyzeOpenRequest(
+                    ctx.EffectRegistry, ctx.PreviewStateOrNull, view, request, playerId, ctx.Round, vp, out allocOverall);
+            }
 
+            double allocOverflowVal = EffectSpecValuationAnalyzer.ResolveMarginalActionValue(ctx.StrategicContext, vp);
+            double allocLostVal = EffectSpecValuationAnalyzer.ResolveLostActionValue(ctx.StrategicContext, vp);
+            int selfScore = ctx.Self?.Score ?? 0;
+            bool isCleanupPhase = view.Phase == GamePhase.Cleanup;
             foreach (string optId in optionIds)
             {
-                var stepSum = new CandidateEffectSummary
+                CandidateEffectSummary stepSum;
+                var upfrontCost = new AssetDelta();
+                if (resolvedAllRows && optionSpecsById.TryGetValue(optId, out var optSpecs) && optSpecs.Count > 0)
                 {
-                    SourceCategory = request.Kind,
-                    SourceDefinitionId = optId,
-                    CoverageLevel = ValuationCoverageLevel.Uncovered
-                };
-                if (allocOverall != null && allocOverall.CoverageLevel == ValuationCoverageLevel.Full && optionIds.Count == 1)
+                    stepSum = ctx.SpecAnalyzer.AnalyzeSpecs(
+                        optSpecs,
+                        view,
+                        playerId,
+                        ctx.Round,
+                        vp,
+                        isCleanupContext: isCleanupPhase,
+                        defaultAsCost: false,
+                        cacheKey: string.Empty,
+                        sourceCategory: request.Kind,
+                        sourceDefinitionId: optId,
+                        effectRegistry: ctx.EffectRegistry,
+                        previewState: ctx.PreviewStateOrNull,
+                        ignoreCurrentAffordability: true,
+                        preserveDirectConditionNetValue: true,
+                        overflowActionValue: allocOverflowVal);
+
+                    // 按真实执行顺序递归求嵌套 Condition / 子效果的最深前缀峰值成本（防止先付 5 金后返 5 金在 0 金下误通过）
+                    upfrontCost = ctx.SpecAnalyzer.ComputeRecursiveUpfrontCost(
+                        optSpecs,
+                        view,
+                        playerId,
+                        ctx.Round,
+                        vp,
+                        isCleanupContext: isCleanupPhase,
+                        effectRegistry: ctx.EffectRegistry,
+                        previewState: ctx.PreviewStateOrNull,
+                        overflowActionValue: allocOverflowVal);
+                }
+                else
                 {
-                    EffectSpecValuationAnalyzer.MergeSummary(stepSum, allocOverall);
-                    stepSum.CoverageLevel = ValuationCoverageLevel.Full;
+                    stepSum = new CandidateEffectSummary
+                    {
+                        SourceCategory = request.Kind,
+                        SourceDefinitionId = optId,
+                        CoverageLevel = ValuationCoverageLevel.Uncovered
+                    };
+                    if (!allowEnd && allocOverall != null && allocOverall.CoverageLevel == ValuationCoverageLevel.Full && optionIds.Count == 1)
+                    {
+                        EffectSpecValuationAnalyzer.MergeSummary(stepSum, allocOverall);
+                        stepSum.CoverageLevel = ValuationCoverageLevel.Full;
+                    }
                 }
                 optSummaries[optId] = stepSum;
-                double v = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(stepSum, vp, view, playerId, ctx.Round);
-                if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, stepSum.SelfDelta)) v -= 40.0;
+                optUpfrontCosts[optId] = upfrontCost;
+                double v = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(stepSum, vp, view, playerId, ctx.Round, allocOverflowVal, allocLostVal);
+                // 若允许提前结束且该行费用未完全覆盖（Uncovered/Partial），禁止当作零费用直接放行
+                bool costVerified = !allowEnd || (resolvedAllRows && stepSum.CoverageLevel == ValuationCoverageLevel.Full);
+                bool canPayNow = costVerified &&
+                                 EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, upfrontCost, selfScore) &&
+                                 EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, stepSum.SelfDelta, selfScore) &&
+                                 stepSum.MechanismScoreBonus > -30.0;
+                optDirectPayable[optId] = canPayNow;
                 optStepScores[optId] = v;
             }
 
-            var sortedOptionIds = optionIds.OrderByDescending(id => optStepScores[id]).ThenBy(id => id, StringComparer.Ordinal).ToList();
+            var sortedOptionIds = optionIds
+                .OrderByDescending(id => optStepScores[id] + (optDirectPayable[id] ? 0.0 : -40.0))
+                .ThenBy(id => id, StringComparer.Ordinal)
+                .ToList();
             var emittedJson = new HashSet<string>(StringComparer.Ordinal);
+
+            bool CanStepPay(AssetDelta runningDelta, string stepId, out AssetDelta nextDelta)
+            {
+                nextDelta = null;
+                if (!optSummaries.TryGetValue(stepId, out var ss)) return false;
+                if (allowEnd && (!resolvedAllRows || ss.CoverageLevel != ValuationCoverageLevel.Full)) return false;
+                if (ss.MechanismScoreBonus <= -30.0) return false;
+                if (optUpfrontCosts.TryGetValue(stepId, out var upfront) && !upfront.IsZero())
+                {
+                    var peakTrial = new AssetDelta();
+                    EffectSpecValuationAnalyzer.AddAssetDelta(peakTrial, runningDelta);
+                    EffectSpecValuationAnalyzer.AddAssetDelta(peakTrial, upfront);
+                    if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, peakTrial, selfScore))
+                        return false;
+                }
+                var trial = new AssetDelta();
+                EffectSpecValuationAnalyzer.AddAssetDelta(trial, runningDelta);
+                EffectSpecValuationAnalyzer.AddAssetDelta(trial, ss.SelfDelta);
+                if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, trial, selfScore))
+                    return false;
+                nextDelta = trial;
+                return true;
+            }
+
+            bool IsSequenceAffordable(IReadOnlyList<string> seq, out List<string> affordablePrefix)
+            {
+                affordablePrefix = new List<string>(seq.Count);
+                var runningDelta = new AssetDelta();
+                bool allOk = true;
+                for (int i = 0; i < seq.Count; i++)
+                {
+                    if (!CanStepPay(runningDelta, seq[i], out var trial))
+                    {
+                        allOk = false;
+                        break;
+                    }
+                    runningDelta = trial;
+                    affordablePrefix.Add(seq[i]);
+                }
+                return allOk;
+            }
 
             void TryEmit(List<string> seq, string submitKind, string label)
             {
@@ -2120,11 +2227,20 @@ namespace YC.AI.Adapters
                 if (!isEnd)
                 {
                     bool allFull = seq.Count > 0;
+                    var runningDelta = new AssetDelta();
+                    bool sequentialAffordable = true;
                     foreach (string stepId in seq)
                     {
                         if (optSummaries.TryGetValue(stepId, out var ss))
                         {
                             EffectSpecValuationAnalyzer.MergeSummary(summary, ss);
+                            var trial = new AssetDelta();
+                            EffectSpecValuationAnalyzer.AddAssetDelta(trial, runningDelta);
+                            EffectSpecValuationAnalyzer.AddAssetDelta(trial, ss.SelfDelta);
+                            if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, trial))
+                                sequentialAffordable = false;
+                            else
+                                runningDelta = trial;
                             if (ss.CoverageLevel != ValuationCoverageLevel.Full) allFull = false;
                         }
                         else
@@ -2132,7 +2248,7 @@ namespace YC.AI.Adapters
                             allFull = false;
                         }
                     }
-                    if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
+                    if (!sequentialAffordable || !EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
                         summary.MechanismScoreBonus -= 50.0;
 
                     if (allFull) summary.CoverageLevel = ValuationCoverageLevel.Full;
@@ -2166,30 +2282,58 @@ namespace YC.AI.Adapters
                     for (int k = 0; k < otherCap && seq.Count < total; k++) seq.Add(other);
                 }
 
-                if (seq.Count == total) TryEmit(seq, "confirm", "confirm_" + primary);
-                else if (allowEnd && seq.Count > 0) TryEmit(seq, "end_action", "partial_end_" + primary);
+                if (allowEnd)
+                {
+                    bool fullyAffordable = IsSequenceAffordable(seq, out var affSeq);
+                    if (fullyAffordable && affSeq.Count == total)
+                        TryEmit(affSeq, "confirm", "confirm_" + primary);
+                    else if (affSeq.Count > 0)
+                        TryEmit(affSeq, "end_action", "partial_end_" + primary);
+                }
+                else
+                {
+                    if (seq.Count == total) TryEmit(seq, "confirm", "confirm_" + primary);
+                }
             }
 
             if (allowEnd)
             {
+                // 逐轮模拟当前持仓：支持“先卖换金再买”的多步组合，只保留正净值且每步可支付的序列，并以 end_action 安全收口
                 var positivePrefix = new List<string>(total);
                 var runningDelta = new AssetDelta();
-                foreach (string opt in sortedOptionIds)
+                var usedCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                var byPureValue = optionIds
+                    .OrderByDescending(id => optStepScores[id])
+                    .ThenBy(id => id, StringComparer.Ordinal)
+                    .ToList();
+
+                for (int stepIdx = 0; stepIdx < total; stepIdx++)
                 {
-                    if (optStepScores[opt] <= 0.0) break;
-                    int cap = rowMax.TryGetValue(opt, out int c) ? c : total;
-                    var ss = optSummaries[opt];
-                    for (int k = 0; k < cap && positivePrefix.Count < total; k++)
+                    string bestOpt = null;
+                    double bestScore = 0.0;
+                    AssetDelta bestNextDelta = null;
+                    foreach (string opt in byPureValue)
                     {
-                        var trial = new AssetDelta();
-                        EffectSpecValuationAnalyzer.AddAssetDelta(trial, runningDelta);
-                        EffectSpecValuationAnalyzer.AddAssetDelta(trial, ss.SelfDelta);
-                        if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, trial)) break;
-                        runningDelta = trial;
-                        positivePrefix.Add(opt);
+                        double sc = optStepScores[opt];
+                        if (sc <= bestScore) continue;
+                        int cap = rowMax.TryGetValue(opt, out int c) ? c : total;
+                        usedCounts.TryGetValue(opt, out int cur);
+                        if (cur >= cap) continue;
+                        if (!CanStepPay(runningDelta, opt, out var trial)) continue;
+                        bestOpt = opt;
+                        bestScore = sc;
+                        bestNextDelta = trial;
                     }
+                    if (bestOpt == null) break;
+                    runningDelta = bestNextDelta;
+                    usedCounts[bestOpt] = usedCounts.TryGetValue(bestOpt, out int prev) ? prev + 1 : 1;
+                    positivePrefix.Add(bestOpt);
                 }
-                if (positivePrefix.Count > 0 && positivePrefix.Count < total)
+
+                // 满额序列统一使用 confirm（不得与 end_action 重复并绕过防循环断路器）；仅真前缀使用 end_action 收口
+                if (positivePrefix.Count == total)
+                    TryEmit(positivePrefix, "confirm", "best_affordable_full");
+                else if (positivePrefix.Count > 0)
                     TryEmit(positivePrefix, "end_action", "best_affordable_prefix");
             }
 
@@ -2214,8 +2358,18 @@ namespace YC.AI.Adapters
                         }
                     }
                 }
-                if (alt.Count == total) TryEmit(alt, "confirm", "confirm_interleaved");
-                else if (allowEnd && alt.Count > 0) TryEmit(alt, "end_action", "partial_end_interleaved");
+                if (allowEnd)
+                {
+                    bool fullyAffordable = IsSequenceAffordable(alt, out var affAlt);
+                    if (fullyAffordable && affAlt.Count == total)
+                        TryEmit(affAlt, "confirm", "confirm_interleaved");
+                    else if (affAlt.Count > 0)
+                        TryEmit(affAlt, "end_action", "partial_end_interleaved");
+                }
+                else
+                {
+                    if (alt.Count == total) TryEmit(alt, "confirm", "confirm_interleaved");
+                }
             }
 
             if (allowEnd) TryEmit(new List<string>(), "end_action", "end_empty");

@@ -150,6 +150,8 @@ namespace YC.Domain.Effects
 
         private void StoreCachedPreview(string key, bool ok, IList<EffectSpec> s1, IList<EffectSpec> s2 = null, IList<EffectSpec> s3 = null, CharacterModeContract contract = null)
         {
+            if (!ok)
+                return;
             lock (previewResultCacheLock)
             {
                 if (previewResultCache.Count >= MaxPreviewResultCacheEntries)
@@ -239,6 +241,7 @@ namespace YC.Domain.Effects
             }
 
             bool any = false;
+            bool anyFailed = false;
             var args = normalizedArgs ?? NormalizedValue.CreateObject(new List<NormalizedValueEntry>());
 
             if (!string.IsNullOrEmpty(action.EntryCostRef) && abilityBodies.TryGetValue(action.EntryCostRef, out var costBody))
@@ -253,6 +256,10 @@ namespace YC.Domain.Effects
                 {
                     costSpecs = c;
                     any = true;
+                }
+                else
+                {
+                    anyFailed = true;
                 }
             }
 
@@ -269,6 +276,10 @@ namespace YC.Domain.Effects
                     bodySpecs = b;
                     any = true;
                 }
+                else
+                {
+                    anyFailed = true;
+                }
             }
 
             if (!string.IsNullOrEmpty(action.EntryAfterEffectsRef) && abilityBodies.TryGetValue(action.EntryAfterEffectsRef, out var afterBody))
@@ -284,9 +295,13 @@ namespace YC.Domain.Effects
                     afterSpecs = af;
                     any = true;
                 }
+                else
+                {
+                    anyFailed = true;
+                }
             }
 
-            if (cacheable)
+            if (cacheable && any && !anyFailed)
                 StoreCachedPreview(cacheKey, any, costSpecs, bodySpecs, afterSpecs);
             return any;
         }
@@ -473,7 +488,6 @@ namespace YC.Domain.Effects
             CharacterAbilityContracts.TryGetValue(abilityId, out contract);
             if (!CharacterActivationSubscriptions.TryGetValue(abilityId, out var subscriptionId) || string.IsNullOrEmpty(subscriptionId))
             {
-                StoreCachedPreview(cacheKey, false, Array.Empty<EffectSpec>(), Array.Empty<EffectSpec>(), contract: contract);
                 return false;
             }
 
@@ -497,6 +511,7 @@ namespace YC.Domain.Effects
             };
 
             bool ok = false;
+            bool anyFailed = false;
             var primaryReg = FindEventHandler(subscriptionId);
             if (primaryReg != null)
             {
@@ -512,7 +527,13 @@ namespace YC.Domain.Effects
                     Payload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
                     {
                         new NormalizedValueEntry { Name = "abilityId", Value = NormalizedValue.CreateString(abilityId) },
-                        new NormalizedValueEntry { Name = "cardInstanceId", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) }
+                        new NormalizedValueEntry { Name = "cardInstanceId", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) },
+                        new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("character_card", effectiveCardId) },
+                        new NormalizedValueEntry { Name = "sourceItemId", Value = NormalizedValue.CreateStableReference("item", effectiveCardId) }
+                    }),
+                    HostOnlyPayload = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                    {
+                        new NormalizedValueEntry { Name = "cardInstanceRef", Value = NormalizedValue.CreateStableReference("character_card", effectiveCardId) }
                     })
                 };
                 if (InvokeWithLuaMemoryGuard(previewState,
@@ -521,6 +542,10 @@ namespace YC.Domain.Effects
                 {
                     immediateSpecs = imm;
                     ok = true;
+                }
+                else
+                {
+                    anyFailed = true;
                 }
             }
 
@@ -555,9 +580,14 @@ namespace YC.Domain.Effects
                     cleanupSpecs = cln;
                     ok = true;
                 }
+                else
+                {
+                    anyFailed = true;
+                }
             }
 
-            StoreCachedPreview(cacheKey, ok, immediateSpecs, cleanupSpecs, contract: contract);
+            if (ok && !anyFailed)
+                StoreCachedPreview(cacheKey, ok, immediateSpecs, cleanupSpecs, contract: contract);
             return ok;
         }
 

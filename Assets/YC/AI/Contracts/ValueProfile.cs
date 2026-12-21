@@ -286,8 +286,10 @@ namespace YC.AI.Contracts
         public double StyleReservedSlotProtectPenalty = 4.00;
         public double PrimaryStyleActionBonus = 6.00;
 
-        // --- F. 主行动机会成本、租期配对与交互关系账本（6 维） ---
+        // --- F. 主行动机会成本、边际亏动倍率、租期配对与交互关系账本（7 维） ---
         public double MainActionOpportunityBaseCost = 4.00;
+        /// <summary>边际亏动相对边际补动（OverflowAction.MarginalActionValue）的痛感倍率（因边际收益递减，通常 >= 1.0）。</summary>
+        public double LostActionValueMultiplier = 1.08;
         public double DelayedRemoveRentalBonusEarly = 3.00;
         public double DelayedRemoveRentalBonusLate = 2.00;
         public double RelationLambda = 5.00;
@@ -307,8 +309,8 @@ namespace YC.AI.Contracts
         public double EnterpriseFutureTriggerSlope = 0.34;
         public double EnterpriseStep2Discount = 0.42;
         public double EnterpriseStep3Discount = 0.26;
-        public double EnterpriseProgressionNeutralMult = 1.15;
-        public double EnterpriseProgressionDeltaScale = 0.55;
+        public double EnterpriseProgressionNeutralMult = 0.95;
+        public double EnterpriseProgressionDeltaScale = 0.70;
         public double T1EnterpriseTrackScoreScale = 0.55;
         public double T1InitialLevel1Weight = 1.25;
         public double T1EarlyAcceleratorBonus = 4.00;
@@ -324,6 +326,10 @@ namespace YC.AI.Contracts
         public double ExcessGoldBuildLiquidationScale = 1.00;
         public double GoldToScoreOutletCostRatio = 0.62;
         public double EnterpriseEmptyLv1LookaheadBoost = 4.50;
+        public double EnterpriseUpgradeBudgetScale = 1.00;
+        public double EnterpriseOppSpilloverRate = 0.18;
+        public double EnterpriseEarlySpecialOrderWeight = 0.14;
+        public double EnterpriseExtraDispatchScale = 1.00;
 
         public TacticalFormulaParams Clone() => (TacticalFormulaParams)MemberwiseClone();
     }

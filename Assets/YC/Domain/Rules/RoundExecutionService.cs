@@ -2390,6 +2390,7 @@ namespace YC.Domain.Rules
         {
             var runtime = state?.EffectRuntime;
             if (runtime == null) return;
+            bool hasDeferredResponses = runtime.DeferredResponses != null && runtime.DeferredResponses.Count > 0;
             foreach (var request in runtime.InteractionRequests)
             {
                 if (request == null || request.Status != "open") continue;
@@ -2409,7 +2410,11 @@ namespace YC.Domain.Rules
                 if (EffectTreeExecutor.TryFindDeferredResponse(state, owner.EffectId, out var deferred) && request.AnsweringPlayerId == deferred.AnsweringPlayerId)
                 {
                     // 发布新的请求版本；已经发送的旧答案仍按原 expectedRevision 拒绝。
-                    request.StateRevision = runtime.StateRevision;
+                    if (request.InteractionTypeId == "route_resource.selection" &&
+                        owner.EffectTypeId == RouteResourceSelectionEffectExecutor.TypeId)
+                        RefreshCollectionSelectionRevision(state, request, owner);
+                    else
+                        request.StateRevision = runtime.StateRevision;
                     continue;
                 }
                 if (owner.EffectTypeId == PreparationFrameworkFlow.SelectionTypeId &&
@@ -2430,13 +2435,21 @@ namespace YC.Domain.Rules
                     if (IsParallelCoverExecution(ancestor) && IsActiveMainlineExecution(runtime, ancestor) ||
                         ancestor.EffectTypeId == MainlineEffectTypeId &&
                             GetStringProperty(ancestor.NormalizedArguments, "nodeTypeId") == RoundMainlineNodeTypeIds.PlayerEntranceSetup &&
-                            ItemTransferEffectExecutor.Number(ancestor.NormalizedArguments, "setupProtocolVersion") == 2 && IsActiveMainlineExecution(runtime, ancestor))
+                            ItemTransferEffectExecutor.Number(ancestor.NormalizedArguments, "setupProtocolVersion") == 2 && IsActiveMainlineExecution(runtime, ancestor) ||
+                        hasDeferredResponses && !request.IsInternalMainlineInteraction() && IsActiveMainlineExecution(runtime, ancestor))
                     { concurrent = true; break; }
                     var parent = RuntimeNode(runtime, ancestor.ParentEffectId);
                     if (parent != null && !parent.ChildEffectIds.Contains(ancestor.EffectId)) break;
                     ancestor = parent;
                 }
-                if (concurrent) request.StateRevision = runtime.StateRevision;
+                if (concurrent)
+                {
+                    if (request.InteractionTypeId == "route_resource.selection" &&
+                        owner.EffectTypeId == RouteResourceSelectionEffectExecutor.TypeId)
+                        RefreshCollectionSelectionRevision(state, request, owner);
+                    else
+                        request.StateRevision = runtime.StateRevision;
+                }
             }
         }
 

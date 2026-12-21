@@ -108,8 +108,8 @@ namespace YC.AI.Adapters
 
         private readonly Lazy<GameState> clientStateLazy;
         private List<EnterpriseSeatState> cachedEnterpriseStates;
-        private double cachedUpgradeProgDelta1 = double.NaN;
-        private double cachedUpgradeProgDelta2 = double.NaN;
+        private EnterpriseAndFacilityValuationService.EnterpriseTrackPlan cachedEnterpriseTrackPlan;
+        private readonly Dictionary<int, double> cachedUpgradeProgDeltas = new Dictionary<int, double>();
         private bool? cachedHasSpecialTrigger;
 
         public GameState ClientState => clientStateLazy.Value;
@@ -183,21 +183,36 @@ namespace YC.AI.Adapters
             return cachedEnterpriseStates;
         }
 
+        public EnterpriseAndFacilityValuationService.EnterpriseTrackPlan GetEnterpriseTrackPlan()
+        {
+            if (cachedEnterpriseTrackPlan == null)
+            {
+                var states = GetPlayerEnterpriseStates();
+                double overflowVal = StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+                bool hasOfficeSynergy = (StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
+                cachedEnterpriseTrackPlan = EntFacValuation.BuildUpgradeTrackPlan(
+                    PreviewStateOrNull, View, PlayerId, states, ValueProfile, overflowVal, hasOfficeSynergy);
+            }
+            return cachedEnterpriseTrackPlan;
+        }
+
         public double GetEnterpriseUpgradeProgressionDelta(int upgradeCount)
         {
             if (upgradeCount <= 0) return 0.0;
-            int clamped = Math.Min(2, upgradeCount);
-            if (clamped == 1 && !double.IsNaN(cachedUpgradeProgDelta1)) return cachedUpgradeProgDelta1;
-            if (clamped == 2 && !double.IsNaN(cachedUpgradeProgDelta2)) return cachedUpgradeProgDelta2;
+            if (cachedUpgradeProgDeltas.TryGetValue(upgradeCount, out double cached))
+                return cached;
 
             var states = GetPlayerEnterpriseStates();
-            double overflowVal = StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+            double overflowVal = EffectSpecValuationAnalyzer.ResolveMarginalActionValue(StrategicContext, ValueProfile);
             bool hasOfficeSynergy = (StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
+            double estRemBudget = StrategicContext?.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0;
             double val = EntFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                PreviewStateOrNull, View, PlayerId, states, ValueProfile, clamped,
-                overflowVal, hasOfficeSynergy);
-            if (clamped == 1) cachedUpgradeProgDelta1 = val;
-            else cachedUpgradeProgDelta2 = val;
+                PreviewStateOrNull, View, PlayerId, states, ValueProfile, upgradeCount,
+                overflowVal, hasOfficeSynergy,
+                estimatedRemainingUpgrades: estRemBudget,
+                isExtraAcquisition: false,
+                precomputedPlan: GetEnterpriseTrackPlan());
+            cachedUpgradeProgDeltas[upgradeCount] = val;
             return val;
         }
 

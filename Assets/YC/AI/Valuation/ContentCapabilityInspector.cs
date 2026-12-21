@@ -123,8 +123,10 @@ namespace YC.AI.Valuation
             new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly Dictionary<string, (bool EarlyEco, bool HighGold, int GoldTarget, bool SelfRemove, double RemoveBonus)> charDeckCapCache =
             new Dictionary<string, (bool, bool, int, bool, double)>(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<DepartmentDefinition>> deptDefsByRuntimeCache =
-            new Dictionary<string, List<DepartmentDefinition>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, (int StrategyUpg, int TacticUpg, int PersistentUpg, bool HasAllPlayers, bool HasSpecialTrigger)> charUpgradeCapCache =
+            new Dictionary<string, (int, int, int, bool, bool)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> styleUpgradeCapCache =
+            new Dictionary<string, int>(StringComparer.Ordinal);
 
         public ContentCapabilityInspector(
             GameContentDefinitions definitions = null,
@@ -160,77 +162,30 @@ namespace YC.AI.Valuation
 
             double trackTotal = Math.Max(0, currentLevel) * 6.5;
             double upperTrack = 0.0;
-            DepartmentDefinition fallbackDept = null;
-            bool fallbackDeptResolved = false;
 
             for (int lv = 1; lv <= 5; lv++)
             {
-                var lvDef = entDef?.Levels?.FirstOrDefault(x => x != null && x.Level == lv);
-                bool isSpecial = lvDef != null && string.Equals(lvDef.Kind, "special", StringComparison.OrdinalIgnoreCase);
-                bool isReward = lvDef != null &&
-                                (string.Equals(lvDef.Kind, "reward", StringComparison.OrdinalIgnoreCase) ||
-                                 string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase));
-                bool isDeptReward = lvDef != null && string.Equals(lvDef.Kind, "department_reward", StringComparison.OrdinalIgnoreCase);
+                // 与企业轨道估值共用统一未来轮次分析入口（统一 unlockRound 与 preserveDirectConditionNetValue=true，避免在 R1 高金价被提前裁空）
+                double rawVal = entFacValuation.EvaluateEnterpriseLevelForCapability(
+                    previewState,
+                    view,
+                    playerId,
+                    entItemId,
+                    entDefId,
+                    lv,
+                    effVp,
+                    currentLevelOverride: currentLevel,
+                    out bool isSpecial,
+                    out _,
+                    out CandidateEffectSummary sum,
+                    out IList<EffectSpec> rawSpecs,
+                    overflowActionValue: overflowActionValue);
 
-                IList<EffectSpec> rawSpecs = null;
-                CandidateEffectSummary sum = null;
-                string abId = entFacValuation.ResolveEnterpriseLevelAbilityId(view, entItemId, entDef, lv);
-                if (isDeptReward && string.IsNullOrEmpty(abId) && entDef != null)
+                if (sum != null)
                 {
-                    if (!fallbackDeptResolved)
-                    {
-                        fallbackDeptResolved = true;
-                        fallbackDept = ResolveBestCandidateDepartmentForEnterprise(
-                            previewState, view, playerId, round, entItemId, entDef, effVp, overflowActionValue);
-                    }
-                    abId = fallbackDept?.Rewards?.FirstOrDefault(r => r != null && r.Level == lv)?.AbilityId ?? string.Empty;
-                }
-                if (effectRegistry != null && previewState != null && !string.IsNullOrEmpty(abId))
-                {
-                    if (effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, abId, out rawSpecs) &&
-                        rawSpecs != null && rawSpecs.Count > 0)
-                    {
-                        sum = specAnalyzer.AnalyzeSpecs(
-                            rawSpecs,
-                            view,
-                            playerId,
-                            round,
-                            effVp,
-                            cacheKey: "ent_cap:" + (entItemId ?? string.Empty) + ":" + abId,
-                            sourceCategory: "enterprise.capability",
-                            sourceDefinitionId: abId,
-                            effectRegistry: effectRegistry,
-                            previewState: previewState,
-                            ignoreCurrentAffordability: true,
-                            overflowActionValue: overflowActionValue);
-                    }
-                    else if (effectRegistry.TryPreviewStructuredValuation(previewState, playerId, abId, out var pvNode, sourceItemId: entItemId ?? string.Empty) &&
-                             pvNode != null)
-                    {
-                        sum = specAnalyzer.AnalyzePreviewNode(
-                            pvNode,
-                            view,
-                            playerId,
-                            round,
-                            effVp,
-                            cacheKey: "ent_cap_pv:" + (entItemId ?? string.Empty) + ":" + abId,
-                            sourceCategory: "enterprise.capability",
-                            sourceDefinitionId: abId,
-                            effectRegistry: effectRegistry,
-                            previewState: previewState,
-                            ignoreCurrentAffordability: true,
-                            overflowActionValue: overflowActionValue);
-                    }
-
-                    if (sum != null)
-                    {
-                        InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
-                    }
+                    InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
                 }
 
-                double rawVal = sum != null && sum.CoverageLevel != ValuationCoverageLevel.Uncovered
-                    ? EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sum, effVp, view, playerId, round, overflowActionValue)
-                    : 0.0;
                 double lvVal = isSpecial ? (rawVal > 0.0 ? rawVal + lv * 2.0 : rawVal) : rawVal;
                 if (lv == 1)
                 {
@@ -241,7 +196,7 @@ namespace YC.AI.Valuation
                 if (lv > currentLevel)
                 {
                     int dist = lv - currentLevel;
-                    double w = dist == 1 ? 1.00 : dist == 2 ? 0.65 : dist == 3 ? 0.42 : dist == 4 ? 0.27 : 0.18;
+                    double w = dist == 1 ? 1.00 : dist == 2 ? 0.78 : dist == 3 ? 0.68 : dist == 4 ? 0.62 : 0.56;
                     if (dist > maxReachable) w *= 0.25;
                     trackTotal += lvVal * w;
                     if (lv >= 2)
@@ -254,93 +209,6 @@ namespace YC.AI.Valuation
             feat.UpperTrackScore = upperTrack;
             feat.RemainingTrackScore = trackTotal;
             return feat;
-        }
-
-        private DepartmentDefinition ResolveBestCandidateDepartmentForEnterprise(
-            GameState previewState,
-            GameStateView view,
-            int playerId,
-            int round,
-            string entItemId,
-            EnterpriseDefinition entDef,
-            ValueProfileService effVp,
-            double overflowActionValue)
-        {
-            if (effectRegistry?.EnterpriseDefinitions == null || entDef == null || string.IsNullOrEmpty(entDef.RuntimeId))
-                return null;
-
-            List<DepartmentDefinition> matchingDepts;
-            lock (staticCacheLock)
-            {
-                if (!deptDefsByRuntimeCache.TryGetValue(entDef.RuntimeId, out matchingDepts))
-                {
-                    var candidateDefIds = new HashSet<string>(StringComparer.Ordinal);
-                    if (previewState?.SetupRecipe?.Entries != null)
-                    {
-                        foreach (var entry in previewState.SetupRecipe.Entries)
-                        {
-                            if (entry != null && !string.IsNullOrEmpty(entry.DefinitionId))
-                                candidateDefIds.Add(entry.DefinitionId);
-                        }
-                    }
-                    if (previewState?.ItemZones?.Items != null)
-                    {
-                        foreach (var item in previewState.ItemZones.Items)
-                        {
-                            if (item != null && !string.IsNullOrEmpty(item.DefinitionId))
-                                candidateDefIds.Add(item.DefinitionId);
-                        }
-                    }
-                    matchingDepts = new List<DepartmentDefinition>();
-                    foreach (string defId in candidateDefIds.OrderBy(x => x, StringComparer.Ordinal))
-                    {
-                        var dept = effectRegistry.EnterpriseDefinitions.FindDepartment(defId);
-                        if (dept != null && string.Equals(dept.EnterpriseRuntimeId, entDef.RuntimeId, StringComparison.Ordinal) && dept.Rewards != null)
-                            matchingDepts.Add(dept);
-                    }
-                    if (candidateDefIds.Count > 0)
-                        deptDefsByRuntimeCache[entDef.RuntimeId] = matchingDepts;
-                }
-            }
-            if (matchingDepts == null || matchingDepts.Count == 0)
-                return null;
-
-            DepartmentDefinition bestDept = null;
-            double bestScore = double.NegativeInfinity;
-            foreach (var dept in matchingDepts)
-            {
-                double deptScore = 0.0;
-                foreach (var rew in dept.Rewards)
-                {
-                    if (rew == null || string.IsNullOrEmpty(rew.AbilityId)) continue;
-                    if (previewState != null &&
-                        effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, entItemId ?? string.Empty, rew.AbilityId, out var rSpecs) &&
-                        rSpecs != null && rSpecs.Count > 0)
-                    {
-                        var rSum = specAnalyzer.AnalyzeSpecs(
-                            rSpecs, view, playerId, round, effVp,
-                            cacheKey: "ent_dept_cand:" + rew.AbilityId,
-                            sourceCategory: "enterprise.department",
-                            sourceDefinitionId: rew.AbilityId,
-                            effectRegistry: effectRegistry,
-                            previewState: previewState,
-                            ignoreCurrentAffordability: true,
-                            overflowActionValue: overflowActionValue);
-                        if (rSum != null && rSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
-                        {
-                            double rv = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(rSum, effVp, view, playerId, round, overflowActionValue);
-                            double w = rew.Level == 2 ? 0.65 : rew.Level == 3 ? 0.42 : rew.Level == 4 ? 0.27 : 0.18;
-                            deptScore += rv * w;
-                        }
-                    }
-                }
-                if (deptScore > bestScore)
-                {
-                    bestScore = deptScore;
-                    bestDept = dept;
-                }
-            }
-            return bestDept;
         }
 
         public double ScoreEnterpriseT1OpeningValue(
@@ -522,7 +390,8 @@ namespace YC.AI.Valuation
             ValueProfileService vp,
             StrategicContext strategicContext = null,
             string cardInstanceId = "",
-            bool checkCurrentAffordability = true)
+            bool checkCurrentAffordability = true,
+            bool isExtraUpgradeAcquisition = false)
         {
             if (string.IsNullOrEmpty(cardDefId)) return 0.0;
 
@@ -538,7 +407,8 @@ namespace YC.AI.Valuation
                 ? (def?.StrategyAbilityId ?? ("character." + cardDefId + ".strategy"))
                 : (def?.TacticAbilityId ?? ("character." + cardDefId + ".tactic"));
 
-            double overflowVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 0.0;
+            double overflowVal = EffectSpecValuationAnalyzer.ResolveMarginalActionValue(strategicContext, effVp);
+            double lostVal = EffectSpecValuationAnalyzer.ResolveLostActionValue(strategicContext, effVp);
             CandidateEffectSummary resolvedSum = null;
 
             // 1. 优先从冻结 EffectRegistry 实时预览该角色面编排的 EffectSpec（immediate + cleanup），官方与 DIY 通用
@@ -624,7 +494,7 @@ namespace YC.AI.Valuation
                 if (checkCurrentAffordability && !EffectSpecValuationAnalyzer.CanAffordDelta(self?.Resources, resolvedSum.SelfDelta))
                     return 0.0;
 
-                double val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(resolvedSum, effVp, view, playerId, round, overflowVal);
+                double val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(resolvedSum, effVp, view, playerId, round, overflowVal, lostVal);
 
                 int remOwn = Math.Max(0, resolvedSum.SelfDelta.RemoveOwnInfluenceCount) +
                              Math.Max(0, resolvedSum.SelfDelta.DelayedRemoveOwnInfluenceCount);
@@ -647,13 +517,20 @@ namespace YC.AI.Valuation
                     val = val - staticSpec + realSpec;
                 }
 
-                if (checkCurrentAffordability && resolvedSum.SelfDelta.EnterpriseUpgradeCount > 0)
+                if (resolvedSum.SelfDelta.EnterpriseUpgradeCount > 0)
                 {
                     var allEntStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, playerId);
-                    bool hasOfficeSynergy = (strategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
-                    val += entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                        previewState, view, playerId, allEntStates, effVp, resolvedSum.SelfDelta.EnterpriseUpgradeCount,
-                        overflowVal, hasOfficeSynergy);
+                    if (allEntStates.Count > 0)
+                    {
+                        bool hasOfficeSynergy = (strategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
+                        double estRemBudget = strategicContext?.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0;
+                        val += entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
+                            previewState, view, playerId, allEntStates, effVp, resolvedSum.SelfDelta.EnterpriseUpgradeCount,
+                            overflowVal, hasOfficeSynergy,
+                            estimatedRemainingUpgrades: estRemBudget,
+                            isExtraAcquisition: isExtraUpgradeAcquisition,
+                            isImmediateExecution: checkCurrentAffordability);
+                    }
                 }
 
                 var consChar = strategicContext?.Consumption;
@@ -684,10 +561,11 @@ namespace YC.AI.Valuation
             string cardDefId,
             ValueProfileService vp,
             StrategicContext strategicContext = null,
-            bool checkCurrentAffordability = true)
+            bool checkCurrentAffordability = true,
+            bool isExtraUpgradeAcquisition = false)
         {
-            double s = EstimateCharacterModeValue(previewState, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, strategicContext, string.Empty, checkCurrentAffordability);
-            double t = EstimateCharacterModeValue(previewState, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, strategicContext, string.Empty, checkCurrentAffordability);
+            double s = EstimateCharacterModeValue(previewState, view, playerId, cardDefId, CharacterEffectModes.Strategy, vp, strategicContext, string.Empty, checkCurrentAffordability, isExtraUpgradeAcquisition);
+            double t = EstimateCharacterModeValue(previewState, view, playerId, cardDefId, CharacterEffectModes.Tactic, vp, strategicContext, string.Empty, checkCurrentAffordability, isExtraUpgradeAcquisition);
             double maxMode = Math.Max(s, t);
             double minMode = Math.Min(s, t);
 
@@ -813,6 +691,272 @@ namespace YC.AI.Valuation
                 }
             }
             return found;
+        }
+
+        public void InspectCharacterUpgradePotential(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            string cardDefId,
+            out int strategyUpgrades,
+            out int tacticUpgrades,
+            out int persistentUpgrades,
+            out bool hasAllPlayersUpgrade,
+            out bool hasEnterpriseSpecialTrigger,
+            string cardInstanceId = "")
+        {
+            strategyUpgrades = 0;
+            tacticUpgrades = 0;
+            persistentUpgrades = 0;
+            hasAllPlayersUpgrade = false;
+            hasEnterpriseSpecialTrigger = false;
+            if (string.IsNullOrEmpty(cardDefId)) return;
+
+            bool canCache = effectRegistry != null && previewState != null && view != null && !string.IsNullOrEmpty(view.GameId);
+            string cacheKey = canCache
+                ? $"{view.ContentPackHash ?? string.Empty}|{view.GameId}|{view.StateRevision}|{playerId}|{cardInstanceId ?? string.Empty}|{cardDefId}"
+                : string.Empty;
+            if (canCache)
+            {
+                lock (staticCacheLock)
+                {
+                    if (charUpgradeCapCache.TryGetValue(cacheKey, out var cached))
+                    {
+                        strategyUpgrades = cached.StrategyUpg;
+                        tacticUpgrades = cached.TacticUpg;
+                        persistentUpgrades = cached.PersistentUpg;
+                        hasAllPlayersUpgrade = cached.HasAllPlayers;
+                        hasEnterpriseSpecialTrigger = cached.HasSpecialTrigger;
+                        return;
+                    }
+                }
+            }
+
+            var def = definitions?.Characters?.FirstOrDefault(c => c != null && string.Equals(c.CardId, cardDefId, StringComparison.Ordinal))
+                   ?? CharacterCardDatabase.Get(cardDefId);
+
+            bool allModesSucceeded = false;
+            if (effectRegistry != null && previewState != null)
+            {
+                allModesSucceeded = true;
+                foreach (string mode in new[] { CharacterEffectModes.Strategy, CharacterEffectModes.Tactic })
+                {
+                    string abilityId = mode == CharacterEffectModes.Strategy
+                        ? (def?.StrategyAbilityId ?? ("character." + cardDefId + ".strategy"))
+                        : (def?.TacticAbilityId ?? ("character." + cardDefId + ".tactic"));
+                    if (!effectRegistry.TryPreviewCharacterModeSpecs(previewState, playerId, cardInstanceId ?? string.Empty, abilityId, out _, out var imm, out var cln))
+                    {
+                        allModesSucceeded = false;
+                        continue;
+                    }
+
+                    int immUpg = CountEnterpriseUpgradesInSpecs(imm, out bool immAll, playerId);
+                    int clnUpg = CountEnterpriseUpgradesInSpecs(cln, out bool clnAll, playerId);
+                    hasAllPlayersUpgrade |= immAll || clnAll;
+                    if (ContainsEnterpriseSpecialSpec(imm) || ContainsEnterpriseSpecialSpec(cln))
+                        hasEnterpriseSpecialTrigger = true;
+
+                    bool isPersist = def?.PersistentModes?.Any(m => m != null && string.Equals(m.Mode, mode, StringComparison.OrdinalIgnoreCase)) == true;
+                    if (isPersist && clnUpg > persistentUpgrades)
+                        persistentUpgrades = clnUpg;
+
+                    int totalModeUpg = immUpg + clnUpg;
+                    if (mode == CharacterEffectModes.Strategy) strategyUpgrades = Math.Max(strategyUpgrades, totalModeUpg);
+                    else tacticUpgrades = Math.Max(tacticUpgrades, totalModeUpg);
+                }
+            }
+
+            if (canCache && allModesSucceeded)
+            {
+                lock (staticCacheLock)
+                {
+                    if (charUpgradeCapCache.Count >= 512) charUpgradeCapCache.Clear();
+                    charUpgradeCapCache[cacheKey] = (strategyUpgrades, tacticUpgrades, persistentUpgrades, hasAllPlayersUpgrade, hasEnterpriseSpecialTrigger);
+                }
+            }
+        }
+
+        public int EstimateCityStyleSpecialUpgrades(
+            GameState previewState,
+            GameStateView view,
+            int playerId,
+            string cityStyleId)
+        {
+            if (string.IsNullOrEmpty(cityStyleId) || effectRegistry == null || previewState == null)
+                return 0;
+
+            bool canCache = view != null && !string.IsNullOrEmpty(view.GameId);
+            string cacheKey = canCache
+                ? $"{view.ContentPackHash ?? string.Empty}|{view.GameId}|{view.StateRevision}|{playerId}|{cityStyleId}"
+                : string.Empty;
+            if (canCache)
+            {
+                lock (staticCacheLock)
+                {
+                    if (styleUpgradeCapCache.TryGetValue(cacheKey, out int cached))
+                        return cached;
+                }
+            }
+
+            int bestUpg = 0;
+            int checkedActions = 0;
+            bool allActionsSucceeded = true;
+            var decls = effectRegistry.GetAbilityDeclarationsForDefinition(cityStyleId);
+            if (decls != null)
+            {
+                for (int i = 0; i < decls.Count; i++)
+                {
+                    var decl = decls[i];
+                    if (decl?.Actions == null) continue;
+                    for (int j = 0; j < decl.Actions.Count; j++)
+                    {
+                        var act = decl.Actions[j];
+                        if (act == null || string.IsNullOrEmpty(act.ActionId)) continue;
+                        checkedActions++;
+                        var srcRef = new AbilitySourceRef
+                        {
+                            SourceKey = "ai-style-upg:" + cityStyleId,
+                            AbilityId = decl.AbilityId ?? string.Empty,
+                            DefinitionId = cityStyleId,
+                            AuthorizedPlayerId = playerId
+                        };
+                        if (effectRegistry.TryPreviewAbilityActionSpecs(previewState, srcRef, act.ActionId, null, out _, out var body, out var after))
+                        {
+                            int u = CountEnterpriseUpgradesInSpecs(body, out _, playerId) + CountEnterpriseUpgradesInSpecs(after, out _, playerId);
+                            if (u > bestUpg) bestUpg = u;
+                        }
+                        else
+                        {
+                            allActionsSucceeded = false;
+                        }
+                    }
+                }
+            }
+
+            if (canCache && checkedActions > 0 && allActionsSucceeded)
+            {
+                lock (staticCacheLock)
+                {
+                    if (styleUpgradeCapCache.Count >= 256) styleUpgradeCapCache.Clear();
+                    styleUpgradeCapCache[cacheKey] = bestUpg;
+                }
+            }
+            return bestUpg;
+        }
+
+        public static int CountEnterpriseUpgradesInSpecs(IList<EffectSpec> specs, out bool hasAllPlayersUpgrade, int selfPlayerId = -1)
+        {
+            hasAllPlayersUpgrade = false;
+            if (specs == null || specs.Count == 0) return 0;
+            int total = 0;
+            for (int i = 0; i < specs.Count; i++)
+            {
+                var sp = specs[i];
+                if (sp == null) continue;
+                string tid = sp.EffectTypeId ?? string.Empty;
+                if (tid == LuaDomainEffectTypeIds.UpgradeEnterprise || tid == EnterpriseEffectExecutor.ChangeLevelTypeId)
+                {
+                    int targetPid = EffectSpecValuationAnalyzer.ResolveTargetPlayerArg(sp.NormalizedArguments, -1);
+                    if (selfPlayerId > 0 && targetPid > 0 && targetPid != selfPlayerId)
+                    {
+                        // 仅给其他玩家升级不计入本人升级预算
+                    }
+                    else
+                    {
+                        int lv = ReadInt(sp.NormalizedArguments, "levels",
+                            ReadInt(sp.NormalizedArguments, "levelDelta", 1));
+                        if (lv > 0) total += lv;
+                    }
+                }
+                else if (tid == EnterpriseDistinctUpgradeFlow.TypeId)
+                {
+                    int targetPid = EffectSpecValuationAnalyzer.ResolveTargetPlayerArg(sp.NormalizedArguments, -1);
+                    if (!(selfPlayerId > 0 && targetPid > 0 && targetPid != selfPlayerId))
+                    {
+                        int cnt = ReadInt(sp.NormalizedArguments, "count", 1);
+                        int lv = ReadInt(sp.NormalizedArguments, "levels", 1);
+                        if (cnt > 0 && lv > 0) total += cnt * lv;
+                    }
+                }
+                else if (tid == EnterpriseEffectExecutor.UpgradeAllPlayersTypeId)
+                {
+                    int lv = ReadInt(sp.NormalizedArguments, "levels", 1);
+                    if (lv > 0)
+                    {
+                        total += lv;
+                        hasAllPlayersUpgrade = true;
+                    }
+                }
+                else if (tid == EnterpriseSpecialSelectionExecutor.UpgradeThenActivateTypeId)
+                {
+                    int targetPid = EffectSpecValuationAnalyzer.ResolveTargetPlayerArg(sp.NormalizedArguments, -1);
+                    if (!(selfPlayerId > 0 && targetPid > 0 && targetPid != selfPlayerId))
+                    {
+                        int lv = ReadInt(sp.NormalizedArguments, "levels", 1);
+                        if (lv > 0) total += lv;
+                    }
+                }
+
+                if (sp.Children != null && sp.Children.Count > 0)
+                {
+                    total += CountEnterpriseUpgradesInSpecs(sp.Children, out bool chAll, selfPlayerId);
+                    hasAllPlayersUpgrade |= chAll;
+                }
+
+                if (sp.NestedEffectGroups != null && sp.NestedEffectGroups.Count > 0)
+                {
+                    if (tid == LuaDomainEffectTypeIds.Choice || tid == "effect.choice")
+                    {
+                        int bestBranch = 0;
+                        bool branchAll = false;
+                        for (int g = 0; g < sp.NestedEffectGroups.Count; g++)
+                        {
+                            int bu = CountEnterpriseUpgradesInSpecs(sp.NestedEffectGroups[g], out bool ba, selfPlayerId);
+                            if (bu > bestBranch) bestBranch = bu;
+                            branchAll |= ba;
+                        }
+                        total += bestBranch;
+                        hasAllPlayersUpgrade |= branchAll;
+                    }
+                    else if (tid == AllocationEffects.TypeId)
+                    {
+                        int totalExec = Math.Max(0, ReadInt(sp.NormalizedArguments, "totalExecutions", 1));
+                        if (totalExec > 0)
+                        {
+                            var rowGains = new List<(int UpgPerExec, int MaxExec, bool AllFlag)>();
+                            for (int g = 0; g < sp.NestedEffectGroups.Count; g++)
+                            {
+                                int rowUpg = CountEnterpriseUpgradesInSpecs(sp.NestedEffectGroups[g], out bool ra, selfPlayerId);
+                                if (rowUpg <= 0) continue;
+                                int rowCap = sp.AllocationOptions != null && g < sp.AllocationOptions.Count && sp.AllocationOptions[g] != null
+                                    ? Math.Max(0, sp.AllocationOptions[g].MaxExecutions)
+                                    : totalExec;
+                                if (rowCap <= 0) continue;
+                                rowCap = Math.Min(totalExec, rowCap);
+                                rowGains.Add((rowUpg, rowCap, ra));
+                            }
+                            rowGains.Sort((a, b) => b.UpgPerExec.CompareTo(a.UpgPerExec));
+                            int rem = totalExec;
+                            for (int r = 0; r < rowGains.Count && rem > 0; r++)
+                            {
+                                int take = Math.Min(rem, rowGains[r].MaxExec);
+                                total += take * rowGains[r].UpgPerExec;
+                                if (take > 0 && rowGains[r].AllFlag) hasAllPlayersUpgrade = true;
+                                rem -= take;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int g = 0; g < sp.NestedEffectGroups.Count; g++)
+                        {
+                            total += CountEnterpriseUpgradesInSpecs(sp.NestedEffectGroups[g], out bool ga, selfPlayerId);
+                            hasAllPlayersUpgrade |= ga;
+                        }
+                    }
+                }
+            }
+            return total;
         }
 
         public void InspectCharacterDeckCapabilities(

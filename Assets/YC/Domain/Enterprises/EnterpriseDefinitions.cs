@@ -113,6 +113,18 @@ namespace YC.Domain.Enterprises
         public int GetSpecialAbilityLevel(string definitionId, string abilityId) =>
             (definitionId != null && enterprises.TryGetValue(definitionId, out var value) ? value : null).Levels.Single(level => level.AbilityId == abilityId).Level;
         public DepartmentDefinition FindDepartment(string definitionId) => definitionId != null && departments.TryGetValue(definitionId, out var value) ? GameStateCloneService.DeepClone(value) : null;
+        public IReadOnlyList<DepartmentDefinition> GetDepartmentsForEnterprise(string enterpriseRuntimeId)
+        {
+            if (string.IsNullOrWhiteSpace(enterpriseRuntimeId)) return Array.Empty<DepartmentDefinition>();
+            var list = new List<DepartmentDefinition>();
+            foreach (var dept in departments.Values)
+            {
+                if (dept != null && string.Equals(dept.EnterpriseRuntimeId, enterpriseRuntimeId, StringComparison.Ordinal))
+                    list.Add(GameStateCloneService.DeepClone(dept));
+            }
+            list.Sort((a, b) => StringComparer.Ordinal.Compare(a.DefinitionId, b.DefinitionId));
+            return list;
+        }
         internal IList<EffectSpec> ResolveAbility(string abilityId, EffectEventHandlerContext context)
         {
             if (string.IsNullOrEmpty(abilityId)) return Array.Empty<EffectSpec>();

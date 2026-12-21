@@ -325,8 +325,9 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 1. 统一核心评估：基础资产（全程统一 8 回合曲线） + 补动 + 机制奖励 + 对抗损益
-            double overflowActionVal = strategicContext?.OverflowAction?.MarginalActionValue ?? 0.0;
+            // 1. 统一核心评估：基础资产（全程统一 8 回合曲线） + 补动/亏动 + 机制奖励 + 对抗损益
+            double overflowActionVal = EffectSpecValuationAnalyzer.ResolveMarginalActionValue(strategicContext, routeProfileSvc);
+            double lostActionVal = EffectSpecValuationAnalyzer.ResolveLostActionValue(strategicContext, routeProfileSvc);
             var oppTags = new List<string>();
             var core = EffectSpecValuationAnalyzer.EvaluateSummaryCore(
                 summary,
@@ -337,7 +338,8 @@ namespace YC.AI.Tactical
                 overflowActionValue: overflowActionVal,
                 useEndgameRounding: false,
                 useConversionCurve: true,
-                opponentImpactTags: oppTags);
+                opponentImpactTags: oppTags,
+                lostActionValue: lostActionVal);
 
             breakdown.BaseNetValue = core.BaseNetValue + core.ExtraBudgetValue + core.MechanismScoreBonus + core.OpponentImpactValue;
             breakdown.ConversionDelta = core.ConversionDelta;
@@ -403,7 +405,7 @@ namespace YC.AI.Tactical
             }
             if (options.EnableLocalSpatialEval)
             {
-                breakdown.LocalSpatialBonus = spatialService.EvaluateCandidateSpatialDelta(observation, candidate, routeProfileSvc);
+                breakdown.LocalSpatialBonus = spatialService.EvaluateCandidateSpatialDelta(observation, candidate, routeProfileSvc, strategicContext);
                 if (Math.Abs(breakdown.LocalSpatialBonus) > 1e-9)
                     breakdown.Sources.Add("local_spatial");
             }

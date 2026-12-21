@@ -238,6 +238,7 @@ namespace YC.AI.Strategic
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateT1EnterpriseSelection(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        RefreshEstimatedRemainingUpgradeBudget(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
@@ -249,6 +250,7 @@ namespace YC.AI.Strategic
                     case StrategicTriggerNode.T2b_AfterEntrance:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        RefreshEstimatedRemainingUpgradeBudget(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCityStyleBoardPlan(ctx, obs, previewState);
                         EvaluateTempoVariationPlan(ctx, obs, previewState);
@@ -264,6 +266,7 @@ namespace YC.AI.Strategic
                     case StrategicTriggerNode.T4_OperatorDispatchReveal:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        RefreshEstimatedRemainingUpgradeBudget(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateCityStyleBoardPlan(ctx, obs, previewState);
                         EvaluateTempoVariationPlan(ctx, obs, previewState);
@@ -277,6 +280,7 @@ namespace YC.AI.Strategic
                     case StrategicTriggerNode.T4b_CharacterSetChanged:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        RefreshEstimatedRemainingUpgradeBudget(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         EvaluateEnterpriseFocus(ctx, obs, previewState);
                         EvaluateConsumptionExpectation(ctx, obs, previewState);
@@ -287,6 +291,7 @@ namespace YC.AI.Strategic
                     case StrategicTriggerNode.T5_ConditionInvalidated:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        RefreshEstimatedRemainingUpgradeBudget(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         HandleT5StyleInvalidation(ctx, obs, previewState);
                         EvaluateTempoVariationPlan(ctx, obs, previewState);
@@ -300,6 +305,7 @@ namespace YC.AI.Strategic
                     case StrategicTriggerNode.T6_EndgameTransition:
                         EvaluatePublicCardTracker(ctx, obs, previewState);
                         EvaluateEntrepreneurPlan(ctx, obs, previewState);
+                        RefreshEstimatedRemainingUpgradeBudget(ctx, obs, previewState);
                         EvaluateOverflowActionPlan(ctx, obs, previewState);
                         ActivateT6EndgameTransition(ctx, obs);
                         EvaluateCityStyleBoardPlan(ctx, obs, previewState);
@@ -1312,7 +1318,200 @@ namespace YC.AI.Strategic
                 plan.AcceleratorTargetLevel = bestAccelLevel;
             }
 
+            EstimateRemainingUpgradeBudget(plan, obs, previewState, states);
             ctx.EnterpriseFocus = plan;
+        }
+
+        private void RefreshEstimatedRemainingUpgradeBudget(StrategicContext ctx, BotObservation obs, GameState previewState)
+        {
+            if (ctx == null || obs?.View == null) return;
+            var states = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(obs.View, obs.SeatPlayerId);
+            if (ctx.EnterpriseFocus == null)
+                ctx.EnterpriseFocus = new EnterpriseFocusPlan();
+            EstimateRemainingUpgradeBudget(ctx.EnterpriseFocus, obs, previewState, states);
+        }
+
+        private void EstimateRemainingUpgradeBudget(
+            EnterpriseFocusPlan plan,
+            BotObservation obs,
+            GameState previewState,
+            IReadOnlyList<EnterpriseSeatState> enterpriseStates)
+        {
+            if (plan == null || obs?.View == null) return;
+            var view = obs.View;
+            int playerId = obs.SeatPlayerId;
+            int round = Math.Max(1, obs.Round);
+            var phase = obs.Phase;
+            var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+
+            // 1. 规则固定里程碑（红区开启全员 +1 升级）与对手全员升级保守溢出
+            var ftBudget = ActiveProfile?.Profile?.FormulaTuning;
+            double oppSpillRate = Math.Max(0.0, ftBudget?.EnterpriseOppSpilloverRate ?? 0.18);
+            double budgetScale = Math.Max(0.20, ftBudget?.EnterpriseUpgradeBudgetScale ?? 1.00);
+            int playerCount = Math.Max(2, view.Players?.Count ?? 4);
+            int openRound = playerCount == 4 ? 4 : (playerCount == 3 ? 5 : 6);
+            double ruleAndSpill = 0.0;
+            if (round < openRound)
+            {
+                ruleAndSpill += 1.0;
+            }
+            if (round < 8)
+            {
+                // 同桌其余玩家可能打出全员升级（如玛恩纳战略）的保守期望，随剩余回合自然归零
+                ruleAndSpill += (playerCount - 1) * oppSpillRate * Math.Max(0, 8 - round) / 7.0;
+            }
+
+            // 2. 本人已知角色牌组（手牌 / 盖牌 / 弃牌 / 持续区）循环升级期望
+            double fromChars = 0.0;
+            double specialTriggerExpected = 0.0;
+            if (view.ItemZones?.Zones != null && view.ItemZones.Items != null)
+            {
+                var handZones = new HashSet<string>(StringComparer.Ordinal);
+                var coveredZones = new HashSet<string>(StringComparer.Ordinal);
+                var discardZones = new HashSet<string>(StringComparer.Ordinal);
+                var persistZones = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var z in view.ItemZones.Zones)
+                {
+                    if (z?.Zone == null || z.Zone.OwnerPlayerId != playerId) continue;
+                    string loc = z.Zone.LocalZoneId ?? string.Empty;
+                    string tpl = z.Zone.TemplateId ?? string.Empty;
+                    if (tpl == "core.zone.character_hand" || loc == "hand" || loc == "character_hand") handZones.Add(z.Zone.ZoneId);
+                    else if (tpl == "core.zone.character_covered" || loc == "character_covered") coveredZones.Add(z.Zone.ZoneId);
+                    else if (tpl == "core.zone.character_discard" || loc == "discard" || loc == "character_discard") discardZones.Add(z.Zone.ZoneId);
+                    else if (tpl == "core.zone.character_persistent" || loc == "persistent") persistZones.Add(z.Zone.ZoneId);
+                }
+
+                var handDefs = new List<string>();
+                var handItems = new List<(string ItemId, string DefId)>();
+                var coveredItems = new List<(string ItemId, string DefId)>();
+                var discardItems = new List<(string ItemId, string DefId)>();
+                var persistItems = new List<(string ItemId, string DefId)>();
+                foreach (var it in view.ItemZones.Items)
+                {
+                    if (it == null || string.IsNullOrEmpty(it.DefinitionId)) continue;
+                    if (handZones.Contains(it.ZoneId)) handItems.Add((it.ItemId, it.DefinitionId));
+                    else if (coveredZones.Contains(it.ZoneId)) coveredItems.Add((it.ItemId, it.DefinitionId));
+                    else if (discardZones.Contains(it.ZoneId)) discardItems.Add((it.ItemId, it.DefinitionId));
+                    else if (persistZones.Contains(it.ZoneId)) persistItems.Add((it.ItemId, it.DefinitionId));
+                }
+
+                int remFutureCovers = Math.Max(0, 8 - round) + (phase <= GamePhase.CharacterCover ? 1 : 0);
+                int handCnt = handItems.Count;
+                int totalCycle = Math.Max(1, handCnt + discardItems.Count + coveredItems.Count);
+                double extraAfterHand = Math.Max(0.0, remFutureCovers - handCnt);
+                double pHandPlay = Math.Min(1.0, remFutureCovers / (double)Math.Max(1, handCnt))
+                                 + (extraAfterHand > 0.0 ? Math.Min(1.2, extraAfterHand / totalCycle) : 0.0);
+                double pDiscardPlay = extraAfterHand > 0.0 ? Math.Min(1.5, extraAfterHand / totalCycle) : 0.0;
+
+                double ExpectedCardUpgrade(string itemId, string defId, out bool hasSpecTrig)
+                {
+                    capabilityInspector.InspectCharacterUpgradePotential(
+                        previewState, view, playerId, defId,
+                        out int sUpg, out int tUpg, out _, out _, out hasSpecTrig,
+                        cardInstanceId: itemId ?? string.Empty);
+                    if (sUpg <= 0 && tUpg <= 0) return 0.0;
+                    if (sUpg > 0 && tUpg > 0) return 0.5 * (sUpg + tUpg) * 0.92;
+                    return Math.Max(sUpg, tUpg) * 0.72;
+                }
+
+                foreach (var cov in coveredItems)
+                {
+                    double cardUpg = ExpectedCardUpgrade(cov.ItemId, cov.DefId, out bool hasTrig);
+                    bool canUseNow = phase <= GamePhase.ActionRound2 &&
+                                     (view.Characters?.Any(c => c != null && string.Equals(c.ItemId, cov.ItemId, StringComparison.Ordinal) && c.CanUse) ?? false);
+                    double plays = (canUseNow ? 1.0 : 0.0) + pDiscardPlay;
+                    fromChars += cardUpg * plays;
+                    if (hasTrig) specialTriggerExpected += plays;
+                }
+                for (int i = 0; i < handItems.Count; i++)
+                {
+                    double cardUpg = ExpectedCardUpgrade(handItems[i].ItemId, handItems[i].DefId, out bool hasTrig);
+                    fromChars += cardUpg * pHandPlay;
+                    if (hasTrig) specialTriggerExpected += pHandPlay;
+                }
+                for (int i = 0; i < discardItems.Count; i++)
+                {
+                    double cardUpg = ExpectedCardUpgrade(discardItems[i].ItemId, discardItems[i].DefId, out bool hasTrig);
+                    fromChars += cardUpg * pDiscardPlay;
+                    if (hasTrig) specialTriggerExpected += pDiscardPlay;
+                }
+                for (int i = 0; i < persistItems.Count; i++)
+                {
+                    capabilityInspector.InspectCharacterUpgradePotential(
+                        previewState, view, playerId, persistItems[i].DefId,
+                        out _, out _, out int pUpg, out _, out bool hasTrig,
+                        cardInstanceId: persistItems[i].ItemId ?? string.Empty);
+                    int remCleanups = Math.Max(0, 9 - round) - (phase > GamePhase.Cleanup ? 1 : 0);
+                    if (pUpg > 0 && remCleanups > 0)
+                        fromChars += pUpg * remCleanups * 0.60;
+                    if (hasTrig && remCleanups > 0)
+                        specialTriggerExpected += remCleanups * 0.50;
+                }
+            }
+
+            // 3. 已宣告城市样式剩余升级次数 + 已解锁升级类企业特效（如罗德岛 L1 / 岩蹄 L2）
+            double fromStylesAndSpecials = 0.0;
+            if (self?.DeclaredCityStyles != null)
+            {
+                int remActionRounds = Math.Max(0, 8 - round) * 2 + (phase <= GamePhase.ActionRound1 ? 2 : (phase == GamePhase.ActionRound2 ? 1 : 0));
+                foreach (var st in self.DeclaredCityStyles)
+                {
+                    if (st == null || st.RemainingSpecialActionUses <= 0 || string.IsNullOrEmpty(st.CityStyleId)) continue;
+                    int styleUpg = capabilityInspector.EstimateCityStyleSpecialUpgrades(previewState, view, playerId, st.CityStyleId);
+                    if (styleUpg > 0)
+                    {
+                        int usable = Math.Min(st.RemainingSpecialActionUses, Math.Max(0, remActionRounds));
+                        fromStylesAndSpecials += styleUpg * usable * 0.85;
+                    }
+                }
+            }
+
+            if (enterpriseStates != null && effectRegistry != null && previewState != null && specialTriggerExpected > 0.0)
+            {
+                int maxUnlockedUpgSpecial = 0;
+                for (int i = 0; i < enterpriseStates.Count; i++)
+                {
+                    var est = enterpriseStates[i];
+                    if (est.Level <= 0) continue;
+                    var entDef = effectRegistry.EnterpriseDefinitions?.FindEnterprise(est.DefId);
+                    if (entDef?.Levels == null) continue;
+                    for (int lv = 1; lv <= est.Level && lv <= 5; lv++)
+                    {
+                        var lvDef = entDef.Levels.FirstOrDefault(x => x != null && x.Level == lv);
+                        if (lvDef == null || !string.Equals(lvDef.Kind, "special", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(lvDef.AbilityId))
+                            continue;
+                        if (effectRegistry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, est.ItemId ?? string.Empty, lvDef.AbilityId, out var sSpecs))
+                        {
+                            int u = ContentCapabilityInspector.CountEnterpriseUpgradesInSpecs(sSpecs, out _, playerId);
+                            if (u > maxUnlockedUpgSpecial) maxUnlockedUpgSpecial = u;
+                        }
+                    }
+                }
+                if (maxUnlockedUpgSpecial > 0)
+                {
+                    fromStylesAndSpecials += maxUnlockedUpgSpecial * Math.Min(specialTriggerExpected * 0.45, Math.Max(0, 8 - round) * 0.70);
+                }
+            }
+
+            // 4. 企业家模式可见能力/回合卡的升级能力估算
+            if (view.Entrepreneurs?.Players != null && effectRegistry != null && previewState != null)
+            {
+                var epView = view.Entrepreneurs.Players.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+                if (epView != null && !string.IsNullOrEmpty(epView.DefinitionId))
+                {
+                    int entDefUpg = capabilityInspector.EstimateCityStyleSpecialUpgrades(previewState, view, playerId, epView.DefinitionId);
+                    if (entDefUpg > 0 && round < 8)
+                    {
+                        fromStylesAndSpecials += Math.Min(2.5, entDefUpg * Math.Max(0, 8 - round) * 0.25);
+                    }
+                }
+            }
+
+            plan.UpgradeBudgetFromCharacters = Math.Round(fromChars, 2);
+            plan.UpgradeBudgetFromStylesAndSpecials = Math.Round(fromStylesAndSpecials, 2);
+            plan.UpgradeBudgetFromRuleAndSpillover = Math.Round(ruleAndSpill, 2);
+            plan.EstimatedRemainingUpgrades = Math.Round(
+                Math.Max(0.0, Math.Min(20.0, (fromChars + fromStylesAndSpecials + ruleAndSpill) * budgetScale)), 2);
         }
 
         private double EstimateOperatorDispatchForRound(int estRound)
@@ -2122,10 +2321,13 @@ namespace YC.AI.Strategic
                 }
             }
 
-            // 以当前基础边际行动值为基准，再检查己方已激活的可重复特殊行动（排除 1 换 1 主行动外壳）
+            // 以当前基础边际行动值为基准，同步派生统一的边际亏动价值，再检查己方已激活的可重复特殊行动（排除 1 换 1 主行动外壳）
+            double lostActionMult = Math.Max(0.85, Math.Min(1.50, ActiveProfile?.Profile?.FormulaTuning?.LostActionValueMultiplier ?? 1.08));
+            double baseMarginal = Math.Min(22.0, Math.Max(0.0, bestVal));
             ctx.OverflowAction = new OverflowActionPlan
             {
-                MarginalActionValue = Math.Min(22.0, Math.Max(0.0, bestVal)),
+                MarginalActionValue = baseMarginal,
+                LostActionValue = Math.Min(28.0, baseMarginal * lostActionMult),
                 BestOverflowPurpose = bestPurpose
             };
 
@@ -2156,7 +2358,9 @@ namespace YC.AI.Strategic
                     {
                         double baseUpg = ActiveProfile.EvaluateDelta(new AssetDelta { EnterpriseUpgradeCount = 1 }, round, false).TotalValue;
                         double prog = entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
-                            previewState, view, self.PlayerId, entStates, ActiveProfile, 1, curOverflow, hasOfficeSynergy);
+                            previewState, view, self.PlayerId, entStates, ActiveProfile, 1, curOverflow, hasOfficeSynergy,
+                            estimatedRemainingUpgrades: ctx.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0,
+                            isExtraAcquisition: false);
                         spVal = (baseUpg + prog) * 0.85;
                     }
                     else if (isEntSpecial)
@@ -2188,7 +2392,9 @@ namespace YC.AI.Strategic
                         {
                             net += entFacValuation.EvaluateBestEnterpriseUpgradeProgressionDelta(
                                 previewState, view, self.PlayerId, entStates, ActiveProfile, combined.SelfDelta.EnterpriseUpgradeCount,
-                                curOverflow, hasOfficeSynergy);
+                                curOverflow, hasOfficeSynergy,
+                                estimatedRemainingUpgrades: ctx.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0,
+                                isExtraAcquisition: false);
                         }
                         if (combined.SelfDelta.EnterpriseSpecialCount > 0)
                         {
@@ -2209,7 +2415,9 @@ namespace YC.AI.Strategic
                     }
                 }
 
-                ctx.OverflowAction.MarginalActionValue = Math.Min(22.0, Math.Max(0.0, bestVal));
+                double finalMarginal = Math.Min(22.0, Math.Max(0.0, bestVal));
+                ctx.OverflowAction.MarginalActionValue = finalMarginal;
+                ctx.OverflowAction.LostActionValue = Math.Min(28.0, finalMarginal * lostActionMult);
                 ctx.OverflowAction.BestOverflowPurpose = bestPurpose;
             }
         }

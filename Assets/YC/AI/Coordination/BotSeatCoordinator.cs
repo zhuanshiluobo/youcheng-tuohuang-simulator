@@ -42,6 +42,7 @@ namespace YC.AI.Coordination
         public Dictionary<string, int> TurnCandidateInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public Dictionary<string, int> TurnCandidateRejectCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public Dictionary<string, int> InteractionInsertionInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        public Dictionary<string, int> AllocationConfirmInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public bool TurnMoveCityCostRejected;
     }
 
@@ -167,6 +168,7 @@ namespace YC.AI.Coordination
                 runtime.TurnCandidateInvokeCounts.Clear();
                 runtime.TurnCandidateRejectCounts.Clear();
                 runtime.InteractionInsertionInvokeCounts.Clear();
+                runtime.AllocationConfirmInvokeCounts.Clear();
                 runtime.TurnMoveCityCostRejected = false;
                 runtime.LastTurnBucketKey = string.Empty;
             }
@@ -181,6 +183,7 @@ namespace YC.AI.Coordination
                 runtime.TurnCandidateInvokeCounts.Clear();
                 runtime.TurnCandidateRejectCounts.Clear();
                 runtime.InteractionInsertionInvokeCounts.Clear();
+                runtime.AllocationConfirmInvokeCounts.Clear();
                 runtime.TurnMoveCityCostRejected = false;
             }
 
@@ -271,6 +274,21 @@ namespace YC.AI.Coordination
                     r.PromptParameters?.Properties?.Any(p => p.Name == "canPay" && p.Value?.Kind == NormalizedValueKind.Boolean && !p.Value.BooleanValue) == true &&
                     r.PromptParameters?.Properties?.Any(p => p.Name == "canSubstitute" && p.Value?.Kind == NormalizedValueKind.Boolean && p.Value.BooleanValue) == true);
                 int maxInsertionCount = hasUnpayableSubstitutablePayment ? 3 : 1;
+                var allocNoProgressRequests = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var req in observation.OpenRequests)
+                {
+                    if (req == null || !string.Equals(req.Kind, YC.Domain.Effects.AllocationEffects.InteractionType, StringComparison.Ordinal))
+                        continue;
+                    var allowEndVal = req.PromptParameters?.Properties?.FirstOrDefault(p => p.Name == "allowEndAction")?.Value;
+                    if (allowEndVal?.Kind != NormalizedValueKind.Boolean || !allowEndVal.BooleanValue)
+                        continue;
+                    string allocKey = BuildAllocationConfirmKey(req, playerProjectedView);
+                    if (runtime.AllocationConfirmInvokeCounts.TryGetValue(allocKey, out int confirmCnt) && confirmCnt >= 1 &&
+                        candidates.Any(cand => cand != null && cand.RequestId == req.InteractionId && IsAllocationEndActionCandidate(cand)))
+                    {
+                        allocNoProgressRequests.Add(req.InteractionId);
+                    }
+                }
                 selectable = new List<BotCandidate>(candidates.Count);
                 for (int i = 0; i < candidates.Count; i++)
                 {
@@ -291,6 +309,11 @@ namespace YC.AI.Coordination
                         cnt >= maxInsertionCount)
                     {
                         exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "guard:insertion_limit" });
+                        continue;
+                    }
+                    if (allocNoProgressRequests.Contains(c.RequestId) && !IsAllocationEndActionCandidate(c))
+                    {
+                        exclusions.Add(new CandidateExclusionRecord { CandidateId = c.CandidateId, Reason = "guard:allocation_no_progress_loop" });
                         continue;
                     }
                     selectable.Add(c);
@@ -429,6 +452,17 @@ namespace YC.AI.Coordination
                     runtime.InteractionInsertionInvokeCounts.TryGetValue(insKey, out int prev);
                     runtime.InteractionInsertionInvokeCounts[insKey] = prev + 1;
                 }
+                else if (string.Equals(selected.RequestKind, YC.Domain.Effects.AllocationEffects.InteractionType, StringComparison.Ordinal) &&
+                         !IsAllocationEndActionCandidate(selected))
+                {
+                    var allocReq = observation.OpenRequests.FirstOrDefault(r => r != null && r.InteractionId == selected.RequestId);
+                    if (allocReq != null)
+                    {
+                        string allocKey = BuildAllocationConfirmKey(allocReq, observation.View);
+                        runtime.AllocationConfirmInvokeCounts.TryGetValue(allocKey, out int prev);
+                        runtime.AllocationConfirmInvokeCounts[allocKey] = prev + 1;
+                    }
+                }
                 UpdateOperationIntentAfterCommit(runtime.OperationIntent, observation, selected, prepared.MintedCommand?.CommandId);
                 traceRecorder?.Record(prepared.Decision);
                 return;
@@ -566,6 +600,45 @@ namespace YC.AI.Coordination
                 }
             }
             return id;
+        }
+
+        private static string BuildAllocationConfirmKey(InteractionView request, GameStateView view = null)
+        {
+            long totalExec = 0;
+            long remainingExec = -1;
+            var props = request?.PromptParameters?.Properties;
+            if (props != null)
+            {
+                var totalVal = props.FirstOrDefault(p => p.Name == "totalExecutions")?.Value;
+                if (totalVal?.Kind == NormalizedValueKind.Integer)
+                    totalExec = totalVal.IntegerValue;
+                var remVal = props.FirstOrDefault(p => p.Name == "remainingExecutions")?.Value;
+                var execVal = props.FirstOrDefault(p => p.Name == "executedExecutions")?.Value;
+                if (remVal?.Kind == NormalizedValueKind.Integer)
+                    remainingExec = remVal.IntegerValue;
+                else if (execVal?.Kind == NormalizedValueKind.Integer)
+                    remainingExec = Math.Max(0L, totalExec - execVal.IntegerValue);
+            }
+            string ownerId = request?.OwnerEffectId ?? string.Empty;
+            string rootId = !string.IsNullOrEmpty(ownerId) && view != null
+                ? CurrentOperationIntent.ResolveRootEffectId(view, ownerId)
+                : ownerId;
+            // 对候选集合按字典序规范化签名，防止同集合重排绕过防循环断路器
+            string candSig = request?.CandidateIds != null && request.CandidateIds.Count > 0
+                ? string.Join(",", request.CandidateIds.Where(id => !string.IsNullOrEmpty(id)).OrderBy(id => id, StringComparer.Ordinal))
+                : string.Empty;
+            return $"{request?.Kind ?? string.Empty}|{rootId}|{ownerId}|{totalExec}|{remainingExec}|{candSig}";
+        }
+
+        private static bool IsAllocationEndActionCandidate(BotCandidate candidate)
+        {
+            if (candidate?.Command?.Parameters == null) return false;
+            if (!candidate.Command.Parameters.TryGetValue(YC.Domain.Effects.AllocationSequenceAnswerJson.Parameter, out string json) ||
+                string.IsNullOrEmpty(json))
+            {
+                return false;
+            }
+            return json.IndexOf("\"submitKind\":\"end_action\"", StringComparison.Ordinal) >= 0;
         }
 
         private static bool IsMainWindowCandidateRejected(BotSeatRuntime runtime, BotObservation observation, string candidateId)
