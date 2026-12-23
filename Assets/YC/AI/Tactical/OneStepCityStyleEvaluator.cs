@@ -244,7 +244,7 @@ namespace YC.AI.Tactical
 
                 if (afterFit > beforeFit)
                 {
-                    double scoreTilt = ft.StyleScoreTiltBase + Math.Min(1.25, styleDef.Score * ft.StyleScoreTiltSlope);
+                    double scoreTilt = ft.StyleScoreTiltBase + Math.Min(ft.StyleScoreTiltCap, styleDef.Score * ft.StyleScoreTiltSlope);
                     result.BestGapReduction = Math.Max(result.BestGapReduction, afterFit - beforeFit);
                     result.BonusScore = Math.Max(result.BonusScore, (afterFit - beforeFit) * ft.StyleGapBaseUnit * scoreTilt * styleWeight);
                 }
@@ -284,7 +284,7 @@ namespace YC.AI.Tactical
                 }
                 if (boardPlan.ProtectBoardFromSmallConsume && primaryFitDrop > 0)
                 {
-                    result.BonusScore -= primaryFitDrop * 8.0;
+                    result.BonusScore -= primaryFitDrop * ft.StylePrimaryFitDropPenalty;
                 }
 
                 if (boardPlan.AdjacencyReserveSlots != null && boardPlan.AdjacencyReserveSlots.Contains(slotIndex))
@@ -294,7 +294,7 @@ namespace YC.AI.Tactical
                         string.Equals(addedDef.EffectId, FacilityCardEffectIds.GainGoldPerCoreAdjacentFacility, StringComparison.Ordinal) ||
                         string.Equals(addedDef.EffectId, FacilityCardEffectIds.SetupCoreCommandTower, StringComparison.Ordinal) ||
                         string.Equals(addedDef.EffectId, FacilityCardEffectIds.BuildExtensionHub, StringComparison.Ordinal);
-                    result.BonusScore += hasAdjSynergy ? 2.5 : -1.5;
+                    result.BonusScore += hasAdjSynergy ? ft.StyleAdjReserveSynergyBonus : -ft.StyleAdjReserveMismatchPenalty;
                 }
             }
 

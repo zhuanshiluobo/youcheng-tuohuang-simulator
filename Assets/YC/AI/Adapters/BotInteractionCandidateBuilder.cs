@@ -329,7 +329,8 @@ namespace YC.AI.Adapters
                     var entPlan = ctx.StrategicContext?.EntrepreneurPlan;
                     if (entPlan != null && entPlan.HasPrestigeEngine && summary.SelfDelta.Score > 0)
                     {
-                        if (entPlan.HoldPrestigeForDiscount) summary.MechanismScoreBonus -= 22.0;
+                        var ftPr = vp.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                        if (entPlan.HoldPrestigeForDiscount) summary.MechanismScoreBonus -= ftPr.EntrepreneurHoldPrestigePenalty;
                         else if (entPlan.HasPrestigeDiscount || ctx.Round >= 7) summary.MechanismScoreBonus += entPlan.HasPrestigeDiscount ? 8.0 : 4.0;
                     }
                     if (entPlan != null && entPlan.HasRemovalStorageEngine && entPlan.StoredRemovalTokenCount >= 3)
@@ -956,8 +957,9 @@ namespace YC.AI.Adapters
                         EnrichSingleChoiceSummary(ctx, request, itemCid, itemDef, tmp);
                         if (entFeaturesByCid != null && !string.IsNullOrEmpty(itemDef))
                         {
+                            double dispUnitT1 = ctx.ValueProfile.GetEffectValue("operator.dispatch", 1);
                             entFeaturesByCid[itemCid] = ctx.CapabilityInspector.InspectEnterprise(
-                                ctx.PreviewStateOrNull, view, playerId, 1, itemCid, itemDef, 0, ctx.ValueProfile, 10.0);
+                                ctx.PreviewStateOrNull, view, playerId, 1, itemCid, itemDef, 0, ctx.ValueProfile, dispUnitT1);
                         }
                         double itemVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(tmp, ctx.ValueProfile, view, playerId, ctx.Round);
                         itemSummaries[itemCid] = tmp;
@@ -1197,7 +1199,7 @@ namespace YC.AI.Adapters
                     !string.Equals(targetItem.TypeId, "core.player_marker", StringComparison.Ordinal) &&
                     CandidateEvaluationContext.BuiltInItemTypes.HasOperationProfile(targetItem.TypeId, "core.influence_cube"))
                 {
-                    summary.MechanismScoreBonus += 14.0;
+                    summary.MechanismScoreBonus += (vp.Profile?.FormulaTuning?.EntrepreneurGangRecycleBonus ?? 14.0);
                     summary.CoverageLevel = ValuationCoverageLevel.Full;
                     summary.CoverageGaps.Clear();
                     return;
@@ -1360,14 +1362,14 @@ namespace YC.AI.Adapters
                     if (alreadyOwnedUnique)
                     {
                         // 自己已建过的唯一建筑自己无法再建：优先淘汰，既腾出市场格又卡对手
-                        retireScore = 14.0 + Math.Max(0, facDef.Score) * 3.0;
+                        retireScore = ftRet.SupplyRetireOwnedUniqueBase + Math.Max(0, facDef.Score) * 3.0;
                     }
                     else
                     {
                         // 自己越不想买（负净值/0分负分滞销卡），淘汰优先级越高；高直分好房保留在市场供购买
                         retireScore = -selfIntrinsicValue;
                         if (facDef.Score <= 0 && entryVal < 10.0)
-                            retireScore += 8.0;
+                            retireScore += ftRet.SupplyRetireWeakZeroVpBonus;
                     }
 
                     summary.MechanismScoreBonus = retireScore;
@@ -1402,7 +1404,7 @@ namespace YC.AI.Adapters
                     {
                         var feat = ctx.CapabilityInspector.ClassifyFacility(ctx.PreviewStateOrNull, view, playerId, ctx.Round, facDef.FacilityId, vp, out _);
                         // 万能可退环境设施拆除本身腾槽且得返还
-                        summary.MechanismScoreBonus = feat.IsWildcardRetirable ? 6.0 : -facVal;
+                        summary.MechanismScoreBonus = feat.IsWildcardRetirable ? (vp.Profile?.FormulaTuning?.WildcardPanelRetireBonus ?? 6.0) : -facVal;
                     }
                     else
                     {
@@ -1762,7 +1764,7 @@ namespace YC.AI.Adapters
                 else if (!facDef.HasEntryEffect && !facFeat.IsWildcardRetirable)
                 {
                     if (facDef.Score < 0)
-                        summary.MechanismScoreBonus -= 10.0;
+                        summary.MechanismScoreBonus -= ftFac.NegativeVpFacilityPenalty;
                     if (occupiedNow >= 4)
                     {
                         var bestSlotCheck = ctx.StyleEvaluator.EvaluateBestSlotForFacility(
@@ -1779,7 +1781,7 @@ namespace YC.AI.Adapters
 
                 if (consFac != null && consFac.ScoreConversionBoost > 0.0 && facDef.Score >= (ctx.Round >= 7 ? 1 : 2))
                 {
-                    summary.MechanismScoreBonus += consFac.ScoreConversionBoost * (payingWithGold ? 0.70 : 0.55);
+                    summary.MechanismScoreBonus += consFac.ScoreConversionBoost * (payingWithGold ? ftFac.BuildScoreConvPrimaryMult : ftFac.BuildScoreConvSecondaryMult);
                 }
                 if (payingWithGold && facDef.GoldVoucherCost > 0 && (facDef.Score >= 1 || facDef.HasEntryEffect))
                 {
@@ -1794,14 +1796,14 @@ namespace YC.AI.Adapters
                     if (excessPortion > 0)
                     {
                         double expGoldRatio = ctx.Round >= 8
-                            ? 0.88
+                            ? ftFac.ExcessGoldRatioR8
                             : ctx.Round == 7
-                                ? 0.68
+                                ? ftFac.ExcessGoldRatioR7
                                 : ctx.Round == 6
-                                    ? 0.52
+                                    ? ftFac.ExcessGoldRatioR6
                                     : Math.Min(0.50, (curGold - effectiveReserve) / 36.0);
                         if (facDef.Score <= 0)
-                            expGoldRatio *= 0.45;
+                            expGoldRatio *= ftFac.ExcessGoldZeroVpDiscount;
                         double effGoldUnit = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
                         summary.MechanismScoreBonus += excessPortion * effGoldUnit * expGoldRatio * ftFac.ExcessGoldBuildLiquidationScale;
                     }
@@ -1893,13 +1895,14 @@ namespace YC.AI.Adapters
             var focus = ctx.StrategicContext?.EnterpriseFocus;
             if (focus != null && !string.IsNullOrEmpty(entDefId))
             {
+                var ftUpg = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
                 // 仅在中前期预算充裕时给予温和的主副攻一致性微调；尾盘 R7-R8 由 DP 预算精确收割直分，绝不强压立即奖励
                 if (ctx.Round <= 6 && budgetIncludingThis > 1.5)
                 {
                     if (string.Equals(entDefId, focus.PrimaryEnterpriseDefId, StringComparison.Ordinal))
-                        score += 1.8;
+                        score += ftUpg.EnterpriseUpgradePrimaryFocusBonus;
                     else if (string.Equals(entDefId, focus.SecondaryEnterpriseDefId, StringComparison.Ordinal))
-                        score += 0.6;
+                        score += ftUpg.EnterpriseUpgradeSecondaryFocusBonus;
                 }
 
                 if (!string.IsNullOrEmpty(focus.OpeningAcceleratorDefId) &&
@@ -1910,7 +1913,7 @@ namespace YC.AI.Adapters
                     var allStates = ctx.GetPlayerEnterpriseStates();
                     if (allStates.Any(s => !string.Equals(s.DefId, entDefId, StringComparison.Ordinal) && s.Level < 5))
                     {
-                        double unlockBonus = focus.AcceleratorTargetLevel == 1 ? 8.5 : 5.0;
+                        double unlockBonus = focus.AcceleratorTargetLevel == 1 ? ftUpg.EnterpriseAccelLv1UnlockBonus : ftUpg.EnterpriseAccelLv2UnlockBonus;
                         if (ctx.HasEnterpriseSpecialTriggerInHandOrCovered())
                             unlockBonus += 7.0;
                         score += unlockBonus;
@@ -2890,7 +2893,7 @@ namespace YC.AI.Adapters
                         int deadRevenue = Math.Min(revenue, unspendableGold);
                         double effGoldPrice = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
                         // 超出剩余回合最大可消费上限的终局溢出金券实际价值为 0，扣除其虚高账面估值，杜绝 R8 倾销计分矿产换 100+ 废金券
-                        saleLiqBonus -= deadRevenue * effGoldPrice * 1.05;
+                        saleLiqBonus -= deadRevenue * effGoldPrice * (ft?.SaleDeadGoldMult ?? 1.05);
                     }
                     if (cons != null && cons.ExcessBasicLiquidationPressure > 0.1 && p == 0 && (o + s + i) > 0 && unspendableGold == 0)
                     {
@@ -3415,7 +3418,8 @@ namespace YC.AI.Adapters
                             else
                             {
                                 int dist = rew.Level - curLevel;
-                                w = dist == 1 ? 1.00 : dist == 2 ? 0.68 : dist == 3 ? 0.45 : 0.30;
+                                var ftDept = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                                w = dist == 1 ? 1.00 : dist == 2 ? ftDept.RhineDeptRank2Discount : dist == 3 ? ftDept.RhineDeptRank3Discount : 0.30;
                             }
                             totalRewardScore += rv * w;
                         }

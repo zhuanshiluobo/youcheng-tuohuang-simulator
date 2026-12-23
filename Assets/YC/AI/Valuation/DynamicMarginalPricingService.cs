@@ -333,9 +333,10 @@ namespace YC.AI.Valuation
             }
 
             // 3. 红区前中期源石碎刚需 & 供应区高价值设施差 1~2 矿凑齐的缺口溢价
+            var ftUnit = vp?.Profile?.FormulaTuning;
             if (curve.HasEarlyShardScarcity && u <= 2 && round <= 6)
             {
-                val = Math.Max(val, baseUnit + 1.15);
+                val = Math.Max(val, baseUnit + (ftUnit?.EarlyShardScarcityUnitPremium ?? 1.15));
             }
             if (curve.NearDeficitTarget > 0 && u <= curve.NearDeficitTarget && curve.NearDeficitBoost > 0.0 && round <= 7)
             {
@@ -346,7 +347,7 @@ namespace YC.AI.Valuation
             if (u > curve.SaturationCap)
             {
                 int excess = u - curve.SaturationCap;
-                double decay = Math.Exp(-0.30 * excess);
+                double decay = Math.Exp(-(ftUnit?.InventoryOverflowDecayRate ?? 0.30) * excess);
                 if (val > curve.AvgEndgameUnitValue)
                 {
                     val = curve.AvgEndgameUnitValue + (val - curve.AvgEndgameUnitValue) * decay;
@@ -386,17 +387,21 @@ namespace YC.AI.Valuation
                     }
                     else if (RemainingMainActionsInRound == 1)
                     {
-                        wEnd = u <= curve.TotalOutletCap ? 0.15 : 0.78;
+                        wEnd = u <= curve.TotalOutletCap
+                            ? (ftUnit?.EndgameStepWeightR8OneActInOutlet ?? 0.15)
+                            : (ftUnit?.EndgameStepWeightR8OneActExcess ?? 0.78);
                     }
                     else
                     {
-                        wEnd = u <= curve.TotalOutletCap ? 0.10 : 0.50;
+                        wEnd = u <= curve.TotalOutletCap
+                            ? (ftUnit?.EndgameStepWeightR8TwoActInOutlet ?? 0.10)
+                            : (ftUnit?.EndgameStepWeightR8TwoActExcess ?? 0.50);
                     }
                 }
                 else // round == 7
                 {
                     if (u > curve.TotalOutletCap + 2)
-                        wEnd = 0.28;
+                        wEnd = ftUnit?.EndgameStepWeightR7Excess ?? 0.28;
                 }
 
                 if (wEnd > 0.0)
@@ -676,7 +681,12 @@ namespace YC.AI.Valuation
 
                             if (observesRemove)
                             {
-                                double remBonus = placeVal * 0.52;
+                                var ftRem = staticVp.Profile?.FormulaTuning;
+                                double baseR = ftRem?.RemoveOwnObserverBaseRatio ?? 0.52;
+                                double oddR = ftRem?.RemoveOwnObserverOddPairRatio ?? 0.65;
+                                double r8EmptyR = ftRem?.RemoveOwnObserverR8EmptyRatio ?? 0.40;
+                                double clnNetR = ftRem?.RemoveOwnObserverCleanupNetRatio ?? 0.55;
+                                double remBonus = placeVal * baseR;
                                 if (clnSpecs != null && clnSpecs.Count > 0 && specAnalyzer != null)
                                 {
                                     var clnSum = specAnalyzer.AnalyzeSpecs(clnSpecs, view, playerId, r, staticVp, isCleanupContext: true,
@@ -685,17 +695,17 @@ namespace YC.AI.Valuation
                                     if (clnSum.SelfDelta.PlaceInfluenceCount > 0)
                                     {
                                         // 双标换 1 部署：奇数库存时下一枚立即凑成一对在当回合收尾兑现，边际价值更高
-                                        double pairFactor = (storedCount % 2 == 1) ? 0.65 : (r >= 8 && storedCount == 0 ? 0.40 : 0.52);
+                                        double pairFactor = (storedCount % 2 == 1) ? oddR : (r >= 8 && storedCount == 0 ? r8EmptyR : baseR);
                                         remBonus = Math.Max(remBonus, placeVal * pairFactor);
                                     }
                                     else if (clnVal > 0.0)
                                     {
-                                        remBonus = Math.Max(remBonus, Math.Min(placeVal, clnVal * 0.55));
+                                        remBonus = Math.Max(remBonus, Math.Min(placeVal, clnVal * clnNetR));
                                     }
                                 }
                                 else if (storedCount % 2 == 1)
                                 {
-                                    remBonus = placeVal * 0.65;
+                                    remBonus = placeVal * oddR;
                                 }
                                 plan.ActiveRemoveOwnTriggerBonusPerUse += remBonus;
                             }
@@ -738,7 +748,8 @@ namespace YC.AI.Valuation
                                  d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceReplaced)))
                             {
                                 bool isGangLoop = d.AllowedOperations != null && d.AllowedOperations.Any(op => op != null && op.Contains("gang_marker"));
-                                double entRemBonus = isGangLoop ? placeVal * 0.85 : Math.Max(4.8, placeVal * 0.48);
+                                double abRemR = staticVp.Profile?.FormulaTuning?.RemoveOwnAbilityObserverRatio ?? 0.48;
+                                double entRemBonus = isGangLoop ? placeVal * 0.85 : Math.Max(4.8, placeVal * abRemR);
                                 plan.ActiveRemoveOwnTriggerBonusPerUse = Math.Max(plan.ActiveRemoveOwnTriggerBonusPerUse, entRemBonus);
                             }
 
@@ -789,11 +800,12 @@ namespace YC.AI.Valuation
                             continue;
                         }
                         bool unlocked = lv <= st.Level;
-                        double disc = unlocked ? 1.0 : 0.60;
+                        var ftEntOut = staticVp.Profile?.FormulaTuning;
+                        double disc = unlocked ? 1.0 : (ftEntOut?.NextLevelEnterpriseOutletDiscount ?? 0.60);
                         ExtractConditionOutletsFromSpecs(
                             entSpecs, lvDef.AbilityId, isCleanupOrQuick: false, self?.InfluenceSupply ?? 10,
                             view, playerId, r, staticVp, specAnalyzer, effectRegistry, previewState, overflowVal,
-                            actionCostDiscount: overflowVal * 0.30, discountMultiplier: disc, plan.ResourceOutlets, plan.StructuredOutlets);
+                            actionCostDiscount: overflowVal * (ftEntOut?.EnterpriseOutletActionCostRatio ?? 0.30), discountMultiplier: disc, plan.ResourceOutlets, plan.StructuredOutlets);
                     }
                 }
             }
@@ -833,15 +845,17 @@ namespace YC.AI.Valuation
                                 if (aSpecs != null && aSpecs.Count > 0) bodyList.AddRange(aSpecs);
                                 var bodySum = specAnalyzer.AnalyzeSpecs(bodyList, view, playerId, r, staticVp,
                                     effectRegistry: effectRegistry, previewState: previewState, ignoreCurrentAffordability: true, overflowActionValue: overflowVal, outerConsumesMainAction: true);
-                                double grossVal = EvaluatePositiveDeliverable(bodySum, staticVp, view, playerId, r, overflowVal) - overflowVal * 0.25;
+                                double styleActRatio = staticVp.Profile?.FormulaTuning?.CityStyleOutletActionCostRatio ?? 0.25;
+                                double grossVal = EvaluatePositiveDeliverable(bodySum, staticVp, view, playerId, r, overflowVal) - overflowVal * styleActRatio;
                                 AddOutletsFromCostDelta(act.ActionId, costSum.SelfDelta, grossVal, isCleanupOrQuick: false, 1.0, staticVp, r, plan.ResourceOutlets, plan.StructuredOutlets, bodySum?.SelfDelta);
                             }
                             else if (bSpecs != null && bSpecs.Count > 0)
                             {
+                                double styleActRatio = staticVp.Profile?.FormulaTuning?.CityStyleOutletActionCostRatio ?? 0.25;
                                 ExtractConditionOutletsFromSpecs(
                                     bSpecs, act.ActionId, isCleanupOrQuick: false, self?.InfluenceSupply ?? 10,
                                     view, playerId, r, staticVp, specAnalyzer, effectRegistry, previewState, overflowVal,
-                                    actionCostDiscount: overflowVal * 0.25, discountMultiplier: 1.0, plan.ResourceOutlets, plan.StructuredOutlets);
+                                    actionCostDiscount: overflowVal * styleActRatio, discountMultiplier: 1.0, plan.ResourceOutlets, plan.StructuredOutlets);
                             }
                         }
                     }
@@ -1110,13 +1124,14 @@ namespace YC.AI.Valuation
                     c.CleanupOrQuickOutletCap = cleanCap;
                 }
 
+                var ftCurve = staticVp.Profile?.FormulaTuning;
                 // 兼容第三层 ConsumptionExpectation 专项预留（例如牌库中的大额金券换分终结技）
                 if (kind == AssetValueKind.GoldVoucher && cons != null && cons.HasGoldToScoreOutlet && cons.GoldReserveTarget > c.TotalOutletCap)
                 {
                     int extraGoldCap = Math.Min(45, cons.GoldReserveTarget) - c.TotalOutletCap;
                     if (extraGoldCap > 0)
                     {
-                        double finisherFloor = Math.Max(0.85, staticVp.GetBaseUnitPrice(AssetValueKind.GoldVoucher) * 0.90);
+                        double finisherFloor = Math.Max(0.85, staticVp.GetBaseUnitPrice(AssetValueKind.GoldVoucher) * (ftCurve?.GoldFinisherReserveFloorRatio ?? 0.90));
                         c.TotalOutletCap += extraGoldCap;
                         c.OutletSpans.Add(new ResourceBracketSpan(c.TotalOutletCap, finisherFloor, false));
                     }
@@ -1125,13 +1140,15 @@ namespace YC.AI.Valuation
                 {
                     double baseU = staticVp.GetEffectiveUnitPrice(kind, round);
                     c.TotalOutletCap = Math.Min(12, strategicReserve);
-                    c.OutletSpans.Add(new ResourceBracketSpan(c.TotalOutletCap, baseU * 1.12, false));
+                    c.OutletSpans.Add(new ResourceBracketSpan(c.TotalOutletCap, baseU * (ftCurve?.StrategicBasicReserveFloorMult ?? 1.12), false));
                 }
 
                 if (nearTarget > 0)
                 {
                     c.NearDeficitTarget = nearTarget;
-                    c.NearDeficitBoost = subTokens > 0 ? 0.50 : 1.15;
+                    c.NearDeficitBoost = subTokens > 0
+                        ? (ftCurve?.NearFacilityDeficitBoostWithSub ?? 0.50)
+                        : (ftCurve?.NearFacilityDeficitBoost ?? 1.15);
                 }
                 if (kind == AssetValueKind.OriginiumShard && (boardPlan?.HasRedZoneShardDemand ?? false))
                 {
@@ -1141,12 +1158,14 @@ namespace YC.AI.Valuation
                 if (kind == AssetValueKind.GoldVoucher)
                 {
                     bool hasGoldOutlet = c.TotalOutletCap >= 12 || (cons?.HasGoldToScoreOutlet ?? false);
-                    int baseGoldSat = round <= 5 ? 26 : (round == 6 ? 20 : (round == 7 ? 14 : (remMainActions > 0 ? 12 : 4)));
+                    double gSatRaw = round <= 5 ? 26.0 : (round == 6 ? 20.0 : (round == 7 ? 14.0 : (remMainActions > 0 ? 12.0 : 4.0)));
+                    int baseGoldSat = Math.Max(2, (int)Math.Round(gSatRaw * (ftCurve?.GoldSaturationCapScale ?? 1.00)));
                     c.SaturationCap = hasGoldOutlet ? Math.Max(baseGoldSat, c.TotalOutletCap + 4) : Math.Max(c.TotalOutletCap + 2, baseGoldSat);
                 }
                 else
                 {
-                    int baseMinSat = round <= 4 ? 7 : (round <= 6 ? 6 : (remMainActions > 0 ? 5 : 3));
+                    double bSatRaw = round <= 4 ? 7.0 : (round <= 6 ? 6.0 : (remMainActions > 0 ? 5.0 : 3.0));
+                    int baseMinSat = Math.Max(2, (int)Math.Round(bSatRaw * (ftCurve?.BasicSaturationCapScale ?? 1.00)));
                     c.SaturationCap = Math.Max(c.TotalOutletCap + 2, baseMinSat);
                 }
 
@@ -1439,13 +1458,16 @@ namespace YC.AI.Valuation
                             });
 
                             // 仅在非清算曲线参考中保留完整 flexAmt 单色上限（实际合计争用由 StructuredOutlets + ResourceConstraintSolver 精确求解）
-                            double unitShare = (deliverableVal / totalUnits) * 0.76 * discountMultiplier;
+                            var ftOut = staticVp.Profile?.FormulaTuning;
+                            double ptRatio = ftOut?.FuelOutletFloorPassThroughRatio ?? 0.76;
+                            double fixPrem = ftOut?.FuelOutletFixedPartPremium ?? 1.15;
+                            double unitShare = (deliverableVal / totalUnits) * ptRatio * discountMultiplier;
                             if (fixedShard > 0)
-                                EmitOutlet(sourceId, AssetValueKind.OriginiumShard, fixedShard, deliverableVal, unitShare * 1.15, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, AssetValueKind.OriginiumShard, fixedShard, deliverableVal, unitShare * fixPrem, isCleanupOrQuick, staticVp, round, output);
                             if (fixedOrig > 0)
-                                EmitOutlet(sourceId, AssetValueKind.Originium, fixedOrig, deliverableVal, unitShare * 1.15, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, AssetValueKind.Originium, fixedOrig, deliverableVal, unitShare * fixPrem, isCleanupOrQuick, staticVp, round, output);
                             if (fixedIron > 0)
-                                EmitOutlet(sourceId, AssetValueKind.Iron, fixedIron, deliverableVal, unitShare * 1.15, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, AssetValueKind.Iron, fixedIron, deliverableVal, unitShare * fixPrem, isCleanupOrQuick, staticVp, round, output);
                             foreach (var ak in allowedKinds)
                                 EmitOutlet(sourceId, ak, flexAmt, deliverableVal, unitShare, isCleanupOrQuick, staticVp, round, output);
                             return;
@@ -1490,16 +1512,17 @@ namespace YC.AI.Valuation
                 });
             }
 
+            double ptCost = staticVp.Profile?.FormulaTuning?.FuelOutletFloorPassThroughRatio ?? 0.76;
             if (totalBasic > 0 && cG == 0)
             {
-                double unitFloor = (deliverableVal / totalBasic) * 0.76 * discountMultiplier;
+                double unitFloor = (deliverableVal / totalBasic) * ptCost * discountMultiplier;
                 if (cO > 0) EmitOutlet(sourceId, AssetValueKind.Originium, cO, deliverableVal, unitFloor, isCleanupOrQuick, staticVp, round, output);
                 if (cS > 0) EmitOutlet(sourceId, AssetValueKind.OriginiumShard, cS, deliverableVal, unitFloor, isCleanupOrQuick, staticVp, round, output);
                 if (cI > 0) EmitOutlet(sourceId, AssetValueKind.Iron, cI, deliverableVal, unitFloor, isCleanupOrQuick, staticVp, round, output);
             }
             else if (cG > 0 && totalBasic == 0)
             {
-                double unitFloor = (deliverableVal / cG) * 0.76 * discountMultiplier;
+                double unitFloor = (deliverableVal / cG) * ptCost * discountMultiplier;
                 EmitOutlet(sourceId, AssetValueKind.GoldVoucher, cG, deliverableVal, unitFloor, isCleanupOrQuick, staticVp, round, output);
             }
         }
@@ -1517,7 +1540,10 @@ namespace YC.AI.Valuation
         {
             if (cap <= 0 || rawFloor <= 0.05) return;
             double basePrice = staticVp.GetBaseUnitPrice(kind);
-            double maxCap = kind == AssetValueKind.GoldVoucher ? basePrice * 2.2 : basePrice * 2.6;
+            var ftCap = staticVp.Profile?.FormulaTuning;
+            double maxCap = kind == AssetValueKind.GoldVoucher
+                ? basePrice * (ftCap?.FuelOutletGoldFloorCapMult ?? 2.20)
+                : basePrice * (ftCap?.FuelOutletBasicFloorCapMult ?? 2.60);
             double clampedFloor = Math.Min(maxCap, rawFloor);
 
             output.Add(new DynamicResourceOutletSpec

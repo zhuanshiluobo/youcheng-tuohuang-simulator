@@ -157,10 +157,11 @@ namespace YC.AI.Valuation
 
             var entDef = effectRegistry?.EnterpriseDefinitions?.FindEnterprise(entDefId);
             var effVp = (vp ?? new ValueProfileService()).WithoutDynamicPricing();
+            var ftEnt = effVp.Profile?.FormulaTuning ?? new TacticalFormulaParams();
             double scoreUnit = effVp.GetBaseUnitPrice(AssetValueKind.Score);
             int maxReachable = round <= 4 ? 5 : (round == 5 ? 4 : (round == 6 ? 3 : (round == 7 ? 2 : 1)));
 
-            double trackTotal = Math.Max(0, currentLevel) * 6.5;
+            double trackTotal = Math.Max(0, currentLevel) * ftEnt.EnterpriseUnlockedLevelTrackCredit;
             double upperTrack = 0.0;
 
             for (int lv = 1; lv <= 5; lv++)
@@ -186,7 +187,7 @@ namespace YC.AI.Valuation
                     InspectEnterpriseLevelSpecs(rawSpecs, sum, lv, isSpecial, feat);
                 }
 
-                double lvVal = isSpecial ? (rawVal > 0.0 ? rawVal + lv * 2.0 : rawVal) : rawVal;
+                double lvVal = isSpecial ? (rawVal > 0.0 ? rawVal + lv * ftEnt.T1EnterpriseSpecialLevelBonus : rawVal) : rawVal;
                 if (lv == 1)
                 {
                     feat.InitialLevel1Value = lvVal;
@@ -197,7 +198,7 @@ namespace YC.AI.Valuation
                 {
                     int dist = lv - currentLevel;
                     double w = dist == 1 ? 1.00 : dist == 2 ? 0.78 : dist == 3 ? 0.68 : dist == 4 ? 0.62 : 0.56;
-                    if (dist > maxReachable) w *= 0.25;
+                    if (dist > maxReachable) w *= ftEnt.EnterpriseUnreachableStepDiscount;
                     trackTotal += lvVal * w;
                     if (lv >= 2)
                     {
@@ -281,7 +282,7 @@ namespace YC.AI.Valuation
             int distinctRoles = (anyAccel ? 1 : 0) + (anyAction ? 1 : 0) + (anyResEco ? 1 : 0) + (anyOutlet ? 1 : 0) + (anyDefInf ? 1 : 0);
             if (anyEngine && anyPayoff)
             {
-                return ft.T1MultiKeepComplementaryBonus * (1.0 + 0.15 * Math.Max(0, distinctRoles - 2));
+                return ft.T1MultiKeepComplementaryBonus * (1.0 + ft.T1MultiKeepExtraRoleSlope * Math.Max(0, distinctRoles - 2));
             }
             return distinctRoles >= 2 ? ft.T1MultiKeepComplementaryBonus * 0.40 : 0.0;
         }
@@ -545,7 +546,8 @@ namespace YC.AI.Valuation
                 bool isPersistent = def?.PersistentModes?.Any(m => m != null && string.Equals(m.Mode, mode, StringComparison.OrdinalIgnoreCase)) == true;
                 if (isPersistent && val > 0)
                 {
-                    val *= Math.Min(1.6, 1.0 + Math.Max(0, 8 - round) * 0.12);
+                    double persSlope = vp?.Profile?.FormulaTuning?.PersistentCharacterRoundSlope ?? 0.12;
+                    val *= Math.Min(1.6, 1.0 + Math.Max(0, 8 - round) * persSlope);
                 }
 
                 return val;
@@ -569,14 +571,18 @@ namespace YC.AI.Valuation
             double maxMode = Math.Max(s, t);
             double minMode = Math.Min(s, t);
 
-            // 若持续区存在未消耗的双发角色牌（如阿米娅计谋），策略与计谋双优的角色牌可通过弃置双发源一次打出两面（扣除一次性双发源约 4 分机会成本）
-            if (checkCurrentAffordability && minMode > 4.0 && HasActivePersistentCharacterDoubleUse(view, playerId, vp, strategicContext, excludeCardDefId: cardDefId))
+            var ftChar = vp?.Profile?.FormulaTuning;
+            double dblCost = ftChar?.CharacterDoubleUseConsumeCost ?? 4.00;
+            double secW = ftChar?.CharacterSecondaryModeWeight ?? 0.25;
+
+            // 若持续区存在未消耗的双发角色牌（如阿米娅计谋），策略与计谋双优的角色牌可通过弃置双发源一次打出两面（扣除一次性双发源机会成本）
+            if (checkCurrentAffordability && minMode > dblCost && HasActivePersistentCharacterDoubleUse(view, playerId, vp, strategicContext, excludeCardDefId: cardDefId))
             {
-                double doubleUseSecondGain = Math.Max(minMode * 0.25, minMode - 4.0);
+                double doubleUseSecondGain = Math.Max(minMode * secW, minMode - dblCost);
                 return maxMode + doubleUseSecondGain;
             }
 
-            return maxMode + minMode * 0.25;
+            return maxMode + minMode * secW;
         }
 
         public bool HasActivePersistentCharacterDoubleUse(
@@ -1127,7 +1133,10 @@ namespace YC.AI.Valuation
                     if (!charListensRemove) continue;
 
                     double placeRef = effVp.GetEffectReferenceValue("influence.place");
-                    double charBonus = placeRef * 0.52;
+                    var ftObs = effVp.Profile?.FormulaTuning;
+                    double obsBaseR = ftObs?.RemoveOwnObserverBaseRatio ?? 0.52;
+                    double obsClnR = ftObs?.RemoveOwnObserverCleanupNetRatio ?? 0.55;
+                    double charBonus = placeRef * obsBaseR;
                     if (previewState != null &&
                         effectRegistry.TryPreviewCharacterModeSpecs(previewState, playerId, string.Empty, charAbId, out _, out _, out var charClnSpecs) &&
                         charClnSpecs != null && charClnSpecs.Count > 0)
@@ -1137,11 +1146,11 @@ namespace YC.AI.Valuation
                         double clnNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(clnSum, effVp, view, playerId, round);
                         if (clnSum.SelfDelta.PlaceInfluenceCount > 0)
                         {
-                            charBonus = Math.Max(charBonus, placeRef * 0.52);
+                            charBonus = Math.Max(charBonus, placeRef * obsBaseR);
                         }
                         else if (clnNet > 0.0)
                         {
-                            charBonus = Math.Max(charBonus, Math.Min(placeRef, clnNet * 0.55));
+                            charBonus = Math.Max(charBonus, Math.Min(placeRef, clnNet * obsClnR));
                         }
                     }
                     removeTriggerBonusPerUse = Math.Max(removeTriggerBonusPerUse, charBonus);
@@ -1671,28 +1680,29 @@ namespace YC.AI.Valuation
                     }
                 }
                 // 结构化被动触发协同：例如观察移除影响力、终局计分倍率提升、资源支付替代、免扣采/异地迁城与替身投放
+                var ftFace = effVp.Profile?.FormulaTuning ?? new TacticalFormulaParams();
                 if (d.ObservedEvents != null &&
                     (d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceRemoved) || d.ObservedEvents.Contains(InfluenceEventTypeIds.InfluenceReplaced)))
                 {
                     double synScale = effVp.Profile?.ActiveEntrepreneurTuning?.RoundFaceSynergyScale ?? 1.0;
-                    analyzedSummary.MechanismScoreBonus += 11.0 * synScale;
+                    analyzedSummary.MechanismScoreBonus += ftFace.EntrepreneurFaceRemoveObserverBonus * synScale;
                     anyQuantified = true;
                 }
                 if (d.QueryKinds != null)
                 {
                     if (d.QueryKinds.Contains("scoringModifiers.v1"))
                     {
-                        analyzedSummary.MechanismScoreBonus += 10.0;
+                        analyzedSummary.MechanismScoreBonus += ftFace.EntrepreneurFaceScoringModBonus;
                         anyQuantified = true;
                     }
                     if (d.QueryKinds.Contains("collection_free_locations.v1"))
                     {
-                        analyzedSummary.MechanismScoreBonus += 10.0;
+                        analyzedSummary.MechanismScoreBonus += ftFace.EntrepreneurFaceFreeCollectBonus;
                         anyQuantified = true;
                     }
                     if (d.QueryKinds.Contains("city_destination.v1"))
                     {
-                        analyzedSummary.MechanismScoreBonus += 8.0;
+                        analyzedSummary.MechanismScoreBonus += ftFace.EntrepreneurFaceCityDestBonus;
                         anyQuantified = true;
                     }
                 }
@@ -1721,7 +1731,8 @@ namespace YC.AI.Valuation
                 analyzedSummary.SelfDelta.RemoveOwnInfluenceCount > 0)
             {
                 // 保罗替身棋子离场后自动在城市补充普通棋子（抵消 P01/P02 自我移除的影响力净损）
-                analyzedSummary.MechanismScoreBonus += 9.5 * analyzedSummary.SelfDelta.RemoveOwnInfluenceCount;
+                double gangRefund = effVp.Profile?.FormulaTuning?.EntrepreneurGangReplaceRefundUnit ?? 9.50;
+                analyzedSummary.MechanismScoreBonus += gangRefund * analyzedSummary.SelfDelta.RemoveOwnInfluenceCount;
                 anyQuantified = true;
             }
 

@@ -389,8 +389,9 @@ namespace YC.AI.Adapters
             if ((!hasBuildCandidates && !canMove) || ctx.Self?.Resources == null || output == null || output.Count < 2)
                 return;
 
+            var ftUnlock = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
             var quickProducers = new List<BotCandidate>();
-            double currentAffordableBest = 16.0;
+            double currentAffordableBest = ftUnlock.SameTurnUnlockHurdle;
             for (int i = 0; i < output.Count; i++)
             {
                 var c = output[i];
@@ -473,7 +474,7 @@ namespace YC.AI.Adapters
                                 + Math.Min(ut.NeedGold, Math.Max(0, d.GoldVoucher));
                     if (covered <= 0) continue;
                     double ratio = Math.Min(1.0, (double)covered / totalNeed);
-                    double bonus = ratio * Math.Min(16.0, ut.ProspectiveGain * 0.85);
+                    double bonus = ratio * Math.Min(16.0, ut.ProspectiveGain * ftUnlock.SameTurnUnlockGainDiscount);
                     if (bonus > bestUnlockBonus) bestUnlockBonus = bonus;
                 }
                 if (bestUnlockBonus > 0.0)
@@ -544,6 +545,7 @@ namespace YC.AI.Adapters
                 // 1) 首次解锁发动机样式（含 4~7 分 II 级强力特动样式与早中期起步特动）计入未来特动生命周期固有价值
                 // 注：设施互斥机会成本、目标规划对齐（ActiveGoals）与主攻样式加分统一由 TacticalDecisionService 在单源评分中核算，
                 // 不再在此处重复叠加 +4/+8/+2.5 等固定战略分或手工蚕食罚分。
+                var ftDecl = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
                 if (alreadyDeclared == 0 && ctx.Round <= 6)
                 {
                     var stFeat = ctx.CapabilityInspector.InspectCityStyle(
@@ -554,13 +556,13 @@ namespace YC.AI.Adapters
                         int remRnds = stFeat.HasFiniteUsageTrack
                             ? Math.Min(Math.Max(1, stFeat.InitialUsageCharges), Math.Max(0, 8 - ctx.Round))
                             : Math.Max(0, 8 - ctx.Round);
-                        declStratBonus += Math.Min(18.0, stFeat.EstimatedSpecialNetValue * 0.45 * remRnds);
+                        declStratBonus += Math.Min(ftDecl.StyleDeclareEngineCap, stFeat.EstimatedSpecialNetValue * ftDecl.StyleDeclareEngineRate * remRnds);
                     }
                 }
 
                 if (boardPlan?.PreferDeclareBeforeOverlay == true)
                 {
-                    declStratBonus += 5.0;
+                    declStratBonus += ftDecl.StyleDeclareBeforeOverlayBonus;
                 }
 
                 // 2) 通过统一设施互斥求解器核算消耗共享设施对竞争样式造成的精确机会成本（单源求解，评分器侧不再重复扣减）
@@ -573,7 +575,7 @@ namespace YC.AI.Adapters
                 if (competingStyleIds.Count > 1)
                 {
                     double scoreUnitVal = ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score);
-                    double estBuildNetCost = Math.Max(4.0, ctx.ValueProfile.GetEffectReferenceValue("facility.build") * 0.35);
+                    double estBuildNetCost = Math.Max(4.0, ctx.ValueProfile.GetEffectReferenceValue("facility.build") * ftDecl.StyleExclBuildCostRatio);
                     int remBuildOpps = YC.AI.Tactical.TacticalDecisionService.EstimateRemainingBuildOpportunities(ctx.Observation);
                     bool allowOverlay = boardPlan?.PreferDeclareBeforeOverlay == true;
                     var explicitSlotsMap = match.UsedCityBoardSlotIndexes != null && match.UsedCityBoardSlotIndexes.Count > 0
@@ -950,7 +952,7 @@ namespace YC.AI.Adapters
                                 {
                                     if (facilityDef.Score < 0)
                                     {
-                                        buildStratBonus -= 10.0;
+                                        buildStratBonus -= ftBuild.NegativeVpFacilityPenalty;
                                     }
                                     if (occupiedSlotsNow >= 4)
                                     {
@@ -978,7 +980,7 @@ namespace YC.AI.Adapters
                                     consBuild.ScoreConversionBoost > 0.0 &&
                                     (facilityDef?.Score ?? 0) >= (ctx.Round >= 7 ? 1 : 2))
                                 {
-                                    double convMult = payMode == BuildFacilityService.PaymentModeGold ? 0.70 : 0.55;
+                                    double convMult = payMode == BuildFacilityService.PaymentModeGold ? ftBuild.BuildScoreConvPrimaryMult : ftBuild.BuildScoreConvSecondaryMult;
                                     buildStratBonus += consBuild.ScoreConversionBoost * convMult;
                                 }
                                 if (payMode == BuildFacilityService.PaymentModeGold &&
@@ -996,14 +998,14 @@ namespace YC.AI.Adapters
                                     if (excessPortion > 0)
                                     {
                                         double expiringGoldRatio = ctx.Round >= 8
-                                            ? 0.88
+                                            ? ftBuild.ExcessGoldRatioR8
                                             : ctx.Round == 7
-                                                ? 0.68
+                                                ? ftBuild.ExcessGoldRatioR7
                                                 : ctx.Round == 6
-                                                    ? 0.52
+                                                    ? ftBuild.ExcessGoldRatioR6
                                                     : Math.Min(0.50, (curGoldNow - effectiveReserve) / 36.0);
                                         if (facilityDef.Score <= 0)
-                                            expiringGoldRatio *= 0.45;
+                                            expiringGoldRatio *= ftBuild.ExcessGoldZeroVpDiscount;
                                         double effGoldUnit = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
                                         buildStratBonus += excessPortion * effGoldUnit * expiringGoldRatio * ftBuild.ExcessGoldBuildLiquidationScale;
                                     }
@@ -1023,9 +1025,9 @@ namespace YC.AI.Adapters
                                                              boardPlanBuild.ReservedPrimarySlots.Contains(slot);
                                     bool isDeclarableSlot = readyDeclarableSlots != null && readyDeclarableSlots.Contains(slot);
                                     if (isDeclarableSlot)
-                                        buildStratBonus -= 12.0;
+                                        buildStratBonus -= ftBuild.OverlayDeclarableSlotPenalty;
                                     else if (isPrimaryReserved && ctx.Round <= 5)
-                                        buildStratBonus -= 6.0;
+                                        buildStratBonus -= ftBuild.OverlayReservedSlotPenalty;
                                 }
                                 if (isOverlayBuild && ctx.StrategicContext?.EntrepreneurPlan != null)
                                 {
@@ -1044,7 +1046,7 @@ namespace YC.AI.Adapters
                                     if (epM.PreferTallSingleStack && slotStackDepth > 0)
                                     {
                                         if (slotStackDepth >= maxStackDepth)
-                                            buildStratBonus += 19.5 + Math.Min(3, slotStackDepth) * 2.5;
+                                            buildStratBonus += ftBuild.EntrepreneurBlueprintStackBonus + Math.Min(3, slotStackDepth) * 2.5;
                                         else
                                             buildStratBonus += 4.0;
                                     }
@@ -1502,9 +1504,9 @@ namespace YC.AI.Adapters
                                 int sameStyleDeclared = ctx.Self.DeclaredCityStyles.Count(d =>
                                     d != null && string.Equals(d.CityStyleId, defId, StringComparison.Ordinal));
                                 if (sameStyleDeclared >= 3)
-                                    summary.MechanismScoreBonus += 7.0;
+                                    summary.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.MultiStyleSpecial3xBonus ?? 7.0);
                                 else if (sameStyleDeclared == 2)
-                                    summary.MechanismScoreBonus += 4.0;
+                                    summary.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.MultiStyleSpecial2xBonus ?? 4.0);
                             }
                             if (ctx.Round <= 6 && ctx.Self?.DeclaredCityStyles != null)
                             {
@@ -1514,12 +1516,13 @@ namespace YC.AI.Adapters
                                     (d.MarkerArea == CityStyleMarkerAreas.UsesTwo || d.MarkerArea == CityStyleMarkerAreas.UsesOne));
                                 if (finiteDecl != null)
                                 {
+                                    var ftFin = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
                                     double prelimNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
                                         summary, ctx.ValueProfile, view, playerId, ctx.Round, overflowVal);
                                     if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesTwo && ctx.Round <= 4 && prelimNet < 18.0)
-                                        summary.MechanismScoreBonus -= 5.0;
+                                        summary.MechanismScoreBonus -= ftFin.Finite2UseSavePenalty;
                                     else if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesOne && ctx.Round <= 6 && prelimNet < 22.0)
-                                        summary.MechanismScoreBonus -= 8.0;
+                                        summary.MechanismScoreBonus -= ftFin.Finite1UseSavePenalty;
                                 }
                             }
                         }

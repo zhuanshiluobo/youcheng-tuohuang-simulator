@@ -41,6 +41,8 @@ namespace YC.AI.Strategic
             ? activeProfileFingerprint
             : YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint(ActiveProfile.Profile);
         private StrategicTuningParams ActiveTuning => ActiveProfile.Profile?.StrategicTuning ?? DefaultTuning;
+        private static readonly TacticalFormulaParams DefaultFormula = new TacticalFormulaParams();
+        private TacticalFormulaParams ActiveFormula => ActiveProfile.Profile?.FormulaTuning ?? DefaultFormula;
 
         public StrategicContextService(
             IMapQueryService mapQuery,
@@ -603,6 +605,7 @@ namespace YC.AI.Strategic
                 });
 
                 // 估算样式生命周期收益（首次解锁计全额发动机折现；已宣告过的同款样式仅计边际增量，达上限或尾盘不再虚加发动机分，促使其转向 4~6 分高级样式）
+                var ftPlan = ActiveFormula;
                 int estFinishRound = Math.Min(8, round + Math.Max(0, match.Missing / 2));
                 double engineLifetimeVal = 0.0;
                 if (feat.IsEngineStyle)
@@ -611,25 +614,25 @@ namespace YC.AI.Strategic
                         ? Math.Min(Math.Max(1, feat.InitialUsageCharges), Math.Max(0, 9 - estFinishRound))
                         : Math.Max(0, 9 - estFinishRound);
                     double perUse = Math.Max(0.0, feat.EstimatedSpecialNetValue);
-                    engineLifetimeVal = perUse * Math.Min(3.5, 0.70 * availRounds);
+                    engineLifetimeVal = perUse * Math.Min(ftPlan.StylePlanEngineUseCap, ftPlan.StylePlanEngineUseRate * availRounds);
                     if (alreadyDecl >= 1)
                     {
                         if (feat.IsRepeatableMarkerScalingStyle)
                         {
-                            engineLifetimeVal = (alreadyDecl >= 3 || round >= 6) ? 0.0 : engineLifetimeVal * 0.35;
+                            engineLifetimeVal = (alreadyDecl >= 3 || round >= 6) ? 0.0 : engineLifetimeVal * ftPlan.StylePlanRepeatDiscount;
                         }
                         else
                         {
-                            engineLifetimeVal *= 0.15;
+                            engineLifetimeVal *= ftPlan.StylePlanRedeclareDiscount;
                         }
                     }
                 }
 
                 bool missLevel2Window = feat.Level >= 2 && round >= 6 && match.Missing >= 2 && wildcardExpected == 0;
                 if (missLevel2Window)
-                    engineLifetimeVal *= 0.25;
+                    engineLifetimeVal *= ftPlan.StylePlanMissedL2Discount;
 
-                double effectiveMissing = Math.Max(0.0, match.Missing - Math.Min(match.Missing, wildcardExpected) * 0.45);
+                double effectiveMissing = Math.Max(0.0, match.Missing - Math.Min(match.Missing, wildcardExpected) * ftPlan.WildcardMissingCellRatio);
                 double highStyleBonus = (wildcardReshape && def.Score >= 4) ? tuning.WildcardHighStyleBonus : 0.0;
                 double styleOvBias = ActiveProfile.Profile?.ResolveCityStyleOverlay(def.CityStyleId)?.TargetPlanPriorityBias ?? 0.0;
                 double styleScore = def.Score * scoreUnit + feat.DeclarationRewardValue + engineLifetimeVal - effectiveMissing * cellPenalty + highStyleBonus + styleOvBias;
@@ -908,7 +911,7 @@ namespace YC.AI.Strategic
                 plan.ReservedOriginium = Math.Max(compStyle.SpecialOriginiumCost, 2) * uses;
                 plan.ReservedShard = Math.Max(compStyle.SpecialShardCost, 1) * uses;
                 plan.ReservedIron = Math.Max(compStyle.SpecialIronCost, 1) * uses;
-                plan.RedZoneApproachBoost = 5.0;
+                plan.RedZoneApproachBoost = ActiveFormula.TempoCompositeRedApproachBoost;
                 plan.Reason = $"R{round}:composite_rush(dist={cityDistToRed},miss={compMissing},uses={uses})";
             }
             else if (level2Active)
@@ -935,7 +938,7 @@ namespace YC.AI.Strategic
                 plan.TargetDeclareRound = 2;
                 plan.TargetDeclareActionRound = 0;
                 plan.PlannedUsesRemaining = 2;
-                plan.StrandedCityTokenDispatchBonus = 4.5;
+                plan.StrandedCityTokenDispatchBonus = ActiveFormula.TempoOutpostDispatchBonus;
                 plan.Reason = $"R{round}:shard_starved_outpost(shards={shards},miss={outpostMissing})";
             }
             else if (campSmooth && !compActive)
@@ -1004,11 +1007,11 @@ namespace YC.AI.Strategic
 
                     if (round <= 3 && isEarlyEco)
                     {
-                        ctx.BaseRolePreferences[it.DefinitionId] = 4.5;
+                        ctx.BaseRolePreferences[it.DefinitionId] = ActiveFormula.RolePrefEarlyEcoBonus;
                     }
                     else if (round >= 5 && isHighGoldFinisher)
                     {
-                        ctx.BaseRolePreferences[it.DefinitionId] = 6.5;
+                        ctx.BaseRolePreferences[it.DefinitionId] = ActiveFormula.RolePrefLateGoldFinisherBonus;
                     }
                 }
             }
@@ -1119,10 +1122,11 @@ namespace YC.AI.Strategic
                 }
             }
 
-            redScore += Math.Min(11.0, unrevealedRedCount * 2.0);
-            redScore -= rivalCitiesInRed * 3.0 + Math.Min(6.0, rivalInfInRed * 0.75);
-            if (selfInRed) redScore += 6.0;
-            if (rivalCitiesInRed >= 2) campScore += 4.5;
+            var ftRs = ActiveFormula;
+            redScore += Math.Min(11.0, unrevealedRedCount * ftRs.RouteStanceUnrevRedWeight);
+            redScore -= rivalCitiesInRed * ftRs.RouteStanceRivalCityPenalty + Math.Min(6.0, rivalInfInRed * ftRs.RouteStanceRivalInfWeight);
+            if (selfInRed) redScore += ftRs.RouteStanceSelfInRedBonus;
+            if (rivalCitiesInRed >= 2) campScore += ftRs.RouteStanceCrowdedRedCampBonus;
 
             if (!string.IsNullOrEmpty(self.CityLocationId) && redZoneDistances.TryGetValue(self.CityLocationId, out int dist))
             {
@@ -1140,8 +1144,8 @@ namespace YC.AI.Strategic
             int shards = self.Resources?.OriginiumShard ?? 0;
             int gold = self.Resources?.GoldVoucher ?? 0;
             int basicRes = (self.Resources?.Originium ?? 0) + (self.Resources?.Iron ?? 0) + shards;
-            if (shards >= 4) redScore += 4.5;
-            else if (shards >= 2) redScore += 2.5;
+            if (shards >= 4) redScore += ftRs.RouteStanceHighShardBonus;
+            else if (shards >= 2) redScore += ftRs.RouteStanceMidShardBonus;
             else if (round <= 2 && unrevealedRedCount <= 2) campScore += 2.0;
 
             int builtCount = view.Map?.Facilities?.Count(f => f != null && f.PlayerId == self.PlayerId) ?? 0;
@@ -1156,26 +1160,27 @@ namespace YC.AI.Strategic
                 }
             }
             int emptySlots = Math.Max(0, BuildFacilityService.CityBoardSlotCount - builtCount);
-            if (round >= 3 && emptySlots >= 4 && builtResourceProducers >= 1 && (gold >= 14 || basicRes >= 7)) campScore += 3.0;
-            if (builtCount >= 6) redScore += 2.5;
+            if (round >= 3 && emptySlots >= 4 && builtResourceProducers >= 1 && (gold >= 14 || basicRes >= 7)) campScore += ftRs.RouteStanceRichBoardCampBonus;
+            if (builtCount >= 6) redScore += ftRs.RouteStanceFullBoardRedBonus;
 
             int styleMissing = ctx.PrimaryStyleDirection != null && ctx.PrimaryStyleDirection.MissingFacilityCount > 0
                 ? ctx.PrimaryStyleDirection.MissingFacilityCount
                 : EstimateStyleMissingCount(view, self, ctx.PrimaryStyleDirection?.CityStyleId, obs.PublicDefinitions ?? publicDefinitions);
-            if (styleMissing > 0 && styleMissing <= 2) campScore += 5.0;
+            if (styleMissing > 0 && styleMissing <= 2) campScore += ftRs.RouteStanceStyleCloseCampBonus;
             else if (styleMissing == 3 && round >= 4) campScore += 2.5;
 
             if (ctx.TempoVariation?.Kind == TempoVariationKind.CompositePowerRush)
-                redScore += 5.5;
+                redScore += ftRs.RouteStanceCompositeRedBonus;
             else if (ctx.TempoVariation?.Kind == TempoVariationKind.ResourceSmoothCamp)
-                campScore += 3.5;
+                campScore += ftRs.RouteStanceSmoothCampBonus;
             else if (basicRes < 4 && gold < 10 && builtResourceProducers == 0)
-                campScore -= 3.5;
+                campScore -= ftRs.RouteStancePoorCampPenalty;
 
             if (round <= 5 && unrevealedRedCount > 0) redScore += 2.2;
             redScore += ActiveTuning.RouteStanceRedZoneBias;
 
             double diff = redScore - campScore;
+            double hyst = ftRs.RouteStanceSwitchHysteresis;
             StrategicRouteStance nextStance;
             if (ctx.RouteStance == StrategicRouteStance.Undecided)
             {
@@ -1183,11 +1188,11 @@ namespace YC.AI.Strategic
             }
             else if (ctx.RouteStance == StrategicRouteStance.RedZone)
             {
-                nextStance = diff < -2.5 ? StrategicRouteStance.Camp : StrategicRouteStance.RedZone;
+                nextStance = diff < -hyst ? StrategicRouteStance.Camp : StrategicRouteStance.RedZone;
             }
             else
             {
-                nextStance = diff > 2.5 ? StrategicRouteStance.RedZone : StrategicRouteStance.Camp;
+                nextStance = diff > hyst ? StrategicRouteStance.RedZone : StrategicRouteStance.Camp;
             }
 
             if (ctx.RouteStance != StrategicRouteStance.Undecided && nextStance != ctx.RouteStance)
@@ -1239,14 +1244,15 @@ namespace YC.AI.Strategic
 
                 double trackScore = feat.RemainingTrackScore;
                 double coopScale = ActiveTuning.EnterpriseCoopBonusScale;
+                var ftEntFoc = ActiveFormula;
 
                 if (ctx.CardTracker != null && feat.IsSharedMarkerPool)
                 {
                     ctx.CardTracker.OpponentEnterpriseActiveCounts.TryGetValue(st.DefId, out int oppActive);
                     if (oppActive >= 1)
-                        trackScore += Math.Min(14.0, 6.0 + oppActive * 4.0) * coopScale;
+                        trackScore += Math.Min(14.0, ftEntFoc.EnterpriseSharedPoolBaseBonus + oppActive * 4.0) * coopScale;
                     else if (round >= 2)
-                        trackScore -= 4.0 * coopScale;
+                        trackScore -= ftEntFoc.EnterpriseSharedPoolSoloPenalty * coopScale;
                 }
                 if (ctx.CardTracker != null && ctx.CardTracker.SupplyEnterpriseSpecialFacilityCount > 0 &&
                     (feat.HasBuildSpecial || feat.HasExtraActionSpecial))
@@ -1270,7 +1276,7 @@ namespace YC.AI.Strategic
                     {
                         if (!string.IsNullOrEmpty(otherSt.DefId) && !string.Equals(otherSt.DefId, st.DefId, StringComparison.Ordinal))
                         {
-                            trackScore += 0.35 * ActiveProfile.Profile.ResolveEnterprisePairSynergy(st.DefId, otherSt.DefId);
+                            trackScore += ftEntFoc.EnterpriseFocusPairSynergyWeight * ActiveProfile.Profile.ResolveEnterprisePairSynergy(st.DefId, otherSt.DefId);
                         }
                     }
                 }
@@ -1628,11 +1634,12 @@ namespace YC.AI.Strategic
             double seatSaleMult = ActiveProfile.Profile?.ActiveSeatEnterpriseOverlay?.SaleAggressionMult ?? maxSaleMult;
             double effectiveSaleMult = Math.Max(0.35, Math.Max(maxSaleMult, seatSaleMult));
 
+            var ftCons = ActiveFormula;
             exp.HasGoldToScoreOutlet = hasHighGoldConvertCard || hasGoldToScoreEnt;
             exp.HasBasicToScoreOutlet = hasBasicToScoreEnt;
             if (hasHighGoldConvertCard) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(Math.Max(25, finisherGoldTarget) * Math.Max(1.0, effectiveSaleMult * 0.85)));
-            else if (hasGoldToScoreEnt) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(30.0 * effectiveSaleMult));
-            else exp.GoldReserveTarget = 18;
+            else if (hasGoldToScoreEnt) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(ftCons.EnterpriseOutletGoldReserveBase * effectiveSaleMult));
+            else exp.GoldReserveTarget = Math.Max(1, (int)Math.Round(ftCons.DefaultGoldReserveTarget));
 
             var tracker = ctx.CardTracker;
             if (round <= 7 && tracker != null &&
@@ -1680,11 +1687,11 @@ namespace YC.AI.Strategic
                 double roundFactor = round == 5 ? 0.35 : round == 6 ? 0.60 : round == 7 ? 0.85 : 1.00;
                 if (exp.HasGoldToScoreOutlet && gold < exp.GoldReserveTarget && basicBook >= 12)
                 {
-                    pressure = Math.Min(1.0, roundFactor + 0.25);
+                    pressure = Math.Min(1.0, roundFactor + ftCons.LiquidationOutletPressureBoost);
                 }
                 else if (basicBook >= 20 && !hasImprovedEndgameRatio)
                 {
-                    pressure = roundFactor * 0.75;
+                    pressure = roundFactor * ftCons.LiquidationNoOutletMult;
                 }
                 else if (round >= 7 && !hasImprovedEndgameRatio && (ori % 9 >= 3 || shard % 8 >= 3 || iron % 6 >= 2))
                 {
@@ -1692,9 +1699,9 @@ namespace YC.AI.Strategic
                 }
             }
             var tuningCons = ActiveTuning;
-            exp.ExcessBasicLiquidationPressure = Math.Round(Math.Min(2.2, pressure * tuningCons.LiquidationPressureScale * effectiveSaleMult), 3);
+            exp.ExcessBasicLiquidationPressure = Math.Round(Math.Min(ftCons.LiquidationPressureCap, pressure * tuningCons.LiquidationPressureScale * effectiveSaleMult), 3);
             exp.ScoreConversionBoost = round >= 5
-                ? Math.Round((2.5 + pressure * 5.5 + (exp.HasGoldToScoreOutlet && gold >= 25 ? 2.5 : 0.0)) * tuningCons.ScoreConversionScale, 2)
+                ? Math.Round((ftCons.ScoreConversionBaseBoost + pressure * ftCons.ScoreConversionPressureSlope + (exp.HasGoldToScoreOutlet && gold >= 25 ? ftCons.ScoreConversionRichOutletBonus : 0.0)) * tuningCons.ScoreConversionScale, 2)
                 : 0.0;
             exp.Summary = $"R{round}:goldOut={exp.HasGoldToScoreOutlet},basicOut={exp.HasBasicToScoreOutlet},liq={exp.ExcessBasicLiquidationPressure:F2},convBoost={exp.ScoreConversionBoost:F1}";
             ctx.Consumption = exp;
@@ -1862,7 +1869,8 @@ namespace YC.AI.Strategic
             }
 
             int round = Math.Max(1, obs.Round);
-            double scale = Math.Max(0.0, valueProfile?.Profile?.Ar1CharacterHoldThresholdScale ?? 1.0);
+            var ftHold = ActiveFormula;
+            double scale = Math.Max(0.0, ActiveProfile?.Profile?.Ar1CharacterHoldThresholdScale ?? 1.0);
             var order = (view.CurrentRoundPlayerOrder != null && view.CurrentRoundPlayerOrder.Count > 0)
                 ? view.CurrentRoundPlayerOrder
                 : view.LaunchPlayerOrder;
@@ -1872,7 +1880,7 @@ namespace YC.AI.Strategic
             var plan = new CharacterTimingPlan
             {
                 PlayersAfterSelfInRound = playersAfterSelf,
-                BaseAr1HoldThreshold = (round >= 7 ? 6.0 : 8.0) * scale
+                BaseAr1HoldThreshold = (round >= 7 ? ftHold.Ar1HoldBaseLate : ftHold.Ar1HoldBaseEarly) * scale
             };
 
             var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, self.PlayerId);
@@ -1911,18 +1919,18 @@ namespace YC.AI.Strategic
 
                 if (!hasAnyUnlockedSpec)
                 {
-                    plan.EnterpriseSpecialWaitBonus = (10.0 + playersAfterSelf * 1.5) * scale;
+                    plan.EnterpriseSpecialWaitBonus = (ftHold.Ar1HoldNoEntSpecBonus + playersAfterSelf * 1.5) * scale;
                     plan.Reason = "wait_first_enterprise_special";
                 }
                 else if (oneStepFromHighSpec)
                 {
                     double sharedBoost = (ctx.CardTracker?.OpponentEnterpriseActiveCounts?.Values.Any(c => c > 0) == true) ? 2.0 : 0.0;
-                    plan.EnterpriseSpecialWaitBonus = (5.0 + playersAfterSelf * 2.0 + sharedBoost) * scale;
+                    plan.EnterpriseSpecialWaitBonus = (ftHold.Ar1HoldHighEntSpecBonus + playersAfterSelf * 2.0 + sharedBoost) * scale;
                     plan.Reason = "wait_high_enterprise_special_upgrade";
                 }
                 else if (oneStepFromAnySpec)
                 {
-                    plan.EnterpriseSpecialWaitBonus = (3.0 + playersAfterSelf * 1.5) * scale;
+                    plan.EnterpriseSpecialWaitBonus = (ftHold.Ar1HoldAnyEntSpecBonus + playersAfterSelf * 1.5) * scale;
                     plan.Reason = "wait_next_enterprise_special_upgrade";
                 }
             }
@@ -1930,7 +1938,7 @@ namespace YC.AI.Strategic
             var cons = ctx.Consumption;
             if (cons != null && cons.GoldReserveTarget > 0 && (self.Resources?.GoldVoucher ?? 0) < cons.GoldReserveTarget)
             {
-                plan.ConsumptionWaitBonus = (4.0 + playersAfterSelf * 0.5) * scale;
+                plan.ConsumptionWaitBonus = (ftHold.Ar1HoldConsumptionWaitBonus + playersAfterSelf * 0.5) * scale;
                 if (string.IsNullOrEmpty(plan.Reason)) plan.Reason = "wait_consumption_gold";
             }
 
@@ -2022,7 +2030,7 @@ namespace YC.AI.Strategic
             if (ctx.EntrepreneurPlan != null && ctx.EntrepreneurPlan.HasRemovalStorageEngine)
             {
                 plan.HasActiveRemoveOwnEngine = true;
-                plan.RemoveOwnTriggerBonusPerUse = Math.Max(plan.RemoveOwnTriggerBonusPerUse, 4.5);
+                plan.RemoveOwnTriggerBonusPerUse = Math.Max(plan.RemoveOwnTriggerBonusPerUse, ActiveFormula.EntrepreneurStorageRemoveOwnBonus);
             }
 
             if (!ctx.EndgameModeActive && plan.HasInactiveRemoveOwnEngineInDeck && plan.SelfRemoveSourceCount >= 1 && round <= 6)
@@ -2268,7 +2276,8 @@ namespace YC.AI.Strategic
             }
 
             int round = Math.Max(1, obs.Round);
-            double bestVal = 5.0;
+            var ftOvf = ActiveFormula;
+            double bestVal = ftOvf.OverflowActionFloor;
             string bestPurpose = "floor";
 
             bool hasFreeMapSlot = false;
@@ -2322,12 +2331,12 @@ namespace YC.AI.Strategic
             }
 
             // 以当前基础边际行动值为基准，同步派生统一的边际亏动价值，再检查己方已激活的可重复特殊行动（排除 1 换 1 主行动外壳）
-            double lostActionMult = Math.Max(0.85, Math.Min(1.50, ActiveProfile?.Profile?.FormulaTuning?.LostActionValueMultiplier ?? 1.08));
-            double baseMarginal = Math.Min(22.0, Math.Max(0.0, bestVal));
+            double lostActionMult = Math.Max(0.85, Math.Min(1.50, ftOvf.LostActionValueMultiplier));
+            double baseMarginal = Math.Min(ftOvf.OverflowMarginalValueCap, Math.Max(0.0, bestVal));
             ctx.OverflowAction = new OverflowActionPlan
             {
                 MarginalActionValue = baseMarginal,
-                LostActionValue = Math.Min(28.0, baseMarginal * lostActionMult),
+                LostActionValue = Math.Min(ftOvf.LostActionValueCap, baseMarginal * lostActionMult),
                 BestOverflowPurpose = bestPurpose
             };
 

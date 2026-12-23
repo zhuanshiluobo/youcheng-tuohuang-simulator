@@ -176,11 +176,12 @@ namespace YC.AI.Tactical
 
                     if (candidate.RequestKind == "effect.map.location.target")
                     {
+                        var ftLoc = FT(valueProfile);
                         string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
-                        double harvest = EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round) * 0.55;
+                        double harvest = EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round) * ftLoc.LocationTargetHarvestScale;
                         var reg = ResolveRegionForLocation(locId);
                         double regBonus = reg != null
-                            ? EvaluateShallowRegionControlDelta(view, reg, observation.SeatPlayerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots) * 0.5
+                            ? EvaluateShallowRegionControlDelta(view, reg, observation.SeatPlayerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots) * ftLoc.LocationTargetRegionScale
                             : 0.0;
                         return harvest + regBonus;
                     }
@@ -223,7 +224,7 @@ namespace YC.AI.Tactical
                     }
                     if (!string.IsNullOrEmpty(candidate.EffectSummary?.TargetLocationId))
                     {
-                        return EvaluateLocationHarvestValue(view, candidate.EffectSummary.TargetLocationId, remainingHarvestRounds, valueProfile, round) * 0.5;
+                        return EvaluateLocationHarvestValue(view, candidate.EffectSummary.TargetLocationId, remainingHarvestRounds, valueProfile, round) * FT(valueProfile).LocationFallbackHarvestScale;
                     }
                     bool supportsUnboundSpatial =
                         candidate.Category == "build_facility" ||
@@ -440,7 +441,7 @@ namespace YC.AI.Tactical
                 if (hasCityThere) return 0.0;
                 int cubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && i.LocationId == existing.LocationId) ?? 0;
                 double fullHarvest = EvaluateLocationHarvestValue(view, existing.LocationId, remainingHarvestRounds, valueProfile, round);
-                return cubesThere > 1 ? fullHarvest * 0.12 : fullHarvest;
+                return cubesThere > 1 ? fullHarvest * FT(valueProfile).DuplicateCubeHarvestRetention : fullHarvest;
             }
             if (!string.IsNullOrEmpty(existing.RouteId))
                 return EvaluateRouteControlValue(view, playerId, existing.RouteId, remainingHarvestRounds, valueProfile);
@@ -475,7 +476,7 @@ namespace YC.AI.Tactical
                     view.Map.Influences.Count(i => i.PlayerId == selfPlayerId && i.LocationId == targetInf.LocationId) > 1);
                 double remTriggerBonus = valueProfile?.DynamicPricing?.RemoveOwnTriggerBonusPerUse ?? 0.0;
                 double presencePenalty = duplicateHere
-                    ? (hasOwnCityThere && remTriggerBonus > 0.0 ? ft.RemoveOwnDuplicatePenalty * 0.45 : ft.RemoveOwnDuplicatePenalty)
+                    ? (hasOwnCityThere && remTriggerBonus > 0.0 ? ft.RemoveOwnDuplicatePenalty * ft.RemoveOwnCityFootSynergyRatio : ft.RemoveOwnDuplicatePenalty)
                     : ft.RemoveOwnBasePenalty;
                 double baseSelfLoss = -(harvestLoss + regionLoss + presencePenalty);
                 return baseSelfLoss + remTriggerBonus;
@@ -488,10 +489,10 @@ namespace YC.AI.Tactical
                 if (oppCityThere)
                 {
                     // 对手驻城脚下的滞留冗余子本身无增量采集且释放回对手供应堆，基础破坏收益折半
-                    val *= 0.55;
+                    val *= ft.RemoveOppCityFootScale;
                 }
                 int oppCubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == targetInf.PlayerId && i.LocationId == targetInf.LocationId) ?? 1;
-                double anchorScale = oppCityThere ? 0.0 : (oppCubesThere > 1 ? 0.25 : 1.0);
+                double anchorScale = oppCityThere ? 0.0 : (oppCubesThere > 1 ? ft.RemoveOppDuplicateAnchorScale : 1.0);
                 val += EvaluateLocationResourceValue(view, targetInf.LocationId, valueProfile, round) * ft.RemoveOppLocResourceScale * anchorScale;
             }
             else if (!string.IsNullOrEmpty(targetInf.RouteId))
@@ -657,7 +658,8 @@ namespace YC.AI.Tactical
                 return 0.0;
             if (strategicContext != null && strategicContext.RouteStance == StrategicRouteStance.Camp)
                 return 0.0;
-            if ((valueProfile?.Profile?.RedZoneApproachPotential ?? 0.0) <= 1.5)
+            var ft = FT(valueProfile);
+            if ((valueProfile?.Profile?.RedZoneApproachPotential ?? 0.0) <= ft.ExploreRedPathMinApproach)
                 return 0.0;
 
             var self = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
@@ -679,11 +681,10 @@ namespace YC.AI.Tactical
             if (hopFromCity + distTargetToRed > d0)
                 return 0.0;
 
-            var ft = FT(valueProfile);
             int etaRounds = Math.Max(1, Math.Min(hopFromCity, Math.Max(1, 4 - round)));
             double earlyFactor = Math.Min(ft.HarvestHorizonCap, ft.HarvestBaseOffset + Math.Min(etaRounds, remainingHarvestRounds) * ft.HarvestPerRoundSlope);
             double lostHarvestShare = harvestFactor > 1e-6
-                ? Math.Max(0.25, Math.Min(1.0, 1.0 - (earlyFactor / harvestFactor) * 0.65))
+                ? Math.Max(ft.ExploreRedPathMinLostShare, Math.Min(1.0, 1.0 - (earlyFactor / harvestFactor) * ft.ExploreRedPathEarlyHarvestCredit))
                 : 0.75;
             double selfTrampleLoss = Math.Max(0.0, eventVal)
                                    + Math.Max(0.0, futureHarvestVal) * lostHarvestShare
@@ -736,10 +737,10 @@ namespace YC.AI.Tactical
                 return Math.Min(selfTrampleLoss, oneMoveActionLoss);
 
             double blockProb = altBranches == 1
-                ? (altThreatenedByOpp ? 0.40 : 0.20)
-                : (altThreatenedByOpp ? 0.12 : 0.05);
+                ? (altThreatenedByOpp ? ft.ExploreRedPathBlockProb1Threat : ft.ExploreRedPathBlockProb1Safe)
+                : (altThreatenedByOpp ? ft.ExploreRedPathBlockProbMultiThreat : ft.ExploreRedPathBlockProbMultiSafe);
             if (hopFromCity >= 2)
-                blockProb *= 0.70;
+                blockProb *= ft.ExploreRedPathFarHopDecay;
 
             return blockProb * Math.Min(selfTrampleLoss, oneMoveActionLoss);
         }
@@ -1108,7 +1109,7 @@ namespace YC.AI.Tactical
                 else
                 {
                     double ratio = 1.0 - deficit / abandonGap;
-                    controlProb = Math.Max(0.0, ft.RegionDeficitProbBase - 0.10 * roundProgress) * Math.Pow(ratio, Math.Max(0.3, ft.RegionDeficitExponent));
+                    controlProb = Math.Max(0.0, ft.RegionDeficitProbBase - ft.RegionDeficitProbDecay * roundProgress) * Math.Pow(ratio, Math.Max(0.3, ft.RegionDeficitExponent));
                 }
             }
 
@@ -1237,7 +1238,7 @@ namespace YC.AI.Tactical
             try
             {
                 var route = mapQuery.GetRoute(routeId);
-                double traffic = 1.0;
+                double traffic = ft.RouteBaseTrafficWeight;
                 if (view.Players != null)
                 {
                     foreach (var p in view.Players)
@@ -1318,10 +1319,10 @@ namespace YC.AI.Tactical
             // 3) 若 2~3 步内存在无人驻城封锁的已翻开高价值矿点，按最短路径缩短步数提供逼近势能。
             double strongholdAndDenialNet = 0.0;
             double scoreUnit = Math.Max(6.0, valueProfile.GetEffectiveUnitPrice(AssetValueKind.Score, round));
-            double effHorizon = Math.Min(4.4, 0.75 + remainingHarvestRounds * 0.75);
+            double effHorizon = Math.Min(ft.StrongholdHorizonCap, ft.StrongholdHorizonOffset + remainingHarvestRounds * ft.StrongholdHorizonSlope);
 
             double destActualRes = !isUnrevealed ? EvaluateLocationResourceValue(view, destinationId, valueProfile, round) : 0.0;
-            double destHighRatio = Math.Max(0.0, (destActualRes - scoreUnit * 0.45) / scoreUnit);
+            double destHighRatio = Math.Max(0.0, (destActualRes - scoreUnit * ft.StrongholdHighMineThreshold) / scoreUnit);
             if (destActualRes > 1e-6)
             {
                 int ownCubesOnDest = 0;
@@ -1342,21 +1343,21 @@ namespace YC.AI.Tactical
                 {
                     int slotCap = destLoc?.InfluenceSlotCount ?? 2;
                     bool slotsFullForDeploy = ownCubesOnDest == 0 && totalCubesOnDest >= slotCap;
-                    double strongholdMult = ownCubesOnDest == 0 ? (0.65 + (slotsFullForDeploy ? 0.25 : 0.0)) : 0.48;
-                    strongholdAndDenialNet += destActualRes * effHorizon * strongholdMult * Math.Min(1.35, 0.65 + destHighRatio);
+                    double strongholdMult = ownCubesOnDest == 0 ? (ft.StrongholdEmptyMult + (slotsFullForDeploy ? ft.StrongholdFullSlotBonus : 0.0)) : ft.StrongholdOwnCubeMult;
+                    strongholdAndDenialNet += destActualRes * effHorizon * strongholdMult * Math.Min(ft.StrongholdRichnessCap, ft.StrongholdRichnessOffset + destHighRatio);
                 }
 
                 if (oppPlayersOnDest.Count > 0)
                 {
-                    double denialWeight = 0.40 + 0.50 * Math.Max(0.0, valueProfile.Profile.OpponentHarmWeight);
-                    double oppCountFactor = Math.Min(2.3, oppPlayersOnDest.Count == 1 ? 1.0 : 1.0 + 0.75 * (oppPlayersOnDest.Count - 1));
+                    double denialWeight = ft.StrongholdOppDenialBase + ft.StrongholdOppDenialHarmSlope * Math.Max(0.0, valueProfile.Profile.OpponentHarmWeight);
+                    double oppCountFactor = Math.Min(2.3, oppPlayersOnDest.Count == 1 ? 1.0 : 1.0 + ft.StrongholdOppExtraSlope * (oppPlayersOnDest.Count - 1));
                     strongholdAndDenialNet += destActualRes * effHorizon * denialWeight * oppCountFactor;
                 }
             }
 
             int oppPlayerCount = view.Players?.Count(p => p != null && p.PlayerId != playerId) ?? 0;
             double curActualRes = !string.IsNullOrEmpty(curLocId) ? EvaluateLocationResourceValue(view, curLocId, valueProfile, round) : 0.0;
-            double curHighRatio = Math.Max(0.0, (curActualRes - scoreUnit * 0.45) / scoreUnit);
+            double curHighRatio = Math.Max(0.0, (curActualRes - scoreUnit * ft.StrongholdHighMineThreshold) / scoreUnit);
             if (curHighRatio > 0.0 && oppPlayerCount > 0)
             {
                 bool oppCityAdjacentToCur = false;
@@ -1377,10 +1378,10 @@ namespace YC.AI.Tactical
                     }
                     catch (ArgumentException) { }
                 }
-                double realCurRes = Math.Min(curActualRes, scoreUnit * 2.5);
-                double holdHorizon = Math.Min(4.6, 1.15 + remainingHarvestRounds * 0.75);
-                double threatMult = oppCityAdjacentToCur ? 1.35 : 1.10;
-                strongholdAndDenialNet -= realCurRes * holdHorizon * Math.Min(1.35, 0.65 + curHighRatio) * threatMult;
+                double realCurRes = Math.Min(curActualRes, scoreUnit * ft.StrongholdHoldLossResCap);
+                double holdHorizon = Math.Min(ft.StrongholdHoldHorizonCap, ft.StrongholdHoldHorizonOffset + remainingHarvestRounds * ft.StrongholdHorizonSlope);
+                double threatMult = oppCityAdjacentToCur ? ft.StrongholdHoldThreatAdjMult : ft.StrongholdHoldThreatBaseMult;
+                strongholdAndDenialNet -= realCurRes * holdHorizon * Math.Min(ft.StrongholdRichnessCap, ft.StrongholdRichnessOffset + curHighRatio) * threatMult;
             }
             else if (curHighRatio <= 0.0 && destHighRatio <= 0.0 && round >= 4 && remainingHarvestRounds >= 2 && destLoc != null && view?.Map?.ResourceTokens != null)
             {
@@ -1396,7 +1397,7 @@ namespace YC.AI.Tactical
                     try { mineDef = mapQuery.GetLocation(tok.LocationId); } catch (ArgumentException) { }
                     if (mineDef == null || !mineDef.CanDockCity) continue;
                     double mineRes = EvaluateLocationResourceValue(view, tok.LocationId, valueProfile, round);
-                    if (mineRes < scoreUnit * 0.70) continue;
+                    if (mineRes < scoreUnit * ft.MinePullMinThreshold) continue;
 
                     int curHops = !string.IsNullOrEmpty(curLocId) ? GetHopDistance(curLocId, tok.LocationId) : 99;
                     int destHops = GetHopDistance(destinationId, tok.LocationId);
@@ -1405,11 +1406,11 @@ namespace YC.AI.Tactical
                         double hopPull = 0.0;
                         if (destHops == 1)
                         {
-                            hopPull = 0.45 * mineRes * Math.Min(3.2, (remainingHarvestRounds - 1) * 0.80);
+                            hopPull = ft.MinePullHop1Weight * mineRes * Math.Min(3.2, (remainingHarvestRounds - 1) * 0.80);
                         }
                         else if (destHops == 2 && remainingHarvestRounds >= 3)
                         {
-                            hopPull = 0.28 * mineRes * Math.Min(2.6, (remainingHarvestRounds - 2) * 0.75);
+                            hopPull = ft.MinePullHop2Weight * mineRes * Math.Min(2.6, (remainingHarvestRounds - 2) * 0.75);
                         }
                         if (hopPull > bestPullBonus) bestPullBonus = hopPull;
                     }
@@ -1810,9 +1811,10 @@ namespace YC.AI.Tactical
                 }
                 repScores.Sort((a, b) => b.CompareTo(a));
                 int takeRep = Math.Min(summary.SelfDelta.ReplaceInfluenceCount, repScores.Count);
+                double multiRepDisc = FT(valueProfile).UnboundMultiInfluenceDiscount;
                 for (int i = 0; i < takeRep; i++)
                 {
-                    double discount = i == 0 ? 1.0 : 0.85;
+                    double discount = i == 0 ? 1.0 : multiRepDisc;
                     total += Math.Max(-replaceRef, repScores[i] * discount - replaceRef);
                 }
             }
@@ -1830,9 +1832,10 @@ namespace YC.AI.Tactical
                 }
                 remScores.Sort((a, b) => b.CompareTo(a));
                 int takeRem = Math.Min(summary.SelfDelta.RemoveInfluenceCount, remScores.Count);
+                double multiRemDisc = FT(valueProfile).UnboundMultiInfluenceDiscount;
                 for (int i = 0; i < takeRem; i++)
                 {
-                    double discount = i == 0 ? 1.0 : 0.85;
+                    double discount = i == 0 ? 1.0 : multiRemDisc;
                     total += Math.Max(-removeRef, remScores[i] * discount - removeRef);
                 }
             }
@@ -1942,11 +1945,12 @@ namespace YC.AI.Tactical
             if (entityBestScores.Count == 0) return 0.0;
 
             double placeRef = valueProfile.GetEffectValue("influence.place", round);
+            var ftPlace = FT(valueProfile);
             double sum = 0.0;
             int take = Math.Min(count, entityBestScores.Count);
             for (int i = 0; i < take; i++)
             {
-                double discount = i == 0 ? 1.0 : (i == 1 ? 0.90 : 0.80);
+                double discount = i == 0 ? 1.0 : (i == 1 ? ftPlace.UnboundPlace2ndDiscount : ftPlace.UnboundPlace3rdDiscount);
                 double netSlot = Math.Max(0.0, entityBestScores[i].PlacementScore) * discount;
                 sum += Math.Max(-placeRef, netSlot - placeRef);
             }
@@ -2009,7 +2013,7 @@ namespace YC.AI.Tactical
                 if (bestInfIdx < 0) break;
                 usedInf.Add(bestInfIdx);
                 usedDest.Add(bestDestIdx);
-                double discount = matched == 0 ? 1.0 : 0.85;
+                double discount = matched == 0 ? 1.0 : FT(valueProfile).UnboundMultiInfluenceDiscount;
                 sum += Math.Max(-moveRef, bestVal * discount - moveRef);
                 matched++;
             }

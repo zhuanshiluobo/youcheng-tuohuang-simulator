@@ -398,7 +398,8 @@ namespace YC.AI.Valuation
                         rSum == null || rSum.CoverageLevel == ValuationCoverageLevel.Uncovered)
                         continue;
                     double val = Math.Max(0.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(rSum, vp, view, playerId, r, overflowActionValue));
-                    double discounted = val * (1.0 - 0.03 * (r - unlockRound));
+                    double ancDisc = vp?.Profile?.FormulaTuning?.EnterpriseSpecialAnchorRoundDiscount ?? 0.03;
+                    double discounted = val * (1.0 - ancDisc * (r - unlockRound));
                     if (discounted > best || bestSum == null)
                     {
                         if (discounted > best) best = discounted;
@@ -453,14 +454,15 @@ namespace YC.AI.Valuation
                     }
                     if (validDept > 0)
                     {
-                        specVal = (sumDept / validDept) * 0.65 + Math.Max(0.0, maxDept) * 0.35;
+                        double maxW = Math.Max(0.0, Math.Min(1.0, vp?.Profile?.FormulaTuning?.EnterpriseDepartmentMaxBlendWeight ?? 0.35));
+                        specVal = (sumDept / validDept) * (1.0 - maxW) + Math.Max(0.0, maxDept) * maxW;
                     }
                 }
             }
 
             if (includeSpecialLevelBonus && isSpecial && specVal > 0.0)
             {
-                return specVal + level * 0.4;
+                return specVal + level * (vp?.Profile?.FormulaTuning?.EnterpriseSpecialLevelBonus ?? 0.40);
             }
 
             return specVal;
@@ -567,7 +569,7 @@ namespace YC.AI.Valuation
                                                         sum.UnboundExploreCount > 0;
                             if (tracker != null && tracker.SupplyEnterpriseSpecialFacilityCount > 0 && isExtraActionSpecial)
                             {
-                                specVal += Math.Max(0.0, overflowVal * 0.65);
+                                specVal += Math.Max(0.0, overflowVal * (vp?.Profile?.FormulaTuning?.EnterpriseOfficeSpecialOverflowRatio ?? 0.65));
                             }
                             var entOvSpec = vp?.Profile?.ResolveEnterpriseOverlay(st.DefId);
                             if (entOvSpec != null && Math.Abs(entOvSpec.SpecialPriorityMult - 1.0) > 1e-6)
@@ -619,8 +621,18 @@ namespace YC.AI.Valuation
             double futSlope = ft?.EnterpriseFutureTriggerSlope ?? 0.34;
             double d2 = ft?.EnterpriseStep2Discount ?? 0.42;
             double d3 = ft?.EnterpriseStep3Discount ?? 0.26;
+            double futCap = ft?.EnterpriseFutureTriggersCap ?? 2.00;
+            double hiPayThr = ft?.EnterpriseHighUpperPayoffThreshold ?? 12.00;
+            double msCapRaw = (ft?.EnterpriseMilestoneValueCap ?? 56.00) * (52.0 / 56.0);
+            double delStepDec = ft?.EnterpriseDelayedTriggerStepDecay ?? 0.25;
+            double offExtraTrig = ft?.EnterpriseOfficeExtraTriggerBonus ?? 0.45;
+            double specCompRatio = ft?.EnterpriseSpecialComplementRatio ?? 0.36;
+            double s4Rel = ft?.EnterpriseStep4RelativeRatio ?? 0.68;
+            double s5Rel = ft?.EnterpriseStep5RelativeRatio ?? 0.45;
+            double unreachDisc = ft?.EnterpriseUnreachableStepDiscount ?? 0.25;
+            double focLateDec = ft?.EnterpriseUpgradeFocusLateDecay ?? 0.65;
             int maxReachableSteps = round <= 4 ? 5 : (round == 5 ? 4 : (round == 6 ? 3 : (round == 7 ? 2 : 1)));
-            double baseFutureTriggers = Math.Max(0.45, Math.Min(2.0, (9 - round) * futSlope));
+            double baseFutureTriggers = Math.Max(0.45, Math.Min(futCap, (9 - round) * futSlope));
 
             double raw = 0.0;
             bool nextLvEmpty = false;
@@ -636,12 +648,12 @@ namespace YC.AI.Valuation
                     if (dist == 1) nextLvEmpty = true;
                     continue;
                 }
-                if (lv >= 3 && v >= 12.0) hasHighUpperPayoff = true;
+                if (lv >= 3 && v >= hiPayThr) hasHighUpperPayoff = true;
 
                 double milestoneVal = 0.0;
                 if (isRew)
                 {
-                    milestoneVal = Math.Min(52.0, v);
+                    milestoneVal = Math.Min(msCapRaw, v);
                 }
                 else if (isSpec)
                 {
@@ -649,24 +661,24 @@ namespace YC.AI.Valuation
                     double effV = (entOvLv != null && Math.Abs(entOvLv.SpecialPriorityMult - 1.0) > 1e-6)
                         ? v * Math.Max(0.25, entOvLv.SpecialPriorityMult)
                         : v;
-                    double delayedTriggers = Math.Max(0.35, baseFutureTriggers - (dist - 1) * 0.25);
+                    double delayedTriggers = Math.Max(0.35, baseFutureTriggers - (dist - 1) * delStepDec);
                     if (hasOfficeSpecialSynergy && isExtraActionSpecial)
                     {
-                        delayedTriggers += 0.45;
+                        delayedTriggers += offExtraTrig;
                     }
                     double specialGain = Math.Max(0.0, effV - curBestSpecial);
-                    // 不同企业的特效具备不同局面出口与互补价值，即使低于当前最高单项特效，仍保留 0.36 互补系数避免二三线企业升级熄火
-                    milestoneVal = Math.Min(52.0, specialGain * delayedTriggers + effV * 0.36);
+                    // 不同企业的特效具备不同局面出口与互补价值，即使低于当前最高单项特效，仍保留互补系数避免二三线企业升级熄火
+                    milestoneVal = Math.Min(msCapRaw, specialGain * delayedTriggers + effV * specCompRatio);
                 }
 
                 double stepWeight = dist == 1 ? 1.00
                     : dist == 2 ? d2
                     : dist == 3 ? d3
-                    : dist == 4 ? d3 * 0.68
-                    : d3 * 0.45;
+                    : dist == 4 ? d3 * s4Rel
+                    : d3 * s5Rel;
                 if (dist > maxReachableSteps)
                 {
-                    stepWeight *= 0.25;
+                    stepWeight *= unreachDisc;
                 }
                 raw += milestoneVal * stepWeight;
             }
@@ -678,7 +690,7 @@ namespace YC.AI.Valuation
             var entOvUpg = vp?.Profile?.ResolveEnterpriseOverlay(entDefId);
             if (entOvUpg != null && round <= 7)
             {
-                raw = Math.Max(0.0, raw + entOvUpg.UpgradeFocusBias * (round <= 4 ? 1.0 : 0.65));
+                raw = Math.Max(0.0, raw + entOvUpg.UpgradeFocusBias * (round <= 4 ? 1.0 : focLateDec));
             }
             return raw;
         }
@@ -756,7 +768,18 @@ namespace YC.AI.Valuation
             double d3 = ft?.EnterpriseStep3Discount ?? 0.26;
             double progScale = ft?.EnterpriseProgressionDeltaScale ?? 0.70;
             double specialMod = Math.Max(0.45, Math.Min(1.60, progScale / 0.70));
-            double baseFutureTriggers = Math.Max(0.40, Math.Min(2.0, (9 - round) * futSlope));
+            double futCap = ft?.EnterpriseFutureTriggersCap ?? 2.00;
+            double hiPayThr = ft?.EnterpriseHighUpperPayoffThreshold ?? 12.00;
+            double msCap = ft?.EnterpriseMilestoneValueCap ?? 56.00;
+            double delStepDec = ft?.EnterpriseDelayedTriggerStepDecay ?? 0.25;
+            double offExtraTrig = ft?.EnterpriseOfficeExtraTriggerBonus ?? 0.45;
+            double specCompRatio = ft?.EnterpriseSpecialComplementRatio ?? 0.36;
+            double focLateDec = ft?.EnterpriseUpgradeFocusLateDecay ?? 0.65;
+            double satDecay = ft?.EnterpriseSameTrackSpecialSatDecay ?? 0.78;
+            double dpS2Base = ft?.EnterpriseDpStep2Base ?? 0.78;
+            double dpS3Base = ft?.EnterpriseDpStep3Base ?? 0.72;
+            double dpS4Base = ft?.EnterpriseDpStep4PlusBase ?? 0.68;
+            double baseFutureTriggers = Math.Max(0.40, Math.Min(futCap, (9 - round) * futSlope));
             double curBestSpecial = ComputeBestUnlockedEnterpriseSpecialValue(previewState, view, playerId, allStates, vp, overflowActionValue);
 
             var entries = new List<EnterpriseTrackEntry>(allStates.Count);
@@ -783,7 +806,7 @@ namespace YC.AI.Valuation
                 {
                     var entOv = vp?.Profile?.ResolveEnterpriseOverlay(st.DefId);
                     double biasTotal = (entOv != null && round <= 7)
-                        ? entOv.UpgradeFocusBias * (round <= 4 ? 1.0 : 0.65)
+                        ? entOv.UpgradeFocusBias * (round <= 4 ? 1.0 : focLateDec)
                         : 0.0;
                     double running = 0.0;
                     double trackBestSpecial = curBestSpecial;
@@ -797,28 +820,28 @@ namespace YC.AI.Valuation
                         entry.StepIsSpecial[s] = isSpec;
                         entry.StepIsReward[s] = isRew;
                         entry.StepIsEmpty[s] = !isSpec && !isRew;
-                        if (lv >= 3 && v >= 12.0) entry.HasHighUpperPayoff = true;
+                        if (lv >= 3 && v >= hiPayThr) entry.HasHighUpperPayoff = true;
 
                         double stepVal = 0.0;
                         if (isRew)
                         {
                             // 一次性奖励（含立即加分）：全额计入矩阵，不额外打折
-                            stepVal = Math.Min(56.0, Math.Max(0.0, v));
+                            stepVal = Math.Min(msCap, Math.Max(0.0, v));
                         }
                         else if (isSpec)
                         {
                             double effV = (entOv != null && Math.Abs(entOv.SpecialPriorityMult - 1.0) > 1e-6)
                                 ? v * Math.Max(0.25, entOv.SpecialPriorityMult)
                                 : v;
-                            double delayedTriggers = Math.Max(0.30, baseFutureTriggers - (s - 1) * 0.25);
+                            double delayedTriggers = Math.Max(0.30, baseFutureTriggers - (s - 1) * delStepDec);
                             if (hasOfficeSpecialSynergy && isExtraActionSpecial)
                             {
-                                delayedTriggers += 0.45;
+                                delayedTriggers += offExtraTrig;
                             }
-                            // 同轨多级新特效共享有限企业特效触发机会，第 2 个及以上按 0.78 饱和衰减并更新同轨基准特效，避免重复计价
-                            double sharedTriggerSat = specialsUnlockedOnTrack == 0 ? 1.0 : Math.Pow(0.78, specialsUnlockedOnTrack);
+                            // 同轨多级新特效共享有限企业特效触发机会，第 2 个及以上按饱和衰减并更新同轨基准特效，避免重复计价
+                            double sharedTriggerSat = specialsUnlockedOnTrack == 0 ? 1.0 : Math.Pow(satDecay, specialsUnlockedOnTrack);
                             double specialGain = Math.Max(0.0, effV - trackBestSpecial);
-                            stepVal = Math.Min(56.0, (specialGain * delayedTriggers * sharedTriggerSat + effV * 0.36 * sharedTriggerSat) * specialMod);
+                            stepVal = Math.Min(msCap, (specialGain * delayedTriggers * sharedTriggerSat + effV * specCompRatio * sharedTriggerSat) * specialMod);
                             if (effV > trackBestSpecial) trackBestSpecial = effV;
                             specialsUnlockedOnTrack++;
                         }
@@ -832,9 +855,9 @@ namespace YC.AI.Valuation
                         // s == 1（当前一步，含所有差 1 步立即直分）严格保持 1.0 不打折；
                         // s >= 2 的多步远期里程碑由可训参数 EnterpriseStep2Discount / EnterpriseStep3Discount 做温和时间/可达性折现
                         double stepDiscount = s == 1 ? 1.0
-                            : s == 2 ? (0.78 + 0.22 * d2)
-                            : s == 3 ? (0.72 + 0.28 * d3)
-                            : (0.68 + 0.28 * d3);
+                            : s == 2 ? (dpS2Base + (1.0 - dpS2Base) * d2)
+                            : s == 3 ? (dpS3Base + (1.0 - dpS3Base) * d3)
+                            : (dpS4Base + 0.28 * d3);
                         stepVal *= Math.Max(0.45, Math.Min(1.05, stepDiscount));
 
                         entry.StepValue[s] = stepVal;
@@ -961,15 +984,18 @@ namespace YC.AI.Valuation
             {
                 double earlyFactor = Math.Max(0.0, (7.0 - round) / 6.0);
                 double slackFactor = Math.Min(1.0, (effBudget - 2.0) / 2.5);
-                double earlyOrdWeight = Math.Max(0.0, vp?.Profile?.FormulaTuning?.EnterpriseEarlySpecialOrderWeight ?? 0.14);
+                var ftOrd = vp?.Profile?.FormulaTuning;
+                double earlyOrdWeight = Math.Max(0.0, ftOrd?.EnterpriseEarlySpecialOrderWeight ?? 0.14);
+                double ordCap1 = ftOrd?.EnterpriseEarlyOrderStep1Cap ?? 8.00;
+                double lv1OrdScale = ftOrd?.EnterpriseEmptyLv1OrderScale ?? 0.55;
                 if (target.StepIsSpecial[1] && target.StepValue[1] > 0.0)
                 {
-                    score += Math.Min(8.0, target.StepValue[1] * earlyOrdWeight) * earlyFactor * slackFactor;
+                    score += Math.Min(ordCap1, target.StepValue[1] * earlyOrdWeight) * earlyFactor * slackFactor;
                 }
                 else if (target.StepIsEmpty[1] && target.HasHighUpperPayoff && effBudget >= 2.0)
                 {
-                    double lookBoost = vp?.Profile?.FormulaTuning?.EnterpriseEmptyLv1LookaheadBoost ?? 4.50;
-                    score += lookBoost * 0.55 * earlyFactor * slackFactor;
+                    double lookBoost = ftOrd?.EnterpriseEmptyLv1LookaheadBoost ?? 4.50;
+                    score += lookBoost * lv1OrdScale * earlyFactor * slackFactor;
                 }
                 else if (target.RemainingCapacity >= 2 && target.StepIsSpecial[2] && !target.StepIsReward[1] && effBudget >= 2.0)
                 {
@@ -1033,10 +1059,11 @@ namespace YC.AI.Valuation
 
             double neutralMult = ft?.EnterpriseProgressionNeutralMult ?? 0.95;
             double neutralRef = baseRef * neutralMult;
+            double progCapStep = ft?.EnterpriseProgressionDeltaStepCap ?? 46.00;
             // 先对有效升级部分做幅值限幅，再独立冲销超出剩余容量的溢出升级底价，杜绝高倍/高收益限幅吞掉溢出冲销
             double effectiveDelta = Math.Max(
                 -baseRef * effectiveSteps,
-                Math.Min(46.0 * effectiveSteps, dpGain - neutralRef * effectiveSteps));
+                Math.Min(progCapStep * effectiveSteps, dpGain - neutralRef * effectiveSteps));
             return effectiveDelta - baseRef * overflowSteps;
         }
 

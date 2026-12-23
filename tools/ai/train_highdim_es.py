@@ -115,6 +115,229 @@ def _city_style_overlay_specs() -> list[tuple[str, float, float, float, float, s
     return out
 
 
+# 单源扩展 FormulaTuning 目录：(vec_key, json_field, neutral, lo, hi, sigma, scope)
+# 与 C# TacticalFormulaParams & BotConfigResolver.ExportParameterManifest 1:1 严格对齐
+EXTRA_FORMULA_SPECS: list[tuple[str, str, float, float, float, float, str]] = [
+    # --- H. 空间估值深化：探红区边路亏动、强矿占领/清子封锁/失守/吸矿与多子折扣 (40 维) ---
+    ("ft_loc_tgt_harv_s", "LocationTargetHarvestScale", 0.55, 0.15, 1.20, 0.15, "all"),
+    ("ft_loc_tgt_reg_s", "LocationTargetRegionScale", 0.50, 0.10, 1.20, 0.15, "all"),
+    ("ft_loc_fb_harv_s", "LocationFallbackHarvestScale", 0.50, 0.10, 1.20, 0.15, "all"),
+    ("ft_dup_cube_ret", "DuplicateCubeHarvestRetention", 0.12, 0.00, 0.50, 0.07, "all"),
+    ("ft_rem_own_foot_r", "RemoveOwnCityFootSynergyRatio", 0.45, 0.00, 1.00, 0.14, "all"),
+    ("ft_rem_opp_foot_s", "RemoveOppCityFootScale", 0.55, 0.10, 1.00, 0.14, "all"),
+    ("ft_rem_opp_dup_s", "RemoveOppDuplicateAnchorScale", 0.25, 0.00, 0.80, 0.11, "all"),
+    ("ft_exppath_min_app", "ExploreRedPathMinApproach", 1.50, 0.00, 6.00, 0.70, "all"),
+    ("ft_exppath_early_c", "ExploreRedPathEarlyHarvestCredit", 0.65, 0.10, 1.00, 0.14, "all"),
+    ("ft_exppath_min_ls", "ExploreRedPathMinLostShare", 0.25, 0.05, 0.70, 0.10, "all"),
+    ("ft_exppath_p1_thr", "ExploreRedPathBlockProb1Threat", 0.40, 0.05, 1.00, 0.14, "all"),
+    ("ft_exppath_p1_saf", "ExploreRedPathBlockProb1Safe", 0.20, 0.00, 0.90, 0.12, "all"),
+    ("ft_exppath_pm_thr", "ExploreRedPathBlockProbMultiThreat", 0.12, 0.00, 0.70, 0.09, "all"),
+    ("ft_exppath_pm_saf", "ExploreRedPathBlockProbMultiSafe", 0.05, 0.00, 0.50, 0.07, "all"),
+    ("ft_exppath_far_d", "ExploreRedPathFarHopDecay", 0.70, 0.20, 1.20, 0.15, "all"),
+    ("ft_reg_def_decay", "RegionDeficitProbDecay", 0.10, 0.00, 0.30, 0.04, "all"),
+    ("ft_rt_base_w", "RouteBaseTrafficWeight", 1.00, 0.00, 3.00, 0.38, "all"),
+    ("ft_sh_h_cap", "StrongholdHorizonCap", 4.40, 1.50, 7.50, 0.75, "all"),
+    ("ft_sh_h_off", "StrongholdHorizonOffset", 0.75, 0.00, 2.00, 0.25, "all"),
+    ("ft_sh_h_slope", "StrongholdHorizonSlope", 0.75, 0.15, 1.40, 0.18, "all"),
+    ("ft_sh_mine_thr", "StrongholdHighMineThreshold", 0.45, 0.15, 1.00, 0.12, "all"),
+    ("ft_sh_empty_m", "StrongholdEmptyMult", 0.65, 0.10, 1.50, 0.18, "all"),
+    ("ft_sh_full_b", "StrongholdFullSlotBonus", 0.25, 0.00, 0.80, 0.11, "all"),
+    ("ft_sh_own_m", "StrongholdOwnCubeMult", 0.48, 0.05, 1.20, 0.15, "all"),
+    ("ft_sh_rich_off", "StrongholdRichnessOffset", 0.65, 0.20, 1.20, 0.14, "all"),
+    ("ft_sh_rich_cap", "StrongholdRichnessCap", 1.35, 0.80, 2.20, 0.18, "all"),
+    ("ft_sh_deny_base", "StrongholdOppDenialBase", 0.40, 0.00, 1.10, 0.15, "all"),
+    ("ft_sh_deny_harm", "StrongholdOppDenialHarmSlope", 0.50, 0.00, 1.50, 0.20, "all"),
+    ("ft_sh_deny_ext", "StrongholdOppExtraSlope", 0.75, 0.10, 1.50, 0.18, "all"),
+    ("ft_sh_hold_cap", "StrongholdHoldLossResCap", 2.50, 1.00, 4.50, 0.45, "all"),
+    ("ft_sh_hold_hoff", "StrongholdHoldHorizonOffset", 1.15, 0.20, 2.50, 0.30, "all"),
+    ("ft_sh_hold_hcap", "StrongholdHoldHorizonCap", 4.60, 1.50, 7.50, 0.75, "all"),
+    ("ft_sh_thr_adj", "StrongholdHoldThreatAdjMult", 1.35, 0.50, 2.50, 0.25, "all"),
+    ("ft_sh_thr_base", "StrongholdHoldThreatBaseMult", 1.10, 0.30, 2.20, 0.24, "all"),
+    ("ft_mpull_thr", "MinePullMinThreshold", 0.70, 0.30, 1.50, 0.16, "all"),
+    ("ft_mpull_h1_w", "MinePullHop1Weight", 0.45, 0.00, 1.20, 0.16, "all"),
+    ("ft_mpull_h2_w", "MinePullHop2Weight", 0.28, 0.00, 0.90, 0.12, "all"),
+    ("ft_unb_multi_d", "UnboundMultiInfluenceDiscount", 0.85, 0.40, 1.00, 0.09, "all"),
+    ("ft_unb_pl2_d", "UnboundPlace2ndDiscount", 0.90, 0.45, 1.00, 0.08, "all"),
+    ("ft_unb_pl3_d", "UnboundPlace3rdDiscount", 0.80, 0.35, 1.00, 0.09, "all"),
+
+    # --- I. 城市样式棋盘规划、互斥成本、宣告引擎与主攻目标 (16 维) ---
+    ("ft_sty_tilt_cap", "StyleScoreTiltCap", 1.25, 0.50, 2.50, 0.25, "all"),
+    ("ft_sty_fitdrop_p", "StylePrimaryFitDropPenalty", 8.00, 0.00, 20.00, 2.50, "all"),
+    ("ft_sty_adj_syn_b", "StyleAdjReserveSynergyBonus", 2.50, 0.00, 8.00, 1.00, "all"),
+    ("ft_sty_adj_syn_p", "StyleAdjReserveMismatchPenalty", 1.50, 0.00, 6.00, 0.75, "all"),
+    ("ft_sty_excl_cr", "StyleExclBuildCostRatio", 0.35, 0.10, 0.80, 0.10, "all"),
+    ("ft_sty_goal_ms", "ActiveStyleGoalMarginalScale", 0.25, 0.00, 0.65, 0.09, "all"),
+    ("ft_sty_goal_cap", "ActiveStyleGoalCap", 12.00, 4.00, 24.00, 2.50, "all"),
+    ("ft_sty_plan_eng_r", "StylePlanEngineUseRate", 0.70, 0.20, 1.30, 0.15, "all"),
+    ("ft_sty_plan_eng_c", "StylePlanEngineUseCap", 3.50, 1.00, 6.50, 0.70, "all"),
+    ("ft_sty_plan_rep_d", "StylePlanRepeatDiscount", 0.35, 0.05, 0.80, 0.11, "all"),
+    ("ft_sty_plan_red_d", "StylePlanRedeclareDiscount", 0.15, 0.00, 0.50, 0.07, "all"),
+    ("ft_sty_plan_ml2_d", "StylePlanMissedL2Discount", 0.25, 0.05, 0.70, 0.09, "all"),
+    ("ft_sty_decl_eng_r", "StyleDeclareEngineRate", 0.45, 0.10, 1.00, 0.13, "all"),
+    ("ft_sty_decl_eng_c", "StyleDeclareEngineCap", 18.00, 6.00, 36.00, 3.80, "all"),
+    ("ft_sty_decl_ov_b", "StyleDeclareBeforeOverlayBonus", 5.00, 0.00, 14.00, 1.80, "all"),
+    ("ft_wild_miss_r", "WildcardMissingCellRatio", 0.45, 0.10, 0.90, 0.12, "inf"),
+
+    # --- J. 路线姿态评分、节奏变体、留牌阈值、经济预留与清算 (35 维) ---
+    ("ft_rs_unrev_w", "RouteStanceUnrevRedWeight", 2.00, 0.00, 5.00, 0.65, "all"),
+    ("ft_rs_rival_city", "RouteStanceRivalCityPenalty", 3.00, 0.00, 8.00, 1.00, "all"),
+    ("ft_rs_rival_inf", "RouteStanceRivalInfWeight", 0.75, 0.00, 2.50, 0.32, "all"),
+    ("ft_rs_self_red", "RouteStanceSelfInRedBonus", 6.00, 0.00, 14.00, 1.80, "all"),
+    ("ft_rs_crowd_camp", "RouteStanceCrowdedRedCampBonus", 4.50, 0.00, 12.00, 1.50, "all"),
+    ("ft_rs_shard_hi", "RouteStanceHighShardBonus", 4.50, 0.00, 11.00, 1.40, "all"),
+    ("ft_rs_shard_mid", "RouteStanceMidShardBonus", 2.50, 0.00, 7.00, 0.90, "all"),
+    ("ft_rs_rich_camp", "RouteStanceRichBoardCampBonus", 3.00, 0.00, 9.00, 1.10, "all"),
+    ("ft_rs_full_red", "RouteStanceFullBoardRedBonus", 2.50, 0.00, 8.00, 1.00, "all"),
+    ("ft_rs_sty_close", "RouteStanceStyleCloseCampBonus", 5.00, 0.00, 13.00, 1.60, "all"),
+    ("ft_rs_comp_red", "RouteStanceCompositeRedBonus", 5.50, 0.00, 13.00, 1.60, "all"),
+    ("ft_rs_smooth_cp", "RouteStanceSmoothCampBonus", 3.50, 0.00, 10.00, 1.20, "all"),
+    ("ft_rs_poor_cp", "RouteStancePoorCampPenalty", 3.50, 0.00, 10.00, 1.20, "all"),
+    ("ft_rs_hyst", "RouteStanceSwitchHysteresis", 2.50, 0.50, 8.00, 0.95, "all"),
+    ("ft_tmp_comp_app", "TempoCompositeRedApproachBoost", 5.00, 0.00, 12.00, 1.50, "all"),
+    ("ft_tmp_outp_dsp", "TempoOutpostDispatchBonus", 4.50, 0.00, 11.00, 1.40, "all"),
+    ("ft_role_early_eco", "RolePrefEarlyEcoBonus", 4.50, 0.00, 12.00, 1.50, "all"),
+    ("ft_role_late_gld", "RolePrefLateGoldFinisherBonus", 6.50, 0.00, 15.00, 1.90, "all"),
+    ("ft_ar1_base_ear", "Ar1HoldBaseEarly", 8.00, 2.00, 16.00, 1.80, "all"),
+    ("ft_ar1_base_lat", "Ar1HoldBaseLate", 6.00, 1.00, 14.00, 1.60, "all"),
+    ("ft_ar1_nospec", "Ar1HoldNoEntSpecBonus", 10.00, 0.00, 20.00, 2.50, "ent"),
+    ("ft_ar1_hispec", "Ar1HoldHighEntSpecBonus", 5.00, 0.00, 14.00, 1.70, "ent"),
+    ("ft_ar1_anyspec", "Ar1HoldAnyEntSpecBonus", 3.00, 0.00, 10.00, 1.20, "ent"),
+    ("ft_ar1_cons_w", "Ar1HoldConsumptionWaitBonus", 4.00, 0.00, 12.00, 1.50, "all"),
+    ("ft_gold_rsv_def", "DefaultGoldReserveTarget", 18.00, 8.00, 32.00, 3.20, "all"),
+    ("ft_gold_rsv_ent", "EnterpriseOutletGoldReserveBase", 30.00, 16.00, 50.00, 4.50, "ent"),
+    ("ft_liq_out_bst", "LiquidationOutletPressureBoost", 0.25, 0.00, 0.65, 0.09, "all"),
+    ("ft_liq_noout_m", "LiquidationNoOutletMult", 0.75, 0.20, 1.30, 0.15, "all"),
+    ("ft_liq_cap", "LiquidationPressureCap", 2.20, 0.80, 4.00, 0.42, "all"),
+    ("ft_sconv_base", "ScoreConversionBaseBoost", 2.50, 0.00, 8.00, 1.00, "all"),
+    ("ft_sconv_slope", "ScoreConversionPressureSlope", 5.50, 1.00, 14.00, 1.70, "all"),
+    ("ft_sconv_rich", "ScoreConversionRichOutletBonus", 2.50, 0.00, 8.00, 1.00, "all"),
+    ("ft_ovf_act_flr", "OverflowActionFloor", 5.00, 1.00, 12.00, 1.40, "all"),
+    ("ft_ovf_mval_cap", "OverflowMarginalValueCap", 22.00, 12.00, 36.00, 3.20, "all"),
+    ("ft_opp_tie_reg_w", "OpponentTiedRegionWeight", 0.25, 0.00, 0.75, 0.10, "all"),
+
+    # --- K. 动态边际定价与出口预留 (25 维) ---
+    ("ft_dmp_shard_prem", "EarlyShardScarcityUnitPremium", 1.15, 0.00, 3.00, 0.40, "all"),
+    ("ft_dmp_ovf_decay", "InventoryOverflowDecayRate", 0.30, 0.05, 0.80, 0.10, "all"),
+    ("ft_dmp_r8_1in", "EndgameStepWeightR8OneActInOutlet", 0.15, 0.00, 0.50, 0.07, "all"),
+    ("ft_dmp_r8_1ex", "EndgameStepWeightR8OneActExcess", 0.78, 0.30, 1.00, 0.10, "all"),
+    ("ft_dmp_r8_2in", "EndgameStepWeightR8TwoActInOutlet", 0.10, 0.00, 0.45, 0.06, "all"),
+    ("ft_dmp_r8_2ex", "EndgameStepWeightR8TwoActExcess", 0.50, 0.15, 0.90, 0.11, "all"),
+    ("ft_dmp_r7_ex", "EndgameStepWeightR7Excess", 0.28, 0.00, 0.65, 0.09, "all"),
+    ("ft_dmp_rem_base", "RemoveOwnObserverBaseRatio", 0.52, 0.20, 0.90, 0.10, "all"),
+    ("ft_dmp_rem_odd", "RemoveOwnObserverOddPairRatio", 0.65, 0.30, 1.05, 0.11, "all"),
+    ("ft_dmp_rem_r8e", "RemoveOwnObserverR8EmptyRatio", 0.40, 0.10, 0.75, 0.09, "all"),
+    ("ft_dmp_rem_cln", "RemoveOwnObserverCleanupNetRatio", 0.55, 0.20, 0.95, 0.11, "all"),
+    ("ft_dmp_rem_abi", "RemoveOwnAbilityObserverRatio", 0.48, 0.20, 0.85, 0.09, "all"),
+    ("ft_dmp_ent_nxt", "NextLevelEnterpriseOutletDiscount", 0.60, 0.15, 1.00, 0.12, "ent"),
+    ("ft_dmp_ent_actc", "EnterpriseOutletActionCostRatio", 0.30, 0.00, 0.75, 0.11, "ent"),
+    ("ft_dmp_sty_actc", "CityStyleOutletActionCostRatio", 0.25, 0.00, 0.75, 0.11, "all"),
+    ("ft_dmp_gfin_flr", "GoldFinisherReserveFloorRatio", 0.90, 0.45, 1.40, 0.13, "all"),
+    ("ft_dmp_bres_m", "StrategicBasicReserveFloorMult", 1.12, 0.85, 1.55, 0.10, "all"),
+    ("ft_dmp_fac_def", "NearFacilityDeficitBoost", 1.15, 0.00, 2.60, 0.35, "all"),
+    ("ft_dmp_fac_def_s", "NearFacilityDeficitBoostWithSub", 0.50, 0.00, 1.60, 0.22, "all"),
+    ("ft_dmp_gsat_s", "GoldSaturationCapScale", 1.00, 0.55, 1.60, 0.15, "all"),
+    ("ft_dmp_bsat_s", "BasicSaturationCapScale", 1.00, 0.55, 1.60, 0.15, "all"),
+    ("ft_dmp_out_pt", "FuelOutletFloorPassThroughRatio", 0.76, 0.40, 1.05, 0.09, "all"),
+    ("ft_dmp_out_fix", "FuelOutletFixedPartPremium", 1.15, 0.95, 1.45, 0.07, "all"),
+    ("ft_dmp_out_gcap", "FuelOutletGoldFloorCapMult", 2.20, 1.20, 3.60, 0.32, "all"),
+    ("ft_dmp_out_bcap", "FuelOutletBasicFloorCapMult", 2.60, 1.40, 4.20, 0.38, "all"),
+
+    # --- L. 企业估值、4×5 轨距 DP 与企业战略规划深化 (35 维) ---
+    ("ft_ent_anc_disc", "EnterpriseSpecialAnchorRoundDiscount", 0.03, 0.00, 0.12, 0.02, "ent"),
+    ("ft_ent_dept_max", "EnterpriseDepartmentMaxBlendWeight", 0.35, 0.00, 1.00, 0.15, "ent"),
+    ("ft_ent_spec_lvb", "EnterpriseSpecialLevelBonus", 0.40, 0.00, 2.50, 0.35, "ent"),
+    ("ft_ent_off_ovf", "EnterpriseOfficeSpecialOverflowRatio", 0.65, 0.00, 1.25, 0.18, "ent"),
+    ("ft_ent_fut_cap", "EnterpriseFutureTriggersCap", 2.00, 1.00, 4.20, 0.45, "ent"),
+    ("ft_ent_hi_thr", "EnterpriseHighUpperPayoffThreshold", 12.00, 6.00, 24.00, 2.50, "ent"),
+    ("ft_ent_ms_cap", "EnterpriseMilestoneValueCap", 56.00, 32.00, 100.00, 9.00, "ent"),
+    ("ft_ent_del_dec", "EnterpriseDelayedTriggerStepDecay", 0.25, 0.05, 0.50, 0.07, "ent"),
+    ("ft_ent_off_trg", "EnterpriseOfficeExtraTriggerBonus", 0.45, 0.00, 1.20, 0.18, "ent"),
+    ("ft_ent_spec_cmp", "EnterpriseSpecialComplementRatio", 0.36, 0.00, 0.80, 0.12, "ent"),
+    ("ft_ent_s4_rel", "EnterpriseStep4RelativeRatio", 0.68, 0.25, 0.98, 0.11, "ent"),
+    ("ft_ent_s5_rel", "EnterpriseStep5RelativeRatio", 0.45, 0.10, 0.85, 0.11, "ent"),
+    ("ft_ent_unreach", "EnterpriseUnreachableStepDiscount", 0.25, 0.00, 0.65, 0.10, "ent"),
+    ("ft_ent_foc_late", "EnterpriseUpgradeFocusLateDecay", 0.65, 0.20, 1.00, 0.12, "ent"),
+    ("ft_ent_sat_dec", "EnterpriseSameTrackSpecialSatDecay", 0.78, 0.35, 1.00, 0.10, "ent"),
+    ("ft_ent_dp_s2b", "EnterpriseDpStep2Base", 0.78, 0.35, 0.96, 0.09, "ent"),
+    ("ft_ent_dp_s3b", "EnterpriseDpStep3Base", 0.72, 0.30, 0.92, 0.09, "ent"),
+    ("ft_ent_dp_s4b", "EnterpriseDpStep4PlusBase", 0.68, 0.25, 0.90, 0.09, "ent"),
+    ("ft_ent_ord_cap1", "EnterpriseEarlyOrderStep1Cap", 8.00, 2.00, 16.00, 2.00, "ent"),
+    ("ft_ent_lv1_ords", "EnterpriseEmptyLv1OrderScale", 0.55, 0.00, 1.25, 0.18, "ent"),
+    ("ft_ent_prog_cap", "EnterpriseProgressionDeltaStepCap", 46.00, 25.00, 80.00, 7.50, "ent"),
+    ("ft_ent_sh_pool_b", "EnterpriseSharedPoolBaseBonus", 6.00, 0.00, 14.00, 2.00, "ent"),
+    ("ft_ent_sh_pool_p", "EnterpriseSharedPoolSoloPenalty", 4.00, 0.00, 12.00, 1.60, "ent"),
+    ("ft_ent_pair_foc", "EnterpriseFocusPairSynergyWeight", 0.35, 0.00, 1.00, 0.15, "ent"),
+    ("ft_ent_t1_unlk_c", "EnterpriseUnlockedLevelTrackCredit", 6.50, 0.00, 14.00, 1.90, "ent"),
+    ("ft_ent_t1_splvb", "T1EnterpriseSpecialLevelBonus", 2.00, 0.00, 5.50, 0.75, "ent"),
+    ("ft_ent_t1_exrole", "T1MultiKeepExtraRoleSlope", 0.15, 0.00, 0.45, 0.07, "ent"),
+    ("ft_ent_upg_pri_b", "EnterpriseUpgradePrimaryFocusBonus", 1.80, 0.00, 6.00, 0.85, "ent"),
+    ("ft_ent_upg_sec_b", "EnterpriseUpgradeSecondaryFocusBonus", 0.60, 0.00, 4.00, 0.55, "ent"),
+    ("ft_ent_acc_lv1_b", "EnterpriseAccelLv1UnlockBonus", 8.50, 0.00, 18.00, 2.40, "ent"),
+    ("ft_ent_acc_lv2_b", "EnterpriseAccelLv2UnlockBonus", 5.00, 0.00, 14.00, 1.80, "ent"),
+    ("ft_ent_dept_r2", "RhineDeptRank2Discount", 0.68, 0.25, 0.98, 0.11, "ent"),
+    ("ft_ent_dept_r3", "RhineDeptRank3Discount", 0.45, 0.10, 0.85, 0.11, "ent"),
+    ("ft_ent_all_pen", "EnterpriseUpgradeAllPlayersPenalty", 1.50, 0.00, 6.00, 0.85, "ent"),
+    ("ft_ent_sw_dept", "SwitchDepartmentValue", 6.00, 1.00, 14.00, 1.80, "ent"),
+
+    # --- M. 效果估值、建设/余金/售卖、角色与特动候选塑造 (41 维) ---
+    ("ft_pin_strand_r", "PinnedPlacementStrandedRatio", 0.60, 0.20, 1.00, 0.12, "all"),
+    ("ft_lost_act_cap", "LostActionValueCap", 28.00, 16.00, 45.00, 4.00, "all"),
+    ("ft_opp_ben_ratio", "OpponentBenefitPenaltyRatio", 0.60, 0.15, 1.25, 0.16, "all"),
+    ("ft_cmv_red_exh", "CityMoveRedExhaustedFactor", 0.20, 0.05, 0.65, 0.09, "all"),
+    ("ft_cmv_notgt", "CityMoveNoTargetFactor", 0.25, 0.05, 0.65, 0.09, "all"),
+    ("ft_cmv_allrev", "CityMoveAllRevealedFactor", 0.35, 0.10, 0.75, 0.10, "all"),
+    ("ft_cmv_waive_b", "CityMoveWaiveCostBonus", 3.00, 0.00, 8.00, 1.10, "all"),
+    ("ft_exp_flat_val", "ExploreFlatMechanismValue", 8.00, 2.00, 16.00, 2.00, "all"),
+    ("ft_char_dbl_val", "CharacterDoubleUseGrantValue", 10.00, 3.00, 20.00, 2.40, "all"),
+    ("ft_sty_lost_chg", "CityStyleLostChargePenalty", 6.00, 1.50, 14.00, 1.70, "all"),
+    ("ft_char_tohand", "CharacterCardToHandValue", 6.00, 1.50, 14.00, 1.70, "all"),
+    ("ft_car_starve_p", "CarrierSupplyStarvationPenalty", 18.00, 6.00, 32.00, 3.60, "all"),
+    ("ft_car_drain_p", "CubeCarrierDrainUnitPenalty", 3.50, 0.00, 8.50, 1.20, "all"),
+    ("ft_sale_iron_w", "SalePreviewIronRemWeight", 1.25, 0.75, 1.85, 0.16, "all"),
+    ("ft_sale_late_c", "SalePreviewLateCap", 16.00, 8.00, 30.00, 3.00, "all"),
+    ("ft_sale_ear_r", "SalePreviewEarlyRemRatio", 0.45, 0.00, 1.00, 0.14, "all"),
+    ("ft_bld_vp_s", "BuildSpecDirectVpSlotScale", 0.50, 0.00, 1.25, 0.18, "all"),
+    ("ft_bld_entry_e", "BuildSpecEntryEffectEstimate", 8.00, 2.00, 16.00, 2.00, "all"),
+    ("ft_bld_dksrch_b", "BuildSpecDeckSearchBonus", 5.50, 0.00, 12.00, 1.70, "all"),
+    ("ft_pers_char_sl", "PersistentCharacterRoundSlope", 0.12, 0.00, 0.28, 0.04, "all"),
+    ("ft_char_sec_w", "CharacterSecondaryModeWeight", 0.25, 0.00, 0.65, 0.09, "all"),
+    ("ft_char_dbl_cst", "CharacterDoubleUseConsumeCost", 4.00, 0.00, 10.00, 1.40, "all"),
+    ("ft_unlk_hurdle", "SameTurnUnlockHurdle", 16.00, 8.00, 28.00, 2.80, "all"),
+    ("ft_unlk_gain_d", "SameTurnUnlockGainDiscount", 0.85, 0.30, 1.20, 0.13, "all"),
+    ("ft_bld_negvp_p", "NegativeVpFacilityPenalty", 10.00, 2.00, 22.00, 2.60, "all"),
+    ("ft_bld_sconv_p", "BuildScoreConvPrimaryMult", 0.70, 0.15, 1.40, 0.18, "all"),
+    ("ft_bld_sconv_s", "BuildScoreConvSecondaryMult", 0.55, 0.10, 1.20, 0.16, "all"),
+    ("ft_exg_r6_r", "ExcessGoldRatioR6", 0.52, 0.15, 0.95, 0.12, "all"),
+    ("ft_exg_r7_r", "ExcessGoldRatioR7", 0.68, 0.25, 1.00, 0.11, "all"),
+    ("ft_exg_r8_r", "ExcessGoldRatioR8", 0.88, 0.40, 1.20, 0.11, "all"),
+    ("ft_exg_zvp_d", "ExcessGoldZeroVpDiscount", 0.45, 0.05, 1.00, 0.14, "all"),
+    ("ft_ov_decl_p", "OverlayDeclarableSlotPenalty", 12.00, 2.00, 24.00, 2.80, "all"),
+    ("ft_ov_resv_p", "OverlayReservedSlotPenalty", 6.00, 0.00, 16.00, 2.00, "all"),
+    ("ft_fin_2u_pen", "Finite2UseSavePenalty", 5.00, 0.00, 14.00, 1.80, "all"),
+    ("ft_fin_1u_pen", "Finite1UseSavePenalty", 8.00, 0.00, 18.00, 2.20, "all"),
+    ("ft_msty_2x_b", "MultiStyleSpecial2xBonus", 4.00, 0.00, 12.00, 1.50, "all"),
+    ("ft_msty_3x_b", "MultiStyleSpecial3xBonus", 7.00, 0.00, 18.00, 2.20, "all"),
+    ("ft_sale_dead_m", "SaleDeadGoldMult", 1.05, 0.40, 1.80, 0.20, "all"),
+    ("ft_sup_ret_u_b", "SupplyRetireOwnedUniqueBase", 14.00, 4.00, 28.00, 3.00, "inf"),
+    ("ft_sup_ret_w_b", "SupplyRetireWeakZeroVpBonus", 8.00, 0.00, 18.00, 2.20, "inf"),
+    ("ft_wild_pan_ret", "WildcardPanelRetireBonus", 6.00, -2.00, 18.00, 2.40, "inf"),
+
+    # --- N. 企业家模式专属战术与选角公式 (12 维) ---
+    ("ft_ep_maj_spr", "EntrepreneurMajoritySprintBonus", 4.50, 0.00, 12.00, 1.60, "ep"),
+    ("ft_ep_r8_prot", "EntrepreneurR8ProtectInfPenalty", 5.00, 0.00, 14.00, 1.80, "ep"),
+    ("ft_ep_prst_pr", "EntrepreneurPreservePrestigePenalty", 4.50, 0.00, 12.00, 1.60, "ep"),
+    ("ft_ep_prst_hld", "EntrepreneurHoldPrestigePenalty", 22.00, 6.00, 38.00, 4.00, "ep"),
+    ("ft_ep_gang_rec", "EntrepreneurGangRecycleBonus", 14.00, 4.00, 28.00, 3.00, "ep"),
+    ("ft_ep_gang_ref", "EntrepreneurGangReplaceRefundUnit", 9.50, 3.00, 16.00, 1.80, "ep"),
+    ("ft_ep_f_rem", "EntrepreneurFaceRemoveObserverBonus", 11.00, 3.00, 22.00, 2.50, "ep"),
+    ("ft_ep_f_score", "EntrepreneurFaceScoringModBonus", 10.00, 3.00, 20.00, 2.20, "ep"),
+    ("ft_ep_f_fcol", "EntrepreneurFaceFreeCollectBonus", 10.00, 3.00, 20.00, 2.20, "ep"),
+    ("ft_ep_f_cdest", "EntrepreneurFaceCityDestBonus", 8.00, 2.00, 16.00, 1.90, "ep"),
+    ("ft_ep_bp_stk_b", "EntrepreneurBlueprintStackBonus", 19.50, 6.00, 34.00, 3.50, "ep"),
+    ("ft_ep_stor_rem", "EntrepreneurStorageRemoveOwnBonus", 4.50, 0.00, 12.00, 1.60, "ep"),
+]
+
+
 # ==============================================================================
 # 1. 全量高维可配置参数目录（enterprise=468 维）
 # ==============================================================================
@@ -305,6 +528,9 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     ("ft_ent_early_ord",     0.14,   0.00,  0.40, 0.06, "ent"),
     ("ft_ent_disp_scale",    1.00,   0.40,  1.80, 0.22, "ent"),
 
+    # --- E8. 全量抽取扩展 TacticalFormulaParams (204 维) ---
+    *[(k, n, lo, hi, s, sc) for k, _, n, lo, hi, s, sc in EXTRA_FORMULA_SPECS],
+
     # --- F. 按 8 家企业策略叠加层 (64 维) + 28 组双企协同矩阵 (28 维) + 12 张城市样式叠加层 (60 维) = 152 维 ---
     *_enterprise_overlay_specs(),
     *_city_style_overlay_specs(),
@@ -319,6 +545,8 @@ def active_specs_for_mode(mode: str) -> list[tuple[str, float, float, float, flo
         allowed.add("ent_cond")
     if mode in ("infected", "standard", "entrepreneur"):
         allowed.add("inf")
+    if mode == "entrepreneur":
+        allowed.add("ep")
     return [(k, n, lo, hi, s) for k, n, lo, hi, s, sc in HIGH_DIM_SPECS if sc in allowed]
 
 
@@ -365,23 +593,31 @@ def build_strategic_blocks(specs: list[tuple[str, float, float, float, float]]) 
         "enterprise_tempo_curves": [],
     }
     for idx, (k, *_) in enumerate(specs):
-        if k.startswith("eo_") or k.startswith("epair_") or k.startswith("ft_t1_") or k.startswith("ft_ent_"):
+        if k.startswith("eo_") or k.startswith("epair_") or k.startswith("ft_t1_") or k.startswith("ft_ent_") or k in (
+            "ft_ar1_nospec", "ft_ar1_hispec", "ft_ar1_anyspec", "ft_dmp_ent_nxt", "ft_dmp_ent_actc",
+        ):
             blocks["ent_overlays_pairs"].append(idx)
-        elif k.startswith("so_") or k.startswith("ft_sty_") or k in (
+        elif k.startswith("so_") or k.startswith("ft_sty_") or any(k.startswith(p) for p in (
+            "ft_bld_", "ft_ov_", "ft_fin_", "ft_msty_", "ft_sup_", "ft_wild_", "wild_",
+        )) or k in (
             "style_cell_penalty", "ft_prim_sty_act_b", "ft_fac_vp_slot_b", "ft_zero_vp_scar_p",
-            "rz_style_gap", "rz_build_prog", "cp_style_gap", "cp_build_prog",
+            "rz_style_gap", "rz_build_prog", "cp_style_gap", "cp_build_prog", "ft_dmp_sty_actc",
         ) or k.startswith("eff_build_"):
             blocks["style_overlays_board"].append(idx)
-        elif any(k.startswith(p) for p in ("gold_", "ori_", "shard_", "iron_", "pure_", "ft_sale_")) or k in (
+        elif any(k.startswith(p) for p in (
+            "gold_", "ori_", "shard_", "iron_", "pure_", "ft_sale_", "ft_dmp_", "ft_gold_", "ft_liq_", "ft_sconv_", "ft_exg_",
+        )) or k in (
             "reservation_scale", "liquidation_scale", "score_conv_scale",
             "ft_resv_breach_p", "ft_res_disc_val", "ft_gold_liq_bld_s", "ft_gold_outlet_cost_r",
+            "ft_ar1_cons_w",
         ):
             blocks["economy_gold_outlet"].append(idx)
         elif any(k.startswith(p) for p in (
-            "rz_", "cp_", "ft_reg_", "ft_rz_", "ft_out_", "ft_harv_", "ft_exp_", "ft_unrev_",
+            "rz_", "cp_", "ft_reg_", "ft_rz_", "ft_out_", "ft_harv_", "ft_exp_", "ft_exppath_", "ft_unrev_",
             "ft_cdest_", "ft_cdep_", "ft_twohop_", "ft_rt_", "ft_slot_", "ft_mv_", "ft_rep_", "ft_rem_",
+            "ft_loc_", "ft_dup_", "ft_sh_", "ft_mpull_", "ft_unb_", "ft_rs_", "ft_tmp_", "ft_cmv_", "ft_pin_", "ft_opp_",
             "eff_place_", "eff_remove_", "eff_replace_", "eff_move_inf_", "eff_city_move_", "eff_harvest_",
-        )) or k in ("route_rz_bias", "ft_opp_harm"):
+        )) or k in ("route_rz_bias",):
             blocks["route_spatial_map"].append(idx)
         else:
             blocks["enterprise_tempo_curves"].append(idx)
@@ -646,6 +882,8 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
         "EnterpriseEarlySpecialOrderWeight": float(vec.get("ft_ent_early_ord", 0.14)),
         "EnterpriseExtraDispatchScale": float(vec.get("ft_ent_disp_scale", 1.00)),
     }
+    for _vk, _jf, _neut, *_ in EXTRA_FORMULA_SPECS:
+        formula_tuning[_jf] = float(vec.get(_vk, _neut))
     strat_tuning = {
         "RouteStanceRedZoneBias": float(vec["route_rz_bias"]),
         "StyleCellPenalty": float(vec["style_cell_penalty"]),
@@ -907,6 +1145,7 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
         ("EnterpriseEarlySpecialOrderWeight", "ft_ent_early_ord"),
         ("EnterpriseExtraDispatchScale", "ft_ent_disp_scale"),
     ]
+    ft_pairs.extend((_jf, _vk) for _vk, _jf, *_ in EXTRA_FORMULA_SPECS)
     for json_k, vec_k in ft_pairs:
         if json_k in ft and vec_k in vec:
             vec[vec_k] = float(ft[json_k])
@@ -7883,11 +8122,405 @@ def evaluate_promotion_gate(
     }
 
 
+def run_3v1_win_training(
+    args: argparse.Namespace,
+    mode: str,
+    specs: list[tuple[str, float, float, float, float]],
+    blocks: dict[str, list[int]],
+    curve_groups: list[list[int]],
+    curve_dims: int,
+    non_curve_dims: int,
+    cond_dims: int,
+    sim_cmd: list[str],
+    env: dict[str, str],
+    out_dir: Path,
+    err_dir: Path,
+    governor: BuildQueueAwareCpuGovernor,
+    rng: random.Random,
+    seed_gen: FreshSeedGen,
+    hard_errors: list[dict[str, Any]],
+    train_start_ts: float,
+    deadline_ts: float | None,
+    manifest_report: dict[str, Any],
+    u_s: list[float],
+    u_w: list[float],
+    gen0_baseline_s_vec: dict[str, float],
+    gen0_baseline_w_vec: dict[str, float],
+) -> None:
+    """3S vs 1W（同种子同席位 [3S, W+] vs [3S, W-]）专训胜率型人机模式：
+    - 每方向仅需 2 局（同种子、同 W 席位、同 3 席强 ScoreBot 对手），100% 抵消座位与牌序方差；
+    - 检查点与最终留出盲测均直接采用完整 4 席位轮换（1W vs 3S），训练目标、选模口径与晋级门禁完全同分布。
+    """
+    dim = len(specs)
+    m_w, v_w = [0.0] * dim, [0.0] * dim
+    k_dirs = args.pairs_per_gen
+    cycle_len = max(4, args.cycle_gens)
+    ckpt_rot_seeds = max(2, int(args.ckpt_games) // 4)
+    chal_rot_seeds = max(2, int(args.ckpt_games) // 4)
+
+    def _eval_3v1_ckpt(tag_name: str, cand_w_vec: dict[str, float], opp_s_vec: dict[str, float], n_seeds: int) -> dict[str, Any]:
+        c_seeds = list(seed_gen.draw(n_seeds))
+        rot = evaluate_fixed_opponent_seat_rotation(
+            tag_name, mode, cand_w_vec, opp_s_vec, c_seeds,
+            out_dir, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+        )
+        ws = float(rot.get("personal_win_share_raw") or 0.0)
+        dl = float(rot.get("score_delta_mean_raw") or 0.0)
+        ca = float(rot.get("candidate_avg_score_raw") or 0.0)
+        oa = float(rot.get("opponent_avg_score_raw") or 0.0)
+        lm = float(rot.get("leader_margin_mean_raw") or 0.0)
+        fit = round(24.0 * ws + 0.65 * dl + 0.35 * ca, 3)
+        rot["win_arena"] = "3v1"
+        rot["win_bot_fitness"] = fit
+        rot["valid_3v1"] = (
+            rot.get("games_total") == 4 * n_seeds
+            and rot.get("games_succeeded") == 4 * n_seeds
+            and rot.get("complete_seed_clusters") == n_seeds
+            and rot.get("incomplete_seed_clusters") == 0
+            and len(rot.get("failures") or []) == 0
+        )
+        ci = rot.get("personal_win_share_cluster_ci95")
+        ci_str = f"[{ci[0]*100:.1f}%,{ci[1]*100:.1f}%]" if isinstance(ci, list) and len(ci) == 2 else "n/a"
+        print(
+            f"  => [CKPT-3v1 {tag_name:10s}] 1W={ca:.2f} vs 3S={oa:.2f} (delta={dl:+.2f}, margin={lm:+.2f}) | "
+            f"win_share={ws*100:.1f}% (base=25.0%, CI95={ci_str}, u12={rot.get('personal_win_units_12_sum')}/{3*(rot.get('games_succeeded') or 0)}) | "
+            f"fit={fit:.3f} valid={rot['valid_3v1']}",
+            flush=True,
+        )
+        return rot
+
+    def _select_best_3v1(pool: list[tuple[dict[str, Any], list[float]]]) -> tuple[dict[str, Any], list[float]]:
+        valid = [x for x in pool if x[0].get("valid_3v1")]
+        if not valid:
+            return pool[0]
+        return max(
+            valid,
+            key=lambda x: (
+                float(x[0].get("personal_win_share_raw") or 0.0),
+                float(x[0].get("score_delta_mean_raw") or -999.0),
+                float(x[0].get("candidate_avg_score_raw") or -999.0),
+            ),
+        )
+
+    anchor_s_vec = dict(gen0_baseline_s_vec)
+    history: list[dict[str, Any]] = []
+    ckpts: list[tuple[dict[str, Any], list[float]]] = []
+    hof_win: list[tuple[float, list[float], str]] = []
+
+    ck0 = _eval_3v1_ckpt("gen000", gen0_baseline_w_vec, anchor_s_vec, ckpt_rot_seeds)
+    ckpts.append((ck0, list(u_w)))
+    if ck0.get("valid_3v1"):
+        hof_win.append((ck0["win_bot_fitness"], list(u_w), "gen000"))
+
+    gen = 0
+    while True:
+        if deadline_ts is not None:
+            if time.time() >= deadline_ts:
+                print(f"[TIME-BUDGET] Reached target {args.duration_hours:.2f} hours after {gen} generations (3v1).", flush=True)
+                break
+        else:
+            if gen >= args.gens:
+                break
+
+        gen += 1
+        step_in_cycle = ((gen - 1) % cycle_len) + 1
+        cycle_idx = ((gen - 1) // cycle_len) + 1
+
+        if step_in_cycle == 1 and gen > 1:
+            m_w, v_w = [0.0] * dim, [0.0] * dim
+            if hof_win:
+                best_u_w_hof = hof_win[0][1]
+                u_w = clamp_u([0.65 * b + 0.35 * c for b, c in zip(best_u_w_hof, u_w)], specs)
+
+        cos_t = 0.5 * (1.0 + math.cos(math.pi * (step_in_cycle - 1) / max(1, cycle_len - 1)))
+        sigma = args.sigma_end + (args.sigma0 - args.sigma_end) * cos_t
+        lr = args.lr_end + (args.lr0 - args.lr_end) * cos_t
+
+        gdir = out_dir / f"gen_{gen:04d}"
+        gdir.mkdir(parents=True, exist_ok=True)
+        cfg_s_opp = gdir / "opp_score.json"
+        cfg_s_opp.write_text(json.dumps(build_highdim_bundle(mode, anchor_s_vec, f"g{gen}oppS"), ensure_ascii=False), encoding="utf-8")
+
+        eps_w_list = sample_bold_hybrid_directions(k_dirs, specs, blocks, rng, args.block_jump_mult, args.spotlight_mult)
+        eff_eps_w_list: list[list[float]] = []
+        jobs: list[dict[str, Any]] = []
+
+        for k_idx in range(k_dirs):
+            ew = eps_w_list[k_idx]
+            uw_p = clamp_u([u_w[i] + sigma * ew[i] for i in range(dim)], specs)
+            uw_m = clamp_u([u_w[i] - sigma * ew[i] for i in range(dim)], specs)
+            eff_eps_w_list.append([(uw_p[i] - uw_m[i]) / max(1e-9, 2.0 * sigma) for i in range(dim)])
+
+            cfg_wp = gdir / f"wp_{k_idx:02d}.json"
+            cfg_wm = gdir / f"wm_{k_idx:02d}.json"
+            cfg_wp.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(uw_p, specs), f"g{gen}wp{k_idx}"), ensure_ascii=False), encoding="utf-8")
+            cfg_wm.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(uw_m, specs), f"g{gen}wm{k_idx}"), ensure_ascii=False), encoding="utf-8")
+
+            seed_3v1 = seed_gen.draw(1)[0]
+            w_seat = (k_idx % 4) + 1
+            jobs.append({
+                "arena": "3v1",
+                "k_idx": k_idx,
+                "mirror": "A",
+                "tag": f"g{gen:03d}_3v1_k{k_idx:02d}A",
+                "seed": seed_3v1,
+                "w_seat": w_seat,
+                "seat_configs": [str(cfg_wp) if p == w_seat else str(cfg_s_opp) for p in (1, 2, 3, 4)],
+                "out_json": gdir / f"3v1_{k_idx:02d}A_{seed_3v1}.json",
+            })
+            jobs.append({
+                "arena": "3v1",
+                "k_idx": k_idx,
+                "mirror": "B",
+                "tag": f"g{gen:03d}_3v1_k{k_idx:02d}B",
+                "seed": seed_3v1,
+                "w_seat": w_seat,
+                "seat_configs": [str(cfg_wm) if p == w_seat else str(cfg_s_opp) for p in (1, 2, 3, 4)],
+                "out_json": gdir / f"3v1_{k_idx:02d}B_{seed_3v1}.json",
+            })
+
+        elapsed_h = (time.time() - train_start_ts) / 3600.0
+        rem_str = f"{max(0.0, args.duration_hours - elapsed_h):.2f}h left" if deadline_ts else f"target {args.gens}g"
+        print(
+            f"[Gen {gen:03d} | 3S-vs-1W Cyc {cycle_idx}.{step_in_cycle:02d} | {elapsed_h:.2f}h ({rem_str})] "
+            f"{k_dirs} paired dirs x 2 = {len(jobs)} games | dims={dim}, sigma={sigma:.3f}, lr={lr:.3f}",
+            flush=True,
+        )
+        rows = run_batch_jobs(sim_cmd, f"gen{gen:03d}", mode, jobs, env, args.cwd, governor, err_dir, hard_errors)
+        shutil.rmtree(gdir, ignore_errors=True)
+
+        by_pair: dict[int, dict[str, dict[str, Any]]] = {}
+        for r in rows:
+            if r.get("ok") is True:
+                by_pair.setdefault(int(r["k_idx"]), {})[str(r["mirror"])] = r
+
+        valid_w_diffs: list[tuple[int, float]] = []
+        w_tots, s_tots, w_wins = [], [], []
+        for k_idx in range(k_dirs):
+            pr = by_pair.get(k_idx, {})
+            if "A" not in pr or "B" not in pr:
+                continue
+            ra, rb = pr["A"], pr["B"]
+            _, fw_a, det_a = compute_seat_objectives(ra, args.win_share_weight, args.leader_margin_weight)
+            _, fw_b, det_b = compute_seat_objectives(rb, args.win_share_weight, args.leader_margin_weight)
+            ws_seat = int(ra["w_seat"])
+            if len(fw_a) == 4 and len(fw_b) == 4:
+                valid_w_diffs.append((k_idx, fw_a[ws_seat] - fw_b[ws_seat]))
+                for detx in (det_a, det_b):
+                    w_tots.append(detx[ws_seat]["total"])
+                    w_wins.append(detx[ws_seat]["win_share"])
+                    for p in (1, 2, 3, 4):
+                        if p != ws_seat:
+                            s_tots.append(detx[p]["total"])
+
+        if not valid_w_diffs:
+            print(f"  [WARN Gen {gen:03d}] No valid paired 3v1 diffs; skipping update.", flush=True)
+            continue
+
+        u_w, step_w, _, _ = adamw_step_population(
+            u_w, m_w, v_w, valid_w_diffs, eff_eps_w_list, specs, curve_groups,
+            step_in_cycle, lr, args.weight_decay, args.curve_smooth,
+        )
+        div_sw = math.sqrt(sum((a - b) ** 2 for a, b in zip(u_s, u_w)) / dim)
+        avg_w = sum(w_tots) / len(w_tots) if w_tots else 0.0
+        avg_s = sum(s_tots) / len(s_tots) if s_tots else 0.0
+        win_rate_w = (sum(w_wins) / len(w_wins)) if w_wins else 0.25
+        print(
+            f"  [Gen {gen:03d}] 3v1: 1W={avg_w:.2f} vs 3S={avg_s:.2f} (delta={avg_w - avg_s:+.2f}, W_win={win_rate_w*100:.1f}%) "
+            f"| step_W={step_w:.4f} div_from_S={div_sw:.4f}",
+            flush=True,
+        )
+        history.append({
+            "gen": gen,
+            "cycle": cycle_idx,
+            "step_in_cycle": step_in_cycle,
+            "elapsed_hours": round((time.time() - train_start_ts) / 3600.0, 3),
+            "sigma": round(sigma, 4),
+            "lr": round(lr, 4),
+            "valid_w_dirs": len(valid_w_diffs),
+            "w_avg": round(avg_w, 2),
+            "s_avg": round(avg_s, 2),
+            "w_win_share": round(win_rate_w, 4),
+            "step_w": round(step_w, 4),
+            "div_sw": round(div_sw, 4),
+        })
+
+        need_eval = (gen % args.eval_every == 0) or (deadline_ts is None and gen == args.gens)
+        if need_eval:
+            ck = _eval_3v1_ckpt(f"gen{gen:03d}", u_to_vec(u_w, specs), anchor_s_vec, ckpt_rot_seeds)
+            if ck.get("valid_3v1"):
+                ckpts.append((ck, list(u_w)))
+                hof_win.append((ck["win_bot_fitness"], list(u_w), ck["tag"]))
+                hof_win.sort(key=lambda x: x[0], reverse=True)
+                del hof_win[6:]
+
+                if args.challenger_every > 0 and gen % args.challenger_every == 0 and len(hof_win) >= 2:
+                    chal_w = synthesize_bold_challenger([x[1] for x in hof_win], u_w, specs, blocks, rng)
+                    ck_chal = _eval_3v1_ckpt(f"chal{gen:03d}", u_to_vec(chal_w, specs), anchor_s_vec, chal_rot_seeds)
+                    if (
+                        ck_chal.get("valid_3v1")
+                        and ck_chal["win_bot_fitness"] > ck["win_bot_fitness"] + 0.35
+                        and float(ck_chal.get("personal_win_share_raw") or 0.0) >= float(ck.get("personal_win_share_raw") or 0.0)
+                    ):
+                        u_w = list(chal_w)
+                        m_w, v_w = [0.0] * dim, [0.0] * dim
+                        hof_win.append((ck_chal["win_bot_fitness"], list(chal_w), ck_chal["tag"]))
+                        hof_win.sort(key=lambda x: x[0], reverse=True)
+                        del hof_win[6:]
+                        ckpts.append((ck_chal, list(chal_w)))
+                        print(f"  *** [BOLD LEAP 3v1 ACCEPTED @ Gen {gen:03d}] WinBot->{ck_chal['win_bot_fitness']:.2f} (win={ck_chal['personal_win_share']*100:.1f}%) ***", flush=True)
+
+            live_w_ck, live_u_w = _select_best_3v1(ckpts)
+            live_w_tag = live_w_ck["tag"]
+            live_w_vec = dict(gen0_baseline_w_vec) if live_w_tag == "gen000" else u_to_vec(live_u_w, specs)
+            atomic_write_json(out_dir / "live_score_bundle.json", build_highdim_bundle(mode, anchor_s_vec, "score_anchor"))
+            atomic_write_json(out_dir / "live_win_bundle.json", build_highdim_bundle(mode, live_w_vec, "win_3v1_live"))
+            atomic_write_json(out_dir / "live_bundle.json", build_highdim_bundle(mode, live_w_vec, "win_3v1_live"))
+            atomic_write_json(out_dir / "summary_live.json", {
+                "task": "highdim_bold_3v1_win_es_live",
+                "mode": mode,
+                "win_arena": "3v1",
+                "freeze_score": bool(args.freeze_score),
+                "total_dims": dim,
+                "latest_gen": gen,
+                "elapsed_hours": round((time.time() - train_start_ts) / 3600.0, 3),
+                "target_duration_hours": args.duration_hours,
+                "total_unique_seeds": len(seed_gen.used),
+                "best_win_ckpt_tag": live_w_tag,
+                "gen0_eval": ckpts[0][0],
+                "best_win_ckpt_eval": live_w_ck,
+                "checkpoints": [c[0] for c in ckpts],
+                "history_tail": history[-60:],
+                "best_score_vec": anchor_s_vec,
+                "best_win_vec": live_w_vec,
+                "best_vec": live_w_vec,
+                "hard_error_count": len(hard_errors),
+            })
+
+    # 最终大样本 4 席位全轮换独立盲测与晋级门禁（1W vs 3S）
+    best_w_ck, best_u_w = _select_best_3v1(ckpts)
+    cand_w_tag = best_w_ck["tag"]
+    cand_win_vec = dict(gen0_baseline_w_vec) if cand_w_tag == "gen000" else u_to_vec(best_u_w, specs)
+    cand_win_cfg = out_dir / "candidate_win_bundle.json"
+    atomic_write_json(cand_win_cfg, build_highdim_bundle(mode, cand_win_vec, f"cand_3v1_{cand_w_tag}"))
+    quiz_w = run_quiz_gate(sim_cmd, cand_win_cfg, env, args.cwd)
+    print(f"[QUIZ {mode} 3v1] WinBot({cand_w_tag})={quiz_w[1]}/{quiz_w[2]}", flush=True)
+
+    planned_rot_seeds = max(4, int(args.blind_games) // 4)
+    holdout_seeds = list(seed_gen.draw(planned_rot_seeds))
+    fixed_opp_win_eval = evaluate_fixed_opponent_seat_rotation(
+        "final_3v1_vs_anchorS", mode, cand_win_vec, anchor_s_vec, holdout_seeds,
+        out_dir, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+    )
+
+    reasons_w: list[str] = []
+    if len(hard_errors) > 0:
+        reasons_w.append(f"hard_errors={len(hard_errors)}")
+    if not quiz_w[0]:
+        reasons_w.append(f"quiz_failed={quiz_w[1]}/{quiz_w[2]}")
+    if not manifest_report.get("passed"):
+        reasons_w.append("manifest_invalid")
+    if cand_w_tag == "gen000":
+        reasons_w.append("no_trained_candidate_beat_gen0_on_ckpt")
+    rot_ok = int(fixed_opp_win_eval.get("games_succeeded") or 0)
+    rot_tot = int(fixed_opp_win_eval.get("games_total") or 0)
+    rot_comp = int(fixed_opp_win_eval.get("complete_seed_clusters") or 0)
+    rot_u12 = int(fixed_opp_win_eval.get("personal_win_units_12_sum") or 0)
+    rot_base_u12 = 3 * rot_ok
+    rot_delta_num = int(fixed_opp_win_eval.get("score_delta_num_sum") or 0)
+    rot_delta_mean = float(fixed_opp_win_eval.get("score_delta_mean_raw") or 0.0)
+    rot_share = float(fixed_opp_win_eval.get("personal_win_share_raw") or 0.0)
+    if rot_tot != 4 * planned_rot_seeds or rot_ok != rot_tot or rot_comp != planned_rot_seeds or len(fixed_opp_win_eval.get("failures") or []) > 0:
+        reasons_w.append(f"fixed_rot_incomplete:{rot_ok}/{rot_tot}(clusters={rot_comp}/{planned_rot_seeds})")
+    else:
+        if rot_u12 < rot_base_u12:
+            reasons_w.append(f"fixed_rot_win_share_below_baseline:{rot_share:.4f}<0.2500(u12={rot_u12}<{rot_base_u12})")
+        elif rot_u12 == rot_base_u12 and rot_delta_num <= 0:
+            reasons_w.append(f"fixed_rot_win_share_tied_without_delta_gain:{rot_share:.4f}(delta={rot_delta_mean:+.3f})")
+        if rot_delta_mean < -0.50:
+            reasons_w.append(f"fixed_rot_score_delta_collapsed:{rot_delta_mean:+.3f}<-0.500")
+
+    promoted_win = len(reasons_w) == 0
+    promoted_w_tag = cand_w_tag if promoted_win else "gen000"
+    final_win_vec = cand_win_vec if promoted_win else dict(gen0_baseline_w_vec)
+
+    promotion_gate = {
+        "win_arena": "3v1",
+        "promoted_score": False,
+        "promoted_win": promoted_win,
+        "score_rejection_reasons": ["freeze_score_enabled"] if args.freeze_score else [],
+        "win_rejection_reasons": reasons_w,
+        "candidate_score_tag": "gen000",
+        "candidate_win_tag": cand_w_tag,
+        "retained_baseline_tag": "gen000",
+        "primary_win_criterion": "personal_win_share_3v1",
+    }
+
+    atomic_write_json(out_dir / "best_score_bundle.json", build_highdim_bundle(mode, anchor_s_vec, "anchor_score"))
+    atomic_write_json(out_dir / "best_win_bundle.json", build_highdim_bundle(mode, final_win_vec, f"promoted_3v1_{promoted_w_tag}"))
+    atomic_write_json(out_dir / "best_bundle.json", build_highdim_bundle(mode, final_win_vec, f"promoted_3v1_{promoted_w_tag}"))
+    if not promoted_win:
+        atomic_write_json(out_dir / "rejected_candidate_win_bundle.json", build_highdim_bundle(mode, cand_win_vec, f"rejected_3v1_{cand_w_tag}"))
+
+    elapsed_total_h = round((time.time() - train_start_ts) / 3600.0, 3)
+    summary = {
+        "task": "highdim_bold_3v1_win_es",
+        "mode": mode,
+        "win_arena": "3v1",
+        "freeze_score": bool(args.freeze_score),
+        "init_w_from_score": bool(args.init_w_from_score),
+        "total_dims": dim,
+        "completed_gens": gen,
+        "elapsed_hours": elapsed_total_h,
+        "best_score_ckpt_tag": "gen000",
+        "best_win_ckpt_tag": promoted_w_tag,
+        "candidate_win_ckpt_tag": cand_w_tag,
+        "manifest_report": manifest_report,
+        "fixed_opponent_win_rotation_eval": fixed_opp_win_eval,
+        "promotion_gate": promotion_gate,
+        "gen0_eval": ckpts[0][0],
+        "candidate_win_ckpt_eval": best_w_ck,
+        "quiz_win_bot": {"passed": quiz_w[0], "score": quiz_w[1], "total": quiz_w[2]},
+        "history": history,
+        "checkpoints": [c[0] for c in ckpts],
+        "best_score_vec": anchor_s_vec,
+        "best_win_vec": final_win_vec,
+        "best_vec": final_win_vec,
+        "total_unique_seeds": len(seed_gen.used),
+        "hard_error_count": len(hard_errors),
+        "hard_errors": hard_errors,
+    }
+    atomic_write_json(out_dir / "summary.json", summary)
+
+    ci_ws = fixed_opp_win_eval.get("personal_win_share_cluster_ci95")
+    ci_dl = fixed_opp_win_eval.get("score_delta_cluster_ci95")
+    report_lines = [
+        f"# 高维（`{dim}` 维）`3S vs 1W` 胜率专项 ES 训练报告（模式：`{mode}`）",
+        "",
+        f"- 累计演进：**`{gen}` 代**（耗时 `{elapsed_total_h:.2f}` 小时，独立种子 `{len(seed_gen.used)}` 局，硬报错 **`{len(hard_errors)}`**）",
+        f"- 候选检查点：**`{cand_w_tag}`** | **正式晋级结果**：Win=`{promoted_win}`（生效 `{promoted_w_tag}`，拒晋原因 `{reasons_w}`）",
+        f"- Quiz 门禁：`{quiz_w[1]}/{quiz_w[2]}`",
+        f"- **最终独立 `1W vs 3S` 四席位全轮换盲测（{rot_ok}/{rot_tot} 局，{rot_comp}/{planned_rot_seeds} 完整种子簇）**：",
+        f"  - 个人夺冠份额：**`{rot_share*100:.2f}%`**（基准 `25.00%`，12-单位 `{rot_u12}/{rot_base_u12}`，95% CI `{ci_ws}`）",
+        f"  - 候选均分：**`{fixed_opp_win_eval.get('candidate_avg_score')}`** vs 3S 对手均分 **`{fixed_opp_win_eval.get('opponent_avg_score')}`**（净分差 **`{rot_delta_mean:+.3f}`**，95% CI `{ci_dl}`，领跑差 `{fixed_opp_win_eval.get('leader_margin_mean')}`）",
+    ]
+    (out_dir / "report.md").write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+    print(
+        f"[DONE 3S-vs-1W-ES mode={mode}] cand={cand_w_tag} promoted={promoted_win} | "
+        f"1W={fixed_opp_win_eval.get('candidate_avg_score')} vs 3S={fixed_opp_win_eval.get('opponent_avg_score')} "
+        f"(delta={rot_delta_mean:+.3f}, win_share={rot_share*100:.2f}%, u12={rot_u12}/{rot_base_u12}) | hard_errors={len(hard_errors)}",
+        flush=True,
+    )
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="高维（enterprise=468 维）4S纯引擎 + 2v2对抗双赛场大胆共演化 ES 训练器（支持 40 小时连续演进）")
     p.add_argument("--mode", required=True, help="core | enterprise | infected | entrepreneur")
     p.add_argument("--init", choices=["factory", "neutral", "random"], default="factory")
     p.add_argument("--init-summary", default="", help="可选：从既有 summary.json / summary_live.json 热启动")
+    p.add_argument("--init-w-from-score", action="store_true", help="热启动时将 WinBot 也从 init-summary 的 best_score_vec 初始化")
+    p.add_argument("--win-arena", choices=["2v2", "3v1"], default="2v2", help="胜率种群训练/验收赛场：2v2（默认）或 3v1（3S vs 1W 同种子同席位）")
+    p.add_argument("--freeze-score", action="store_true", help="在 3v1 模式下冻结 ScoreBot 作为 3S 固定陪练，集中全部算力训练 WinBot")
     p.add_argument("--duration-hours", type=float, default=0.0, help="连续训练时长（小时，>0 时以墙钟时长为准无限代数循环演进，如 40.0）")
     p.add_argument("--gens", type=int, default=48, help="当 --duration-hours <= 0 时的固定迭代代数")
     p.add_argument("--cycle-gens", type=int, default=20, help="多周期大胆余弦退火热重启周期代数")
@@ -7944,11 +8577,13 @@ def main() -> None:
     non_curve_dims = dim - curve_dims
 
     if args.dry_run:
+        arena_desc = "3S-vs-1W Dedicated" if args.win_arena == "3v1" else "Dual-Arena (4S Engine + 2v2 CoEvo)"
+        games_per_gen = (2 * args.pairs_per_gen) if (args.win_arena == "3v1" and args.freeze_score) else (4 * args.pairs_per_gen)
         print(
-            f"[DRY-RUN Bold-DualArena-ES mode={mode}] Dual-Arena (4S Engine + 2v2 CoEvo) | "
+            f"[DRY-RUN Bold-DualArena-ES mode={mode}] {arena_desc} | "
             f"total_dims={dim} (curve_dims={curve_dims}, non_curve_dims={non_curve_dims}, ent_style_cond_dims={cond_dims}) | "
             f"blocks={ {bk: len(v) for bk, v in blocks.items()} } | "
-            f"dirs_per_gen={args.pairs_per_gen} ({4 * args.pairs_per_gen} dual-arena CRN games/gen) | "
+            f"dirs_per_gen={args.pairs_per_gen} ({games_per_gen} CRN games/gen) | "
             f"duration_hours={args.duration_hours}"
         )
         return
@@ -7998,12 +8633,16 @@ def main() -> None:
     if args.init_summary and Path(args.init_summary).exists():
         prev_sum = json.loads(Path(args.init_summary).read_text(encoding="utf-8"))
         init_s = {**fac_vec, **(prev_sum.get("best_score_vec") or prev_sum["best_vec"])}
-        init_w = {**fac_vec, **(prev_sum.get("best_win_vec") or prev_sum["best_vec"])}
+        init_w = dict(init_s) if args.init_w_from_score else {**fac_vec, **(prev_sum.get("best_win_vec") or prev_sum["best_vec"])}
         u_s = clamp_u(vec_to_u(init_s, specs), specs)
         u_w = clamp_u(vec_to_u(init_w, specs), specs)
         gen0_baseline_s_vec = dict(init_s)
         gen0_baseline_w_vec = dict(init_w)
-        print(f"[INIT] Warm-started S & W from {args.init_summary} + new {cond_dims} conditional dims ({dim} total dims)", flush=True)
+        print(
+            f"[INIT] Warm-started S & W from {args.init_summary} (init_w_from_score={args.init_w_from_score}) "
+            f"+ new {cond_dims} conditional dims ({dim} total dims)",
+            flush=True,
+        )
     elif args.init == "factory":
         u_s = clamp_u(vec_to_u(fac_vec, specs), specs)
         u_w = clamp_u(vec_to_u(fac_vec, specs), specs)
@@ -8023,6 +8662,34 @@ def main() -> None:
         gen0_baseline_s_vec = u_to_vec(u_s, specs)
         gen0_baseline_w_vec = u_to_vec(u_w, specs)
         print(f"[INIT] Neutral start across {dim} dims", flush=True)
+
+    if args.win_arena == "3v1":
+        run_3v1_win_training(
+            args=args,
+            mode=mode,
+            specs=specs,
+            blocks=blocks,
+            curve_groups=curve_groups,
+            curve_dims=curve_dims,
+            non_curve_dims=non_curve_dims,
+            cond_dims=cond_dims,
+            sim_cmd=sim_cmd,
+            env=env,
+            out_dir=out_dir,
+            err_dir=err_dir,
+            governor=governor,
+            rng=rng,
+            seed_gen=seed_gen,
+            hard_errors=hard_errors,
+            train_start_ts=train_start_ts,
+            deadline_ts=deadline_ts,
+            manifest_report=manifest_report,
+            u_s=u_s,
+            u_w=u_w,
+            gen0_baseline_s_vec=gen0_baseline_s_vec,
+            gen0_baseline_w_vec=gen0_baseline_w_vec,
+        )
+        return
 
     m_s, v_s = [0.0] * dim, [0.0] * dim
     m_w, v_w = [0.0] * dim, [0.0] * dim

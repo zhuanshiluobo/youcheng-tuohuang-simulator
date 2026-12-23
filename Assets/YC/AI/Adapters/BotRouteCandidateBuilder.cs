@@ -229,7 +229,8 @@ namespace YC.AI.Adapters
                         expProvGold + nextRoute.TollGoldVoucherAmount > expAvailGold ||
                         routes.Contains(nextRoute.RouteId) || nextRoute.EligibleRecipients.Count == 0)
                         continue;
-                    var bestRec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, nextRoute, null, oppScoreCache);
+                    double tieRegW = ctx.ValueProfile?.Profile?.FormulaTuning?.OpponentTiedRegionWeight ?? 0.25;
+                    var bestRec = SelectBestTollRecipient(ctx.View, ctx.MapQuery, ctx.PlayerId, nextRoute, null, oppScoreCache, tieRegW);
                     if (bestRec == null) continue;
                     var nr = new List<string>(routes) { nextRoute.RouteId };
                     string key = string.Join(",", nr.OrderBy(x => x, StringComparer.Ordinal));
@@ -249,7 +250,8 @@ namespace YC.AI.Adapters
             int selfPlayerId,
             RouteSelectionRouteOption route,
             Func<RouteRecipient, bool> isLegal = null,
-            Dictionary<int, double> opponentScoreCache = null)
+            Dictionary<int, double> opponentScoreCache = null,
+            double tiedRegionWeight = 0.25)
         {
             if (route?.EligibleRecipients == null || route.EligibleRecipients.Count == 0) return null;
             RouteRecipient best = null;
@@ -272,7 +274,7 @@ namespace YC.AI.Adapters
                     else
                     {
                         var pl = view?.Players?.FirstOrDefault(p => p != null && p.PlayerId == pid);
-                        oppScore = EstimateOpponentProjectedTotalScore(view, mapQuery, pl);
+                        oppScore = EstimateOpponentProjectedTotalScore(view, mapQuery, pl, tiedRegionWeight);
                         if (opponentScoreCache != null) opponentScoreCache[pid] = oppScore;
                     }
                 }
@@ -288,7 +290,8 @@ namespace YC.AI.Adapters
         private static double EstimateOpponentProjectedTotalScore(
             GameStateView view,
             IMapQueryService mapQuery,
-            PlayerStateView opp)
+            PlayerStateView opp,
+            double tiedRegionWeight = 0.25)
         {
             if (opp == null) return 0.0;
             double total = opp.Score;
@@ -379,7 +382,7 @@ namespace YC.AI.Adapters
                         if (kv.Key != opp.PlayerId && kv.Value > maxOther) maxOther = kv.Value;
                     }
                     if (oppCnt > maxOther) total += reg.ScoreValue;
-                    else if (oppCnt == maxOther) total += reg.ScoreValue * 0.25;
+                    else if (oppCnt == maxOther) total += reg.ScoreValue * tiedRegionWeight;
                 }
             }
             return total;

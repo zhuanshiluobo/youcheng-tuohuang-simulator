@@ -464,7 +464,7 @@ namespace YC.AI.Tactical
                     if (candidateStyleIds.Count > 1)
                     {
                         double scoreUnitVal = routeProfileSvc.GetBaseUnitPrice(AssetValueKind.Score);
-                        double estBuildNetCost = Math.Max(4.0, routeProfileSvc.GetEffectReferenceValue("facility.build") * 0.35);
+                        double estBuildNetCost = Math.Max(4.0, routeProfileSvc.GetEffectReferenceValue("facility.build") * ft.StyleExclBuildCostRatio);
                         bool allowOverlay = strategicContext?.StyleBoardPlan?.PreferDeclareBeforeOverlay == true;
                         Dictionary<string, IReadOnlyList<int>> explicitSlotsMap = null;
                         if (candidate.Command?.Parameters != null &&
@@ -624,7 +624,7 @@ namespace YC.AI.Tactical
                         // 同一战略目标收益严格只进一次总分（不再与旧版 primary_style 或候选构建器固定分重复累加）
                         double goalBonus = ft.PrimaryStyleActionBonus;
                         if (matchedGoal.ExpectedMarginalValue > 1e-6)
-                            goalBonus = Math.Max(goalBonus, Math.Min(12.0, matchedGoal.ExpectedMarginalValue * 0.25));
+                            goalBonus = Math.Max(goalBonus, Math.Min(ft.ActiveStyleGoalCap, matchedGoal.ExpectedMarginalValue * ft.ActiveStyleGoalMarginalScale));
                         breakdown.StrategicBonus += goalBonus;
                         breakdown.Sources.Add("strategic:active_goal:" + matchedGoal.GoalKey);
                         appliedActiveStyleGoal = true;
@@ -713,14 +713,14 @@ namespace YC.AI.Tactical
                             summary.SelfDelta.PlaceInfluenceCount > 0 ||
                             summary.SelfDelta.RemoveInfluenceCount > 0)
                         {
-                            breakdown.StrategicBonus += 4.5;
+                            breakdown.StrategicBonus += ft.EntrepreneurMajoritySprintBonus;
                             breakdown.Sources.Add("strategic:ent_influence_majority_sprint");
                         }
                         int remOwn = Math.Max(0, summary.SelfDelta.RemoveOwnInfluenceCount) +
                                      Math.Max(0, summary.SelfDelta.DelayedRemoveOwnInfluenceCount);
                         if (round >= 8 && remOwn > 0)
                         {
-                            breakdown.StrategicBonus -= 5.0;
+                            breakdown.StrategicBonus -= ft.EntrepreneurR8ProtectInfPenalty;
                             breakdown.Sources.Add("strategic:ent_r8_protect_influence");
                         }
                     }
@@ -729,7 +729,7 @@ namespace YC.AI.Tactical
                         candidate.CommandKind == YC.Domain.Rules.GameCommandKind.DeployInfluence &&
                         (observation.Self?.InfluenceSupply ?? 20) <= entPlan.PrestigeGainPerInvestment + 1)
                     {
-                        breakdown.StrategicBonus -= 4.5;
+                        breakdown.StrategicBonus -= ft.EntrepreneurPreservePrestigePenalty;
                         breakdown.Sources.Add("strategic:ent_preserve_prestige_token");
                     }
                 }

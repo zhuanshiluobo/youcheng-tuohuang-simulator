@@ -286,7 +286,8 @@ namespace YC.AI.Valuation
                 if (stranded > 0 && !ctx.IgnoreCurrentAffordability)
                 {
                     double placeVal = Math.Max(0.0, ctx.ValueProfile.GetEffectValue("influence.place", ctx.Round));
-                    result.MechanismScoreBonus -= stranded * (placeVal * 0.60);
+                    double pinRatio = ctx.ValueProfile.Profile?.FormulaTuning?.PinnedPlacementStrandedRatio ?? 0.60;
+                    result.MechanismScoreBonus -= stranded * (placeVal * pinRatio);
                     string cityLoc = ctx.SelfPlayer?.CityLocationId ?? string.Empty;
                     if (!string.IsNullOrEmpty(cityLoc) && ctx.PinnedLocationPlacements.ContainsKey(cityLoc))
                     {
@@ -375,16 +376,18 @@ namespace YC.AI.Valuation
         /// </summary>
         public static double ResolveLostActionValue(StrategicContext strategicContext, ValueProfileService valueProfile)
         {
-            double lostMult = Math.Max(0.85, Math.Min(1.50, valueProfile?.Profile?.FormulaTuning?.LostActionValueMultiplier ?? 1.08));
+            var ftLost = valueProfile?.Profile?.FormulaTuning;
+            double lostMult = Math.Max(0.85, Math.Min(1.50, ftLost?.LostActionValueMultiplier ?? 1.08));
+            double lostCap = ftLost?.LostActionValueCap ?? 28.0;
             if (strategicContext?.OverflowAction != null)
             {
                 if (strategicContext.OverflowAction.LostActionValue >= 0.0)
                     return strategicContext.OverflowAction.LostActionValue;
                 if (strategicContext.OverflowAction.MarginalActionValue <= 0.0)
                     return 0.0;
-                return Math.Min(28.0, strategicContext.OverflowAction.MarginalActionValue * lostMult);
+                return Math.Min(lostCap, strategicContext.OverflowAction.MarginalActionValue * lostMult);
             }
-            return Math.Min(28.0, DefaultMarginalActionValue * lostMult);
+            return Math.Min(lostCap, DefaultMarginalActionValue * lostMult);
         }
 
         public static SummaryCoreValuation EvaluateSummaryCore(
@@ -490,8 +493,10 @@ namespace YC.AI.Valuation
 
             // EvaluateDelta 默认不计行动预算；统一将效果内净补出（+）或净亏损（-）的动数按同一套边际行动价值模型估算。
             double effOverflow = Math.Max(0.0, overflowActionValue);
-            double lostMult = Math.Max(0.85, Math.Min(1.50, valueProfile?.Profile?.FormulaTuning?.LostActionValueMultiplier ?? 1.08));
-            double effLost = lostActionValue >= 0.0 ? lostActionValue : Math.Min(28.0, effOverflow * lostMult);
+            var ftCore = valueProfile?.Profile?.FormulaTuning;
+            double lostMult = Math.Max(0.85, Math.Min(1.50, ftCore?.LostActionValueMultiplier ?? 1.08));
+            double lostCapCore = ftCore?.LostActionValueCap ?? 28.0;
+            double effLost = lostActionValue >= 0.0 ? lostActionValue : Math.Min(lostCapCore, effOverflow * lostMult);
             double extraBudgetVal = 0.0;
             string extraTag = string.Empty;
             if (summary.SelfDelta != null)
@@ -573,7 +578,8 @@ namespace YC.AI.Valuation
                     }
                     else if (oppV > 1e-9)
                     {
-                        oppHarmBonus -= oppV * valueProfile.Profile.OpponentHarmWeight * 0.6;
+                        double oppBenRatio = ftCore?.OpponentBenefitPenaltyRatio ?? 0.60;
+                        oppHarmBonus -= oppV * valueProfile.Profile.OpponentHarmWeight * oppBenRatio;
                         opponentImpactTags?.Add($"opponent_benefit_penalty:p{targetPid}");
                     }
                 }
@@ -1733,21 +1739,25 @@ namespace YC.AI.Valuation
                         }
                         catch { }
 
+                        var ftMv = ctx.ValueProfile.Profile?.FormulaTuning;
+                        double redExh = ftMv?.CityMoveRedExhaustedFactor ?? 0.20;
+                        double noTgt = ftMv?.CityMoveNoTargetFactor ?? 0.25;
+                        double allRev = ftMv?.CityMoveAllRevealedFactor ?? 0.35;
                         if (curCityDef != null && curCityDef.IsRedZone && unrevAdj == 0)
                         {
-                            moveUtilityFactor = moveSeq == 1 ? 0.20 : 0.05;
+                            moveUtilityFactor = moveSeq == 1 ? redExh : redExh * 0.25;
                         }
                         else if (unrevAdj == 0 && !anyAdjCloserToUnrevRed && totalUnrevRed == 0)
                         {
-                            moveUtilityFactor = moveSeq == 1 ? 0.25 : 0.08;
+                            moveUtilityFactor = moveSeq == 1 ? noTgt : noTgt * 0.32;
                         }
                         else if (totalUnrevOnMap == 0)
                         {
-                            moveUtilityFactor = moveSeq == 1 ? 0.35 : 0.10;
+                            moveUtilityFactor = moveSeq == 1 ? allRev : allRev * (0.10 / 0.35);
                         }
                         else if (moveSeq >= 2 && (totalUnrevOnMap <= 1 || (unrevAdj <= 1 && totalUnrevRed == 0)))
                         {
-                            moveUtilityFactor = 0.20;
+                            moveUtilityFactor = redExh;
                         }
                     }
                 }
@@ -1762,7 +1772,7 @@ namespace YC.AI.Valuation
                 {
                     // 前期不占主行动的移动：由长期规划溢出动数用途估算补动价值，仅额外计入免路费差值
                     s.ExtraActionCount += 1;
-                    if (waive) s.MechanismScoreBonus += 3.0;
+                    if (waive) s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.CityMoveWaiveCostBonus ?? 3.0);
                 }
                 else
                 {
@@ -1798,7 +1808,7 @@ namespace YC.AI.Valuation
                     }
                     else
                     {
-                        s.MechanismScoreBonus += 8.0;
+                        s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.ExploreFlatMechanismValue ?? 8.0);
                     }
                     quantified = true;
                 }
@@ -1898,7 +1908,7 @@ namespace YC.AI.Valuation
             {
                 // 对称全员升级不按 3 名对手全额叠加扣分（避免把共享/对称推进压成严重负分），仅对领先威胁对手做温和折算
                 s.SelfDelta.EnterpriseUpgradeCount += 1;
-                s.MechanismScoreBonus -= 1.5;
+                s.MechanismScoreBonus -= (ctx.ValueProfile.Profile?.FormulaTuning?.EnterpriseUpgradeAllPlayersPenalty ?? 1.50);
                 quantified = true;
             }
             else if (typeId == LuaDomainEffectTypeIds.ActivateEnterpriseSpecial)
@@ -1920,7 +1930,7 @@ namespace YC.AI.Valuation
             }
             else if (typeId == LuaDomainEffectTypeIds.SwitchDepartment)
             {
-                s.MechanismScoreBonus += 6.0;
+                s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.SwitchDepartmentValue ?? 6.0);
                 quantified = true;
             }
             else if (typeId == LuaDomainEffectTypeIds.DispatchOperator || typeId == OperatorDispatchFlow.ReplaceTypeId)
@@ -1985,7 +1995,7 @@ namespace YC.AI.Valuation
                 {
                     s.GrantsActionRoundCharacterDoubleUse = true;
                     s.ActionRoundDoubleUseFallbackAdded = true;
-                    s.MechanismScoreBonus += 10.0;
+                    s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.CharacterDoubleUseGrantValue ?? 10.0);
                 }
                 quantified = true;
             }
@@ -2002,9 +2012,10 @@ namespace YC.AI.Valuation
             else if (typeId == CityStyleMarkerReturnChoice.TypeId)
             {
                 int targetPid = ReadPlayerArg(args, "player", ctx.SelfPlayerId);
+                double lostChgPen = ctx.ValueProfile.Profile?.FormulaTuning?.CityStyleLostChargePenalty ?? 6.0;
                 if (ctx.IgnoreCurrentAffordability)
                 {
-                    s.MechanismScoreBonus += ctx.DefaultAsCost ? -6.0 : 6.0;
+                    s.MechanismScoreBonus += ctx.DefaultAsCost ? -lostChgPen : lostChgPen;
                 }
                 else
                 {
@@ -2041,7 +2052,7 @@ namespace YC.AI.Valuation
                         int minRemUses = lv2WithMarkerUses.Count > 0 ? lv2WithMarkerUses.Min() : 1;
                         if (minRemUses > 0)
                         {
-                            s.MechanismScoreBonus -= minRemUses * 6.0;
+                            s.MechanismScoreBonus -= minRemUses * lostChgPen;
                         }
                     }
                 }
@@ -3090,7 +3101,7 @@ namespace YC.AI.Valuation
                 bool toDiscard = destZoneId.IndexOf("discard", StringComparison.OrdinalIgnoreCase) >= 0;
                 if (toHand)
                 {
-                    s.MechanismScoreBonus += reqCount * 6.0;
+                    s.MechanismScoreBonus += reqCount * (ctx.ValueProfile.Profile?.FormulaTuning?.CharacterCardToHandValue ?? 6.0);
                     quantified = true;
                 }
                 else if (toDiscard)
@@ -3170,14 +3181,15 @@ namespace YC.AI.Valuation
                         }
                         else if (supplyAfter == 0 && ownOnMap <= 1)
                         {
-                            s.MechanismScoreBonus -= 18.0;
+                            s.MechanismScoreBonus -= (ctx.ValueProfile.Profile?.FormulaTuning?.CarrierSupplyStarvationPenalty ?? 18.0);
                         }
                         else if (isCubePairCarrier && supplyAfter < 2 && ctx.Round <= 6)
                         {
                             // 多萝西类双标载体在行动轮开启时至少为当回合部署/探索预留 2 枚供应子，避免抽干当回合行动力
                             int safeCount = Math.Max(0, curSupply - 2);
                             int drainedCount = reqCount - safeCount;
-                            s.MechanismScoreBonus += (safeCount * unitGain - drainedCount * 3.5) * gainScale;
+                            double drainPen = ctx.ValueProfile.Profile?.FormulaTuning?.CubeCarrierDrainUnitPenalty ?? 3.5;
+                            s.MechanismScoreBonus += (safeCount * unitGain - drainedCount * drainPen) * gainScale;
                         }
                         else if (supplyAfter == 0 && ctx.Round <= 6)
                         {
@@ -3292,7 +3304,7 @@ namespace YC.AI.Valuation
                 bool affordable = k == 0 || CanAffordDelta(ctx.SelfPlayer?.Resources, kCost);
                 if (!affordable && allowDecline) break;
                 double starvationPenalty = (!isSpendToBox && !ctx.IgnoreCurrentAffordability && ctx.SelfPlayer != null && k > 0 && curSupplyTc - k == 0 && ownOnMapTc <= 1)
-                    ? -18.0
+                    ? -(ctx.ValueProfile.Profile?.FormulaTuning?.CarrierSupplyStarvationPenalty ?? 18.0)
                     : 0.0;
                 double net = k * (unitGainVal - unitCostVal) + starvationPenalty - (affordable ? 0.0 : 35.0);
                 if (net > bestNet)
@@ -3921,12 +3933,15 @@ namespace YC.AI.Valuation
                               + Math.Max(0.0, spS) * res.OriginiumShard
                               + Math.Max(0.0, spI) * res.Iron
                               + Math.Max(0.0, spP) * res.PureOriginium;
-            double remGain = (remO + remS + remI * 1.25) * remUnitBonus;
+            double ironRemW = ft?.SalePreviewIronRemWeight ?? 1.25;
+            double lateCap = ft?.SalePreviewLateCap ?? 16.00;
+            double earlyRemR = ft?.SalePreviewEarlyRemRatio ?? 0.45;
+            double remGain = (remO + remS + remI * ironRemW) * remUnitBonus;
             if (r >= 6 && (remO + remS + remI) > 0)
             {
-                return Math.Min(16.0, spreadGain * spreadScale + remGain);
+                return Math.Min(lateCap, spreadGain * spreadScale + remGain);
             }
-            double total = spreadGain * spreadScale + ((res.Originium + res.OriginiumShard + res.Iron) > 0 ? remGain * 0.45 : 0.0);
+            double total = spreadGain * spreadScale + ((res.Originium + res.OriginiumShard + res.Iron) > 0 ? remGain * earlyRemR : 0.0);
             return Math.Max(0.0, total);
         }
 
@@ -4298,9 +4313,10 @@ namespace YC.AI.Valuation
             {
                 s.SelfDelta.BuildFacilityCount += 1;
                 // 前瞻自费建设（仍需全额付建房资源与占槽）：仅计“免主行动节奏 + 牌库定向检索”边际净值，不重复全额叠加常规建房的 boardProg
+                double discUnitScaled = (ctx.ValueProfile.Profile?.FormulaTuning?.ResourceDiscountUnitValue ?? 3.0) * (2.5 / 3.0);
                 double estNet = string.Equals(sourceKind, "deck", StringComparison.OrdinalIgnoreCase)
-                    ? (12.0 + boardProg * 0.45 + disc * 2.5)
-                    : (7.5 + boardProg * 0.40 + disc * 2.5);
+                    ? (12.0 + boardProg * 0.45 + disc * discUnitScaled)
+                    : (7.5 + boardProg * 0.40 + disc * discUnitScaled);
                 if (TryConsumeAsBonusAction(consumeMain, ctx))
                 {
                     s.ExtraActionCount += 1;
@@ -4347,8 +4363,8 @@ namespace YC.AI.Valuation
                             continue;
                         anyDeckAffordable = true;
                         double rewVal = ComputeOnBuiltRewardValue(dDef, ctx);
-                        // 从整副牌库精确检索单张任意颜色/高直分建筑，自带强选色补齐样式优势（+5.5）
-                        double gross = dDef.Score * (scorePrice + ftBuildSpec.FacilityDirectVpSlotBonus * 0.5) + rewVal + (dDef.HasEntryEffect ? 8.0 : 0.0) + boardProg + 5.5;
+                        // 从整副牌库精确检索单张任意颜色/高直分建筑，自带强选色补齐样式优势
+                        double gross = dDef.Score * (scorePrice + ftBuildSpec.FacilityDirectVpSlotBonus * ftBuildSpec.BuildSpecDirectVpSlotScale) + rewVal + (dDef.HasEntryEffect ? ftBuildSpec.BuildSpecEntryEffectEstimate : 0.0) + boardProg + ftBuildSpec.BuildSpecDeckSearchBonus;
                         double net = gross - costVal;
                         if (net > bestDeckNet) bestDeckNet = net;
                     }
@@ -4367,7 +4383,7 @@ namespace YC.AI.Valuation
                 }
                 else if (remGold >= 10 || remOri + remShard + remIron + remPure >= 4)
                 {
-                    double estDeckNet = 16.0 + boardProg + (disc > 0 ? disc * 2.5 : 0.0);
+                    double estDeckNet = 16.0 + boardProg + (disc > 0 ? disc * ftBuildSpec.ResourceDiscountUnitValue * (2.5 / 3.0) : 0.0);
                     s.SelfDelta.BuildFacilityCount += 1;
                     if (TryConsumeAsBonusAction(consumeMain, ctx))
                     {
@@ -4386,7 +4402,7 @@ namespace YC.AI.Valuation
             if (supplyIds == null)
             {
                 if (!HasFreeFacilityBuildSlot(ctx)) return;
-                double estNet = 10.0 + boardProg + (disc > 0 ? disc * 2.5 : 0.0);
+                double estNet = 10.0 + boardProg + (disc > 0 ? disc * ftBuildSpec.ResourceDiscountUnitValue * (2.5 / 3.0) : 0.0);
                 s.SelfDelta.BuildFacilityCount += 1;
                 if (TryConsumeAsBonusAction(consumeMain, ctx))
                 {
@@ -4426,7 +4442,7 @@ namespace YC.AI.Valuation
 
                 anyAffordable = true;
                 double rewardVal = ComputeOnBuiltRewardValue(def, ctx);
-                double rawBenefit = def.Score * (scorePrice + ftBuildSpec.FacilityDirectVpSlotBonus * 0.5) + rewardVal + (def.HasEntryEffect ? 8.0 : 0.0) + boardProg;
+                double rawBenefit = def.Score * (scorePrice + ftBuildSpec.FacilityDirectVpSlotBonus * ftBuildSpec.BuildSpecDirectVpSlotScale) + rewardVal + (def.HasEntryEffect ? ftBuildSpec.BuildSpecEntryEffectEstimate : 0.0) + boardProg;
                 double net = rawBenefit - cheapestCostVal;
                 if (net > bestFollowupNet) bestFollowupNet = net;
             }
@@ -4470,7 +4486,7 @@ namespace YC.AI.Valuation
                     if (def.Unique && ownedUniqueGroups.Contains(string.IsNullOrEmpty(def.UniqueGroupId) ? def.FacilityId : def.UniqueGroupId))
                         continue;
                     double rew = ComputeOnBuiltRewardValue(def, ctx);
-                    double gross = def.Score * (scorePrice + ft.FacilityDirectVpSlotBonus * 0.5) + rew + (def.HasEntryEffect ? 8.0 : 0.0) + boardProg;
+                    double gross = def.Score * (scorePrice + ft.FacilityDirectVpSlotBonus * ft.BuildSpecDirectVpSlotScale) + rew + (def.HasEntryEffect ? ft.BuildSpecEntryEffectEstimate : 0.0) + boardProg;
                     if (gross > bestGross) bestGross = gross;
                 }
             }
@@ -4588,11 +4604,12 @@ namespace YC.AI.Valuation
             double resCostVal = double.PositiveInfinity;
             if (canRes && def.ResourceCost != null)
             {
+                double discUnitVal = ctx.ValueProfile.Profile?.FormulaTuning?.ResourceDiscountUnitValue ?? 3.0;
                 resCostVal = def.ResourceCost.Originium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Originium, ctx.Round)
                            + def.ResourceCost.OriginiumShard * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, ctx.Round)
                            + def.ResourceCost.Iron * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.Iron, ctx.Round)
                            + def.ResourceCost.PureOriginium * ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, ctx.Round)
-                           - disc * 3.0;
+                           - disc * discUnitVal;
                 resCostVal = Math.Max(0.0, resCostVal);
             }
             cheapestCostVal = Math.Min(goldCostVal, resCostVal);
@@ -4827,7 +4844,7 @@ namespace YC.AI.Valuation
             // 5. 贪心付费航道扩展（扣除外层左式消耗后的真实起始金券预算，支持 R7/R8 累计库存取整，支持 1 跳空分量桥接）
             int availGold = Math.Max(0, (ctx.SelfPlayer?.Resources?.GoldVoucher ?? 0) + Math.Min(0, ctx.PendingCostDelta?.GoldVoucher ?? 0));
             double goldUnit = ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round);
-            double oppCoeff = ctx.ValueProfile.Profile.OpponentHarmWeight * 0.6;
+            double oppCoeff = ctx.ValueProfile.Profile.OpponentHarmWeight * (ctx.ValueProfile.Profile?.FormulaTuning?.OpponentBenefitPenaltyRatio ?? 0.60);
             ResourceSet runningInv = null;
             if (ctx.Round >= 7)
             {
