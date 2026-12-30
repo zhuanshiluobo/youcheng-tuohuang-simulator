@@ -104,10 +104,11 @@ namespace YC.AI.Adapters
         public static void EnumerateMoveCityCandidates(
             CandidateEvaluationContext ctx,
             GameState clientState,
-            List<BotCandidate> output)
+            List<BotCandidate> output,
+            bool ignoreMovedThisRound = false)
         {
             string selfCityLoc = ctx.Self?.CityLocationId;
-            if (string.IsNullOrEmpty(selfCityLoc) || ctx.Self.HasMovedCityThisRound) return;
+            if (string.IsNullOrEmpty(selfCityLoc) || (!ignoreMovedThisRound && ctx.Self.HasMovedCityThisRound)) return;
 
             int moveBaseCost = ctx.TravelCost.GetCityMoveBaseCost().OriginiumShard;
             int curShards = ctx.Self.Resources?.OriginiumShard ?? 0;
@@ -160,10 +161,49 @@ namespace YC.AI.Adapters
         public static void EnumerateExploreCandidates(
             CandidateEvaluationContext ctx,
             GameState clientState,
-            List<BotCandidate> output)
+            List<BotCandidate> output,
+            bool ignoreMainActionBudget = false)
         {
-            if (!ctx.RouteService.TryCreateExplorationPreview(clientState, ctx.PlayerId, out var expSession, out var expDraft, out _).IsValid)
-                return;
+            RouteSelectionSession expSession;
+            RouteSelectionDraft expDraft;
+            if (!ctx.RouteService.TryCreateExplorationPreview(clientState, ctx.PlayerId, out expSession, out expDraft, out _).IsValid)
+            {
+                if (!ignoreMainActionBudget || clientState == null || ctx.MapQuery?.Map == null)
+                    return;
+                var player = clientState.FindPlayer(ctx.PlayerId);
+                if (player == null || string.IsNullOrEmpty(player.CityLocationId) || ctx.MapQuery.Map.MapId != clientState.MapId)
+                    return;
+                var seedSession = new RouteSelectionSession
+                {
+                    PlayerId = ctx.PlayerId,
+                    Purpose = RouteSelectionPurpose.Exploration,
+                    ActionContextId = "main_action"
+                };
+                var rawEligible = RouteResourceSelectionEffectExecutor.GetSelectableLocations(clientState, seedSession, ctx.MapQuery);
+                if (rawEligible == null || rawEligible.Count == 0)
+                    return;
+                int rev = clientState.EffectRuntime?.StateRevision ?? ctx.View?.StateRevision ?? 0;
+                string previewId = $"imm_explore_preview_{ctx.PlayerId}_{rev}";
+                expSession = new RouteSelectionSession
+                {
+                    SessionId = previewId,
+                    OwnerEffectId = string.Empty,
+                    Purpose = RouteSelectionPurpose.Exploration,
+                    PlayerId = ctx.PlayerId,
+                    MapId = clientState.MapId,
+                    StartLocationId = player.CityLocationId,
+                    ActionContextId = "main_action",
+                    OpenedAtStateRevision = rev,
+                    StartGoldVoucherAmount = player.Resources?.GoldVoucher ?? 0,
+                    BudgetBindingId = string.Empty,
+                    SelectableLocationUpperBound = new List<string>(rawEligible),
+                    MinimumLocations = 1,
+                    MaximumLocations = 1,
+                    AllowCancelBeforeCommit = true,
+                    Stage = RouteSelectionStage.Selecting
+                };
+                expDraft = new RouteSelectionDraft(previewId, 0, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<RouteRecipientChoice>());
+            }
 
             var eligible = RouteResourceSelectionEffectExecutor.GetSelectableLocations(clientState, expSession, ctx.MapQuery)
                 .Where(id => expSession.SelectableLocationUpperBound.Contains(id)).ToArray();
@@ -175,9 +215,12 @@ namespace YC.AI.Adapters
             expQueue.Enqueue((new List<string>(), new List<RouteRecipientChoice>()));
             visitedExpPaths.Add(string.Empty);
 
-            int maxDepth = Math.Min(3, Math.Max(0, expSession.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher)));
+            int maxGoldHops = Math.Max(0, expSession.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher));
+            int maxDepth = Math.Min(3, maxGoldHops);
+            int maxStates = 24;
+            int initialOutputCount = output.Count;
             int states = 0;
-            while (expQueue.Count > 0 && states < 24)
+            while (expQueue.Count > 0 && states < maxStates)
             {
                 var (routes, recipients) = expQueue.Dequeue();
                 states++;
@@ -218,6 +261,16 @@ namespace YC.AI.Adapters
                         KnownCost = cost,
                         EffectSummary = summary
                     });
+                }
+
+                // 若 3 跳快速搜索结束仍未找到任何可探地点，自动放宽至玩家金券真实可达跳数上限，杜绝远端唯一未探点漏枚举
+                int effectiveDepthCap = (output.Count == initialOutputCount && (expQueue.Count == 0 || states >= maxStates))
+                    ? maxGoldHops
+                    : maxDepth;
+                if (effectiveDepthCap > maxDepth)
+                {
+                    maxDepth = effectiveDepthCap;
+                    maxStates = 256;
                 }
 
                 if (routes.Count >= maxDepth) continue;

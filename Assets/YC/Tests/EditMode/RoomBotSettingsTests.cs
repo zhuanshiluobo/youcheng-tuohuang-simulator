@@ -167,6 +167,15 @@ namespace YC.Tests.EditMode
             {
                 Assert.That(route.DisplayName, Does.Not.Contain("蹲坑"));
                 Assert.That(route.DisplayName, Does.Not.Contain("红区"));
+                Assert.That(route.Description, Does.Not.Contain("蹲坑"));
+                Assert.That(route.Description, Does.Not.Contain("红区"));
+            }
+            foreach (var relOpt in BotSeatProfileCatalog.RelationStyleOptions)
+            {
+                Assert.That(relOpt.DisplayName, Does.Not.Contain("蹲坑"));
+                Assert.That(relOpt.DisplayName, Does.Not.Contain("红区"));
+                Assert.That(relOpt.Description, Does.Not.Contain("蹲坑"));
+                Assert.That(relOpt.Description, Does.Not.Contain("红区"));
             }
 
             var raw = new BotSeatProfile
@@ -184,13 +193,24 @@ namespace YC.Tests.EditMode
 
             Assert.That(BotSeatProfileCatalog.TryNormalize(raw, 1, out var normalized, out var err), Is.True, err);
             Assert.That(BotSeatProfileCatalog.RouteStyleSelectable, Is.False);
-            Assert.That(BotSeatProfileCatalog.RelationStyleSelectable, Is.False);
+            Assert.That(BotSeatProfileCatalog.RelationStyleSelectable, Is.True);
             Assert.That(normalized.RouteStyleId, Is.EqualTo(BotSeatProfileCatalog.DefaultRouteStyleId));
-            Assert.That(normalized.RelationStyleId, Is.EqualTo(BotSeatProfileCatalog.DefaultRelationStyleId));
+            Assert.That(normalized.RelationStyleId, Is.EqualTo("vindictive"));
             Assert.That(normalized.DisplayName, Is.EqualTo("铁面军师"));
             Assert.That(normalized.EffectValueOverrides.ContainsKey("influence.remove"), Is.False);
             Assert.That(normalized.EffectValueOverrides["influence.place"], Is.EqualTo(14.5).Within(0.01));
-            Assert.That(BotSeatProfileCatalog.FormatSummary(normalized), Does.Contain("困难").And.Contain("自定义1项"));
+            Assert.That(BotSeatProfileCatalog.FormatSummary(normalized), Does.Contain("困难").And.Contain("强压对抗").And.Contain("自定义1项"));
+
+            var normalWithStyle = new BotSeatProfile
+            {
+                DifficultyId = "normal",
+                RouteStyleId = "auto",
+                RelationStyleId = "vindictive",
+                DisplayName = "标准人机"
+            };
+            Assert.That(BotSeatProfileCatalog.TryNormalize(normalWithStyle, 2, out var normalizedNormal, out var normErr), Is.True, normErr);
+            Assert.That(normalizedNormal.RelationStyleId, Is.EqualTo(BotSeatProfileCatalog.DefaultRelationStyleId));
+            Assert.That(BotSeatProfileCatalog.FormatSummary(normalizedNormal), Does.Contain("标准").And.Not.Contain("强压对抗").And.Not.Contain("均衡稳健"));
 
             var outOfRange = raw.Clone();
             outOfRange.EffectValueOverrides["influence.place"] = -5.0;
@@ -490,9 +510,9 @@ namespace YC.Tests.EditMode
                 launchType.GetField("GameId").SetValue(launch, "room-bot-auto-multi-test");
                 var seats = new List<PlayerSeat>
                 {
-                    new PlayerSeat { PlayerId = 1, PlayerName = "房主", IsBot = false },
+                    new PlayerSeat { PlayerId = 1, PlayerName = "人机1", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "normal", RouteStyleId = "auto", RelationStyleId = "vindictive" } },
                     new PlayerSeat { PlayerId = 2, PlayerName = "人机2", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "hard", RouteStyleId = "auto", RelationStyleId = "balanced" } },
-                    new PlayerSeat { PlayerId = 3, PlayerName = "人机3", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "normal", RouteStyleId = "auto", RelationStyleId = "vindictive" } },
+                    new PlayerSeat { PlayerId = 3, PlayerName = "人机3", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "hard", RouteStyleId = "auto", RelationStyleId = "vindictive" } },
                     new PlayerSeat { PlayerId = 4, PlayerName = "人机4", IsBot = true, BotProfile = new BotSeatProfile { DifficultyId = "hard", RouteStyleId = "camp", RelationStyleId = "neutral" } }
                 };
                 launchType.GetField("Players").SetValue(launch, seats);
@@ -502,8 +522,8 @@ namespace YC.Tests.EditMode
                 var controller = (YC.AI.Coordination.BotMatchController)driverType.GetProperty("BotController").GetValue(driver);
                 Assert.That(controller, Is.Not.Null);
 
-                // 行动倾向与交互倾向关闭后，所有人机均固定使用 Auto 动态路线与 Balanced(1.0x 训练关系权重)
-                foreach (var pid in new[] { 2, 3, 4 })
+                // 所有席位均保持 Auto 动态路线与 Balanced(1.0x 训练关系权重)，困难三档风格分别加载三套独立模型预设
+                foreach (var pid in new[] { 1, 2, 3, 4 })
                 {
                     Assert.That(controller.TryGetSeatConfiguration(pid, out var cfg), Is.True);
                     Assert.That(cfg.RouteStrategy, Is.EqualTo(YC.AI.Config.BotRouteStrategyId.Auto));
@@ -515,6 +535,14 @@ namespace YC.Tests.EditMode
                     Assert.That(policy.Options.EnableRelationBonus, Is.True);
                     Assert.That(policy.Options.RelationLambda, Is.EqualTo(5.0).Within(1e-6));
                 }
+
+                Assert.That(controller.TryGetSeatConfiguration(1, out var cfg1) && !cfg1.UseHardPreset, Is.True);
+                Assert.That(((YC.AI.Tactical.TacticalDecisionService)controller.Coordinator.Seats[2].Policy).ValueProfile.Profile.ProfileVersion,
+                    Is.EqualTo(ValueProfileFactory.EnterpriseBalancedVersion));
+                Assert.That(((YC.AI.Tactical.TacticalDecisionService)controller.Coordinator.Seats[3].Policy).ValueProfile.Profile.ProfileVersion,
+                    Is.EqualTo(ValueProfileFactory.EnterpriseAggressiveVersion));
+                Assert.That(((YC.AI.Tactical.TacticalDecisionService)controller.Coordinator.Seats[4].Policy).ValueProfile.Profile.ProfileVersion,
+                    Is.EqualTo(ValueProfileFactory.EnterpriseFarmingVersion));
             }
             finally
             {

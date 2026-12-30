@@ -44,6 +44,8 @@ namespace YC.AI.Coordination
         public Dictionary<string, int> InteractionInsertionInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public Dictionary<string, int> AllocationConfirmInvokeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         public bool TurnMoveCityCostRejected;
+        /// <summary>离线训练诊断：本席位决策期间读取过的条件叠加层键（仅 TrackOverlayAccess 开启时非 null）。</summary>
+        public HashSet<string> OverlayAccess;
     }
 
     [Serializable]
@@ -118,9 +120,13 @@ namespace YC.AI.Coordination
                 Policy = policy,
                 BotRandom = new SerializableBotRandom(botRngSeed),
                 StrategicContext = new StrategicContext { SeatPlayerId = playerId },
-                Ledger = new InteractionLedger { GameId = gameId ?? string.Empty, ObserverPlayerId = playerId }
+                Ledger = new InteractionLedger { GameId = gameId ?? string.Empty, ObserverPlayerId = playerId },
+                OverlayAccess = TrackOverlayAccess ? new HashSet<string>(StringComparer.Ordinal) : null
             };
         }
+
+        /// <summary>离线训练诊断开关：开启后按席位记录条件叠加层读取键（须在 RegisterBotSeat 前设置）。</summary>
+        public bool TrackOverlayAccess { get; set; }
 
         public bool IsBotControlled(int playerId) => seats.ContainsKey(playerId);
 
@@ -134,6 +140,32 @@ namespace YC.AI.Coordination
             bool allowOptionalInsertions = true,
             Func<BotCandidate, bool> candidateFilter = null,
             Action<BotSeatRuntime, BotObservation> beforeDecision = null)
+        {
+            HashSet<string> sink = null;
+            if (TrackOverlayAccess && seats.TryGetValue(playerId, out var trackedSeat))
+                sink = trackedSeat.OverlayAccess;
+            if (sink == null)
+                return TryPrepareDecisionCore(playerProjectedView, playerId, out prepared, out skipReason, allowOptionalInsertions, candidateFilter, beforeDecision);
+            var previousSink = ValueProfile.OverlayAccessSink;
+            ValueProfile.OverlayAccessSink = sink;
+            try
+            {
+                return TryPrepareDecisionCore(playerProjectedView, playerId, out prepared, out skipReason, allowOptionalInsertions, candidateFilter, beforeDecision);
+            }
+            finally
+            {
+                ValueProfile.OverlayAccessSink = previousSink;
+            }
+        }
+
+        private bool TryPrepareDecisionCore(
+            GameStateView playerProjectedView,
+            int playerId,
+            out BotPreparedDecision prepared,
+            out string skipReason,
+            bool allowOptionalInsertions,
+            Func<BotCandidate, bool> candidateFilter,
+            Action<BotSeatRuntime, BotObservation> beforeDecision)
         {
             prepared = null;
             skipReason = string.Empty;
@@ -320,6 +352,30 @@ namespace YC.AI.Coordination
                 }
             }
             long tFilter1 = Stopwatch.GetTimestamp();
+
+            if (selectable.Count == 0 &&
+                observation.OpenRequests.Count == 0 &&
+                (observation.Phase == GamePhase.ActionRound1 || observation.Phase == GamePhase.ActionRound2) &&
+                observation.View?.CurrentPlayerId == playerId &&
+                string.IsNullOrEmpty(observation.View?.ActiveSettlementWindowId) &&
+                !IsMainWindowCandidateRejected(runtime, observation, "end_action:emergency_pass") &&
+                !candidates.Any(c => c != null && c.CommandKind == GameCommandKind.EndAction))
+            {
+                selectable.Add(new BotCandidate
+                {
+                    CandidateId = "end_action:emergency_pass",
+                    Category = "end_action",
+                    CommandKind = GameCommandKind.EndAction,
+                    Command = new GameCommand { PlayerId = playerId, Kind = GameCommandKind.EndAction },
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        IsDeclineOrEnd = true,
+                        IsOptional = true,
+                        SourceCategory = "end_action",
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
 
             if (selectable.Count == 0)
             {

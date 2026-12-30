@@ -281,6 +281,15 @@ namespace NoMadCity.AiSim
                 case "hard_auto":
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto, mapQuery);
 
+                case "hard_balanced":
+                    return BotDifficultyCatalog.CreateHardPresetPolicy(BotHardModelPresetId.Balanced, BotRouteStrategyId.Auto, mapQuery);
+
+                case "hard_aggressive":
+                    return BotDifficultyCatalog.CreateHardPresetPolicy(BotHardModelPresetId.Aggressive, BotRouteStrategyId.Auto, mapQuery);
+
+                case "hard_farming":
+                    return BotDifficultyCatalog.CreateHardPresetPolicy(BotHardModelPresetId.Farming, BotRouteStrategyId.Auto, mapQuery);
+
                 case "hard_redzone":
                     return BotDifficultyCatalog.CreatePolicy(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.RedZone, mapQuery);
 
@@ -436,6 +445,8 @@ namespace NoMadCity.AiSim
             int maxCmds = GetInt(opts, "max-commands", 3000);
             bool verbose = GetBool(opts, "verbose");
             bool inProcess = GetBool(opts, "in-process");
+            bool traceSeatFeatures = GetBool(opts, "trace-seat-features") ||
+                                     string.Equals(Environment.GetEnvironmentVariable("NOMADCITY_TRACE_SEAT_FEATURES"), "1", StringComparison.Ordinal);
             string outPath = GetStr(opts, "out", null);
             string contentRoot = ResolveContentRoot(opts);
 
@@ -494,6 +505,7 @@ namespace NoMadCity.AiSim
                     commonArgs.Add(string.Join(",", seatConfigSpecs.Select(s => File.Exists(s) ? Path.GetFullPath(s) : s)));
                 }
                 if (verbose) commonArgs.Add("--verbose");
+                if (traceSeatFeatures) commonArgs.Add("--trace-seat-features");
 
                 list = RunMultiProcessWorkers(
                     "benchmark",
@@ -523,6 +535,8 @@ namespace NoMadCity.AiSim
                     });
 
                     var coordinator = new BotSeatCoordinator(headless.MapQuery, headless.ActiveCatalog.ContentDefinitions, headless.ActiveCatalog.TextCatalog, headless.EffectRegistry);
+                    coordinator.TrackOverlayAccess = traceSeatFeatures;
+                    var seatCommandKinds = traceSeatFeatures ? new Dictionary<int, Dictionary<string, int>>() : null;
                     Dictionary<string, IBotPolicy> perGamePolicyCache = null;
                     if (seatConfigSpecs != null)
                     {
@@ -535,17 +549,37 @@ namespace NoMadCity.AiSim
                     var sharedPolicy = (seatConfigSpecs != null || useMixedRoutes) ? null : CreatePolicy(policyId, headless.MapQuery, policyConfig);
                     var stepSw = Stopwatch.StartNew();
                     int stepCounter = 0;
-                    if (verbose)
+                    int lastRev = 0;
+                    string lastCmdSummary = "none";
+                    headless.Session.CommandCommitted += (cmd, round, rev) =>
                     {
-                        headless.Session.CommandCommitted += (cmd, round, rev) =>
+                        int curStep = System.Threading.Interlocked.Increment(ref stepCounter);
+                        System.Threading.Volatile.Write(ref lastRev, rev);
+                        string opts = cmd.OptionIds != null && cmd.OptionIds.Count > 0
+                            ? string.Join(",", cmd.OptionIds.Take(2))
+                            : string.Empty;
+                        string summary = $"R{round} {headless.Session.State?.Phase} P{cmd.PlayerId} {cmd.Kind} {opts} rev={rev}";
+                        System.Threading.Volatile.Write(ref lastCmdSummary, summary);
+                        if (seatCommandKinds != null)
                         {
-                            stepCounter++;
-                            if (stepCounter <= 20 || stepCounter % 50 == 0)
+                            if (!seatCommandKinds.TryGetValue(cmd.PlayerId, out var kindCounts))
                             {
-                                Console.Error.WriteLine($"  [Seed {seed} Step {stepCounter}] t={stepSw.Elapsed.TotalSeconds:F2}s R{round} {headless.Session.State.Phase} P{cmd.PlayerId} {cmd.Kind} {string.Join(",", cmd.OptionIds.Take(2))} rev={rev}");
+                                kindCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                                seatCommandKinds[cmd.PlayerId] = kindCounts;
                             }
-                        };
-                    }
+                            string kindKey = cmd.Kind.ToString();
+                            kindCounts[kindKey] = kindCounts.TryGetValue(kindKey, out int kc) ? kc + 1 : 1;
+                        }
+                        if (verbose && (curStep <= 20 || curStep % 50 == 0))
+                        {
+                            Console.Error.WriteLine($"  [Seed {seed} Step {curStep}] t={stepSw.Elapsed.TotalSeconds:F2}s {summary}");
+                        }
+                        else if (curStep >= 1200 && curStep % 200 == 0)
+                        {
+                            Console.Error.WriteLine($"  [HIGH-STEP s={seed} Step {curStep}] t={stepSw.Elapsed.TotalSeconds:F1}s {summary}");
+                            Console.Error.Flush();
+                        }
+                    };
                     for (int p = 1; p <= players; p++)
                     {
                         IBotPolicy seatPolicy;
@@ -571,7 +605,48 @@ namespace NoMadCity.AiSim
                         coordinator.RegisterBotSeat(p, seatPolicy, seed * 31 + p, headless.Session.State.GameId);
                     }
 
+                    using var slowWatchdog = new System.Threading.Timer(_ =>
+                    {
+                        try
+                        {
+                            var curSt = headless.Session?.State;
+                            int curSteps = System.Threading.Volatile.Read(ref stepCounter);
+                            int curRev = System.Threading.Volatile.Read(ref lastRev);
+                            string lastCmd = System.Threading.Volatile.Read(ref lastCmdSummary);
+                            string openDesc = string.Empty;
+                            try
+                            {
+                                var reqs = curSt?.EffectRuntime?.InteractionRequests;
+                                if (reqs != null)
+                                {
+                                    var openList = new List<string>();
+                                    int cnt = reqs.Count;
+                                    for (int ri = 0; ri < cnt && openList.Count < 4; ri++)
+                                    {
+                                        var q = reqs[ri];
+                                        if (q != null && q.Status == "open")
+                                            openList.Add($"{q.Kind}:P{q.AnsweringPlayerId}");
+                                    }
+                                    openDesc = string.Join("|", openList);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                openDesc = "diag_race:" + ex.GetType().Name;
+                            }
+                            Console.Error.WriteLine(
+                                $"  [SLOW-WATCHDOG s={seed}] t={stepSw.Elapsed.TotalSeconds:F1}s steps={curSteps} " +
+                                $"R{curSt?.Round} {curSt?.Phase} cur=P{curSt?.CurrentPlayerId} rev={curRev} " +
+                                $"open=[{openDesc}] last={lastCmd}");
+                            Console.Error.Flush();
+                        }
+                        catch
+                        {
+                            // 诊断看门狗绝不干扰正常对局执行
+                        }
+                    }, null, dueTime: 240_000, period: 60_000);
                     var rep = coordinator.RunHeadlessEpisode(headless.Session, seed, maxCommands: maxCmds);
+                    slowWatchdog.Dispose();
                     var st = headless.Session.State;
                     if (!rep.Succeeded && st?.EffectRuntime != null)
                     {
@@ -704,7 +779,7 @@ namespace NoMadCity.AiSim
                                 .Select(e => $"{e.DefId}:{e.Level}")
                                 .ToList()
                             : new List<string>();
-                        gameOut.Players.Add(new SeatScoreBreakdown
+                        var seatRow = new SeatScoreBreakdown
                         {
                             PlayerId = pl.PlayerId,
                             EntrepreneurId = entId ?? string.Empty,
@@ -719,7 +794,26 @@ namespace NoMadCity.AiSim
                             PureOriginium = pl.Resources.PureOriginium,
                             FacilitiesBuilt = st.Map.Facilities.Count(f => f.PlayerId == pl.PlayerId),
                             DeclaredStyles = pl.DeclaredCityStyles.Count
-                        });
+                        };
+                        if (traceSeatFeatures)
+                        {
+                            var access = coordinator.Seats.TryGetValue(pl.PlayerId, out var seatRt) ? seatRt.OverlayAccess : null;
+                            seatRow.OverlayAccess = access != null
+                                ? access.OrderBy(x => x, StringComparer.Ordinal).ToList()
+                                : new List<string>();
+                            seatRow.OfferedEnterprises = seatRow.OverlayAccess
+                                .Where(x => x.StartsWith("offer:", StringComparison.Ordinal))
+                                .Select(x => x.Substring(6))
+                                .ToList();
+                            seatRow.DeclaredCityStyleIds = pl.DeclaredCityStyles
+                                .Where(d => d != null && !string.IsNullOrEmpty(d.CityStyleId))
+                                .Select(d => d.CityStyleId)
+                                .ToList();
+                            seatRow.CommandKindCounts = seatCommandKinds != null && seatCommandKinds.TryGetValue(pl.PlayerId, out var kc2)
+                                ? new SortedDictionary<string, int>(kc2, StringComparer.Ordinal)
+                                : new SortedDictionary<string, int>(StringComparer.Ordinal);
+                        }
+                        gameOut.Players.Add(seatRow);
                     }
 
                     outcomes.Add(gameOut);
@@ -1933,6 +2027,14 @@ namespace NoMadCity.AiSim
             public int PureOriginium;
             public int FacilitiesBuilt;
             public int DeclaredStyles;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public List<string> OverlayAccess;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public List<string> OfferedEnterprises;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public List<string> DeclaredCityStyleIds;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public SortedDictionary<string, int> CommandKindCounts;
         }
 
         private sealed class BenchmarkGameOutcome

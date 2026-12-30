@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""高维（enterprise=468 维）双赛场（4 分数人机纯引擎赛场 + 2v2 分数/胜率对抗赛场）大胆共演化训练器：
+"""高维全模式双赛场（4S 纯分数引擎赛场 + 3v1/2v2 胜率对抗赛场）大胆共演化 ES 训练器：
 
 核心架构（专为 40 小时连续后台演进与服务器增量编译队列礼貌共存设计）：
 1. 按企业与城市样式动态调节的条件策略参数层（enterprise 扩展至 468 维）：
@@ -53,64 +53,81 @@ def _extract_curve8(vec: dict[str, float], prefix: str) -> list[float]:
     return [float(vec[f"{prefix}_r{r}"]) for r in range(1, 9)]
 
 
-OFFICIAL_ENTERPRISE_KEYS: list[tuple[str, str]] = [
-    ("enterprise.blacksteel",    "eo_bs"),
-    ("enterprise.fussen_bank",   "eo_fb"),
-    ("enterprise.hyde_brothers", "eo_hb"),
-    ("enterprise.mama_johns",    "eo_mj"),
-    ("enterprise.raythean",      "eo_rt"),
-    ("enterprise.rhine_lab",     "eo_rl"),
-    ("enterprise.rhodes_island", "eo_ri"),
-    ("enterprise.rim_billiton",  "eo_rb"),
+# (definition_id, prefix, scope):
+# - "ent"      : enterprise / infected / entrepreneur 共享（7 家企业 + 12 张样式）
+# - "ent_cond" : 仅 enterprise（原版罗德岛，感染者扩中被 infected.enterprise.rhodes_island 替换）
+# - "inf"      : infected / entrepreneur 专属（3 家感染者扩企业 + 3 张感染者扩样式）
+OFFICIAL_ENTERPRISE_KEYS: list[tuple[str, str, str]] = [
+    ("enterprise.blacksteel",                    "eo_bs",  "ent"),
+    ("enterprise.fussen_bank",                   "eo_fb",  "ent"),
+    ("enterprise.hyde_brothers",                 "eo_hb",  "ent"),
+    ("enterprise.mama_johns",                    "eo_mj",  "ent"),
+    ("enterprise.raythean",                      "eo_rt",  "ent"),
+    ("enterprise.rhine_lab",                     "eo_rl",  "ent"),
+    ("enterprise.rhodes_island",                 "eo_ri",  "ent_cond"),
+    ("enterprise.rim_billiton",                  "eo_rb",  "ent"),
+    ("infected.enterprise.maylander_foundation", "eo_mf",  "inf"),
+    ("infected.enterprise.rhodes_island",        "eo_iri", "inf"),
+    ("infected.enterprise.stonehoove_security",  "eo_sh",  "inf"),
 ]
 
-OFFICIAL_CITY_STYLE_KEYS: list[tuple[str, str]] = [
-    ("city_style_city_construction_frontier",         "so_ccf"),
-    ("city_style_composite_power_system",             "so_cps"),
-    ("city_style_core_commercial_area",               "so_cca"),
-    ("city_style_efficient_mobile_management_system", "so_emm"),
-    ("city_style_large_enterprise_park",              "so_lep"),
-    ("city_style_material_relay_station",             "so_mrs"),
-    ("city_style_military_industrial_area",           "so_mia"),
-    ("city_style_mobilization_support_system",        "so_mss"),
-    ("city_style_pioneer_command_hub",                "so_pch"),
-    ("city_style_pioneer_outpost",                    "so_po"),
-    ("city_style_security_district",                  "so_sd"),
-    ("city_style_source_stone_industrial_hub",        "so_ssi"),
+OFFICIAL_CITY_STYLE_KEYS: list[tuple[str, str, str]] = [
+    ("city_style_city_construction_frontier",         "so_ccf", "ent"),
+    ("city_style_composite_power_system",             "so_cps", "ent"),
+    ("city_style_core_commercial_area",               "so_cca", "ent"),
+    ("city_style_efficient_mobile_management_system", "so_emm", "ent"),
+    ("city_style_large_enterprise_park",              "so_lep", "ent"),
+    ("city_style_material_relay_station",             "so_mrs", "ent"),
+    ("city_style_military_industrial_area",           "so_mia", "ent"),
+    ("city_style_mobilization_support_system",        "so_mss", "ent"),
+    ("city_style_pioneer_command_hub",                "so_pch", "ent"),
+    ("city_style_pioneer_outpost",                    "so_po",  "ent"),
+    ("city_style_security_district",                  "so_sd",  "ent"),
+    ("city_style_source_stone_industrial_hub",        "so_ssi", "ent"),
+    ("infected.city_style.district_management",       "so_dm",  "inf"),
+    ("infected.city_style.emerging_buildings",        "so_eb",  "inf"),
+    ("infected.city_style.enterprise_offices",        "so_eo",  "inf"),
 ]
 
 
 def _enterprise_overlay_specs() -> list[tuple[str, float, float, float, float, str]]:
     out: list[tuple[str, float, float, float, float, str]] = []
-    for ent_id, pfx in OFFICIAL_ENTERPRISE_KEYS:
+    for ent_id, pfx, sc in OFFICIAL_ENTERPRISE_KEYS:
         is_mj = ent_id == "enterprise.mama_johns"
         out.extend([
-            (f"{pfx}_draft",  0.0,              -18.0, 26.0, 4.0,  "ent_cond"),
-            (f"{pfx}_upg",    5.0 if is_mj else 0.0, -5.0,  14.0, 2.5,  "ent_cond"),
-            (f"{pfx}_spec_m", 1.25 if is_mj else 1.0,  0.30,  2.80, 0.36, "ent_cond"),
-            (f"{pfx}_lgold",  0.65 if is_mj else 0.0, -0.85,  2.40, 0.44, "ent_cond"),
-            (f"{pfx}_bres",   0.0,              -0.75,  1.80, 0.35, "ent_cond"),
-            (f"{pfx}_fbld",   0.0,              -12.0, 24.0, 3.8,  "ent_cond"),
-            (f"{pfx}_rz",     0.0,              -18.0, 18.0, 3.4,  "ent_cond"),
-            (f"{pfx}_sale_m", 1.65 if is_mj else 1.0,  0.30,  2.80, 0.40, "ent_cond"),
+            (f"{pfx}_draft",  0.0,              -18.0, 26.0, 4.0,  sc),
+            (f"{pfx}_upg",    5.0 if is_mj else 0.0, -5.0,  14.0, 2.5,  sc),
+            (f"{pfx}_spec_m", 1.25 if is_mj else 1.0,  0.30,  2.80, 0.36, sc),
+            (f"{pfx}_lgold",  0.65 if is_mj else 0.0, -0.85,  2.40, 0.44, sc),
+            (f"{pfx}_bres",   0.0,              -0.75,  1.80, 0.35, sc),
+            (f"{pfx}_fbld",   0.0,              -12.0, 24.0, 3.8,  sc),
+            (f"{pfx}_rz",     0.0,              -18.0, 18.0, 3.4,  sc),
+            (f"{pfx}_sale_m", 1.65 if is_mj else 1.0,  0.30,  2.80, 0.40, sc),
+            (f"{pfx}_ent_rz", 0.0,              -10.0, 12.0, 2.0,  sc),
+            (f"{pfx}_ent_flk",0.0,              -10.0, 12.0, 2.0,  sc),
         ])
     for i in range(len(OFFICIAL_ENTERPRISE_KEYS)):
         for j in range(i + 1, len(OFFICIAL_ENTERPRISE_KEYS)):
-            _, p1 = OFFICIAL_ENTERPRISE_KEYS[i]
-            _, p2 = OFFICIAL_ENTERPRISE_KEYS[j]
-            out.append((f"epair_{p1[3:]}_{p2[3:]}", 0.0, -16.0, 24.0, 3.6, "ent_cond"))
+            _, p1, sc1 = OFFICIAL_ENTERPRISE_KEYS[i]
+            _, p2, sc2 = OFFICIAL_ENTERPRISE_KEYS[j]
+            if (sc1 == "ent_cond" and sc2 == "inf") or (sc1 == "inf" and sc2 == "ent_cond"):
+                continue
+            pair_sc = "ent_cond" if ("ent_cond" in (sc1, sc2)) else ("inf" if ("inf" in (sc1, sc2)) else "ent")
+            out.append((f"epair_{p1[3:]}_{p2[3:]}", 0.0, -16.0, 24.0, 3.6, pair_sc))
     return out
 
 
 def _city_style_overlay_specs() -> list[tuple[str, float, float, float, float, str]]:
     out: list[tuple[str, float, float, float, float, str]] = []
-    for _, spfx in OFFICIAL_CITY_STYLE_KEYS:
+    for _, spfx, sc in OFFICIAL_CITY_STYLE_KEYS:
         out.extend([
-            (f"{spfx}_plan",   0.0, -20.0, 30.0, 4.4,  "ent_cond"),
-            (f"{spfx}_decl_m", 1.0,  0.30,  2.80, 0.36, "ent_cond"),
-            (f"{spfx}_act_m",  1.0,  0.25,  2.80, 0.38, "ent_cond"),
-            (f"{spfx}_tempo",  0.0, -12.0, 24.0, 3.6,  "ent_cond"),
-            (f"{spfx}_rz",     0.0, -16.0, 16.0, 3.2,  "ent_cond"),
+            (f"{spfx}_plan",   0.0, -20.0, 30.0, 4.4,  sc),
+            (f"{spfx}_decl_m", 1.0,  0.30,  2.80, 0.36, sc),
+            (f"{spfx}_act_m",  1.0,  0.25,  2.80, 0.38, sc),
+            (f"{spfx}_tempo",   0.0, -12.0, 24.0, 3.6,  sc),
+            (f"{spfx}_rz",      0.0, -16.0, 16.0, 3.2,  sc),
+            (f"{spfx}_ent_rz",  0.0, -10.0, 12.0, 2.0,  sc),
+            (f"{spfx}_ent_flk", 0.0, -10.0, 12.0, 2.0,  sc),
         ])
     return out
 
@@ -148,6 +165,12 @@ EXTRA_FORMULA_SPECS: list[tuple[str, str, float, float, float, float, str]] = [
     ("ft_sh_deny_base", "StrongholdOppDenialBase", 0.40, 0.00, 1.10, 0.15, "all"),
     ("ft_sh_deny_harm", "StrongholdOppDenialHarmSlope", 0.50, 0.00, 1.50, 0.20, "all"),
     ("ft_sh_deny_ext", "StrongholdOppExtraSlope", 0.75, 0.10, 1.50, 0.18, "all"),
+    ("ft_sh_deny_low_s", "StrongholdOppDenialLowMineScale", 0.35, 0.00, 1.20, 0.15, "all"),
+    ("ft_sh_deny_toll_w", "StrongholdOppDenialTollWeight", 0.65, 0.00, 1.50, 0.18, "all"),
+    ("ft_sh_deny_toll_f", "StrongholdOppDenialTollFloor", 0.20, 0.00, 1.00, 0.12, "all"),
+    ("ft_rz_retreat_r", "RedApproachRetreatPenaltyRatio", 1.00, 0.00, 2.00, 0.25, "all"),
+    ("ft_rz_gw_base", "RedGatewayLeaveBasePenalty", 0.55, 0.00, 2.00, 0.20, "all"),
+    ("ft_rz_gw_first", "RedGatewayLeaveFirstOrderBonus", 0.75, 0.00, 2.50, 0.25, "all"),
     ("ft_sh_hold_cap", "StrongholdHoldLossResCap", 2.50, 1.00, 4.50, 0.45, "all"),
     ("ft_sh_hold_hoff", "StrongholdHoldHorizonOffset", 1.15, 0.20, 2.50, 0.30, "all"),
     ("ft_sh_hold_hcap", "StrongholdHoldHorizonCap", 4.60, 1.50, 7.50, 0.75, "all"),
@@ -335,11 +358,124 @@ EXTRA_FORMULA_SPECS: list[tuple[str, str, float, float, float, float, str]] = [
     ("ft_ep_f_cdest", "EntrepreneurFaceCityDestBonus", 8.00, 2.00, 16.00, 1.90, "ep"),
     ("ft_ep_bp_stk_b", "EntrepreneurBlueprintStackBonus", 19.50, 6.00, 34.00, 3.50, "ep"),
     ("ft_ep_stor_rem", "EntrepreneurStorageRemoveOwnBonus", 4.50, 0.00, 12.00, 1.60, "ep"),
+
+    # --- O. 岩蹄安保公司影响力操作与升级矩阵公式 (34 维) ---
+    ("ft_comp_plc_sh_m", "CompanyPlaceSharedContractMult", 0.72, 0.15, 1.20, 0.16, "inf"),
+    ("ft_comp_plc_pr_b", "CompanyPlaceProspectBase", 0.30, 0.00, 0.85, 0.14, "inf"),
+    ("ft_comp_plc_pr_s", "CompanyPlaceProspectSlope", 0.70, 0.10, 1.40, 0.18, "inf"),
+    ("ft_comp_plc_leak", "CompanyPlaceOppLeakScale", 0.35, 0.00, 1.20, 0.18, "inf"),
+    ("ft_comp_plc_feed", "CompanyPlaceFeedOppPenalty", 0.45, 0.00, 1.40, 0.20, "inf"),
+    ("ft_comp_mv_act_s", "CompanyMoveActiveScale", 0.65, 0.10, 1.40, 0.18, "inf"),
+    ("ft_comp_mv_pr_b", "CompanyMoveProspectBase", 0.20, 0.00, 0.80, 0.13, "inf"),
+    ("ft_comp_mv_pr_s", "CompanyMoveProspectSlope", 0.45, 0.00, 1.20, 0.17, "inf"),
+    ("ft_comp_mv_noc_s", "CompanyMoveNoContractScale", 0.05, 0.00, 0.50, 0.08, "inf"),
+    ("ft_comp_ct_self_lo", "CompanyContractExpectedSelfLowLvAdd", 1.50, 0.00, 4.00, 0.55, "inf"),
+    ("ft_comp_ct_self_hi", "CompanyContractExpectedSelfHighLvAdd", 0.50, 0.00, 2.50, 0.35, "inf"),
+    ("ft_comp_ct_opp_add", "CompanyContractExpectedOppCoPlayAdd", 1.80, 0.00, 4.00, 0.55, "inf"),
+    ("ft_comp_ct_mk_base", "CompanyContractMarkerScaleBase", 0.25, 0.00, 0.90, 0.14, "inf"),
+    ("ft_comp_ct_mk_slope", "CompanyContractMarkerScaleSlope", 0.1875, 0.02, 0.45, 0.06, "inf"),
+    ("ft_comp_ct_mk_cap", "CompanyContractMarkerScaleCap", 1.75, 1.00, 3.00, 0.28, "inf"),
+    ("ft_comp_ct_race2", "CompanyContractRaceBehind2Factor", 0.60, 0.10, 1.00, 0.14, "inf"),
+    ("ft_comp_ct_race1", "CompanyContractRaceBehind1Factor", 0.85, 0.30, 1.10, 0.12, "inf"),
+    ("ft_comp_pr_lv4", "CompanyProspectWeightLv4", 0.70, 0.20, 1.00, 0.12, "inf"),
+    ("ft_comp_pr_lv3", "CompanyProspectWeightLv3", 0.50, 0.10, 0.95, 0.12, "inf"),
+    ("ft_comp_pr_lv2", "CompanyProspectWeightLv2", 0.35, 0.05, 0.85, 0.12, "inf"),
+    ("ft_comp_pr_lv1", "CompanyProspectWeightLv1", 0.25, 0.00, 0.70, 0.11, "inf"),
+    ("ft_comp_pr_lv0", "CompanyProspectWeightLv0", 0.15, 0.00, 0.55, 0.10, "inf"),
+    ("ft_comp_pair_add", "CompanyPairSetupAddWeight", 0.35, 0.00, 0.85, 0.13, "inf"),
+    ("ft_comp_pair_rem", "CompanyPairSetupRemoveWeight", 0.30, 0.00, 0.85, 0.13, "inf"),
+    ("ft_comp_pr_reg_s", "CompanyProspectRegionScale", 0.25, 0.00, 0.85, 0.13, "inf"),
+    ("ft_comp_rt_ear_p", "CompanyEarlyRoutePenalty", 0.15, 0.00, 3.00, 0.40, "inf"),
+    ("ft_comp_dup_loc_p", "CompanyDuplicateLocPenalty", 0.35, 0.00, 4.00, 0.50, "inf"),
+    ("ft_comp_pr_harv_s", "CompanyProspectHarvestScale", 0.55, 0.05, 1.20, 0.17, "inf"),
+    ("ft_comp_mv_pr_loss", "CompanyMoveProspectFromLossScale", 0.45, 0.00, 1.20, 0.17, "inf"),
+    ("ft_comp_rem_un_pr", "CompanyRemoveUnownedProspectPenalty", 1.00, 0.00, 6.00, 0.80, "inf"),
+    ("ft_comp_rem_un_b", "CompanyRemoveUnownedBasePenalty", 0.25, 0.00, 4.00, 0.50, "inf"),
+    ("ft_comp_rem_opp_b", "CompanyRemoveOppBaseScale", 0.50, 0.00, 1.40, 0.20, "inf"),
+    ("ft_comp_rep_ret_b", "CompanyReplaceSelfOwnedRetentionBonus", 1.00, 0.00, 6.00, 0.80, "inf"),
+    ("ft_comp_rep_tmp_s", "CompanyReplaceOppTempoScale", 0.60, 0.00, 1.40, 0.20, "inf"),
+
+    # --- P. 入场落点优先级：拓扑、顺位、已入场城市(顺位/企业家/企业)、在场企业、自选企业、城市样式、初始设施供应区与企业家驱动 (29 维) ---
+    ("ft_ent_loc_rz_d", "EntranceRedDistWeight", 4.50, 0.00, 14.00, 1.50, "all"),
+    ("ft_ent_loc_fwd_e", "EntranceForwardExitWeight", 2.20, 0.00, 8.00, 0.80, "all"),
+    ("ft_ent_loc_yel_a", "EntranceYellowAdjWeight", 1.40, -3.00, 7.00, 0.70, "all"),
+    ("ft_ent_loc_hub_w", "EntranceHubDegreeWeight", 0.80, -6.00, 8.00, 1.00, "all"),
+    ("ft_ent_loc_sreg_p", "EntranceSameRegionRivalPenalty", 5.50, -4.00, 16.00, 1.80, "all"),
+    ("ft_ent_loc_adjr_p", "EntranceAdjRivalPenalty", 2.20, -4.00, 10.00, 1.00, "all"),
+    ("ft_ent_loc_shre_p", "EntranceSharedExitRivalPenalty", 2.00, -3.00, 10.00, 1.00, "all"),
+    ("ft_ent_loc_2hop_p", "EntranceTwoHopRivalPenalty", 0.75, -2.00, 5.00, 0.55, "all"),
+    ("ft_ent_loc_rv_ord", "EntranceRivalOrderThreatScale", 0.45, -0.50, 2.00, 0.25, "all"),
+    ("ft_ent_loc_ord_rz", "EntranceOrderRedBiasSlope", 2.50, -8.00, 12.00, 1.40, "all"),
+    ("ft_ent_loc_ord_hb", "EntranceOrderHubBiasSlope", 1.20, -8.00, 10.00, 1.20, "all"),
+    ("ft_ent_loc_ord_av", "EntranceOrderAvoidRivalSlope", 1.50, -6.00, 10.00, 1.00, "all"),
+    ("ft_ent_loc_erz_s", "EntranceEntRouteBiasScale", 0.25, -0.50, 1.50, 0.22, "ent"),
+    ("ft_ent_loc_tr_s", "EntranceTableEntRedScale", 0.35, -1.00, 1.50, 0.25, "ent"),
+    ("ft_ent_loc_tc_s", "EntranceTableEntCrowdScale", 0.30, -1.00, 1.50, 0.25, "ent"),
+    ("ft_ent_loc_rv_ent", "EntranceRivalEntThreatScale", 0.15, -0.80, 1.00, 0.15, "ent"),
+    ("ft_ent_loc_sty_rz", "EntranceTableStyleRedScale", 0.25, -1.00, 1.50, 0.20, "ent"),
+    ("ft_ent_loc_sty_flk", "EntranceTableStyleFlankScale", 0.25, -1.00, 1.50, 0.20, "ent"),
+    ("ft_ent_sty_req_flk", "EntranceStyleReqFlankWeight", 0.80, -6.00, 6.00, 1.00, "all"),
+    ("ft_ent_fac_aff_rz", "EntranceFacAffordRedWeight", 0.00, -8.00, 8.00, 1.20, "all"),
+    ("ft_ent_fac_aff_flk", "EntranceFacAffordFlankWeight", 1.20, -8.00, 8.00, 1.20, "all"),
+    ("ft_ent_fac_syn_rz", "EntranceFacStyleSynRedWeight", -0.60, -8.00, 8.00, 1.20, "all"),
+    ("ft_ent_fac_syn_flk", "EntranceFacStyleSynFlankWeight", 1.50, -8.00, 8.00, 1.20, "all"),
+    ("ft_ent_fac_ent_rz", "EntranceFacEntryRedWeight", 0.80, -8.00, 8.00, 1.20, "all"),
+    ("ft_ent_fac_bas_yl", "EntranceFacBasicDemandYellowWeight", 1.20, -8.00, 8.00, 1.20, "all"),
+    ("ft_ep_ent_rz_s", "EntrepreneurEntranceRedRushScale", 1.00, 0.00, 2.50, 0.30, "ep"),
+    ("ft_ep_ent_flk_s", "EntrepreneurEntranceFlankScale", 1.00, 0.00, 2.50, 0.30, "ep"),
+    ("ft_ep_rv_cor_s", "EntranceRivalEpCorridorScale", 0.15, -0.80, 1.00, 0.15, "ep"),
+    ("ft_ep_rv_nbr_s", "EntranceRivalEpNeighborScale", 0.20, -0.80, 1.20, 0.15, "ep"),
+    # --- Q. 特殊计分规则牵引、无出口金券饱和、主动企业升级加速与采集过路费离散预算表 (7 维) ---
+    ("ft_cust_end_slope", "CustomEndgameBlendSlope", 0.22, 0.00, 0.50, 0.08, "all"),
+    ("ft_cust_end_cap", "CustomEndgameBlendCap", 0.80, 0.10, 1.00, 0.12, "all"),
+    ("ft_no_out_gold_sat", "NoOutletGoldSaturationScale", 0.62, 0.25, 1.25, 0.12, "all"),
+    ("ft_ent_imm_accel_w", "EnterpriseImmediateAccelTempoWeight", 0.38, 0.00, 1.00, 0.10, "ent"),
+    ("ft_harv_toll_pot_w", "HarvestTollPotentialWeight", 0.60, 0.00, 1.50, 0.15, "all"),
+    ("ft_harv_toll_ramp", "HarvestTollCliffRampRatio", 0.15, 0.00, 0.65, 0.10, "all"),
+    ("ft_harv_toll_next_d", "HarvestTollNextRoundDiscount", 0.45, 0.00, 1.00, 0.12, "all"),
+    # --- R. A 类高价值参数扩展：第 2/4/5/6 组 (37 维) ---
+    ("ft_rt_own_sav_s", "RouteOwnActiveSavingScale", 1.35, 0.30, 3.00, 0.28, "all"),
+    ("ft_rt_multi_mine_b", "RouteMultiMineSavingBoost", 1.15, 1.00, 2.00, 0.14, "all"),
+    ("ft_rt_deny_opp_f", "RouteDenyOppTollFactor", 0.50, 0.00, 1.80, 0.22, "all"),
+    ("ft_rt_opp_toll_s", "RouteOppActiveTollScale", 1.05, 0.20, 2.80, 0.26, "all"),
+    ("ft_rt_share_bias", "RouteSharedOwnerDenomBias", 2.00, 1.00, 5.00, 0.45, "all"),
+    ("ft_rt_mhop_cert", "RouteMultiHopTollCertainty", 0.65, 0.15, 1.00, 0.12, "all"),
+    ("ft_rt_spec_self_s", "RouteSpecSelfTrafficScale", 0.28, 0.00, 1.00, 0.12, "all"),
+    ("ft_rt_spec_oppf_s", "RouteSpecOppForwardScale", 0.38, 0.00, 1.20, 0.14, "all"),
+    ("ft_rt_spec_opps_s", "RouteSpecOppSideScale", 0.18, 0.00, 0.80, 0.10, "all"),
+    ("ft_loc_free_rt_b", "LocationFreeRouteHarvestBonus", 1.15, 1.00, 1.60, 0.08, "all"),
+    ("ft_loc_toll_disc", "LocationEstTollCostDiscount", 0.55, 0.10, 1.20, 0.14, "all"),
+    ("ft_ent_ord_s2_cap", "EnterpriseEarlyOrderStep2Cap", 5.00, 0.00, 12.00, 1.40, "ent"),
+    ("ft_ent_ord_s2_r", "EnterpriseEarlyOrderStep2Ratio", 0.57, 0.00, 1.20, 0.16, "ent"),
+    ("ft_ent_gen_upg_b", "EnterpriseEarlyGenericUpgradeBonus", 4.00, 0.00, 12.00, 1.40, "ent"),
+    ("ft_ent_hnd_acc_b", "EnterpriseHandSpecialAccelBonus", 7.00, 0.00, 16.00, 1.80, "ent"),
+    ("ft_ent_bud_1face", "EnterpriseBudgetSingleFaceProb", 0.72, 0.25, 1.00, 0.10, "ent"),
+    ("ft_ent_bud_pers", "EnterpriseBudgetPersistUpgFactor", 0.60, 0.10, 1.20, 0.14, "ent"),
+    ("ft_ent_bud_sty", "EnterpriseBudgetStyleUpgFactor", 0.85, 0.20, 1.20, 0.14, "ent"),
+    ("ft_ent_bud_strig", "EnterpriseBudgetSpecialTrigFactor", 0.45, 0.05, 1.20, 0.14, "ent"),
+    ("ft_liq_early_slp", "LiquidationEarlyRoundSlope", 0.35, 0.05, 0.80, 0.10, "all"),
+    ("ft_liq_out_thr", "LiquidationOutletBasicThreshold", 12.00, 4.00, 24.00, 2.50, "all"),
+    ("ft_liq_no_thr", "LiquidationNoOutletBasicThreshold", 20.00, 8.00, 36.00, 3.20, "all"),
+    ("ft_liq_rem_pres", "LiquidationEndgameRemainderPressure", 0.55, 0.05, 1.00, 0.12, "all"),
+    ("ft_bld_gres_out", "BuildGoldReserveWithOutlet", 24.00, 10.00, 38.00, 3.20, "all"),
+    ("ft_bld_gres_no", "BuildGoldReserveNoOutlet", 14.00, 4.00, 26.00, 2.60, "all"),
+    ("ft_bld_esurp_cap", "BuildEarlySurplusGoldRatioCap", 0.50, 0.05, 1.00, 0.12, "all"),
+    ("ft_fin_2u_thr", "Finite2UseSaveNetThreshold", 18.00, 6.00, 32.00, 3.00, "ent"),
+    ("ft_fin_1u_thr", "Finite1UseSaveNetThreshold", 22.00, 8.00, 38.00, 3.50, "ent"),
+    ("ft_disp_t_early", "DispatchTimeCurveEarlyScale", 1.50, 0.60, 2.50, 0.24, "inf"),
+    ("ft_disp_t_r7", "DispatchTimeCurveR7Scale", 0.45, 0.10, 1.20, 0.14, "inf"),
+    ("ft_ent_aff_den", "EntranceFacAffordNormDenom", 24.00, 12.00, 40.00, 3.50, "all"),
+    ("ft_ent_fsyn_m", "EntranceFacStyleSynMult", 2.00, 0.50, 4.00, 0.40, "all"),
+    ("ft_ent_st_rz_w", "EntranceStyleRouteToRedWeight", 0.25, 0.00, 1.00, 0.12, "ent"),
+    ("ft_ent_st_flk_w", "EntranceStyleTempoToFlankWeight", 0.15, 0.00, 1.00, 0.12, "ent"),
+    ("ft_ent_flk_thr", "EntranceFlankToNeighborThreat", 0.25, 0.00, 1.00, 0.12, "all"),
+    ("ft_ent_pri_w", "EnterprisePrimaryBlendWeight", 0.65, 0.35, 0.90, 0.08, "ent"),
+    ("ft_ent_lg_r4", "EnterpriseLateGoldR4LeadIn", 0.50, 0.00, 1.00, 0.14, "ent"),
 ]
 
 
 # ==============================================================================
-# 1. 全量高维可配置参数目录（enterprise=468 维）
+# 1. 全量高维可配置参数目录（按模式自动裁剪）
 # ==============================================================================
 HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     # --- A. 5 条资源 8 回合独立转化曲线 (40 维) ---
@@ -412,7 +548,7 @@ HIGH_DIM_SPECS: list[tuple[str, float, float, float, float, str]] = [
     # --- E1. 区控概率曲线与对抗核心 (13 维) ---
     ("ft_opp_harm",          0.37,   0.00,  1.20, 0.16, "all"),
     ("ft_reg_early_w",       0.25,   0.02,  1.00, 0.15, "all"),
-    ("ft_reg_abandon",       2.41,   0.80,  8.00, 0.85, "all"),
+    ("ft_reg_abandon",       2.4113, 0.80,  8.00, 0.85, "all"),
     ("ft_reg_safe_lead",     3.70,   0.80,  8.00, 0.85, "all"),
     ("ft_reg_round_exp",     1.35,   0.30,  3.50, 0.36, "all"),
     ("ft_reg_lead_base",     0.65,   0.20,  1.50, 0.16, "all"),
@@ -593,7 +729,7 @@ def build_strategic_blocks(specs: list[tuple[str, float, float, float, float]]) 
         "enterprise_tempo_curves": [],
     }
     for idx, (k, *_) in enumerate(specs):
-        if k.startswith("eo_") or k.startswith("epair_") or k.startswith("ft_t1_") or k.startswith("ft_ent_") or k in (
+        if k.startswith("eo_") or k.startswith("epair_") or k.startswith("ft_t1_") or k.startswith("ft_ent_") or k.startswith("ft_comp_ct_") or k in (
             "ft_ar1_nospec", "ft_ar1_hispec", "ft_ar1_anyspec", "ft_dmp_ent_nxt", "ft_dmp_ent_actc",
         ):
             blocks["ent_overlays_pairs"].append(idx)
@@ -616,6 +752,7 @@ def build_strategic_blocks(specs: list[tuple[str, float, float, float, float]]) 
             "rz_", "cp_", "ft_reg_", "ft_rz_", "ft_out_", "ft_harv_", "ft_exp_", "ft_exppath_", "ft_unrev_",
             "ft_cdest_", "ft_cdep_", "ft_twohop_", "ft_rt_", "ft_slot_", "ft_mv_", "ft_rep_", "ft_rem_",
             "ft_loc_", "ft_dup_", "ft_sh_", "ft_mpull_", "ft_unb_", "ft_rs_", "ft_tmp_", "ft_cmv_", "ft_pin_", "ft_opp_",
+            "ft_comp_",
             "eff_place_", "eff_remove_", "eff_replace_", "eff_move_inf_", "eff_city_move_", "eff_harvest_",
         )) or k in ("route_rz_bias",):
             blocks["route_spatial_map"].append(idx)
@@ -663,9 +800,12 @@ def sample_bold_hybrid_directions(
     for b_i in range(k_bold):
         vec = [0.0] * dim
         if has_cond and b_i == k_bold - 1:
-            # 聚光灯重尾方向：随机抽 2 家企业 + 3 张城市样式做 2.2x 大步翻转实验
-            chosen_ents = [pfx for _, pfx in rng.sample(OFFICIAL_ENTERPRISE_KEYS, k=min(2, len(OFFICIAL_ENTERPRISE_KEYS)))]
-            chosen_stys = [spfx for _, spfx in rng.sample(OFFICIAL_CITY_STYLE_KEYS, k=min(3, len(OFFICIAL_CITY_STYLE_KEYS)))]
+            # 聚光灯重尾方向：从当前模式实际启用的企业/城市样式中随机抽 2 家企业 + 3 张城市样式做 2.2x 大步翻转实验
+            spec_key_set = set(spec_keys)
+            active_ent_pfxs = [pfx for _, pfx, _ in OFFICIAL_ENTERPRISE_KEYS if f"{pfx}_draft" in spec_key_set]
+            active_sty_pfxs = [spfx for _, spfx, _ in OFFICIAL_CITY_STYLE_KEYS if f"{spfx}_plan" in spec_key_set]
+            chosen_ents = rng.sample(active_ent_pfxs, k=min(2, len(active_ent_pfxs))) if active_ent_pfxs else []
+            chosen_stys = rng.sample(active_sty_pfxs, k=min(3, len(active_sty_pfxs))) if active_sty_pfxs else []
             spot_idxs: list[int] = []
             for idx, k in enumerate(spec_keys):
                 if any(k.startswith(ep + "_") for ep in chosen_ents) or any(k.startswith(sp + "_") for sp in chosen_stys):
@@ -919,7 +1059,7 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
         "FormulaTuning": formula_tuning,
     }
 
-    if f"{OFFICIAL_ENTERPRISE_KEYS[0][1]}_draft" in vec:
+    if any(f"{pfx}_draft" in vec for _, pfx, _ in OFFICIAL_ENTERPRISE_KEYS):
         ent_strat_profiles: dict[str, Any] = {
             "default": {
                 "EnterpriseId": "default",
@@ -931,9 +1071,13 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
                 "FacilityBuildDriveDelta": 0.0,
                 "RouteRedZoneBiasDelta": 0.0,
                 "SaleAggressionMult": 1.0,
+                "EntranceRedRushBias": 0.0,
+                "EntranceFlankAloneBias": 0.0,
             }
         }
-        for ent_id, pfx in OFFICIAL_ENTERPRISE_KEYS:
+        for ent_id, pfx, _ in OFFICIAL_ENTERPRISE_KEYS:
+            if f"{pfx}_draft" not in vec:
+                continue
             ent_strat_profiles[ent_id] = {
                 "EnterpriseId": ent_id,
                 "DraftPreferenceBias": float(vec[f"{pfx}_draft"]),
@@ -944,14 +1088,19 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
                 "FacilityBuildDriveDelta": float(vec[f"{pfx}_fbld"]),
                 "RouteRedZoneBiasDelta": float(vec[f"{pfx}_rz"]),
                 "SaleAggressionMult": float(vec[f"{pfx}_sale_m"]),
+                "EntranceRedRushBias": float(vec.get(f"{pfx}_ent_rz", 0.0)),
+                "EntranceFlankAloneBias": float(vec.get(f"{pfx}_ent_flk", 0.0)),
             }
         pair_synergies: dict[str, float] = {}
         for i in range(len(OFFICIAL_ENTERPRISE_KEYS)):
             for j in range(i + 1, len(OFFICIAL_ENTERPRISE_KEYS)):
-                id_a, p1 = OFFICIAL_ENTERPRISE_KEYS[i]
-                id_b, p2 = OFFICIAL_ENTERPRISE_KEYS[j]
+                id_a, p1, _ = OFFICIAL_ENTERPRISE_KEYS[i]
+                id_b, p2, _ = OFFICIAL_ENTERPRISE_KEYS[j]
+                vk = f"epair_{p1[3:]}_{p2[3:]}"
+                if vk not in vec:
+                    continue
                 pk = f"{id_a}|{id_b}" if id_a < id_b else f"{id_b}|{id_a}"
-                pair_synergies[pk] = float(vec[f"epair_{p1[3:]}_{p2[3:]}"])
+                pair_synergies[pk] = float(vec[vk])
 
         style_strat_profiles: dict[str, Any] = {
             "default": {
@@ -963,7 +1112,9 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
                 "RouteRedZoneBiasDelta": 0.0,
             }
         }
-        for sty_id, spfx in OFFICIAL_CITY_STYLE_KEYS:
+        for sty_id, spfx, _ in OFFICIAL_CITY_STYLE_KEYS:
+            if f"{spfx}_plan" not in vec:
+                continue
             style_strat_profiles[sty_id] = {
                 "CityStyleId": sty_id,
                 "TargetPlanPriorityBias": float(vec[f"{spfx}_plan"]),
@@ -971,6 +1122,8 @@ def build_highdim_bundle(mode: str, vec: dict[str, float], version_tag: str) -> 
                 "SpecialActionPriorityMult": float(vec[f"{spfx}_act_m"]),
                 "BoardBuildTempoDelta": float(vec[f"{spfx}_tempo"]),
                 "RouteRedZoneBiasDelta": float(vec[f"{spfx}_rz"]),
+                "EntranceRedRushBias": float(vec.get(f"{spfx}_ent_rz", 0.0)),
+                "EntranceFlankAloneBias": float(vec.get(f"{spfx}_ent_flk", 0.0)),
             }
         env_profile["EnterpriseStrategyProfiles"] = ent_strat_profiles
         env_profile["EnterprisePairSynergies"] = pair_synergies
@@ -1151,7 +1304,7 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
             vec[vec_k] = float(ft[json_k])
 
     esp = env_prof.get("EnterpriseStrategyProfiles") or {}
-    for ent_id, pfx in OFFICIAL_ENTERPRISE_KEYS:
+    for ent_id, pfx, _ in OFFICIAL_ENTERPRISE_KEYS:
         eov = esp.get(ent_id) or {}
         for jk, sk in [
             ("DraftPreferenceBias", f"{pfx}_draft"),
@@ -1162,6 +1315,8 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
             ("FacilityBuildDriveDelta", f"{pfx}_fbld"),
             ("RouteRedZoneBiasDelta", f"{pfx}_rz"),
             ("SaleAggressionMult", f"{pfx}_sale_m"),
+            ("EntranceRedRushBias", f"{pfx}_ent_rz"),
+            ("EntranceFlankAloneBias", f"{pfx}_ent_flk"),
         ]:
             if jk in eov and sk in vec:
                 vec[sk] = float(eov[jk])
@@ -1169,15 +1324,15 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
     epsyn = env_prof.get("EnterprisePairSynergies") or {}
     for i in range(len(OFFICIAL_ENTERPRISE_KEYS)):
         for j in range(i + 1, len(OFFICIAL_ENTERPRISE_KEYS)):
-            id_a, p1 = OFFICIAL_ENTERPRISE_KEYS[i]
-            id_b, p2 = OFFICIAL_ENTERPRISE_KEYS[j]
+            id_a, p1, _ = OFFICIAL_ENTERPRISE_KEYS[i]
+            id_b, p2, _ = OFFICIAL_ENTERPRISE_KEYS[j]
             pk = f"{id_a}|{id_b}" if id_a < id_b else f"{id_b}|{id_a}"
             vk = f"epair_{p1[3:]}_{p2[3:]}"
             if pk in epsyn and vk in vec:
                 vec[vk] = float(epsyn[pk])
 
     csp = env_prof.get("CityStyleStrategyProfiles") or {}
-    for sty_id, spfx in OFFICIAL_CITY_STYLE_KEYS:
+    for sty_id, spfx, _ in OFFICIAL_CITY_STYLE_KEYS:
         sov = csp.get(sty_id) or {}
         for jk, sk in [
             ("TargetPlanPriorityBias", f"{spfx}_plan"),
@@ -1185,6 +1340,8 @@ def parse_env_profile_to_vec(env_prof: dict[str, Any], specs: list[tuple[str, fl
             ("SpecialActionPriorityMult", f"{spfx}_act_m"),
             ("BoardBuildTempoDelta", f"{spfx}_tempo"),
             ("RouteRedZoneBiasDelta", f"{spfx}_rz"),
+            ("EntranceRedRushBias", f"{spfx}_ent_rz"),
+            ("EntranceFlankAloneBias", f"{spfx}_ent_flk"),
         ]:
             if jk in sov and sk in vec:
                 vec[sk] = float(sov[jk])
@@ -2230,9 +2387,9 @@ def _resolve_job_active_timeout_sec(mode: str, explicit_timeout: float | None = 
     if _CLI_JOB_TIMEOUT_OVERRIDE_SEC > 0.0:
         return float(_CLI_JOB_TIMEOUT_OVERRIDE_SEC)
     m = (mode or "").strip().lower()
-    if m == "entrepreneur":
+    if m in ("entrepreneur", "infected", "standard", "enterprise_infected"):
         return 900.0
-    if m in ("infected", "standard", "enterprise", "enterprise_infected"):
+    if m == "enterprise":
         return 600.0
     return 360.0
 
@@ -3344,7 +3501,7 @@ def evaluate_fixed_opponent_seat_rotation(
     tag: str,
     mode: str,
     cand_vec: dict[str, float],
-    fixed_opp_vec: dict[str, float],
+    fixed_opp_vec: dict[str, float] | None,
     seeds: list[int],
     work_dir: Path,
     sim_cmd: list[str],
@@ -3353,6 +3510,7 @@ def evaluate_fixed_opponent_seat_rotation(
     governor: BuildQueueAwareCpuGovernor,
     err_dir: Path,
     hard_errors: list[dict[str, Any]],
+    fixed_opp_cfg_path: Path | None = None,
 ) -> dict[str, Any]:
     """固定对手 + 同种子全 4 席位轮换（1 候选 vs 3 固定基线）：
     严格校验预期 (seed, cand_seat) 任务集合与四人有效成绩，按同种子完整 4 席位簇聚合统计个人胜利份额、
@@ -3364,7 +3522,10 @@ def evaluate_fixed_opponent_seat_rotation(
     cfg_cand = rdir / "candidate.json"
     cfg_opp = rdir / "fixed_opponent.json"
     cfg_cand.write_text(json.dumps(build_highdim_bundle(mode, cand_vec, f"{tag}_cand"), ensure_ascii=False), encoding="utf-8")
-    cfg_opp.write_text(json.dumps(build_highdim_bundle(mode, fixed_opp_vec, f"{tag}_fixed_opp"), ensure_ascii=False), encoding="utf-8")
+    if fixed_opp_cfg_path is not None and Path(fixed_opp_cfg_path).is_file():
+        shutil.copy2(fixed_opp_cfg_path, cfg_opp)
+    else:
+        cfg_opp.write_text(json.dumps(build_highdim_bundle(mode, fixed_opp_vec or {}, f"{tag}_fixed_opp"), ensure_ascii=False), encoding="utf-8")
 
     failures: list[dict[str, Any]] = []
     unique_seeds: list[int] = []
@@ -8513,8 +8674,1140 @@ def run_3v1_win_training(
     )
 
 
+def run_dual_4s_3v1_training(
+    args: argparse.Namespace,
+    mode: str,
+    specs: list[tuple[str, float, float, float, float]],
+    blocks: dict[str, list[int]],
+    curve_groups: list[list[int]],
+    curve_dims: int,
+    non_curve_dims: int,
+    cond_dims: int,
+    sim_cmd: list[str],
+    env: dict[str, str],
+    out_dir: Path,
+    err_dir: Path,
+    governor: BuildQueueAwareCpuGovernor,
+    rng: random.Random,
+    seed_gen: FreshSeedGen,
+    hard_errors: list[dict[str, Any]],
+    train_start_ts: float,
+    deadline_ts: float | None,
+    manifest_report: dict[str, Any],
+    u_s: list[float],
+    u_w: list[float],
+    gen0_baseline_s_vec: dict[str, float],
+    gen0_baseline_w_vec: dict[str, float],
+) -> None:
+    """双赛场 4S 纯分数引擎 + 3v1(3S vs 1W) 胜率对抗同步共演化 ES 训练：
+    - 赛场 A（4S）：每方向 2 局同种子镜像（[S+, S-, S-, S+] vs [S-, S+, S+, S-]），纯分数引擎梯度更新 ScoreBot (u_s)；
+    - 赛场 B（3v1）：每方向 2 局同种子同 W 席位镜像（[3x S_cur, W+] vs [3x S_cur, W-]），100% 抵消座位与牌序方差更新 WinBot (u_w)；
+    - 检查点单批并发执行 4S(n_4s) + 3v1 全 4 席位轮换(n_rot_seeds * 4)，实时落盘 live_score/live_win/summary_live.json；
+    - 最终留出集执行 4S 同种子配对盲测 + 3v1 全 4 席位轮换盲测（对最终 ScoreBot 与对 gen000 基线），零硬报错严格晋级。
+    """
+    dim = len(specs)
+    m_s, v_s = [0.0] * dim, [0.0] * dim
+    m_w, v_w = [0.0] * dim, [0.0] * dim
+    adam_step_s = 0
+    adam_step_w = 0
+    k_dirs = args.pairs_per_gen
+    cycle_len = max(4, args.cycle_gens)
+    ckpt_4s_n = max(4, int(args.ckpt_4s_games))
+    ckpt_3v1_seeds_n = max(2, int(args.ckpt_games) // 4)
+
+    lower_tail_w = max(0.0, float(getattr(args, "lower_tail_weight", 0.0) or 0.0))
+    resilience_2v2_w = max(0.0, float(getattr(args, "resilience_2v2_weight", 0.0) or 0.0))
+
+    # 解析可选多风格固定锚点池（格式：name1=path1,name2=path2,...）
+    fixed_anchors: list[tuple[str, Path]] = []
+    raw_anchors = str(getattr(args, "anchor_bundles", "") or "").strip()
+    if raw_anchors:
+        for tok in raw_anchors.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if "=" not in tok:
+                raise ValueError(f"--anchor-bundles entry must be name=path, got {tok!r}")
+            aname, apath_str = tok.split("=", 1)
+            apath = Path(apath_str.strip())
+            if not apath.is_file():
+                raise FileNotFoundError(f"Anchor bundle not found: {apath}")
+            fixed_anchors.append((aname.strip(), apath))
+
+    # 识别强干扰锚点（供 2v2 抗干扰韧性赛场使用）
+    disrupt_anchor: tuple[str, Path] | None = None
+    for aname, apath in fixed_anchors:
+        if "disrupt" in aname.lower() or "vindictive" in aname.lower():
+            disrupt_anchor = (aname, apath)
+            break
+    if disrupt_anchor is None and fixed_anchors and resilience_2v2_w > 0.0:
+        disrupt_anchor = fixed_anchors[-1]
+
+    if fixed_anchors:
+        print(
+            f"[MULTI-ANCHOR 4S+3v1] Enabled {len(fixed_anchors)} fixed anchors={[a[0] for a in fixed_anchors]} | "
+            f"lower_tail_w={lower_tail_w:.2f} | resilience_2v2_w={resilience_2v2_w:.2f} "
+            f"(2v2_opp={disrupt_anchor[0] if disrupt_anchor else 'none'})",
+            flush=True,
+        )
+
+    # 固定共享检查点种子与稳定锚点对手，消除检查点之间的随机种子波动与“移动靶”偏差
+    fixed_ckpt_4s_seeds = list(seed_gen.draw(ckpt_4s_n))
+    ckpt_anchor_seeds_n = max(2, ckpt_3v1_seeds_n // max(1, len(fixed_anchors))) if fixed_anchors else ckpt_3v1_seeds_n
+    fixed_ckpt_3v1_seeds = list(seed_gen.draw(ckpt_anchor_seeds_n))
+    fixed_ckpt_2v2_seeds = list(seed_gen.draw(4)) if (resilience_2v2_w > 0.0 and disrupt_anchor is not None) else []
+
+    def _pct(sorted_vals: list[float], pct: float) -> float:
+        if not sorted_vals:
+            return 0.0
+        if len(sorted_vals) == 1:
+            return float(sorted_vals[0])
+        pos = (len(sorted_vals) - 1) * max(0.0, min(1.0, pct))
+        lo = int(math.floor(pos))
+        hi = int(math.ceil(pos))
+        return float(sorted_vals[lo] * (1.0 - (pos - lo)) + sorted_vals[hi] * (pos - lo)) if lo != hi else float(sorted_vals[lo])
+
+    def _compute_win_fitness(ws_raw: float, lm_raw: float) -> float:
+        return round(float(args.win_share_weight) * ws_raw + float(args.leader_margin_weight) * lm_raw, 4)
+
+    def _eval_4s_only(tag_name: str, cand_s_vec: dict[str, float], seeds_4s: list[int]) -> dict[str, Any]:
+        cdir = out_dir / f"ckpt_{tag_name}"
+        cdir.mkdir(parents=True, exist_ok=True)
+        cfg_s = cdir / "center_score.json"
+        cfg_s.write_text(json.dumps(build_highdim_bundle(mode, cand_s_vec, f"{tag_name}_score"), ensure_ascii=False), encoding="utf-8")
+        jobs = [
+            {
+                "arena": "4s",
+                "tag": f"{tag_name}_4s_{i}",
+                "seed": s,
+                "cfg_path": cfg_s,
+                "out_json": cdir / f"4s_{i}_{s}.json",
+            }
+            for i, s in enumerate(seeds_4s)
+        ]
+        rows = run_batch_jobs(sim_cmd, f"ckpt_{tag_name}", mode, jobs, env, args.cwd, governor, err_dir, hard_errors)
+        shutil.rmtree(cdir, ignore_errors=True)
+        ok_4s = 0
+        s4_sum = 0
+        s4_rt_sum = 0
+        all_seat_scores: list[int] = []
+        winner_scores: list[int] = []
+        lowest_scores: list[int] = []
+        seat_scores_map: dict[int, list[int]] = {1: [], 2: [], 3: [], 4: []}
+        facs, stys, golds, pures, built = [], [], [], [], []
+        fails: list[dict[str, Any]] = []
+        for r in (rows or []):
+            if not isinstance(r, dict) or r.get("ok") is not True:
+                fails.append({"tag": tag_name, "seed": r.get("seed") if isinstance(r, dict) else None, "error": str((r or {}).get("error") or "4s_failed")})
+                continue
+            try:
+                scores_by_seat, _, det = _parse_strict_4p_game_row(r)
+            except Exception as exc:
+                fails.append({"tag": tag_name, "seed": r.get("seed"), "error": f"invalid_row:{exc}"})
+                continue
+            ok_4s += 1
+            g_sc = [scores_by_seat[p] for p in (1, 2, 3, 4)]
+            all_seat_scores.extend(g_sc)
+            winner_scores.append(max(g_sc))
+            lowest_scores.append(min(g_sc))
+            for pid, dv in det.items():
+                seat_scores_map[pid].append(int(dv["total_int"]))
+                s4_sum += int(dv["total_int"])
+                s4_rt_sum += int(dv["realtime"])
+                facs.append(dv["fac_vp"])
+                stys.append(dv["sty_vp"])
+                golds.append(dv["gold"])
+                pures.append(int(dv["pure_int"]))
+                built.append(dv["fac_cnt"])
+        avg_4s = (s4_sum / (4.0 * ok_4s)) if ok_4s > 0 else 0.0
+        rt_4s = (s4_rt_sum / (4.0 * ok_4s)) if ok_4s > 0 else 0.0
+        sorted_sc = sorted(float(x) for x in all_seat_scores)
+        n_seats = len(all_seat_scores)
+        seat_avgs = [sum(v) / len(v) for v in seat_scores_map.values() if v]
+        return {
+            "tag": tag_name,
+            "expected_4s_games": len(seeds_4s),
+            "ok_4s_count": ok_4s,
+            "ok_4s": f"{ok_4s}/{len(seeds_4s)}",
+            "arena_4s_total_score_sum": s4_sum,
+            "arena_4s_avg": round(avg_4s, 2),
+            "arena_4s_avg_raw": avg_4s,
+            "arena_4s_realtime": round(rt_4s, 2),
+            "arena_4s_winner_avg": round(sum(winner_scores) / len(winner_scores), 2) if winner_scores else 0.0,
+            "arena_4s_lowest_seat_avg": round(sum(lowest_scores) / len(lowest_scores), 2) if lowest_scores else 0.0,
+            "arena_4s_p10": round(_pct(sorted_sc, 0.10), 2),
+            "arena_4s_ge40_rate": round(sum(1 for x in all_seat_scores if x >= 40) / n_seats, 4) if n_seats else 0.0,
+            "arena_4s_pure_zero_rate": round(sum(1 for x in pures if x == 0) / n_seats, 4) if n_seats else 0.0,
+            "arena_4s_seat_spread": round(max(seat_avgs) - min(seat_avgs), 2) if len(seat_avgs) == 4 else 0.0,
+            "arena_4s_fac_vp": round(sum(facs) / len(facs), 2) if facs else 0.0,
+            "arena_4s_sty_vp": round(sum(stys) / len(stys), 2) if stys else 0.0,
+            "arena_4s_built_fac": round(sum(built) / len(built), 2) if built else 0.0,
+            "arena_4s_leftover_gold": round(sum(golds) / len(golds), 2) if golds else 0.0,
+            "failures": fails,
+            "valid_4s": ok_4s == len(seeds_4s) and len(fails) == 0,
+        }
+
+    def _eval_4s_3v1_ckpt(
+        tag_name: str,
+        cand_s_vec: dict[str, float],
+        cand_w_vec: dict[str, float],
+        seeds_4s: list[int],
+        seeds_3v1: list[int],
+        anchor_s_vec: dict[str, float],
+    ) -> dict[str, Any]:
+        cdir = out_dir / f"ckpt_{tag_name}"
+        cdir.mkdir(parents=True, exist_ok=True)
+        cfg_s = cdir / "center_score.json"
+        cfg_s_anchor = cdir / "anchor_score.json"
+        cfg_w = cdir / "center_win.json"
+        cfg_s.write_text(json.dumps(build_highdim_bundle(mode, cand_s_vec, f"{tag_name}_score"), ensure_ascii=False), encoding="utf-8")
+        cfg_s_anchor.write_text(json.dumps(build_highdim_bundle(mode, anchor_s_vec, f"{tag_name}_anchor_s"), ensure_ascii=False), encoding="utf-8")
+        cfg_w.write_text(json.dumps(build_highdim_bundle(mode, cand_w_vec, f"{tag_name}_win"), ensure_ascii=False), encoding="utf-8")
+
+        eval_anchors: list[tuple[str, Path]] = list(fixed_anchors) if fixed_anchors else [("gen000", cfg_s_anchor)]
+
+        jobs: list[dict[str, Any]] = []
+        for i, s in enumerate(seeds_4s):
+            jobs.append({
+                "arena": "4s",
+                "tag": f"{tag_name}_4s_{i}",
+                "seed": s,
+                "cfg_path": cfg_s,
+                "out_json": cdir / f"4s_{i}_{s}.json",
+            })
+        for aname, apath in eval_anchors:
+            for si, s in enumerate(seeds_3v1):
+                for w_seat in (1, 2, 3, 4):
+                    jobs.append({
+                        "arena": "3v1",
+                        "anchor_name": aname,
+                        "tag": f"{tag_name}_3v1_{aname}_s{si}_p{w_seat}",
+                        "seed": s,
+                        "w_seat": w_seat,
+                        "seat_configs": [str(cfg_w) if p == w_seat else str(apath) for p in (1, 2, 3, 4)],
+                        "out_json": cdir / f"3v1_{aname}_{si}_p{w_seat}_{s}.json",
+                    })
+        if fixed_ckpt_2v2_seeds and disrupt_anchor is not None:
+            d_name, d_path = disrupt_anchor
+            for i, s in enumerate(fixed_ckpt_2v2_seeds):
+                for mir, s_seats in (("A", (1, 4)), ("B", (2, 3))):
+                    jobs.append({
+                        "arena": "2v2_res",
+                        "anchor_name": d_name,
+                        "tag": f"{tag_name}_2v2_{i}_{mir}",
+                        "seed": s,
+                        "s_seats": s_seats,
+                        "seat_configs": [str(cfg_s) if p in s_seats else str(d_path) for p in (1, 2, 3, 4)],
+                        "out_json": cdir / f"2v2_{i}_{mir}_{s}.json",
+                    })
+
+        rows = run_batch_jobs(sim_cmd, f"ckpt_{tag_name}", mode, jobs, env, args.cwd, governor, err_dir, hard_errors)
+        shutil.rmtree(cdir, ignore_errors=True)
+
+        ok_4s = 0
+        s4_sum = 0
+        s4_rt_sum = 0
+        s4_all_scores: list[int] = []
+        s4_winners: list[int] = []
+        s4_lowests: list[int] = []
+        s4_seat_map: dict[int, list[int]] = {1: [], 2: [], 3: [], 4: []}
+        s4_facs, s4_stys, s4_golds, s4_pures, s4_built = [], [], [], [], []
+
+        ok_3v1 = 0
+        w_sum = 0
+        opp_sum = 0
+        w_u12_sum = 0
+        delta_num_sum = 0
+        lead_margins: list[float] = []
+        anchor_buckets: dict[str, dict[str, Any]] = {
+            aname: {
+                "ok": 0, "w_sum": 0, "opp_sum": 0, "u12": 0, "dnum": 0, "lms": [],
+                "rot_seats": {s: set() for s in seeds_3v1},
+            }
+            for aname, _ in eval_anchors
+        }
+
+        ok_2v2 = 0
+        s2v2_scores: list[int] = []
+        d2v2_scores: list[int] = []
+        s2v2_team_ws: list[float] = []
+
+        fails: list[dict[str, Any]] = []
+
+        for r in (rows or []):
+            if not isinstance(r, dict):
+                fails.append({"tag": tag_name, "error": "invalid_row_type"})
+                continue
+            r_arena = str(r.get("arena") or "")
+            if r.get("ok") is not True:
+                fails.append({"tag": r.get("tag"), "seed": r.get("seed"), "arena": r_arena, "error": str(r.get("error") or "failed")})
+                continue
+            try:
+                scores_by_seat, _, det = _parse_strict_4p_game_row(r)
+            except Exception as exc:
+                fails.append({"tag": r.get("tag"), "seed": r.get("seed"), "arena": r_arena, "error": f"invalid_row:{exc}"})
+                continue
+            if r_arena == "4s":
+                ok_4s += 1
+                g_sc = [scores_by_seat[p] for p in (1, 2, 3, 4)]
+                s4_all_scores.extend(g_sc)
+                s4_winners.append(max(g_sc))
+                s4_lowests.append(min(g_sc))
+                for pid, dv in det.items():
+                    s4_seat_map[pid].append(int(dv["total_int"]))
+                    s4_sum += int(dv["total_int"])
+                    s4_rt_sum += int(dv["realtime"])
+                    s4_facs.append(dv["fac_vp"])
+                    s4_stys.append(dv["sty_vp"])
+                    s4_golds.append(dv["gold"])
+                    s4_pures.append(int(dv["pure_int"]))
+                    s4_built.append(dv["fac_cnt"])
+            elif r_arena == "2v2_res":
+                ok_2v2 += 1
+                s_seats = tuple(r["s_seats"])
+                o_seats = tuple(p for p in (1, 2, 3, 4) if p not in s_seats)
+                s2v2_scores.extend(scores_by_seat[p] for p in s_seats)
+                d2v2_scores.extend(scores_by_seat[p] for p in o_seats)
+                s2v2_team_ws.append(sum(float(det[p]["win_share"]) for p in s_seats))
+            else:
+                ws_seat = int(r["w_seat"])
+                s_val = int(r["seed"])
+                aname = str(r.get("anchor_name") or eval_anchors[0][0])
+                bkt = anchor_buckets[aname]
+                if s_val in bkt["rot_seats"]:
+                    bkt["rot_seats"][s_val].add(ws_seat)
+                ok_3v1 += 1
+                w_tot = int(det[ws_seat]["total_int"])
+                o_tots = [int(det[p]["total_int"]) for p in (1, 2, 3, 4) if p != ws_seat]
+                u12_v = int(det[ws_seat]["win_share_units"])
+                dnum_v = (3 * w_tot - sum(o_tots))
+                lm_v = float(w_tot - max(o_tots))
+                w_sum += w_tot
+                opp_sum += sum(o_tots)
+                w_u12_sum += u12_v
+                delta_num_sum += dnum_v
+                lead_margins.append(lm_v)
+                bkt["ok"] += 1
+                bkt["w_sum"] += w_tot
+                bkt["opp_sum"] += sum(o_tots)
+                bkt["u12"] += u12_v
+                bkt["dnum"] += dnum_v
+                bkt["lms"].append(lm_v)
+
+        expected_3v1 = 4 * len(seeds_3v1) * len(eval_anchors)
+        expected_2v2 = 2 * len(fixed_ckpt_2v2_seeds)
+        complete_clusters = sum(
+            sum(1 for st in bkt["rot_seats"].values() if st == {1, 2, 3, 4})
+            for bkt in anchor_buckets.values()
+        )
+        expected_clusters = len(seeds_3v1) * len(eval_anchors)
+
+        s4_avg = (s4_sum / (4.0 * ok_4s)) if ok_4s > 0 else 0.0
+        s4_rt = (s4_rt_sum / (4.0 * ok_4s)) if ok_4s > 0 else 0.0
+        s4_win_avg = (sum(s4_winners) / len(s4_winners)) if s4_winners else 0.0
+        s4_low_avg = (sum(s4_lowests) / len(s4_lowests)) if s4_lowests else 0.0
+        s4_sorted = sorted(float(x) for x in s4_all_scores)
+        s4_p10 = _pct(s4_sorted, 0.10)
+        s4_n_seats = len(s4_all_scores)
+        s4_ge40 = (sum(1 for x in s4_all_scores if x >= 40) / s4_n_seats) if s4_n_seats else 0.0
+        s4_pure0 = (sum(1 for x in s4_pures if x == 0) / s4_n_seats) if s4_n_seats else 0.0
+        s4_seat_avgs = [sum(v) / len(v) for v in s4_seat_map.values() if v]
+        s4_seat_spread = (max(s4_seat_avgs) - min(s4_seat_avgs)) if len(s4_seat_avgs) == 4 else 0.0
+
+        s2v2_avg = (sum(s2v2_scores) / len(s2v2_scores)) if s2v2_scores else 0.0
+        d2v2_avg = (sum(d2v2_scores) / len(d2v2_scores)) if d2v2_scores else 0.0
+        s2v2_win = (sum(s2v2_team_ws) / len(s2v2_team_ws)) if s2v2_team_ws else 0.5
+        drop_2v2_vs_4s = (s2v2_avg - s4_avg) if ok_2v2 > 0 else 0.0
+
+        # ScoreBot 综合适应度：4S 均分 + 下限分护底 - 过度脆皮掉分罚项
+        drop_penalty = (resilience_2v2_w * max(0.0, -2.0 - drop_2v2_vs_4s)) if (ok_2v2 > 0 and resilience_2v2_w > 0.0) else 0.0
+        low_bonus = lower_tail_w * (s4_low_avg - 28.0) if lower_tail_w > 0.0 else 0.0
+        s_fit = round(s4_avg + low_bonus - drop_penalty, 3)
+
+        w_avg = (w_sum / float(ok_3v1)) if ok_3v1 > 0 else 0.0
+        o_avg = (opp_sum / (3.0 * ok_3v1)) if ok_3v1 > 0 else 0.0
+        ws_raw = (w_u12_sum / (12.0 * ok_3v1)) if ok_3v1 > 0 else 0.25
+        dl_raw = (delta_num_sum / (3.0 * ok_3v1)) if ok_3v1 > 0 else 0.0
+        lm_raw = (sum(lead_margins) / len(lead_margins)) if lead_margins else 0.0
+
+        by_anchor_summary: dict[str, Any] = {}
+        weak_anchor_penalty = 0.0
+        for aname, bkt in anchor_buckets.items():
+            a_ok = bkt["ok"]
+            a_ws = (bkt["u12"] / (12.0 * a_ok)) if a_ok > 0 else 0.0
+            a_dl = (bkt["dnum"] / (3.0 * a_ok)) if a_ok > 0 else 0.0
+            a_lm = (sum(bkt["lms"]) / len(bkt["lms"])) if bkt["lms"] else 0.0
+            a_w = (bkt["w_sum"] / float(a_ok)) if a_ok > 0 else 0.0
+            a_o = (bkt["opp_sum"] / (3.0 * a_ok)) if a_ok > 0 else 0.0
+            by_anchor_summary[aname] = {
+                "ok": a_ok,
+                "win_share": round(a_ws, 4),
+                "delta": round(a_dl, 2),
+                "leader_margin": round(a_lm, 2),
+                "cand_avg": round(a_w, 2),
+                "opp_avg": round(a_o, 2),
+            }
+            if len(eval_anchors) > 1 and a_ok > 0:
+                if a_ws < 0.20:
+                    weak_anchor_penalty += (0.20 - a_ws) * 18.0
+                if a_dl < -1.0:
+                    weak_anchor_penalty += (-1.0 - a_dl) * 0.8
+
+        w_fit = round(_compute_win_fitness(ws_raw, lm_raw) - weak_anchor_penalty, 4)
+        valid_4s = (ok_4s == len(seeds_4s)) and (ok_2v2 == expected_2v2) and not any(f.get("arena") in ("4s", "2v2_res") for f in fails)
+        valid_3v1 = (ok_3v1 == expected_3v1) and (complete_clusters == expected_clusters) and not any(f.get("arena") == "3v1" for f in fails)
+        valid_both = valid_4s and valid_3v1 and len(fails) == 0
+
+        ck = {
+            "tag": tag_name,
+            "win_arena": "3v1",
+            "expected_4s_games": len(seeds_4s),
+            "ok_4s_count": ok_4s,
+            "ok_4s": f"{ok_4s}/{len(seeds_4s)}",
+            "expected_3v1_games": expected_3v1,
+            "ok_3v1_count": ok_3v1,
+            "ok_3v1": f"{ok_3v1}/{expected_3v1}",
+            "expected_2v2_games": expected_2v2,
+            "ok_2v2_count": ok_2v2,
+            "complete_seed_clusters": complete_clusters,
+            "seed_count_3v1": expected_clusters,
+            "arena_4s_total_score_sum": s4_sum,
+            "arena_4s_avg": round(s4_avg, 2),
+            "arena_4s_avg_raw": s4_avg,
+            "arena_4s_realtime": round(s4_rt, 2),
+            "arena_4s_winner_avg": round(s4_win_avg, 2),
+            "arena_4s_lowest_seat_avg": round(s4_low_avg, 2),
+            "arena_4s_p10": round(s4_p10, 2),
+            "arena_4s_ge40_rate": round(s4_ge40, 4),
+            "arena_4s_pure_zero_rate": round(s4_pure0, 4),
+            "arena_4s_seat_spread": round(s4_seat_spread, 2),
+            "arena_4s_fac_vp": round(sum(s4_facs) / len(s4_facs), 2) if s4_facs else 0.0,
+            "arena_4s_sty_vp": round(sum(s4_stys) / len(s4_stys), 2) if s4_stys else 0.0,
+            "arena_4s_built_fac": round(sum(s4_built) / len(s4_built), 2) if s4_built else 0.0,
+            "arena_4s_leftover_gold": round(sum(s4_golds) / len(s4_golds), 2) if s4_golds else 0.0,
+            "resilience_2v2_s_avg": round(s2v2_avg, 2) if ok_2v2 > 0 else None,
+            "resilience_2v2_opp_avg": round(d2v2_avg, 2) if ok_2v2 > 0 else None,
+            "resilience_2v2_s_win": round(s2v2_win, 4) if ok_2v2 > 0 else None,
+            "resilience_drop_vs_4s": round(drop_2v2_vs_4s, 2) if ok_2v2 > 0 else None,
+            "score_bot_fitness": s_fit,
+            "candidate_avg_score": round(w_avg, 2),
+            "candidate_avg_score_raw": w_avg,
+            "opponent_avg_score": round(o_avg, 2),
+            "opponent_avg_score_raw": o_avg,
+            "score_delta_mean": round(dl_raw, 2),
+            "score_delta_mean_raw": dl_raw,
+            "leader_margin_mean": round(lm_raw, 2),
+            "leader_margin_mean_raw": lm_raw,
+            "personal_win_share": round(ws_raw, 4),
+            "personal_win_share_raw": ws_raw,
+            "personal_win_units_12_sum": w_u12_sum,
+            "by_anchor": by_anchor_summary,
+            "win_bot_fitness": w_fit,
+            "failures": fails,
+            "valid_4s": valid_4s,
+            "valid_3v1": valid_3v1,
+            "valid_both": valid_both,
+        }
+        anchor_desc = " ".join(f"{k[:6]}:{v['win_share']*100:.0f}%({v['delta']:+.1f})" for k, v in by_anchor_summary.items())
+        res_str = f" | 2v2={s2v2_avg:.2f}(drop={drop_2v2_vs_4s:+.2f},win={s2v2_win*100:.0f}%)" if ok_2v2 > 0 else ""
+        print(
+            f"  => [CKPT-4S+3v1 {tag_name:10s}] 4S={s4_avg:.2f}(Win={s4_win_avg:.1f},Low={s4_low_avg:.1f},P10={s4_p10:.1f},>=40={s4_ge40*100:.0f}%,Pure0={s4_pure0*100:.0f}%,G={ck['arena_4s_leftover_gold']:.1f})"
+            f"{res_str} | 3v1: 1W={w_avg:.2f} vs 3A={o_avg:.2f} (d={dl_raw:+.2f}, win={ws_raw*100:.1f}% [{anchor_desc}]) | "
+            f"fitS={s_fit:.2f} fitW={w_fit:.2f} valid={valid_both}",
+            flush=True,
+        )
+        return ck
+
+    def _select_best_score_ckpt(
+        pool_s: list[tuple[dict[str, Any], list[float]]]
+    ) -> tuple[dict[str, Any], list[float]]:
+        valid_s = [x for x in pool_s if x[0].get("valid_4s")]
+        if not valid_s:
+            return pool_s[0]
+        if lower_tail_w > 0.0 or resilience_2v2_w > 0.0:
+            return max(
+                valid_s,
+                key=lambda x: (
+                    float(x[0].get("score_bot_fitness") or -999.0),
+                    float(x[0].get("arena_4s_avg_raw") or -999.0),
+                ),
+            )
+        return max(
+            valid_s,
+            key=lambda x: (float(x[0].get("arena_4s_avg_raw") or -999.0), float(x[0].get("arena_4s_realtime") or -999.0)),
+        )
+
+    def _select_best_win_ckpt(
+        pool_w: list[tuple[dict[str, Any], list[float]]]
+    ) -> tuple[dict[str, Any], list[float]]:
+        valid_w = [x for x in pool_w if x[0].get("valid_3v1")]
+        return max(
+            valid_w,
+            key=lambda x: (
+                float(x[0].get("win_bot_fitness") or -999.0),
+                float(x[0].get("personal_win_share_raw") or 0.0),
+                float(x[0].get("leader_margin_mean_raw") or -999.0),
+            ),
+        ) if valid_w else pool_w[0]
+
+    history: list[dict[str, Any]] = []
+    ckpt_logs: list[dict[str, Any]] = []
+    ckpts_score: list[tuple[dict[str, Any], list[float]]] = []
+    ckpts_win: list[tuple[dict[str, Any], list[float]]] = []
+    hof_score: list[tuple[float, list[float], str]] = []
+    hof_win: list[tuple[float, list[float], str]] = []
+
+    ck0 = _eval_4s_3v1_ckpt(
+        "gen000", gen0_baseline_s_vec, gen0_baseline_w_vec,
+        fixed_ckpt_4s_seeds, fixed_ckpt_3v1_seeds, gen0_baseline_s_vec,
+    )
+    ckpt_logs.append(ck0)
+    ckpts_score.append((ck0, list(u_s)))
+    ckpts_win.append((ck0, list(u_w)))
+    if ck0.get("valid_4s"):
+        hof_score.append((ck0["score_bot_fitness"], list(u_s), "gen000"))
+    if ck0.get("valid_3v1"):
+        hof_win.append((ck0["win_bot_fitness"], list(u_w), "gen000"))
+
+    gen = 0
+    last_eval_gen = 0
+    while True:
+        if deadline_ts is not None:
+            if time.time() >= deadline_ts:
+                print(f"[TIME-BUDGET] Reached target {args.duration_hours:.2f} hours after {gen} generations (4S+3v1).", flush=True)
+                break
+        else:
+            if gen >= args.gens:
+                break
+
+        gen += 1
+        step_in_cycle = ((gen - 1) % cycle_len) + 1
+        cycle_idx = ((gen - 1) // cycle_len) + 1
+
+        if step_in_cycle == 1 and gen > 1:
+            m_s, v_s = [0.0] * dim, [0.0] * dim
+            m_w, v_w = [0.0] * dim, [0.0] * dim
+            adam_step_s = 0
+            adam_step_w = 0
+            if hof_score:
+                u_s = clamp_u([0.65 * b + 0.35 * c for b, c in zip(hof_score[0][1], u_s)], specs)
+            if hof_win:
+                u_w = clamp_u([0.65 * b + 0.35 * c for b, c in zip(hof_win[0][1], u_w)], specs)
+            print(f"[CYCLE {cycle_idx} RESTART @ Gen {gen:03d} (4S+3v1)] Reset Adam moments & re-anchored to HoF elites for sigma={args.sigma0:.2f}!", flush=True)
+
+        frac = (step_in_cycle - 1) / max(1, cycle_len - 1)
+        cos_w = 0.5 * (1.0 + math.cos(math.pi * frac))
+        sigma = args.sigma_end + (args.sigma0 - args.sigma_end) * cos_w
+        lr = args.lr_end + (args.lr0 - args.lr_end) * cos_w
+
+        gdir = out_dir / f"gen_{gen:04d}"
+        gdir.mkdir(parents=True, exist_ok=True)
+        cfg_s_cur = gdir / "center_s.json"
+        cfg_s_anchor = gdir / "anchor_s.json"
+        cfg_s_cur.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(u_s, specs), f"g{gen}scur"), ensure_ascii=False), encoding="utf-8")
+        cfg_s_anchor.write_text(json.dumps(build_highdim_bundle(mode, gen0_baseline_s_vec, f"g{gen}sanc"), ensure_ascii=False), encoding="utf-8")
+
+        eps_s_list = sample_bold_hybrid_directions(k_dirs, specs, blocks, rng, args.block_jump_mult, args.spotlight_mult)
+        eps_w_list = sample_bold_hybrid_directions(k_dirs, specs, blocks, rng, args.block_jump_mult, args.spotlight_mult)
+        eff_eps_s_list: list[list[float]] = []
+        eff_eps_w_list: list[list[float]] = []
+        jobs: list[dict[str, Any]] = []
+
+        for k_idx in range(k_dirs):
+            es = eps_s_list[k_idx]
+            ew = eps_w_list[k_idx]
+            us_p = clamp_u([u_s[i] + sigma * es[i] for i in range(dim)], specs)
+            us_m = clamp_u([u_s[i] - sigma * es[i] for i in range(dim)], specs)
+            eff_eps_s_list.append([(us_p[i] - us_m[i]) / max(1e-9, 2.0 * sigma) for i in range(dim)])
+
+            uw_p = clamp_u([u_w[i] + sigma * ew[i] for i in range(dim)], specs)
+            uw_m = clamp_u([u_w[i] - sigma * ew[i] for i in range(dim)], specs)
+            eff_eps_w_list.append([(uw_p[i] - uw_m[i]) / max(1e-9, 2.0 * sigma) for i in range(dim)])
+
+            cfg_sp = gdir / f"sp_{k_idx:02d}.json"
+            cfg_sm = gdir / f"sm_{k_idx:02d}.json"
+            cfg_wp = gdir / f"wp_{k_idx:02d}.json"
+            cfg_wm = gdir / f"wm_{k_idx:02d}.json"
+            cfg_sp.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(us_p, specs), f"g{gen}sp{k_idx}"), ensure_ascii=False), encoding="utf-8")
+            cfg_sm.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(us_m, specs), f"g{gen}sm{k_idx}"), ensure_ascii=False), encoding="utf-8")
+            cfg_wp.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(uw_p, specs), f"g{gen}wp{k_idx}"), ensure_ascii=False), encoding="utf-8")
+            cfg_wm.write_text(json.dumps(build_highdim_bundle(mode, u_to_vec(uw_m, specs), f"g{gen}wm{k_idx}"), ensure_ascii=False), encoding="utf-8")
+
+            # 赛场 1：ScoreBot 引擎赛场（默认全 4S 镜像；启用抗干扰韧性时后 25% 方向在 2v2 对强干扰锚点同种子镜像对打）
+            seed_4s = seed_gen.draw(1)[0]
+            use_2v2_res_dir = (
+                resilience_2v2_w > 0.0
+                and disrupt_anchor is not None
+                and k_idx >= max(1, int(round(k_dirs * 0.75)))
+            )
+            if use_2v2_res_dir and disrupt_anchor is not None:
+                d_cfg = str(disrupt_anchor[1])
+                s_pair = (1, 4) if ((gen + k_idx) % 2 == 0) else (2, 3)
+                o_pair = (2, 3) if s_pair == (1, 4) else (1, 4)
+                map_sa = {s_pair[0]: str(cfg_sp), s_pair[1]: str(cfg_sm), o_pair[0]: d_cfg, o_pair[1]: d_cfg}
+                map_sb = {s_pair[0]: str(cfg_sm), s_pair[1]: str(cfg_sp), o_pair[0]: d_cfg, o_pair[1]: d_cfg}
+                jobs.append({
+                    "arena": "4s",
+                    "sub_arena": "2v2_res",
+                    "k_idx": k_idx,
+                    "mirror": "A",
+                    "tag": f"g{gen:03d}_2v2r_k{k_idx:02d}A",
+                    "seed": seed_4s,
+                    "sp_seats": (s_pair[0],),
+                    "sm_seats": (s_pair[1],),
+                    "seat_configs": [map_sa[1], map_sa[2], map_sa[3], map_sa[4]],
+                    "out_json": gdir / f"4s_{k_idx:02d}A_{seed_4s}.json",
+                })
+                jobs.append({
+                    "arena": "4s",
+                    "sub_arena": "2v2_res",
+                    "k_idx": k_idx,
+                    "mirror": "B",
+                    "tag": f"g{gen:03d}_2v2r_k{k_idx:02d}B",
+                    "seed": seed_4s,
+                    "sp_seats": (s_pair[1],),
+                    "sm_seats": (s_pair[0],),
+                    "seat_configs": [map_sb[1], map_sb[2], map_sb[3], map_sb[4]],
+                    "out_json": gdir / f"4s_{k_idx:02d}B_{seed_4s}.json",
+                })
+            else:
+                jobs.append({
+                    "arena": "4s",
+                    "sub_arena": "4s",
+                    "k_idx": k_idx,
+                    "mirror": "A",
+                    "tag": f"g{gen:03d}_4s_k{k_idx:02d}A",
+                    "seed": seed_4s,
+                    "sp_seats": (1, 4),
+                    "sm_seats": (2, 3),
+                    "seat_configs": [str(cfg_sp), str(cfg_sm), str(cfg_sm), str(cfg_sp)],
+                    "out_json": gdir / f"4s_{k_idx:02d}A_{seed_4s}.json",
+                })
+                jobs.append({
+                    "arena": "4s",
+                    "sub_arena": "4s",
+                    "k_idx": k_idx,
+                    "mirror": "B",
+                    "tag": f"g{gen:03d}_4s_k{k_idx:02d}B",
+                    "seed": seed_4s,
+                    "sp_seats": (2, 3),
+                    "sm_seats": (1, 4),
+                    "seat_configs": [str(cfg_sm), str(cfg_sp), str(cfg_sp), str(cfg_sm)],
+                    "out_json": gdir / f"4s_{k_idx:02d}B_{seed_4s}.json",
+                })
+
+            # 赛场 2：3v1 共演化对抗（若启用多锚点池，则均匀轮换 [S_cur, *fixed_anchors]；否则保持原 [S_cur, gen000]）
+            seed_3v1 = seed_gen.draw(1)[0]
+            w_seat = ((gen - 1 + k_idx) % 4) + 1
+            if fixed_anchors:
+                opp_pool = [str(cfg_s_cur)] + [str(ap) for _, ap in fixed_anchors]
+                opp_s_cfg = opp_pool[k_idx % len(opp_pool)]
+            else:
+                opp_s_cfg = str(cfg_s_cur) if (k_idx % 2 == 0) else str(cfg_s_anchor)
+            jobs.append({
+                "arena": "3v1",
+                "k_idx": k_idx,
+                "mirror": "A",
+                "tag": f"g{gen:03d}_3v1_k{k_idx:02d}A",
+                "seed": seed_3v1,
+                "w_seat": w_seat,
+                "seat_configs": [str(cfg_wp) if p == w_seat else opp_s_cfg for p in (1, 2, 3, 4)],
+                "out_json": gdir / f"3v1_{k_idx:02d}A_{seed_3v1}.json",
+            })
+            jobs.append({
+                "arena": "3v1",
+                "k_idx": k_idx,
+                "mirror": "B",
+                "tag": f"g{gen:03d}_3v1_k{k_idx:02d}B",
+                "seed": seed_3v1,
+                "w_seat": w_seat,
+                "seat_configs": [str(cfg_wm) if p == w_seat else opp_s_cfg for p in (1, 2, 3, 4)],
+                "out_json": gdir / f"3v1_{k_idx:02d}B_{seed_3v1}.json",
+            })
+
+        elapsed_h = (time.time() - train_start_ts) / 3600.0
+        rem_str = f"{max(0.0, args.duration_hours - elapsed_h):.2f}h left" if deadline_ts else f"target {args.gens}g"
+        print(
+            f"[Gen {gen:03d} | 4S+3v1 Cyc {cycle_idx}.{step_in_cycle:02d} | {elapsed_h:.2f}h ({rem_str})] "
+            f"{k_dirs} bold dirs x (2x4S + 2x3v1) = {len(jobs)} games | dims={dim}, sigma={sigma:.3f}, lr={lr:.3f}",
+            flush=True,
+        )
+        rows = run_batch_jobs(sim_cmd, f"gen{gen:03d}", mode, jobs, env, args.cwd, governor, err_dir, hard_errors)
+        shutil.rmtree(gdir, ignore_errors=True)
+
+        by_4s: dict[int, dict[str, dict[str, Any]]] = {}
+        by_3v1: dict[int, dict[str, dict[str, Any]]] = {}
+        for r in rows:
+            if r.get("ok") is not True:
+                continue
+            if r.get("arena") == "4s":
+                by_4s.setdefault(int(r["k_idx"]), {})[str(r["mirror"])] = r
+            else:
+                by_3v1.setdefault(int(r["k_idx"]), {})[str(r["mirror"])] = r
+
+        valid_s_diffs: list[tuple[int, float]] = []
+        valid_w_diffs: list[tuple[int, float]] = []
+        b4_tots, b4_rts = [], []
+        b3_w_tots, b3_s_tots, b3_w_wins = [], [], []
+
+        for k_idx in range(k_dirs):
+            p4 = by_4s.get(k_idx, {})
+            if "A" in p4 and "B" in p4:
+                ra4, rb4 = p4["A"], p4["B"]
+                fs_a4, _, det_a4 = compute_seat_objectives(ra4)
+                fs_b4, _, det_b4 = compute_seat_objectives(rb4)
+                if len(fs_a4) == 4 and len(fs_b4) == 4:
+                    def _shape_score(sc_val: float) -> float:
+                        if lower_tail_w <= 0.0:
+                            return sc_val
+                        return sc_val - lower_tail_w * max(0.0, 30.0 - sc_val)
+
+                    sp_seats_a = ra4["sp_seats"]
+                    sm_seats_a = ra4["sm_seats"]
+                    sp_seats_b = rb4["sp_seats"]
+                    sm_seats_b = rb4["sm_seats"]
+                    n_per_side = max(1, len(sp_seats_a) + len(sp_seats_b))
+                    sp_sum = sum(_shape_score(fs_a4[p]) for p in sp_seats_a) + sum(_shape_score(fs_b4[p]) for p in sp_seats_b)
+                    sm_sum = sum(_shape_score(fs_a4[p]) for p in sm_seats_a) + sum(_shape_score(fs_b4[p]) for p in sm_seats_b)
+                    valid_s_diffs.append((k_idx, (sp_sum - sm_sum) / float(n_per_side)))
+                    if ra4.get("sub_arena", "4s") == "4s":
+                        for detx in (det_a4, det_b4):
+                            for dv in detx.values():
+                                b4_tots.append(dv["total"])
+                                b4_rts.append(dv["realtime"])
+
+            p3 = by_3v1.get(k_idx, {})
+            if "A" in p3 and "B" in p3:
+                ra3, rb3 = p3["A"], p3["B"]
+                _, fw_a3, det_a3 = compute_seat_objectives(ra3, args.win_share_weight, args.leader_margin_weight)
+                _, fw_b3, det_b3 = compute_seat_objectives(rb3, args.win_share_weight, args.leader_margin_weight)
+                ws_seat = int(ra3["w_seat"])
+                if len(fw_a3) == 4 and len(fw_b3) == 4:
+                    valid_w_diffs.append((k_idx, fw_a3[ws_seat] - fw_b3[ws_seat]))
+                    for detx in (det_a3, det_b3):
+                        b3_w_tots.append(detx[ws_seat]["total"])
+                        b3_w_wins.append(detx[ws_seat]["win_share"])
+                        for p in (1, 2, 3, 4):
+                            if p != ws_seat:
+                                b3_s_tots.append(detx[p]["total"])
+
+        if not valid_s_diffs and not valid_w_diffs:
+            print(f"  [WARN Gen {gen:03d}] No valid paired 4S/3v1 diffs; skipping update.", flush=True)
+            continue
+
+        step_s = 0.0
+        step_w = 0.0
+        std_s = 0.0
+        std_w = 0.0
+        if valid_s_diffs:
+            adam_step_s += 1
+            u_s, std_s, step_s, _ = adamw_step_population(
+                u_s, m_s, v_s, valid_s_diffs, eff_eps_s_list, specs, curve_groups,
+                adam_step_s, lr, args.weight_decay, args.curve_smooth,
+            )
+        if valid_w_diffs:
+            adam_step_w += 1
+            u_w, std_w, step_w, _ = adamw_step_population(
+                u_w, m_w, v_w, valid_w_diffs, eff_eps_w_list, specs, curve_groups,
+                adam_step_w, lr, args.weight_decay, args.curve_smooth,
+            )
+
+        s4_g_avg = sum(b4_tots) / max(1, len(b4_tots))
+        s4_g_rt = sum(b4_rts) / max(1, len(b4_rts))
+        w3_g_avg = sum(b3_w_tots) / max(1, len(b3_w_tots))
+        s3_g_avg = sum(b3_s_tots) / max(1, len(b3_s_tots))
+        w3_g_win = sum(b3_w_wins) / max(1, len(b3_w_wins)) if b3_w_wins else 0.25
+        l2_sw = math.sqrt(sum((a - b) ** 2 for a, b in zip(u_s, u_w)) / dim)
+
+        history.append({
+            "gen": gen,
+            "cycle": cycle_idx,
+            "elapsed_hours": round((time.time() - train_start_ts) / 3600.0, 3),
+            "sigma": round(sigma, 4),
+            "lr": round(lr, 4),
+            "valid_s_dirs": len(valid_s_diffs),
+            "valid_w_dirs": len(valid_w_diffs),
+            "gen_4s_avg": round(s4_g_avg, 2),
+            "gen_4s_rt": round(s4_g_rt, 2),
+            "gen_3v1_w_avg": round(w3_g_avg, 2),
+            "gen_3v1_s_avg": round(s3_g_avg, 2),
+            "gen_3v1_w_win_share": round(w3_g_win, 4),
+            "std_s": round(std_s, 2),
+            "std_w": round(std_w, 2),
+            "step_rms_s": round(step_s, 4),
+            "step_rms_w": round(step_w, 4),
+            "pop_divergence_rms": round(l2_sw, 4),
+        })
+        print(
+            f"  [Gen {gen:03d}] 4S: avg={s4_g_avg:.2f} RT={s4_g_rt:.2f} | "
+            f"3v1: 1W={w3_g_avg:.2f} vs 3S={s3_g_avg:.2f} (delta={w3_g_avg - s3_g_avg:+.2f}, W_win={w3_g_win*100:.1f}%) | "
+            f"step_S={step_s:.4f} step_W={step_w:.4f} div={l2_sw:.4f}",
+            flush=True,
+        )
+
+        need_eval = (gen % args.eval_every == 0) or (deadline_ts is None and gen == args.gens)
+        if need_eval:
+            last_eval_gen = gen
+            ck = _eval_4s_3v1_ckpt(
+                f"gen{gen:03d}", u_to_vec(u_s, specs), u_to_vec(u_w, specs),
+                fixed_ckpt_4s_seeds, fixed_ckpt_3v1_seeds, gen0_baseline_s_vec,
+            )
+            ckpt_logs.append(ck)
+            if ck.get("valid_4s"):
+                ckpts_score.append((ck, list(u_s)))
+                hof_score.append((ck["score_bot_fitness"], list(u_s), ck["tag"]))
+                hof_score.sort(key=lambda x: x[0], reverse=True)
+                del hof_score[6:]
+            if ck.get("valid_3v1"):
+                ckpts_win.append((ck, list(u_w)))
+                hof_win.append((ck["win_bot_fitness"], list(u_w), ck["tag"]))
+                hof_win.sort(key=lambda x: x[0], reverse=True)
+                del hof_win[6:]
+
+            if ck.get("valid_both") and args.challenger_every > 0 and gen % args.challenger_every == 0 and len(hof_score) >= 2 and len(hof_win) >= 2:
+                chal_s = synthesize_bold_challenger([x[1] for x in hof_score], u_s, specs, blocks, rng)
+                chal_w = synthesize_bold_challenger([x[1] for x in hof_win], u_w, specs, blocks, rng)
+                # 挑战者与常规检查点使用完全相同的局数与种子，消除小样本偶然高分劫持
+                ck_chal = _eval_4s_3v1_ckpt(
+                    f"chal{gen:03d}", u_to_vec(chal_s, specs), u_to_vec(chal_w, specs),
+                    fixed_ckpt_4s_seeds, fixed_ckpt_3v1_seeds, gen0_baseline_s_vec,
+                )
+                ckpt_logs.append(ck_chal)
+                jumped = []
+                if ck_chal.get("valid_4s") and ck_chal["score_bot_fitness"] > ck["score_bot_fitness"] + 0.25:
+                    u_s = list(chal_s)
+                    m_s, v_s = [0.0] * dim, [0.0] * dim
+                    adam_step_s = 0
+                    ckpts_score.append((ck_chal, list(chal_s)))
+                    hof_score.append((ck_chal["score_bot_fitness"], list(chal_s), ck_chal["tag"]))
+                    hof_score.sort(key=lambda x: x[0], reverse=True)
+                    del hof_score[6:]
+                    jumped.append(f"ScoreBot->{ck_chal['score_bot_fitness']:.2f}")
+                if ck_chal.get("valid_3v1") and ck_chal["win_bot_fitness"] > ck["win_bot_fitness"] + 0.35:
+                    u_w = list(chal_w)
+                    m_w, v_w = [0.0] * dim, [0.0] * dim
+                    adam_step_w = 0
+                    ckpts_win.append((ck_chal, list(chal_w)))
+                    hof_win.append((ck_chal["win_bot_fitness"], list(chal_w), ck_chal["tag"]))
+                    hof_win.sort(key=lambda x: x[0], reverse=True)
+                    del hof_win[6:]
+                    jumped.append(f"WinBot->{ck_chal['win_bot_fitness']:.2f}")
+                if jumped:
+                    print(f"  *** [BOLD LEAP 4S+3v1 ACCEPTED @ Gen {gen:03d}] {', '.join(jumped)} ***", flush=True)
+
+            live_s_ck, live_u_s = _select_best_score_ckpt(ckpts_score)
+            live_w_ck, live_u_w = _select_best_win_ckpt(ckpts_win)
+            live_s_tag = live_s_ck["tag"]
+            live_w_tag = live_w_ck["tag"]
+            live_s_vec = dict(gen0_baseline_s_vec) if live_s_tag == "gen000" else u_to_vec(live_u_s, specs)
+            live_w_vec = dict(gen0_baseline_w_vec) if live_w_tag == "gen000" else u_to_vec(live_u_w, specs)
+            atomic_write_json(out_dir / "live_score_bundle.json", build_highdim_bundle(mode, live_s_vec, "score_live"))
+            atomic_write_json(out_dir / "live_win_bundle.json", build_highdim_bundle(mode, live_w_vec, "win_3v1_live"))
+            atomic_write_json(out_dir / "live_bundle.json", build_highdim_bundle(mode, live_w_vec, "win_3v1_live"))
+            atomic_write_json(out_dir / "summary_live.json", {
+                "task": "highdim_bold_dual_4s_3v1_coevo_es_live",
+                "mode": mode,
+                "win_arena": "3v1",
+                "freeze_score": False,
+                "total_dims": dim,
+                "curve_dims": curve_dims,
+                "cond_dims": cond_dims,
+                "latest_gen": gen,
+                "elapsed_hours": round((time.time() - train_start_ts) / 3600.0, 3),
+                "target_duration_hours": args.duration_hours,
+                "total_unique_seeds": len(seed_gen.used),
+                "best_score_ckpt_tag": live_s_tag,
+                "best_win_ckpt_tag": live_w_tag,
+                "gen0_eval": ck0,
+                "best_score_ckpt_eval": live_s_ck,
+                "best_win_ckpt_eval": live_w_ck,
+                "checkpoints": ckpt_logs,
+                "history_tail": history[-60:],
+                "best_score_vec": live_s_vec,
+                "best_win_vec": live_w_vec,
+                "best_vec": live_w_vec,
+                "hard_error_count": len(hard_errors),
+            })
+
+    # 若按时间预算提前结束且最后一代尚未验收，补验最终中心以免遗漏
+    if gen > last_eval_gen:
+        ck_last = _eval_4s_3v1_ckpt(
+            f"gen{gen:03d}_final", u_to_vec(u_s, specs), u_to_vec(u_w, specs),
+            fixed_ckpt_4s_seeds, fixed_ckpt_3v1_seeds, gen0_baseline_s_vec,
+        )
+        ckpt_logs.append(ck_last)
+        if ck_last.get("valid_4s"):
+            ckpts_score.append((ck_last, list(u_s)))
+        if ck_last.get("valid_3v1"):
+            ckpts_win.append((ck_last, list(u_w)))
+
+    # 最终候选与独立留出集盲测（先跑完全部 4S + 3v1 盲测，再统一按全局零硬报错严格裁定晋级）
+    best_s_ck, best_u_s = _select_best_score_ckpt(ckpts_score)
+    best_w_ck, best_u_w = _select_best_win_ckpt(ckpts_win)
+    cand_s_tag = best_s_ck["tag"]
+    cand_w_tag = best_w_ck["tag"]
+    cand_score_vec = dict(gen0_baseline_s_vec) if cand_s_tag == "gen000" else u_to_vec(best_u_s, specs)
+    cand_win_vec = dict(gen0_baseline_w_vec) if cand_w_tag == "gen000" else u_to_vec(best_u_w, specs)
+
+    cand_score_cfg = out_dir / "candidate_score_bundle.json"
+    cand_win_cfg = out_dir / "candidate_win_bundle.json"
+    atomic_write_json(cand_score_cfg, build_highdim_bundle(mode, cand_score_vec, f"cand_4s_{cand_s_tag}"))
+    atomic_write_json(cand_win_cfg, build_highdim_bundle(mode, cand_win_vec, f"cand_3v1_{cand_w_tag}"))
+    quiz_s = run_quiz_gate(sim_cmd, cand_score_cfg, env, args.cwd)
+    quiz_w = run_quiz_gate(sim_cmd, cand_win_cfg, env, args.cwd)
+    print(f"[QUIZ {mode} 4S+3v1] ScoreBot({cand_s_tag})={quiz_s[1]}/{quiz_s[2]} | WinBot({cand_w_tag})={quiz_w[1]}/{quiz_w[2]}", flush=True)
+
+    planned_blind_4s = max(8, int(args.blind_games))
+    planned_rot_seeds = max(4, int(args.blind_games) // 4)
+    blind_seeds_4s = list(seed_gen.draw(planned_blind_4s))
+    blind_4s_cand = _eval_4s_only("final_blind_4s_cand", cand_score_vec, blind_seeds_4s)
+    blind_4s_gen0 = _eval_4s_only("final_blind_4s_gen0", gen0_baseline_s_vec, blind_seeds_4s)
+
+    score_pre_ok = (
+        quiz_s[0]
+        and bool(manifest_report.get("passed"))
+        and cand_s_tag != "gen000"
+        and bool(blind_4s_cand.get("valid_4s"))
+        and bool(blind_4s_gen0.get("valid_4s"))
+        and int(blind_4s_cand["arena_4s_total_score_sum"]) > int(blind_4s_gen0["arena_4s_total_score_sum"])
+    )
+    provisional_score_vec = cand_score_vec if score_pre_ok else dict(gen0_baseline_s_vec)
+
+    holdout_vs_s_seeds = list(seed_gen.draw(planned_rot_seeds))
+    holdout_vs_g0_seeds = list(seed_gen.draw(planned_rot_seeds))
+    rot_vs_best_s = evaluate_fixed_opponent_seat_rotation(
+        "final_3v1_vs_bestS", mode, cand_win_vec, provisional_score_vec, holdout_vs_s_seeds,
+        out_dir, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+    )
+    rot_vs_gen0 = evaluate_fixed_opponent_seat_rotation(
+        "final_3v1_vs_gen0", mode, cand_win_vec, gen0_baseline_w_vec, holdout_vs_g0_seeds,
+        out_dir, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+    )
+    rot_vs_anchors: dict[str, dict[str, Any]] = {}
+    for aname, apath in fixed_anchors:
+        a_seeds = list(seed_gen.draw(planned_rot_seeds))
+        rot_vs_anchors[aname] = evaluate_fixed_opponent_seat_rotation(
+            f"final_3v1_vs_{aname}", mode, cand_win_vec, None, a_seeds,
+            out_dir, sim_cmd, env, args.cwd, governor, err_dir, hard_errors,
+            fixed_opp_cfg_path=apath,
+        )
+
+    # 所有留出集与测试全部跑完后再统一做零硬错误裁定（P1-11 修复）
+    reasons_s: list[str] = []
+    if len(hard_errors) > 0:
+        reasons_s.append(f"hard_errors={len(hard_errors)}")
+    if not quiz_s[0]:
+        reasons_s.append(f"quiz_failed={quiz_s[1]}/{quiz_s[2]}")
+    if not manifest_report.get("passed"):
+        reasons_s.append("manifest_invalid")
+    if cand_s_tag == "gen000":
+        reasons_s.append("no_trained_candidate_beat_gen0_on_ckpt")
+    if not blind_4s_cand.get("valid_4s") or not blind_4s_gen0.get("valid_4s"):
+        reasons_s.append(f"blind_4s_incomplete:cand={blind_4s_cand.get('ok_4s')},gen0={blind_4s_gen0.get('ok_4s')}")
+    elif int(blind_4s_cand["arena_4s_total_score_sum"]) <= int(blind_4s_gen0["arena_4s_total_score_sum"]):
+        reasons_s.append(f"blind_4s_no_gain:{blind_4s_cand['arena_4s_avg_raw']:.3f}<={blind_4s_gen0['arena_4s_avg_raw']:.3f}")
+
+    promoted_score = len(reasons_s) == 0
+    promoted_s_tag = cand_s_tag if promoted_score else "gen000"
+    final_score_vec = cand_score_vec if promoted_score else dict(gen0_baseline_s_vec)
+
+    reasons_w: list[str] = []
+    if len(hard_errors) > 0:
+        reasons_w.append(f"hard_errors={len(hard_errors)}")
+    if not quiz_w[0]:
+        reasons_w.append(f"quiz_failed={quiz_w[1]}/{quiz_w[2]}")
+    if not manifest_report.get("passed"):
+        reasons_w.append("manifest_invalid")
+    if cand_w_tag == "gen000":
+        reasons_w.append("no_trained_candidate_beat_gen0_on_ckpt")
+
+    if fixed_anchors:
+        # 多锚点晋级门禁：vs_bestS 达标 + 多锚点池均值达标 + 无任一固定锚点严重崩盘
+        rot_checks: list[tuple[str, dict[str, Any], bool]] = [("vs_bestS", rot_vs_best_s, True)]
+        for aname, adoc in rot_vs_anchors.items():
+            rot_checks.append((f"vs_{aname}", adoc, False))
+        pool_u12 = 0
+        pool_base = 0
+        pool_dnum = 0
+        pool_games = 0
+        for rot_lbl, rot_doc, is_strict_single in rot_checks:
+            r_ok = int(rot_doc.get("games_succeeded") or 0)
+            r_tot = int(rot_doc.get("games_total") or 0)
+            r_comp = int(rot_doc.get("complete_seed_clusters") or 0)
+            r_u12 = int(rot_doc.get("personal_win_units_12_sum") or 0)
+            r_base = 3 * r_ok
+            r_dnum = int(rot_doc.get("score_delta_num_sum") or 0)
+            r_dmean = float(rot_doc.get("score_delta_mean_raw") or 0.0)
+            r_share = float(rot_doc.get("personal_win_share_raw") or 0.0)
+            if r_tot != 4 * planned_rot_seeds or r_ok != r_tot or r_comp != planned_rot_seeds or len(rot_doc.get("failures") or []) > 0:
+                reasons_w.append(f"rot_{rot_lbl}_incomplete:{r_ok}/{r_tot}(clusters={r_comp}/{planned_rot_seeds})")
+            else:
+                if not is_strict_single:
+                    pool_u12 += r_u12
+                    pool_base += r_base
+                    pool_dnum += r_dnum
+                    pool_games += r_ok
+                    if r_share < 0.1875:
+                        reasons_w.append(f"rot_{rot_lbl}_anchor_collapsed:{r_share:.4f}<0.1875")
+                    if r_dmean < -1.00:
+                        reasons_w.append(f"rot_{rot_lbl}_delta_collapsed:{r_dmean:+.3f}<-1.000")
+                else:
+                    if r_u12 < r_base:
+                        reasons_w.append(f"rot_{rot_lbl}_win_share_below_baseline:{r_share:.4f}<0.2500(u12={r_u12}<{r_base})")
+                    elif r_u12 == r_base and r_dnum <= 0:
+                        reasons_w.append(f"rot_{rot_lbl}_tied_without_delta:{r_share:.4f}(delta={r_dmean:+.3f})")
+                    if r_dmean < -0.50:
+                        reasons_w.append(f"rot_{rot_lbl}_delta_collapsed:{r_dmean:+.3f}<-0.500")
+        if pool_games > 0:
+            pool_share = pool_u12 / (12.0 * pool_games)
+            pool_delta = pool_dnum / (3.0 * pool_games)
+            if pool_u12 < pool_base:
+                reasons_w.append(f"rot_anchor_pool_below_baseline:{pool_share:.4f}<0.2500(u12={pool_u12}<{pool_base})")
+            elif pool_u12 == pool_base and pool_dnum <= 0:
+                reasons_w.append(f"rot_anchor_pool_tied_without_delta:{pool_share:.4f}(delta={pool_delta:+.3f})")
+    else:
+        for rot_lbl, rot_doc in (("vs_bestS", rot_vs_best_s), ("vs_gen0", rot_vs_gen0)):
+            r_ok = int(rot_doc.get("games_succeeded") or 0)
+            r_tot = int(rot_doc.get("games_total") or 0)
+            r_comp = int(rot_doc.get("complete_seed_clusters") or 0)
+            r_u12 = int(rot_doc.get("personal_win_units_12_sum") or 0)
+            r_base = 3 * r_ok
+            r_dnum = int(rot_doc.get("score_delta_num_sum") or 0)
+            r_dmean = float(rot_doc.get("score_delta_mean_raw") or 0.0)
+            r_share = float(rot_doc.get("personal_win_share_raw") or 0.0)
+            if r_tot != 4 * planned_rot_seeds or r_ok != r_tot or r_comp != planned_rot_seeds or len(rot_doc.get("failures") or []) > 0:
+                reasons_w.append(f"rot_{rot_lbl}_incomplete:{r_ok}/{r_tot}(clusters={r_comp}/{planned_rot_seeds})")
+            else:
+                if r_u12 < r_base:
+                    reasons_w.append(f"rot_{rot_lbl}_win_share_below_baseline:{r_share:.4f}<0.2500(u12={r_u12}<{r_base})")
+                elif r_u12 == r_base and r_dnum <= 0:
+                    reasons_w.append(f"rot_{rot_lbl}_tied_without_delta:{r_share:.4f}(delta={r_dmean:+.3f})")
+                if r_dmean < -0.50:
+                    reasons_w.append(f"rot_{rot_lbl}_delta_collapsed:{r_dmean:+.3f}<-0.500")
+
+    promoted_win = len(reasons_w) == 0
+    promoted_w_tag = cand_w_tag if promoted_win else "gen000"
+    final_win_vec = cand_win_vec if promoted_win else dict(gen0_baseline_w_vec)
+
+    promotion_gate = {
+        "win_arena": "3v1",
+        "dual_arena": "4s+3v1",
+        "promoted_score": promoted_score,
+        "promoted_win": promoted_win,
+        "score_rejection_reasons": reasons_s,
+        "win_rejection_reasons": reasons_w,
+        "candidate_score_tag": cand_s_tag,
+        "candidate_win_tag": cand_w_tag,
+        "retained_baseline_tag": "gen000",
+    }
+
+    atomic_write_json(out_dir / "best_score_bundle.json", build_highdim_bundle(mode, final_score_vec, f"promoted_4s_{promoted_s_tag}"))
+    atomic_write_json(out_dir / "best_win_bundle.json", build_highdim_bundle(mode, final_win_vec, f"promoted_3v1_{promoted_w_tag}"))
+    atomic_write_json(out_dir / "best_bundle.json", build_highdim_bundle(mode, final_win_vec, f"promoted_3v1_{promoted_w_tag}"))
+    if not promoted_score:
+        atomic_write_json(out_dir / "rejected_candidate_score_bundle.json", build_highdim_bundle(mode, cand_score_vec, f"rejected_4s_{cand_s_tag}"))
+    if not promoted_win:
+        atomic_write_json(out_dir / "rejected_candidate_win_bundle.json", build_highdim_bundle(mode, cand_win_vec, f"rejected_3v1_{cand_w_tag}"))
+
+    elapsed_total_h = round((time.time() - train_start_ts) / 3600.0, 3)
+    summary = {
+        "task": "highdim_bold_dual_4s_3v1_coevo_es",
+        "mode": mode,
+        "win_arena": "3v1",
+        "freeze_score": False,
+        "init": args.init,
+        "total_dims": dim,
+        "curve_dims": curve_dims,
+        "non_curve_dims": non_curve_dims,
+        "ent_style_cond_dims": cond_dims,
+        "completed_gens": gen,
+        "elapsed_hours": elapsed_total_h,
+        "best_score_ckpt_tag": promoted_s_tag,
+        "best_win_ckpt_tag": promoted_w_tag,
+        "candidate_score_ckpt_tag": cand_s_tag,
+        "candidate_win_ckpt_tag": cand_w_tag,
+        "manifest_report": manifest_report,
+        "blind_4s_cand_eval": blind_4s_cand,
+        "blind_4s_gen0_eval": blind_4s_gen0,
+        "fixed_opponent_win_rotation_vs_bestS": rot_vs_best_s,
+        "fixed_opponent_win_rotation_vs_gen0": rot_vs_gen0,
+        "fixed_opponent_win_rotation_vs_anchors": rot_vs_anchors,
+        "promotion_gate": promotion_gate,
+        "gen0_eval": ck0,
+        "candidate_score_ckpt_eval": best_s_ck,
+        "candidate_win_ckpt_eval": best_w_ck,
+        "quiz_score_bot": {"passed": quiz_s[0], "score": quiz_s[1], "total": quiz_s[2]},
+        "quiz_win_bot": {"passed": quiz_w[0], "score": quiz_w[1], "total": quiz_w[2]},
+        "history": history,
+        "checkpoints": ckpt_logs,
+        "best_score_vec": final_score_vec,
+        "best_win_vec": final_win_vec,
+        "best_vec": final_win_vec,
+        "total_unique_seeds": len(seed_gen.used),
+        "hard_error_count": len(hard_errors),
+        "hard_errors": hard_errors,
+    }
+    atomic_write_json(out_dir / "summary.json", summary)
+
+    report_lines = [
+        f"# 高维（`{dim}` 维）`4S 纯引擎 + 3v1(3S vs 1W)` 双赛场共演化训练报告（模式：`{mode}`）",
+        "",
+        f"- 累计演进：**`{gen}` 代**（耗时 `{elapsed_total_h:.2f}` 小时，独立种子 `{len(seed_gen.used)}` 局，硬报错 **`{len(hard_errors)}`**）",
+        f"- 候选检查点：Score=`{cand_s_tag}` | Win=`{cand_w_tag}`；**正式晋级结果**：Score=`{promoted_score}`（生效 `{promoted_s_tag}`，拒晋原因 `{reasons_s}`） | Win=`{promoted_win}`（生效 `{promoted_w_tag}`，拒晋原因 `{reasons_w}`）",
+        f"- Quiz 门禁：ScoreBot `{quiz_s[1]}/{quiz_s[2]}` | WinBot `{quiz_w[1]}/{quiz_w[2]}`",
+        f"- **最终 4S 同种子配对盲测（{blind_4s_cand['ok_4s']} 局）**：候选均分 **`{blind_4s_cand['arena_4s_avg']:.2f}`** vs gen000 **`{blind_4s_gen0['arena_4s_avg']:.2f}`**（差值 `{blind_4s_cand['arena_4s_avg_raw'] - blind_4s_gen0['arena_4s_avg_raw']:+.2f}`）",
+        f"- **最终 3v1 vs 最终 ScoreBot 四席位轮换（{rot_vs_best_s.get('games_succeeded')}/{rot_vs_best_s.get('games_total')} 局）**：1W=`{rot_vs_best_s.get('candidate_avg_score')}` vs 3S=`{rot_vs_best_s.get('opponent_avg_score')}`（delta `{float(rot_vs_best_s.get('score_delta_mean_raw') or 0.0):+.2f}`，win_share `{float(rot_vs_best_s.get('personal_win_share_raw') or 0.0)*100:.2f}%`）",
+        f"- **最终 3v1 vs gen000 四席位轮换（{rot_vs_gen0.get('games_succeeded')}/{rot_vs_gen0.get('games_total')} 局）**：1W=`{rot_vs_gen0.get('candidate_avg_score')}` vs 3S=`{rot_vs_gen0.get('opponent_avg_score')}`（delta `{float(rot_vs_gen0.get('score_delta_mean_raw') or 0.0):+.2f}`，win_share `{float(rot_vs_gen0.get('personal_win_share_raw') or 0.0)*100:.2f}%`）",
+    ]
+    for aname, adoc in rot_vs_anchors.items():
+        report_lines.append(
+            f"- **最终 3v1 vs 锚点 `{aname}` 四席位轮换（{adoc.get('games_succeeded')}/{adoc.get('games_total')} 局）**："
+            f"1W=`{adoc.get('candidate_avg_score')}` vs 3A=`{adoc.get('opponent_avg_score')}`"
+            f"（delta `{float(adoc.get('score_delta_mean_raw') or 0.0):+.2f}`，win_share `{float(adoc.get('personal_win_share_raw') or 0.0)*100:.2f}%`）"
+        )
+    (out_dir / "report.md").write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+    print(
+        f"[DONE Dual-4S+3v1-ES mode={mode}] 4S={blind_4s_cand['arena_4s_avg']:.2f} vs gen0={blind_4s_gen0['arena_4s_avg']:.2f} | "
+        f"3v1(vsS)={float(rot_vs_best_s.get('personal_win_share_raw') or 0.0)*100:.1f}% "
+        f"3v1(vsG0)={float(rot_vs_gen0.get('personal_win_share_raw') or 0.0)*100:.1f}% | "
+        f"promoted(S={promoted_score},W={promoted_win}) hard_errors={len(hard_errors)}",
+        flush=True,
+    )
+
+    if getattr(args, "post_comprehensive_eval", False):
+        eval_script = Path(__file__).resolve().parent / "eval_enterprise_comprehensive.py"
+        if eval_script.is_file():
+            comp_out = out_dir / "comprehensive_final"
+            cand_args = [
+                f"ScoreBot_{promoted_s_tag}={out_dir / 'best_score_bundle.json'}",
+                f"WinBot_{promoted_w_tag}={out_dir / 'best_win_bundle.json'}",
+            ]
+            if not promoted_win and (out_dir / "rejected_candidate_win_bundle.json").is_file():
+                cand_args.append(f"RejWin_{cand_w_tag}={out_dir / 'rejected_candidate_win_bundle.json'}")
+            anchors_dir = fixed_anchors[0][1].parent if fixed_anchors else (out_dir / "anchors")
+            cmd_eval = [
+                sys.executable, str(eval_script),
+                "--mode", mode,
+                "--sim-exe", args.sim_exe,
+                "--dotnet-exe", args.dotnet_exe,
+                "--cwd", args.cwd,
+                "--out-dir", str(comp_out),
+                "--anchors-dir", str(anchors_dir),
+                "--games-4s", "24",
+                "--seeds-1v3", "6",
+                "--seeds-2v2", "8",
+                "--games-audit", "8",
+                "--idle-max-cores", str(args.idle_max_cores),
+                "--build-max-cores", str(args.build_max_cores),
+                "--title", f"企业扩 {dim} 维综合训练终评 5 维报告（{out_dir.name}）",
+                "--candidates", *cand_args,
+            ]
+            print(f"[POST-EVAL] Launching 5-dimension comprehensive evaluation -> {comp_out}", flush=True)
+            subprocess.run(cmd_eval, cwd=args.cwd, env=env, check=False)
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="高维（enterprise=468 维）4S纯引擎 + 2v2对抗双赛场大胆共演化 ES 训练器（支持 40 小时连续演进）")
+    p = argparse.ArgumentParser(description="高维全模式 4S纯引擎 + 3v1/2v2对抗双赛场大胆共演化 ES 训练器")
     p.add_argument("--mode", required=True, help="core | enterprise | infected | entrepreneur")
     p.add_argument("--init", choices=["factory", "neutral", "random"], default="factory")
     p.add_argument("--init-summary", default="", help="可选：从既有 summary.json / summary_live.json 热启动")
@@ -8549,10 +9842,35 @@ def main() -> None:
     p.add_argument("--build-max-cores", type=int, default=20, help="增量编译队列运行期间尾部偷闲最大核数上限")
     p.add_argument("--build-cpu-cap-pct", type=float, default=71.0, help="增量编译队列运行期间整机总 CPU 百分比红线（必须 < load_guard 80%%）")
     p.add_argument("--min-mem-gib", type=float, default=24.0, help="低于该可用内存 GiB 时暂停派生（高于 load_guard 20 GiB）")
-    p.add_argument("--job-timeout-sec", type=float, default=0.0, help="单局活跃超时秒数（<=0 时按模式自动选择：core=360s / enterprise,infected=600s / entrepreneur=900s）")
+    p.add_argument("--job-timeout-sec", type=float, default=0.0, help="单局活跃超时秒数（<=0 时按模式自动选择：core=360s / enterprise=600s / infected,entrepreneur=900s）")
     p.add_argument("--seed", type=int, default=20261212)
+    p.add_argument("--anchor-bundles", default="", help="可选：逗号分隔的多风格固定锚点池 name=path,...（启用 1v3 多锚点抗压与 2v2 抗干扰训练/验收）")
+    p.add_argument("--lower-tail-weight", type=float, default=0.0, help="可选：4S 席位下限分护底权重（防止每桌必崩 1-2 家，推荐 0.15）")
+    p.add_argument("--resilience-2v2-weight", type=float, default=0.0, help="可选：2v2 对抗强干扰锚点掉分差护栏权重（防和平共谋脆皮，推荐 0.20）")
+    p.add_argument("--post-comprehensive-eval", action="store_true", help="训练结束后自动调用 eval_enterprise_comprehensive.py 产出全 5 维终评报告")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
+
+    # 参数合法性前置校验（P2-14：在创建输出目录或启动子进程前即刻拒绝非法参数）
+    valid_modes = {"core", "enterprise", "infected", "standard", "enterprise_infected", "entrepreneur"}
+    if args.mode not in valid_modes:
+        p.error(f"--mode must be one of {sorted(valid_modes)}, got {args.mode!r}")
+    if args.eval_every <= 0:
+        p.error(f"--eval-every must be > 0, got {args.eval_every}")
+    if args.pairs_per_gen <= 0:
+        p.error(f"--pairs-per-gen must be > 0, got {args.pairs_per_gen}")
+    if args.cycle_gens <= 0:
+        p.error(f"--cycle-gens must be > 0, got {args.cycle_gens}")
+    if args.duration_hours < 0.0:
+        p.error(f"--duration-hours must be >= 0, got {args.duration_hours}")
+    if args.duration_hours <= 0.0 and args.gens <= 0:
+        p.error(f"--gens must be > 0 when --duration-hours <= 0, got {args.gens}")
+    if args.sigma0 <= 0.0 or args.sigma_end < 0.0:
+        p.error(f"--sigma0 must be > 0 and --sigma-end >= 0, got ({args.sigma0}, {args.sigma_end})")
+    if args.lr0 <= 0.0 or args.lr_end < 0.0:
+        p.error(f"--lr0 must be > 0 and --lr-end >= 0, got ({args.lr0}, {args.lr_end})")
+    if args.ckpt_4s_games < 4 or args.ckpt_games < 4 or args.blind_games < 4:
+        p.error(f"--ckpt-4s-games, --ckpt-games, --blind-games must all be >= 4")
 
     global _CLI_JOB_TIMEOUT_OVERRIDE_SEC
     _CLI_JOB_TIMEOUT_OVERRIDE_SEC = float(args.job_timeout_sec) if args.job_timeout_sec and args.job_timeout_sec > 0.0 else 0.0
@@ -8577,7 +9895,12 @@ def main() -> None:
     non_curve_dims = dim - curve_dims
 
     if args.dry_run:
-        arena_desc = "3S-vs-1W Dedicated" if args.win_arena == "3v1" else "Dual-Arena (4S Engine + 2v2 CoEvo)"
+        if args.win_arena == "3v1" and args.freeze_score:
+            arena_desc = "3S-vs-1W Dedicated (Frozen ScoreBot)"
+        elif args.win_arena == "3v1":
+            arena_desc = "Dual-Arena (4S Engine + 3v1 CoEvo)"
+        else:
+            arena_desc = "Dual-Arena (4S Engine + 2v2 CoEvo)"
         games_per_gen = (2 * args.pairs_per_gen) if (args.win_arena == "3v1" and args.freeze_score) else (4 * args.pairs_per_gen)
         print(
             f"[DRY-RUN Bold-DualArena-ES mode={mode}] {arena_desc} | "
@@ -8636,8 +9959,9 @@ def main() -> None:
         init_w = dict(init_s) if args.init_w_from_score else {**fac_vec, **(prev_sum.get("best_win_vec") or prev_sum["best_vec"])}
         u_s = clamp_u(vec_to_u(init_s, specs), specs)
         u_w = clamp_u(vec_to_u(init_w, specs), specs)
-        gen0_baseline_s_vec = dict(init_s)
-        gen0_baseline_w_vec = dict(init_w)
+        # 规范化热启动基线与初始优化中心严格对齐（避免旧模式残留键或越界历史值与优化中心分叉）
+        gen0_baseline_s_vec = u_to_vec(u_s, specs)
+        gen0_baseline_w_vec = u_to_vec(u_w, specs)
         print(
             f"[INIT] Warm-started S & W from {args.init_summary} (init_w_from_score={args.init_w_from_score}) "
             f"+ new {cond_dims} conditional dims ({dim} total dims)",
@@ -8663,8 +9987,36 @@ def main() -> None:
         gen0_baseline_w_vec = u_to_vec(u_w, specs)
         print(f"[INIT] Neutral start across {dim} dims", flush=True)
 
-    if args.win_arena == "3v1":
+    if args.win_arena == "3v1" and args.freeze_score:
         run_3v1_win_training(
+            args=args,
+            mode=mode,
+            specs=specs,
+            blocks=blocks,
+            curve_groups=curve_groups,
+            curve_dims=curve_dims,
+            non_curve_dims=non_curve_dims,
+            cond_dims=cond_dims,
+            sim_cmd=sim_cmd,
+            env=env,
+            out_dir=out_dir,
+            err_dir=err_dir,
+            governor=governor,
+            rng=rng,
+            seed_gen=seed_gen,
+            hard_errors=hard_errors,
+            train_start_ts=train_start_ts,
+            deadline_ts=deadline_ts,
+            manifest_report=manifest_report,
+            u_s=u_s,
+            u_w=u_w,
+            gen0_baseline_s_vec=gen0_baseline_s_vec,
+            gen0_baseline_w_vec=gen0_baseline_w_vec,
+        )
+        return
+
+    if args.win_arena == "3v1":
+        run_dual_4s_3v1_training(
             args=args,
             mode=mode,
             specs=specs,

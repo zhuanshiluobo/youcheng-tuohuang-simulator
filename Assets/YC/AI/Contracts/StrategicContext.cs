@@ -81,6 +81,7 @@ namespace YC.AI.Contracts
         public bool HasGoldToScoreOutlet;
         public bool HasBasicToScoreOutlet;
         public int GoldReserveTarget;
+        public int ReachableCardFinisherGoldTarget;
         /// <summary>结合记牌器得出的前瞻建设/特效资源预留线（保护 R3-R4 攒土/碎等抢建或连锁特效不被贱卖）。</summary>
         public int ReservedOriginium;
         public int ReservedShard;

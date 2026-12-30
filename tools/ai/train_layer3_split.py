@@ -141,6 +141,9 @@ ENT_L3_SPECS: list[tuple[str, float, float, float, float]] = [
     ("liq_mult",           1.00,   0.00,  3.50, 0.45),
     ("score_conv_mult",    1.00,   0.00,  3.50, 0.45),
     ("ent_coop_mult",      1.00,   0.00,  3.50, 0.45),
+    ("ent_rz_bias",        0.00, -10.00, 12.00, 2.00),
+    ("ent_flank_bias",     0.00, -10.00, 12.00, 2.00),
+    ("ent_rv_repel",       0.00,  -6.00,  8.00, 1.20),
     # 企业家专属第三层资源 8 回合独立曲线增量（宽范围）
     *_curve8_specs("dgold",  [0.0]*8, -1.20, 1.50, 0.20),
     *_curve8_specs("dori",   [0.0]*8, -1.20, 1.50, 0.20),
@@ -419,6 +422,9 @@ def vec_to_ent_l3_obj(ent_id: str, v: dict[str, float]) -> dict[str, Any]:
         "LiquidationScaleMult": round(v["liq_mult"], 4),
         "ScoreConversionScaleMult": round(v["score_conv_mult"], 4),
         "EnterpriseCoopScaleMult": round(v["ent_coop_mult"], 4),
+        "EntranceRedRushBias": round(v.get("ent_rz_bias", 0.0), 4),
+        "EntranceFlankAloneBias": round(v.get("ent_flank_bias", 0.0), 4),
+        "EntranceRivalRepelBias": round(v.get("ent_rv_repel", 0.0), 4),
         "RoundConversionCurveDeltas": {
             "GoldVoucher":    _extract_curve8(v, "dgold"),
             "Originium":      _extract_curve8(v, "dori"),

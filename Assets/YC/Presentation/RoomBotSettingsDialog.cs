@@ -14,7 +14,7 @@ namespace YC.Presentation
         public string NameSectionLabel = "名称";
         public string DifficultySectionLabel = "难度档位";
         public string RouteStyleSectionLabel = "行动倾向";
-        public string RelationStyleSectionLabel = "交互倾向";
+        public string RelationStyleSectionLabel = "困难风格";
         public string AdvancedSectionTitle = "高级效果数值设置";
         public string ResetAllButtonCaption = "全部恢复默认";
         public string AdvancedHintText = "覆盖指定基础效果在人机估值中的参考权重（留作默认则随难度预设）：";
@@ -45,6 +45,7 @@ namespace YC.Presentation
         private RoomBotSettingsTextConfig Text => textConfig ?? (textConfig = new RoomBotSettingsTextConfig());
 
         private GameObject panelRoot;
+        private GameObject relationSectionRoot;
         private Text titleText, summaryText, difficultyDescText, routeDescText, relationDescText, validationText;
         private Text acceptCaption, declineCaption, advancedToggleCaption;
         private Button closeButton, acceptButton, declineButton, advancedToggleButton, resetAllButton;
@@ -403,10 +404,10 @@ namespace YC.Presentation
                     });
             }
 
-            // 交互倾向区（当前关闭，固定使用本批训练的默认关系权重）
+            // 困难模型风格区（仅在选中困难难度时显示）
             if (BotSeatProfileCatalog.RelationStyleSelectable)
             {
-                BuildOptionSection(
+                relationSectionRoot = BuildOptionSection(
                     "BotRelationStyleSection",
                     Text.RelationStyleSectionLabel,
                     BotSeatProfileCatalog.RelationStyleOptions,
@@ -464,7 +465,7 @@ namespace YC.Presentation
             }
         }
 
-        private void BuildOptionSection(
+        private GameObject BuildOptionSection(
             string sectionName,
             string label,
             IReadOnlyList<BotOptionDescriptor> options,
@@ -502,6 +503,7 @@ namespace YC.Presentation
             var descObj = CreateUiObject(sectionName + "Description", sectionObj.transform);
             descriptionText = CreateStyledText(descObj, string.Empty, 17, InkSecondary, TextAnchor.MiddleLeft);
             AddLayoutElement(descObj, 22f);
+            return sectionObj;
         }
 
         private void BuildEffectRow(BotEffectValueDescriptor descriptor)
@@ -593,6 +595,16 @@ namespace YC.Presentation
 
         private void RefreshUiState()
         {
+            bool isHardDifficulty = string.Equals(workingProfile.DifficultyId, "hard", StringComparison.Ordinal);
+            if (!isHardDifficulty)
+            {
+                workingProfile.RelationStyleId = BotSeatProfileCatalog.DefaultRelationStyleId;
+            }
+            if (relationSectionRoot != null)
+            {
+                relationSectionRoot.SetActive(BotSeatProfileCatalog.RelationStyleSelectable && isHardDifficulty);
+            }
+
             if (titleText != null)
             {
                 string titleFormat = isReadOnly

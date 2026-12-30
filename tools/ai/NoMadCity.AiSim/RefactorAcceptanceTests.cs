@@ -21,6 +21,7 @@ using YC.Domain.CityStyles;
 using YC.Domain.Commands;
 using YC.Domain.Effects;
 using YC.Domain.Facilities;
+using YC.Domain.Influence;
 using YC.Domain.Items;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
@@ -75,6 +76,19 @@ namespace NoMadCity.AiSim
             RunCase("REG02_enterprise_valuation_rhine_rhodes_raythean_and_progression", TestRegEnterpriseValuationAndProgression);
             RunCase("REG03_enterprise_track_dp_budget_ordering_and_dispatch", TestRegEnterpriseTrackDpBudgetOrderingAndDispatch);
             RunCase("REG04_unified_lost_action_and_explore_redpath_cost", TestRegUnifiedLostActionAndExploreRedPathCost);
+            RunCase("REG05_stonehoove_company_influence_and_enterprise_matrix", TestRegStonehooveCompanyInfluenceAndMatrix);
+            RunCase("REG06_enterprise_route_and_location_spatial_valuation", TestRegEnterpriseRouteAndLocationSpatialValuation);
+            RunCase("REG07_city_move_redzone_gateway_and_outer_denial_trainable", TestRegCityMoveRedZoneGatewayAndOuterDenialTrainable);
+            RunCase("REG08_entrance_location_priority_enterprise_order_entrepreneur_trainable", TestRegEntranceLocationPriorityTrainable);
+            RunCase("REG09_harvest_toll_gold_budget_table", TestRegHarvestTollGoldBudgetTable);
+            RunCase("REG10_harvest_toll_amount_and_cache_isolation", TestRegHarvestTollAmountAndCacheIsolation);
+            RunCase("REG11_outlet_exclusion_capacity_rebuild_and_exact_id", TestRegOutletExclusionCapacityRebuildAndExactId);
+            RunCase("REG12_company_virtual_supply_rollback_and_enterprise_multi_target", TestRegCompanyVirtualSupplyRollbackAndEnterpriseMultiTarget);
+            RunCase("REG13_step5_and_section_r_trainable_sensitivity", TestRegStep5AndSectionRTrainableSensitivity);
+            RunCase("REG14_unified_main_action_budget_and_composite_alignment", TestRegUnifiedMainActionBudgetAndCompositeAlignment);
+            RunCase("REG15_zero_main_action_waiver_and_rhine_lab_department_valuation", TestRegZeroMainActionWaiverAndRhineLabDepartmentValuation);
+            RunCase("REG16_large_style_protection_and_endgame_gold_cap", TestRegLargeStyleProtectionAndEndgameGoldCap);
+            RunCase("REG17_three_enterprise_hard_style_presets_and_save_roundtrip", TestRegThreeEnterpriseHardStylePresetsAndSaveRoundtrip);
 
             var payload = new
             {
@@ -2338,13 +2352,9 @@ namespace NoMadCity.AiSim
             var compBaseIso = pol.ScoreCandidate(compObs, compCands[0], compCtx, null, null);
             var compSpecialNoFloor = pol.ScoreCandidate(compObs, compCands[1], compCtx, null, null);
             double compBestAllowedGross = compBaseIso.FinalScore + compBaseIso.ActionOpportunityCost;
-            double compMainRef = pol.ValueProfile.Profile.EffectReferenceValues.TryGetValue("action.main", out var compMainRefEntry) && compMainRefEntry != null
-                ? compMainRefEntry.DefaultValue
-                : 20.0;
-            double compSpecialScale = compSpecialNoFloor.Sources.Contains("profile:special_action_scale")
-                ? pol.ResolveProfileForObservation(compObs, compCtx).Profile.SpecialActionScale
-                : 1.0;
-            double expectedCompUplift = Math.Max(0.0, compBestAllowedGross - compMainRef * compSpecialScale);
+            var compResolvedProfSvc = pol.ResolveProfileForObservation(compObs, compCtx);
+            double compMainContrib = compResolvedProfSvc.GetEffectValue("action.main", Math.Max(1, compObs.Round));
+            double expectedCompUplift = compBestAllowedGross - compMainContrib;
             Assert(expectedCompUplift > 10.0 &&
                    compBatch.SelectedCandidateId == "s:special_with_explore" &&
                    compBatch.Breakdown != null &&
@@ -3730,6 +3740,2218 @@ namespace NoMadCity.AiSim
             double asymAOffPath = asymSpatial.EvaluateCandidateSpatialDelta(asymObs, candExpA, redVp, scTinyLost);
             Assert(asymAOffPath > asymABlocked + 12.0 && asymABlocked < 4.0,
                 $"R28-P1-06: Dynamic block of shorter route R1 must detect A (static d=2 == d(S)) as sole dynamic choke and apply full selfTrampleLoss: offPath={asymAOffPath:F2}, dynBlocked={asymABlocked:F2}");
+        }
+
+        private static void TestRegStonehooveCompanyInfluenceAndMatrix()
+        {
+            var mapQuery = new MapQueryService(StaticMapDefinitions.CreateFourPlayerMap());
+            var infProf = ValueProfileFactory.ComposeEffectiveProfile(
+                ValueProfileFactory.CreateDefault(), "infected", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            var vp = new ValueProfileService(infProf);
+            var spatial = new SpatialValuationService(mapQuery);
+            var analyzer = new EffectSpecValuationAnalyzer(mapQuery);
+
+            var regionA = mapQuery.GetRegionForLocation("A-01");
+            var routeInA = mapQuery.Map.Routes.First(r => string.Equals(r.RegionId, regionA.RegionId, StringComparison.Ordinal));
+            string routeSlotA = InfluenceService.GetRouteSlotId(routeInA.RouteId, 0);
+            string locSlotMine = InfluenceService.GetLocationSlotId("A-02", 0);
+            string locSlotOther = InfluenceService.GetLocationSlotId("A-03", 0);
+
+            var companyOwner = new RuleSubjectReference { SubjectType = "company", PlayerId = -1, InstanceId = CompanyInfluenceRules.CompanyId };
+            var player2Owner = new RuleSubjectReference { SubjectType = "player", PlayerId = 2, InstanceId = "2" };
+
+            GameStateView BuildView(int round, bool selfContract, bool oppContract, int remainingContracts, int companySupplyCount, int selfStonehooveLv)
+            {
+                var v = new GameStateView
+                {
+                    GameId = "reg05-stonehoove",
+                    StateRevision = round * 100 + (selfContract ? 10 : 0) + (oppContract ? 5 : 0) + remainingContracts + companySupplyCount,
+                    Round = round,
+                    MaxRounds = 8,
+                    Phase = GamePhase.ActionRound1,
+                    RuleConfiguration = new GameRuleConfiguration { EnabledExpansionIds = new List<string> { "core", "enterprise", "infected" } },
+                    Players = new List<PlayerStateView>
+                    {
+                        new PlayerStateView { PlayerId = 1, CityLocationId = "C-01", InfluenceSupply = 8, Resources = new ResourceSet { GoldVoucher = 6 } },
+                        new PlayerStateView { PlayerId = 2, CityLocationId = "D-01", InfluenceSupply = 8, Resources = new ResourceSet { GoldVoucher = 6 } }
+                    }
+                };
+                v.Map.ResourceTokens.Add(new ResourceTokenView { LocationId = "A-02", ResourceType = ResourceType.PureOriginium, Amount = 1 });
+                v.Map.ResourceTokens.Add(new ResourceTokenView { LocationId = "A-03", ResourceType = ResourceType.Originium, Amount = 1 });
+
+                // 奖励池与玩家奖励区
+                v.ItemZones.Zones.Add(new ZoneStateView { Zone = new ZoneInstanceState { ZoneId = "z_contracts", TemplateId = "core.zone.reward_pool", LocalZoneId = "contracts" } });
+                v.ItemZones.Zones.Add(new ZoneStateView { Zone = new ZoneInstanceState { ZoneId = "z_comp_supply", TemplateId = "core.zone.reward_pool", LocalZoneId = "company_markers" } });
+                v.ItemZones.Zones.Add(new ZoneStateView { Zone = new ZoneInstanceState { ZoneId = "z_p1_rew", TemplateId = "core.zone.player_rewards", OwnerPlayerId = 1 } });
+                v.ItemZones.Zones.Add(new ZoneStateView { Zone = new ZoneInstanceState { ZoneId = "z_p2_rew", TemplateId = "core.zone.player_rewards", OwnerPlayerId = 2 } });
+
+                for (int i = 0; i < remainingContracts; i++)
+                    v.ItemZones.Items.Add(new ItemInstanceState { ItemId = $"ct_pool_{i}", DefinitionId = CompanyInfluenceRules.ContractDefinitionId, TypeId = ItemTypeRegistry.ContractTokenTypeId, ZoneId = "z_contracts" });
+                for (int i = 0; i < companySupplyCount; i++)
+                    v.ItemZones.Items.Add(new ItemInstanceState { ItemId = $"cm_pool_{i}", DefinitionId = "infected.component.company_marker", TypeId = "infected.company_marker", ZoneId = "z_comp_supply" });
+                if (selfContract)
+                {
+                    v.ItemZones.Items.Add(new ItemInstanceState { ItemId = "ct_p1", DefinitionId = CompanyInfluenceRules.ContractDefinitionId, TypeId = ItemTypeRegistry.ContractTokenTypeId, ZoneId = "z_p1_rew" });
+                    v.CompanyControl.Add(new CompanyControlView { RegionId = regionA.RegionId, PlayerId = 1, CompanyMarkerCount = 0, Contribution = 0 });
+                }
+                if (oppContract)
+                {
+                    v.ItemZones.Items.Add(new ItemInstanceState { ItemId = "ct_p2", DefinitionId = CompanyInfluenceRules.ContractDefinitionId, TypeId = ItemTypeRegistry.ContractTokenTypeId, ZoneId = "z_p2_rew" });
+                    v.CompanyControl.Add(new CompanyControlView { RegionId = regionA.RegionId, PlayerId = 2, CompanyMarkerCount = 0, Contribution = 0 });
+                }
+
+                // 岩蹄企业板与 P1 等级标记
+                v.ItemZones.Items.Add(new ItemInstanceState { ItemId = "ent_stonehoove", DefinitionId = "infected.enterprise.stonehoove_security", TypeId = "core.board_card", ZoneId = "z_ent_board" });
+                if (selfStonehooveLv >= 0)
+                {
+                    v.ItemZones.Zones.Add(new ZoneStateView { Zone = new ZoneInstanceState { ZoneId = "z_sh_p1", ParentKind = ZoneParentKind.Item, ParentId = "ent_stonehoove", TemplateId = "core.zone.board_marker_track", LocalZoneId = "cooperation_1", OwnerPlayerId = 1 } });
+                    v.ItemZones.Items.Add(new ItemInstanceState { ItemId = "mk_sh_p1", ZoneId = "z_sh_p1", SlotId = "level_" + selfStonehooveLv });
+                }
+
+                // 模拟公司放置 EffectNode 与 Interaction
+                var placeArgs = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry
+                    {
+                        Name = "ownerSubject",
+                        Value = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                        {
+                            new NormalizedValueEntry { Name = "subjectType", Value = NormalizedValue.CreateString("company") },
+                            new NormalizedValueEntry { Name = "instanceId", Value = NormalizedValue.CreateString(CompanyInfluenceRules.CompanyId) }
+                        })
+                    },
+                    new NormalizedValueEntry
+                    {
+                        Name = "influenceSource",
+                        Value = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                        {
+                            new NormalizedValueEntry { Name = "kind", Value = NormalizedValue.CreateString("company_supply") }
+                        })
+                    }
+                });
+                v.Effects.Add(new EffectNodeView { EffectId = "eff_comp_place", EffectTypeId = InfluenceEffectTypeIds.PlaceInfluence, PlayerId = 1, NormalizedArguments = placeArgs });
+                return v;
+            }
+
+            // 1) 前期无人持约：岩蹄标记放航道收益不存在（<= 0），显著低于放已翻开至纯源石矿点
+            var vEarly = BuildView(round: 2, selfContract: false, oppContract: false, remainingContracts: 2, companySupplyCount: 8, selfStonehooveLv: 2);
+            var obsEarly = new BotObservation
+            {
+                View = vEarly, SeatPlayerId = 1, Round = 2, MaxRounds = 8, Self = vEarly.Players[0],
+                OpenRequests = new List<InteractionView> { new InteractionView { InteractionId = "req_place", Kind = "effect.influence.place.target", OwnerEffectId = "eff_comp_place", AnsweringPlayerId = 1 } }
+            };
+            double earlyRoute = spatial.EvaluateCandidateSpatialDelta(obsEarly, new BotCandidate { RequestId = "req_place", RequestKind = "effect.influence.place.target", TargetId = routeSlotA }, vp);
+            double earlyMine = spatial.EvaluateCandidateSpatialDelta(obsEarly, new BotCandidate { RequestId = "req_place", RequestKind = "effect.influence.place.target", TargetId = locSlotMine }, vp);
+            Assert(earlyRoute <= 0.0 && earlyMine > earlyRoute + 1.0,
+                $"Early Rockhoof route placement must have no positive value and lose to mine: route={earlyRoute:F2}, mine={earlyMine:F2}");
+
+            // 2) 后期 P1 持约且 A 区已有 1 枚岩蹄标记、P1 与 P2 各有 1 子（1v1 胶着）：放航道凑满偶数对（1->2 计为 +1 区控，反超至 2v1 独赢）必须产生明确正区控收益
+            var vLateContract = BuildView(round: 7, selfContract: true, oppContract: false, remainingContracts: 1, companySupplyCount: 5, selfStonehooveLv: 5);
+            var player1Owner = new RuleSubjectReference { SubjectType = "player", PlayerId = 1, InstanceId = "1" };
+            vLateContract.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_comp_1", PlayerId = -1, LocationId = "A-03", SlotId = locSlotOther, OwnerSubject = companyOwner });
+            vLateContract.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_p1_1", PlayerId = 1, LocationId = "A-01", SlotId = InfluenceService.GetLocationSlotId("A-01", 0), OwnerSubject = player1Owner });
+            vLateContract.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_p2_1", PlayerId = 2, LocationId = "A-03", SlotId = InfluenceService.GetLocationSlotId("A-03", 1), OwnerSubject = player2Owner });
+            var obsLate = new BotObservation
+            {
+                View = vLateContract, SeatPlayerId = 1, Round = 7, MaxRounds = 8, Self = vLateContract.Players[0],
+                OpenRequests = new List<InteractionView> { new InteractionView { InteractionId = "req_place", Kind = "effect.influence.place.target", OwnerEffectId = "eff_comp_place", AnsweringPlayerId = 1 } }
+            };
+            double lateRoutePair = spatial.EvaluateCandidateSpatialDelta(obsLate, new BotCandidate { RequestId = "req_place", RequestKind = "effect.influence.place.target", TargetId = routeSlotA }, vp);
+            Assert(lateRoutePair > 3.0,
+                $"Late Rockhoof route placement completing an even pair for contract holder must have positive region-control value: val={lateRoutePair:F2}");
+
+            // 3) 移动岩蹄标记：P1 持约时，从普通矿 A-03 移往未采至纯矿 A-02 必须为正（绝不能因 PlayerId=-1 反转成把好矿移去差矿）
+            double moveGood = spatial.EvaluateCandidateSpatialDelta(obsLate, new BotCandidate { RequestKind = "character.ability.choice.move", TargetId = $"move|inf_comp_1|{locSlotMine}" }, vp);
+            Assert(moveGood > 2.0,
+                $"Moving Rockhoof marker to higher-value PureOriginium mine for self contract holder must be positive: val={moveGood:F2}");
+
+            // 4) 移除岩蹄标记：无人持约 <= 0 且低于拆 P2 真子；P1 持约自拆岩蹄标记为负；P2 持约拆 P2 岩蹄标记为正
+            var vUnownedRem = BuildView(round: 4, selfContract: false, oppContract: false, remainingContracts: 2, companySupplyCount: 7, selfStonehooveLv: 0);
+            vUnownedRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_comp_u", PlayerId = -1, LocationId = "A-02", SlotId = locSlotMine, OwnerSubject = companyOwner });
+            vUnownedRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_p2_u", PlayerId = 2, LocationId = "A-02", SlotId = InfluenceService.GetLocationSlotId("A-02", 1), OwnerSubject = player2Owner });
+            var obsUnownedRem = new BotObservation { View = vUnownedRem, SeatPlayerId = 1, Round = 4, MaxRounds = 8, Self = vUnownedRem.Players[0] };
+            double remUnownedComp = spatial.EvaluateCandidateSpatialDelta(obsUnownedRem, new BotCandidate { RequestKind = "effect.influence.remove.target", TargetId = "inf_comp_u" }, vp);
+            double remRealOpp = spatial.EvaluateCandidateSpatialDelta(obsUnownedRem, new BotCandidate { RequestKind = "effect.influence.remove.target", TargetId = "inf_p2_u" }, vp);
+            Assert(remUnownedComp <= 0.0 && remRealOpp > remUnownedComp + 4.0,
+                $"Removing unowned Rockhoof marker must be <=0 and strictly below real opponent cube: comp={remUnownedComp:F2}, opp={remRealOpp:F2}");
+
+            var vSelfContractRem = BuildView(round: 6, selfContract: true, oppContract: false, remainingContracts: 1, companySupplyCount: 6, selfStonehooveLv: 5);
+            vSelfContractRem.CompanyControl[0].CompanyMarkerCount = 2;
+            vSelfContractRem.CompanyControl[0].Contribution = 1;
+            vSelfContractRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_comp_s1", PlayerId = -1, LocationId = "A-02", SlotId = locSlotMine, OwnerSubject = companyOwner });
+            vSelfContractRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_comp_s2", PlayerId = -1, LocationId = "A-03", SlotId = locSlotOther, OwnerSubject = companyOwner });
+            var obsSelfRem = new BotObservation { View = vSelfContractRem, SeatPlayerId = 1, Round = 6, MaxRounds = 8, Self = vSelfContractRem.Players[0] };
+            double remOwnContractComp = spatial.EvaluateCandidateSpatialDelta(obsSelfRem, new BotCandidate { RequestKind = "effect.influence.remove.target", TargetId = "inf_comp_s1" }, vp);
+            Assert(remOwnContractComp < -3.0,
+                $"Removing Rockhoof marker when self holds contract must be strongly negative: val={remOwnContractComp:F2}");
+
+            var vOppContractRem = BuildView(round: 6, selfContract: false, oppContract: true, remainingContracts: 0, companySupplyCount: 6, selfStonehooveLv: 0);
+            vOppContractRem.CompanyControl[0].CompanyMarkerCount = 2;
+            vOppContractRem.CompanyControl[0].Contribution = 1;
+            vOppContractRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_p1_o", PlayerId = 1, LocationId = "A-01", SlotId = InfluenceService.GetLocationSlotId("A-01", 0), OwnerSubject = player1Owner });
+            vOppContractRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_comp_o1", PlayerId = -1, LocationId = "A-02", SlotId = locSlotMine, OwnerSubject = companyOwner });
+            vOppContractRem.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "inf_comp_o2", PlayerId = -1, LocationId = "A-03", SlotId = locSlotOther, OwnerSubject = companyOwner });
+            var obsOppRem = new BotObservation { View = vOppContractRem, SeatPlayerId = 1, Round = 6, MaxRounds = 8, Self = vOppContractRem.Players[0] };
+            double remOppContractComp = spatial.EvaluateCandidateSpatialDelta(obsOppRem, new BotCandidate { RequestKind = "effect.influence.remove.target", TargetId = "inf_comp_o1" }, vp);
+            Assert(remOppContractComp > 5.0,
+                $"Removing Rockhoof marker when opponent holds contract must be strongly positive: val={remOppContractComp:F2}");
+
+            // 5) 岩蹄 5 级合约估值：合约池空时归 0；场上已有 6 枚岩蹄标记时必须显著高于 0 枚（无人共玩）
+            var contractSpec = new EffectSpec
+            {
+                EffectTypeId = RewardAcquisitionFlow.TypeId,
+                NormalizedArguments = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry { Name = "poolRole", Value = NormalizedValue.CreateString("contracts") }
+                })
+            };
+            var vPoolEmpty = BuildView(round: 6, selfContract: false, oppContract: true, remainingContracts: 0, companySupplyCount: 4, selfStonehooveLv: 4);
+            var sumEmpty = analyzer.AnalyzeSpecs(new[] { contractSpec }, vPoolEmpty, 1, 6, vp, ignoreCurrentAffordability: true);
+            Assert(Math.Abs(sumEmpty.MechanismScoreBonus) < 1e-6,
+                $"Empty contracts pool must evaluate L5 contract bonus to 0.0, got {sumEmpty.MechanismScoreBonus:F2}");
+
+            var vZeroMarkers = BuildView(round: 6, selfContract: false, oppContract: false, remainingContracts: 2, companySupplyCount: 8, selfStonehooveLv: 4);
+            var vSixMarkers = BuildView(round: 6, selfContract: false, oppContract: false, remainingContracts: 2, companySupplyCount: 2, selfStonehooveLv: 4);
+            for (int k = 0; k < 6; k++)
+                vSixMarkers.Map.Influences.Add(new InfluencePlacementView { InfluenceId = $"cm_{k}", PlayerId = -1, LocationId = "A-02", SlotId = $"location:A-02:{k}", OwnerSubject = companyOwner });
+            var sumZero = analyzer.AnalyzeSpecs(new[] { contractSpec }, vZeroMarkers, 1, 6, vp, ignoreCurrentAffordability: true);
+            var sumSix = analyzer.AnalyzeSpecs(new[] { contractSpec }, vSixMarkers, 1, 6, vp, ignoreCurrentAffordability: true);
+            Assert(sumSix.MechanismScoreBonus > sumZero.MechanismScoreBonus * 1.8,
+                $"L5 contract value with 6 on-board Rockhoof markers must greatly exceed 0 markers in R6: six={sumSix.MechanismScoreBonus:F2}, zero={sumZero.MechanismScoreBonus:F2}");
+
+            // 6) 岩蹄 L1/L4 公司移动 EffectSpec 不污染 SelfDelta.MoveInfluenceCount，且场上 0 枚时实时可移为 0
+            var compMoveSpec = new EffectSpec
+            {
+                EffectTypeId = InfluenceEffectTypeIds.MoveInfluence,
+                NormalizedArguments = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry { Name = "subjectFilter", Value = NormalizedValue.CreateString("any") },
+                    new NormalizedValueEntry { Name = "promptKey", Value = NormalizedValue.CreateString("infected.company.move") },
+                    new NormalizedValueEntry { Name = "count", Value = NormalizedValue.CreateInteger(2) },
+                    new NormalizedValueEntry
+                    {
+                        Name = "excludedSubjectKeys",
+                        Value = NormalizedValue.CreateArray(new List<NormalizedValue>
+                        {
+                            NormalizedValue.CreateString("player:1"),
+                            NormalizedValue.CreateString("player:2")
+                        })
+                    }
+                })
+            };
+            var sumMove0 = analyzer.AnalyzeSpecs(new[] { compMoveSpec }, vZeroMarkers, 1, 6, vp, ignoreCurrentAffordability: false);
+            var sumMove6 = analyzer.AnalyzeSpecs(new[] { compMoveSpec }, vSixMarkers, 1, 6, vp, ignoreCurrentAffordability: false);
+            Assert(sumMove0.SelfDelta.MoveInfluenceCount == 0 && sumMove0.CompanyMoveInfluenceCount == 0,
+                $"Company move with 0 on-board markers must yield 0 usable company moves and 0 self moves: self={sumMove0.SelfDelta.MoveInfluenceCount}, comp={sumMove0.CompanyMoveInfluenceCount}");
+            Assert(sumMove6.SelfDelta.MoveInfluenceCount == 0 && sumMove6.CompanyMoveInfluenceCount == 2,
+                $"Company move with 6 on-board markers must populate CompanyMoveInfluenceCount=2 without polluting SelfDelta.MoveInfluenceCount: self={sumMove6.SelfDelta.MoveInfluenceCount}, comp={sumMove6.CompanyMoveInfluenceCount}");
+
+            // 7) 岩蹄 L2 放置 2 枚公司标记：公共供应池耗尽时不虚算；合约已被对手拿光时放公司标记不为正（防资敌）
+            var compPlaceSpec = new EffectSpec
+            {
+                EffectTypeId = InfluenceEffectTypeIds.PlaceInfluence,
+                NormalizedArguments = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                {
+                    new NormalizedValueEntry
+                    {
+                        Name = "ownerSubject",
+                        Value = NormalizedValue.CreateObject(new List<NormalizedValueEntry>
+                        {
+                            new NormalizedValueEntry { Name = "subjectType", Value = NormalizedValue.CreateString("company") },
+                            new NormalizedValueEntry { Name = "instanceId", Value = NormalizedValue.CreateString(CompanyInfluenceRules.CompanyId) }
+                        })
+                    }
+                })
+            };
+            var vSupplyEmpty = BuildView(round: 6, selfContract: true, oppContract: false, remainingContracts: 1, companySupplyCount: 0, selfStonehooveLv: 5);
+            var sumSupplyEmpty = analyzer.AnalyzeSpecs(new[] { compPlaceSpec, compPlaceSpec }, vSupplyEmpty, 1, 6, vp, ignoreCurrentAffordability: false);
+            Assert(sumSupplyEmpty.CompanyPlaceInfluenceCount == 0 && Math.Abs(sumSupplyEmpty.MechanismScoreBonus) < 1e-6,
+                $"Company placement with empty company_markers pool must yield 0 placements and 0 bonus: cnt={sumSupplyEmpty.CompanyPlaceInfluenceCount}, bonus={sumSupplyEmpty.MechanismScoreBonus:F2}");
+
+            var sumFeedOpp = analyzer.AnalyzeSpecs(new[] { compPlaceSpec, compPlaceSpec }, vPoolEmpty, 1, 6, vp, ignoreCurrentAffordability: false);
+            Assert(sumFeedOpp.MechanismScoreBonus < 0.0,
+                $"Placing company markers when contracts are gone and only opponent holds contract must be negative (avoid feeding opponent): bonus={sumFeedOpp.MechanismScoreBonus:F2}");
+
+            // 8) 新增 34 维岩蹄可训练参数与感染者扩 200 维条件策略层完整注册进 ParameterManifest，且调节参数实时生效
+            var manifest = BotConfigResolver.ExportParameterManifest(ValueProfileFactory.CreateDefault());
+            int compParamCount = manifest.Parameters.Count(p => p.Key.StartsWith("ft_comp_", StringComparison.Ordinal));
+            Assert(compParamCount == 34, $"Expected 34 trainable ft_comp_* manifest parameters, got {compParamCount}");
+            int infCondCount = manifest.Parameters.Count(p =>
+                p.ApplicableModes != null && p.ApplicableModes.Contains("infected") &&
+                (p.Key.StartsWith("eo_", StringComparison.Ordinal) ||
+                 p.Key.StartsWith("epair_", StringComparison.Ordinal) ||
+                 p.Key.StartsWith("so_", StringComparison.Ordinal)));
+            Assert(infCondCount == 250, $"Expected 250 infected conditional strategy overlay dims (10x10 + C(10,2)=45 + 15x7), got {infCondCount}");
+            var tunedProf = ValueProfileFactory.ComposeEffectiveProfile(
+                ValueProfileFactory.CreateDefault(), "infected", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            tunedProf.FormulaTuning = infProf.FormulaTuning.Clone();
+            tunedProf.FormulaTuning.CompanyEarlyRoutePenalty = 2.50;
+            tunedProf.FormulaTuning.CompanyContractMarkerScaleCap = 2.60;
+            tunedProf.FormulaTuning.CompanyContractMarkerScaleSlope = 0.35;
+            var tunedVp = new ValueProfileService(tunedProf);
+            double earlyRouteTuned = spatial.EvaluateCandidateSpatialDelta(obsEarly, new BotCandidate { RequestId = "req_place", RequestKind = "effect.influence.place.target", TargetId = routeSlotA }, tunedVp);
+            var sumSixTuned = analyzer.AnalyzeSpecs(new[] { contractSpec }, vSixMarkers, 1, 6, tunedVp, ignoreCurrentAffordability: true);
+            Assert(Math.Abs(earlyRouteTuned + 2.50) < 1e-6,
+                $"CompanyEarlyRoutePenalty=2.50 must take effect on early route placement, got {earlyRouteTuned:F4}");
+            Assert(sumSixTuned.MechanismScoreBonus > sumSix.MechanismScoreBonus + 2.0,
+                $"Higher CompanyContractMarkerScaleSlope/Cap must boost L5 contract value: base={sumSix.MechanismScoreBonus:F2}, tuned={sumSixTuned.MechanismScoreBonus:F2}");
+        }
+
+        private static void TestRegEnterpriseRouteAndLocationSpatialValuation()
+        {
+            var map = new MapQueryService(StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId));
+            var spatial = new SpatialValuationService(map);
+            var factory = ValueProfileFactory.CreateDefault();
+            var entCampProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: true);
+            var entRedProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            var vpCamp = new ValueProfileService(entCampProf);
+            var vpRed = new ValueProfileService(entRedProf);
+
+            GameStateView BuildScreenshotRound1View(bool includeBlueR2)
+            {
+                var influences = new List<InfluencePlacementView>
+                {
+                    new InfluencePlacementView { InfluenceId = "b_b01", PlayerId = 1, LocationId = "B-01", SlotId = InfluenceService.GetLocationSlotId("B-01", 0) },
+                    new InfluencePlacementView { InfluenceId = "y_a02", PlayerId = 3, LocationId = "A-02", SlotId = InfluenceService.GetLocationSlotId("A-02", 0) },
+                    new InfluencePlacementView { InfluenceId = "g_b02", PlayerId = 4, LocationId = "B-02", SlotId = InfluenceService.GetLocationSlotId("B-02", 0) }
+                };
+                if (includeBlueR2)
+                {
+                    influences.Add(new InfluencePlacementView { InfluenceId = "b_r2", PlayerId = 1, RouteId = "R2", SlotId = InfluenceService.GetRouteSlotId("R2", 0) });
+                }
+                return new GameStateView
+                {
+                    GameId = "reg06-enterprise-r1",
+                    StateRevision = includeBlueR2 ? 2 : 1,
+                    ViewerRole = GameStateViewerRole.Player,
+                    ViewerPlayerId = 1,
+                    MapId = StaticMapDefinitions.FourPlayerMapId,
+                    Round = 1,
+                    MaxRounds = 8,
+                    Phase = GamePhase.ActionRound2,
+                    Players = new List<PlayerStateView>
+                    {
+                        new PlayerStateView { PlayerId = 1, CityLocationId = "G-01", InfluenceSupply = includeBlueR2 ? 22 : 23, Resources = new ResourceSet { Originium = 5, OriginiumShard = 4, Iron = 1, GoldVoucher = 10 } },
+                        new PlayerStateView { PlayerId = 2, CityLocationId = "A-01", InfluenceSupply = 24, Resources = new ResourceSet { Originium = 8, OriginiumShard = 5, GoldVoucher = 4 } },
+                        new PlayerStateView { PlayerId = 3, CityLocationId = "A-03", InfluenceSupply = 24, Resources = new ResourceSet { Originium = 7, Iron = 1, GoldVoucher = 18 } },
+                        new PlayerStateView { PlayerId = 4, CityLocationId = "B-03", InfluenceSupply = 24, Resources = new ResourceSet { Originium = 5, OriginiumShard = 3, GoldVoucher = 10 } }
+                    },
+                    Map = new PublicMapStateView
+                    {
+                        Influences = influences,
+                        ResourceTokens = new List<ResourceTokenView>
+                        {
+                            new ResourceTokenView { LocationId = "G-01", ResourceType = ResourceType.Iron, Amount = 1 },
+                            new ResourceTokenView { LocationId = "B-01", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                            new ResourceTokenView { LocationId = "A-01", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                            new ResourceTokenView { LocationId = "A-02", ResourceType = ResourceType.Originium, Amount = 1 },
+                            new ResourceTokenView { LocationId = "A-03", ResourceType = ResourceType.Iron, Amount = 1 },
+                            new ResourceTokenView { LocationId = "B-02", ResourceType = ResourceType.Originium, Amount = 1 },
+                            new ResourceTokenView { LocationId = "B-03", ResourceType = ResourceType.OriginiumShard, Amount = 1 }
+                        }
+                    }
+                };
+            }
+
+            foreach (var vp in new[] { vpCamp, vpRed })
+            {
+                // 1) 第 1 枚落子：立省己方 B-01 碎片矿路费的 R2 必须显著优于无即时收益的 R1（红前进路）与死航道 E1
+                var v1 = BuildScreenshotRound1View(includeBlueR2: false);
+                var obs1 = new BotObservation { View = v1, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = v1.Players[0] };
+                double sR2 = spatial.EvaluateCandidateSpatialDelta(obs1, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("R2", 0) }, vp);
+                double sR1 = spatial.EvaluateCandidateSpatialDelta(obs1, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("R1", 0) }, vp);
+                double sE1 = spatial.EvaluateCandidateSpatialDelta(obs1, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("E1", 0) }, vp);
+                Assert(sR2 > sR1 + 3.0 && sR2 > sE1 + 5.0,
+                    $"Own active toll-saving route R2 must clearly beat speculative R1 and dead E1: R2={sR2:F2}, R1={sR1:F2}, E1={sE1:F2}");
+
+                // 2) 第 2 枚落子（R2 已占后）：立收绿方 B-03<->B-02 路费的 C2、立收黄方 A-03<->A-02 路费的 A2 及前进路 R1 均须优于死航道 E1；且 R2 第 2 槽不得重复拿双份航道分
+                var v2 = BuildScreenshotRound1View(includeBlueR2: true);
+                var obs2 = new BotObservation { View = v2, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = v2.Players[0] };
+                double sC2 = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("C2", 0) }, vp);
+                double sA2 = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("A2", 0) }, vp);
+                double sR1Second = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("R1", 0) }, vp);
+                double sE1Second = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("E1", 0) }, vp);
+                double sR2Dup = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetRouteSlotId("R2", 1) }, vp);
+                Assert(sC2 > sE1Second + 3.0 && sA2 > sE1Second && sR1Second > sE1Second,
+                    $"Active toll routes C2/A2 and forward route R1 must beat closed dead route E1: C2={sC2:F2}, A2={sA2:F2}, R1={sR1Second:F2}, E1={sE1Second:F2}");
+                Assert(sR2Dup < sR1Second - 3.0 && sR2Dup < sC2 - 5.0,
+                    $"Duplicate own cube on already-owned route R2 must not get double route traffic: R2Dup={sR2Dup:F2}, R1={sR1Second:F2}, C2={sC2:F2}");
+            }
+
+            // 3) 资源点路费效率与对手前进路碾压折价：近距免路费矿 > 远距高路费同矿；同条件安全矿 > 紧邻对手红区前进路的易碾矿
+            var vLoc = new GameStateView
+            {
+                GameId = "reg06-loc-toll-trample",
+                StateRevision = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 2,
+                MaxRounds = 8,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "B-02", InfluenceSupply = 20, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "A-01", InfluenceSupply = 20, Resources = new ResourceSet { GoldVoucher = 10 } }
+                },
+                Map = new PublicMapStateView
+                {
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "own_b2", PlayerId = 1, RouteId = "B2", SlotId = InfluenceService.GetRouteSlotId("B2", 0) }
+                    },
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "C-01", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "G-03", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "D-01", ResourceType = ResourceType.Iron, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-01", ResourceType = ResourceType.Iron, Amount = 1 }
+                    }
+                }
+            };
+            var obsLoc = new BotObservation { View = vLoc, SeatPlayerId = 1, Round = 2, MaxRounds = 8, Self = vLoc.Players[0] };
+            var vpDefault = new ValueProfileService(factory);
+            // C-01（空 C 区 3 分，经己方 B2 免路费 0 金券）vs G-03（同为空 G 区 3 分，需多跳高路费）
+            double sFreeNear = spatial.EvaluateCandidateSpatialDelta(obsLoc, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetLocationSlotId("C-01", 0) }, vpDefault);
+            double sFarToll = spatial.EvaluateCandidateSpatialDelta(obsLoc, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetLocationSlotId("G-03", 0) }, vpDefault);
+            Assert(sFreeNear > sFarToll + 1.0,
+                $"Zero-toll adjacent Originium mine C-01 must beat far multi-toll G-03 in symmetric empty 3-VP regions: near={sFreeNear:F2}, far={sFarToll:F2}");
+
+            // D-01 紧邻红方 A-01 且向红区推进（高碾压风险）vs B-01 同样 1 铁且远离红区推进线，同为空 3 分区且距 G-01 同为 1 跳，D-01 应受碾压折价
+            vLoc.Players[0].CityLocationId = "G-01";
+            vLoc.Map.Influences.Clear();
+            vLoc.StateRevision++;
+            var obsTrample = new BotObservation { View = vLoc, SeatPlayerId = 1, Round = 2, MaxRounds = 8, Self = vLoc.Players[0] };
+            double sSafeB01 = spatial.EvaluateCandidateSpatialDelta(obsTrample, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetLocationSlotId("B-01", 0) }, vpDefault);
+            double sTrampledD01 = spatial.EvaluateCandidateSpatialDelta(obsTrample, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = InfluenceService.GetLocationSlotId("D-01", 0) }, vpDefault);
+            Assert(sSafeB01 > sTrampledD01 + 0.5,
+                $"Safe 1-hop Iron mine B-01 must beat 1-hop Iron mine D-01 sitting directly on opponent A-01's red-zone advance path: safe={sSafeB01:F2}, trampled={sTrampledD01:F2}");
+        }
+
+        private static void TestRegCityMoveRedZoneGatewayAndOuterDenialTrainable()
+        {
+            var mapDef = StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId);
+            var map = new MapQueryService(mapDef);
+            var spatial = new SpatialValuationService(map);
+            var factory = ValueProfileFactory.CreateDefault();
+
+            // 1) 6 项新增可训练参数全部注册进 ParameterManifest
+            var manifest = BotConfigResolver.ExportParameterManifest(factory);
+            string[] expectedKeys =
+            {
+                "ft_sh_deny_low_s", "ft_sh_deny_toll_w", "ft_sh_deny_toll_f",
+                "ft_rz_retreat_r", "ft_rz_gw_base", "ft_rz_gw_first"
+            };
+            foreach (string key in expectedKeys)
+            {
+                Assert(manifest.Parameters.Any(p => p.Key == key), $"Missing trainable manifest key: {key}");
+            }
+
+            var entRedProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            var vp = new ValueProfileService(entRedProf);
+
+            // 2) auto-1 R3 复现：黄(P2)站在红区门户 D-03 (dist=1)，当前 R3 顺位 [4,2,3,1] -> P2 预计 R4 首动，倒车去 B-03 必须受强惩罚且强于末动者
+            GameStateView BuildGatewayView(int startPid) => new GameStateView
+            {
+                GameId = "reg07-gateway",
+                StateRevision = startPid,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 2,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 3,
+                MaxRounds = 8,
+                StartPlayerId = startPid,
+                LaunchPlayerOrder = new List<int> { 3, 1, 4, 2 },
+                CurrentRoundPlayerOrder = startPid == 4 ? new List<int> { 4, 2, 3, 1 } : new List<int> { 2, 3, 1, 4 },
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "E-01", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10, OriginiumShard = 3 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "D-03", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10, OriginiumShard = 3 } },
+                    new PlayerStateView { PlayerId = 3, CityLocationId = "G-02", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10, OriginiumShard = 3 } },
+                    new PlayerStateView { PlayerId = 4, CityLocationId = "D-02", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10, OriginiumShard = 3 } }
+                },
+                Map = new PublicMapStateView
+                {
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "p1_b03", PlayerId = 1, LocationId = "B-03", SlotId = InfluenceService.GetLocationSlotId("B-03", 0) },
+                        new InfluencePlacementView { InfluenceId = "p1_b02", PlayerId = 1, LocationId = "B-02", SlotId = InfluenceService.GetLocationSlotId("B-02", 0) },
+                        new InfluencePlacementView { InfluenceId = "p4_d01", PlayerId = 4, LocationId = "D-01", SlotId = InfluenceService.GetLocationSlotId("D-01", 0) },
+                        new InfluencePlacementView { InfluenceId = "p4_d1", PlayerId = 4, RouteId = "D1", SlotId = InfluenceService.GetRouteSlotId("D1", 0) },
+                        new InfluencePlacementView { InfluenceId = "p4_r7", PlayerId = 4, RouteId = "R7", SlotId = InfluenceService.GetRouteSlotId("R7", 0) }
+                    },
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "D-03", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-03", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                        new ResourceTokenView { LocationId = "D-01", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                        new ResourceTokenView { LocationId = "A-03", ResourceType = ResourceType.Iron, Amount = 1 }
+                    }
+                }
+            };
+
+            var moveB03 = new BotCandidate { Category = "move_city", CommandKind = GameCommandKind.MoveCity, TargetId = "B-03" };
+            var vFirstNext = BuildGatewayView(startPid: 4); // P2 在 R3 第2位 -> 预计 R4 首动 (orderFactor=1.0)
+            var vLastNext = BuildGatewayView(startPid: 2);  // P2 在 R3 首动 -> 预计 R4 末动 (orderFactor=0.0)
+            var obsFirst = new BotObservation { View = vFirstNext, SeatPlayerId = 2, Round = 3, MaxRounds = 8, Self = vFirstNext.Players[1] };
+            var obsLast = new BotObservation { View = vLastNext, SeatPlayerId = 2, Round = 3, MaxRounds = 8, Self = vLastNext.Players[1] };
+
+            double scoreRetreatFirst = spatial.EvaluateCandidateSpatialDelta(obsFirst, moveB03, vp);
+            double scoreRetreatLast = spatial.EvaluateCandidateSpatialDelta(obsLast, moveB03, vp);
+            Assert(scoreRetreatFirst < 0.0, $"R3 projected first-mover leaving red-zone gateway D-03->B-03 must have negative spatial delta, got {scoreRetreatFirst:F2}");
+            Assert(scoreRetreatFirst < scoreRetreatLast - 5.0,
+                $"Leaving D-03 gateway must be penalized more strongly for projected R4 first-mover than last-mover: first={scoreRetreatFirst:F2}, last={scoreRetreatLast:F2}");
+
+            // 验证新参数可训练实时生效：将退步与门户惩罚归零、外圈低矿衰减置 1.0 且路费权重归零后，估值应显著回升回旧口径
+            var legacyProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            legacyProf.FormulaTuning = legacyProf.FormulaTuning.Clone();
+            legacyProf.FormulaTuning.RedApproachRetreatPenaltyRatio = 0.0;
+            legacyProf.FormulaTuning.RedGatewayLeaveBasePenalty = 0.0;
+            legacyProf.FormulaTuning.RedGatewayLeaveFirstOrderBonus = 0.0;
+            legacyProf.FormulaTuning.StrongholdOppDenialLowMineScale = 1.0;
+            legacyProf.FormulaTuning.StrongholdOppDenialTollWeight = 0.0;
+            double scoreLegacy = spatial.EvaluateCandidateSpatialDelta(obsFirst, moveB03, new ValueProfileService(legacyProf));
+            Assert(scoreLegacy > scoreRetreatFirst + 25.0,
+                $"Zeroing retreat/gateway penalties and restoring full outer denial should recover legacy score: legacy={scoreLegacy:F2}, new={scoreRetreatFirst:F2}");
+
+            // 3) auto-2 R3 复现：黄(P2)在 A-02 (dist=3)，进红区方向 B-03 (dist=2) 必须明显优于倒车碾绿 B-01 (dist=4)
+            var vAuto2 = new GameStateView
+            {
+                GameId = "reg07-auto2-r3",
+                StateRevision = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 2,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 3,
+                MaxRounds = 8,
+                StartPlayerId = 2,
+                LaunchPlayerOrder = new List<int> { 1, 3, 2, 4 },
+                CurrentRoundPlayerOrder = new List<int> { 2, 4, 1, 3 },
+                Phase = GamePhase.ActionRound2,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "G-03", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "A-02", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 3, CityLocationId = "D-02", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 4, CityLocationId = "C-03", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10 } }
+                },
+                Map = new PublicMapStateView
+                {
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "p1_b01", PlayerId = 1, LocationId = "B-01", SlotId = InfluenceService.GetLocationSlotId("B-01", 0) },
+                        new InfluencePlacementView { InfluenceId = "p1_b02", PlayerId = 1, LocationId = "B-02", SlotId = InfluenceService.GetLocationSlotId("B-02", 0) },
+                        new InfluencePlacementView { InfluenceId = "p2_b1", PlayerId = 2, RouteId = "B1", SlotId = InfluenceService.GetRouteSlotId("B1", 0) },
+                        new InfluencePlacementView { InfluenceId = "p2_a1", PlayerId = 2, RouteId = "A1", SlotId = InfluenceService.GetRouteSlotId("A1", 0) },
+                        new InfluencePlacementView { InfluenceId = "p2_a2", PlayerId = 2, RouteId = "A2", SlotId = InfluenceService.GetRouteSlotId("A2", 0) }
+                    },
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "A-02", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-01", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-02", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-03", ResourceType = ResourceType.Iron, Amount = 1 }
+                    }
+                }
+            };
+            var obsAuto2 = new BotObservation { View = vAuto2, SeatPlayerId = 2, Round = 3, MaxRounds = 8, Self = vAuto2.Players[1] };
+            double sToB03 = spatial.EvaluateCandidateSpatialDelta(obsAuto2, new BotCandidate { Category = "move_city", CommandKind = GameCommandKind.MoveCity, TargetId = "B-03" }, vp);
+            double sToB01 = spatial.EvaluateCandidateSpatialDelta(obsAuto2, new BotCandidate { Category = "move_city", CommandKind = GameCommandKind.MoveCity, TargetId = "B-01" }, vp);
+            double sToB02 = spatial.EvaluateCandidateSpatialDelta(obsAuto2, new BotCandidate { Category = "move_city", CommandKind = GameCommandKind.MoveCity, TargetId = "B-02" }, vp);
+            Assert(sToB03 > sToB01 + 5.0 && sToB03 > sToB02 + 2.0,
+                $"RedZone-advancing B-03 must clearly beat retreating B-01 and sideways outer-mine B-02: B03={sToB03:F2}, B02={sToB02:F2}, B01={sToB01:F2}");
+
+            // 4) 路费折算与高/低矿分档：高价值至纯矿不被 StrongholdOppDenialLowMineScale 衰减；高路费对手比免路费对手断供分更低
+            var vToll = new GameStateView
+            {
+                GameId = "reg07-toll-tier",
+                StateRevision = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 2,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 4,
+                MaxRounds = 8,
+                Phase = GamePhase.ActionRound1,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "G-04", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "D-02", InfluenceSupply = 18, Resources = new ResourceSet { GoldVoucher = 10 } }
+                },
+                Map = new PublicMapStateView
+                {
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "p1_f02", PlayerId = 1, LocationId = "F-02", SlotId = InfluenceService.GetLocationSlotId("F-02", 0) }
+                    },
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "D-02", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "F-02", ResourceType = ResourceType.PureOriginium, Amount = 1 }
+                    }
+                }
+            };
+            var obsPureFar = new BotObservation { View = vToll, SeatPlayerId = 2, Round = 4, MaxRounds = 8, Self = vToll.Players[1] };
+            var moveF02 = new BotCandidate { Category = "move_city", CommandKind = GameCommandKind.MoveCity, TargetId = "F-02" };
+            var lowScaleZeroProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            lowScaleZeroProf.FormulaTuning = lowScaleZeroProf.FormulaTuning.Clone();
+            lowScaleZeroProf.FormulaTuning.StrongholdOppDenialLowMineScale = 0.0;
+            double sPureDefault = spatial.EvaluateCandidateSpatialDelta(obsPureFar, moveF02, vp);
+            double sPureLowZero = spatial.EvaluateCandidateSpatialDelta(obsPureFar, moveF02, new ValueProfileService(lowScaleZeroProf));
+            Assert(Math.Abs(sPureDefault - sPureLowZero) < 1e-6,
+                $"High-value PureOriginium mine F-02 must NOT be attenuated by StrongholdOppDenialLowMineScale: default={sPureDefault:F2}, lowZero={sPureLowZero:F2}");
+
+            // 让 F3+F2 为公有道路（不改变 F 区双方控制计数，仅将对手到 F-02 的最小路费从 6 金券降为 0 金券），碾掉其 F-02 的断供收益必须严格高于需付高路费时
+            var vTollFree = new GameStateView
+            {
+                GameId = "reg07-toll-tier-free",
+                StateRevision = 2,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 2,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 4,
+                MaxRounds = 8,
+                Phase = GamePhase.ActionRound1,
+                Players = vToll.Players,
+                Map = new PublicMapStateView
+                {
+                    RoadRouteIds = new List<string> { "F3", "F2" },
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "p1_f02", PlayerId = 1, LocationId = "F-02", SlotId = InfluenceService.GetLocationSlotId("F-02", 0) }
+                    },
+                    ResourceTokens = vToll.Map.ResourceTokens
+                }
+            };
+            var obsPureFree = new BotObservation { View = vTollFree, SeatPlayerId = 2, Round = 4, MaxRounds = 8, Self = vTollFree.Players[1] };
+            double sPureFreeOpp = spatial.EvaluateCandidateSpatialDelta(obsPureFree, moveF02, vp);
+            Assert(sPureFreeOpp > sPureDefault + 0.5,
+                $"Denying a zero-toll opponent mine must score higher than denying a toll-gated opponent mine: free={sPureFreeOpp:F2}, tollGated={sPureDefault:F2}");
+
+            // 同理校验 StrongholdOppDenialTollWeight=0 恢复不扣路费口径
+            var zeroTollProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+            zeroTollProf.FormulaTuning = zeroTollProf.FormulaTuning.Clone();
+            zeroTollProf.FormulaTuning.StrongholdOppDenialTollWeight = 0.0;
+            double sPureZeroTollW = spatial.EvaluateCandidateSpatialDelta(obsPureFar, moveF02, new ValueProfileService(zeroTollProf));
+            Assert(Math.Abs(sPureZeroTollW - sPureFreeOpp) < 1e-6,
+                $"Setting StrongholdOppDenialTollWeight=0 must match zero-toll denial: zeroW={sPureZeroTollW:F2}, free={sPureFreeOpp:F2}");
+        }
+
+        private static void TestRegEntranceLocationPriorityTrainable()
+        {
+            var map4 = new MapQueryService(StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId));
+            var spatial4 = new SpatialValuationService(map4);
+            var factory = ValueProfileFactory.CreateDefault();
+
+            // 1) 新增入场可训练参数与企业入场偏好完整注册进 ParameterManifest
+            var manifest = BotConfigResolver.ExportParameterManifest(factory);
+            string[] expectedKeys =
+            {
+                "ft_ent_loc_rz_d", "ft_ent_loc_fwd_e", "ft_ent_loc_yel_a", "ft_ent_loc_hub_w",
+                "ft_ent_loc_sreg_p", "ft_ent_loc_adjr_p", "ft_ent_loc_shre_p",
+                "ft_ent_loc_ord_rz", "ft_ent_loc_ord_hb", "ft_ent_loc_ord_av",
+                "ft_ent_loc_erz_s", "ft_ent_loc_tr_s", "ft_ent_loc_tc_s",
+                "ft_ep_ent_rz_s", "ft_ep_ent_flk_s",
+                "eo_bs_ent_rz", "eo_bs_ent_flk", "eo_rl_ent_rz", "eo_rl_ent_flk",
+                "ft_ent_loc_2hop_p", "ft_ent_loc_rv_ord", "ft_ent_loc_rv_ent",
+                "ft_ent_loc_sty_rz", "ft_ent_loc_sty_flk", "ft_ent_sty_req_flk",
+                "ft_ent_fac_aff_rz", "ft_ent_fac_aff_flk", "ft_ent_fac_syn_rz", "ft_ent_fac_syn_flk",
+                "ft_ent_fac_ent_rz", "ft_ent_fac_bas_yl", "ft_ep_rv_cor_s", "ft_ep_rv_nbr_s",
+                "so_ccf_ent_rz", "so_ccf_ent_flk", "so_dm_ent_rz", "so_dm_ent_flk"
+            };
+            foreach (string key in expectedKeys)
+            {
+                Assert(manifest.Parameters.Any(p => p.Key == key), $"Missing trainable entrance manifest key: {key}");
+            }
+
+            var entProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: false, useCampOverlay: false);
+            var vp = new ValueProfileService(entProf);
+
+            GameStateView BuildEntranceView(List<int> launchOrder, int selfPid, Dictionary<int, string> placedCities, List<(string DefId, int SelfLvl)> enterprises = null)
+            {
+                var items = new List<ItemInstanceState>();
+                var zones = new List<ZoneStateView>();
+                if (enterprises != null)
+                {
+                    for (int i = 0; i < enterprises.Count; i++)
+                    {
+                        string eid = "ent_item_" + i;
+                        string zid = "ent_zone_" + i;
+                        items.Add(new ItemInstanceState { ItemId = eid, DefinitionId = enterprises[i].DefId, TypeId = "core.board_card", ZoneId = "enterprise_display" });
+                        zones.Add(new ZoneStateView
+                        {
+                            Zone = new ZoneInstanceState
+                            {
+                                ZoneId = zid,
+                                ParentKind = ZoneParentKind.Item,
+                                ParentId = eid,
+                                TemplateId = "core.zone.board_marker_track",
+                                LocalZoneId = "cooperation_" + selfPid,
+                                OwnerPlayerId = selfPid
+                            }
+                        });
+                        items.Add(new ItemInstanceState
+                        {
+                            ItemId = "ent_mk_" + i,
+                            DefinitionId = "core.player_marker",
+                            TypeId = "core.player_marker",
+                            ZoneId = zid,
+                            SlotId = "level_" + enterprises[i].SelfLvl
+                        });
+                    }
+                }
+                var players = new List<PlayerStateView>();
+                foreach (int pid in launchOrder)
+                {
+                    placedCities.TryGetValue(pid, out string cLoc);
+                    players.Add(new PlayerStateView
+                    {
+                        PlayerId = pid,
+                        CityLocationId = cLoc ?? string.Empty,
+                        InfluenceSupply = 20,
+                        Resources = new ResourceSet { GoldVoucher = 12 }
+                    });
+                }
+                return new GameStateView
+                {
+                    GameId = "reg08-entrance",
+                    StateRevision = 1,
+                    ViewerRole = GameStateViewerRole.Player,
+                    ViewerPlayerId = selfPid,
+                    MapId = StaticMapDefinitions.FourPlayerMapId,
+                    Round = 1,
+                    MaxRounds = 8,
+                    StartPlayerId = launchOrder[0],
+                    LaunchPlayerOrder = new List<int>(launchOrder),
+                    Phase = GamePhase.Entrance,
+                    Players = players,
+                    Map = new PublicMapStateView(),
+                    ItemZones = new ItemZoneStateView { Items = items, Zones = zones }
+                };
+            }
+
+            BotCandidate Cand(string locId) => new BotCandidate
+            {
+                CandidateId = "answer:" + locId,
+                Category = "interaction.entrance.location",
+                RequestKind = PlayerEntranceEffectExecutor.InteractionTypeId,
+                TargetId = locId
+            };
+
+            // 2) 四人图空盘首动：不得再把离红区 4 步的死角 B-01 排在 A-02 / B-02 前面
+            var vEmpty = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>());
+            var obsFirst = new BotObservation { View = vEmpty, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vEmpty.Players[0] };
+            double sA02 = spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("A-02"), vp);
+            double sB01 = spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("B-01"), vp);
+            double sC01 = spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("C-01"), vp);
+            Assert(sA02 > sB01 + 10.0 && sC01 > sB01 + 8.0,
+                $"4P empty-board 1st picker must prefer red-zone-fast A-02/C-01 over dead-corner B-01(dist=4): A02={sA02:F2}, C01={sC01:F2}, B01={sB01:F2}");
+
+            // 3) 拥挤与撞区规避：先手已落 A-02 后，后续玩家应优先避开同区相邻的 A-01，转向独立空区 C-01 / G-01
+            var vCrowd = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 2, new Dictionary<int, string> { [1] = "A-02" });
+            var obsSecond = new BotObservation { View = vCrowd, SeatPlayerId = 2, Round = 1, MaxRounds = 8, Self = vCrowd.Players[1] };
+            double sA01Crowded = spatial4.EvaluateCandidateSpatialDelta(obsSecond, Cand("A-01"), vp);
+            double sC01Clean = spatial4.EvaluateCandidateSpatialDelta(obsSecond, Cand("C-01"), vp);
+            double sG01Clean = spatial4.EvaluateCandidateSpatialDelta(obsSecond, Cand("G-01"), vp);
+            Assert(sC01Clean > sA01Crowded + 4.0 && sG01Clean > sA01Crowded + 5.0,
+                $"After rival enters A-02, 2nd picker must prefer uncontested G-01/C-01 over same-region crowded A-01: C01={sC01Clean:F2}, G01={sG01Clean:F2}, A01={sA01Crowded:F2}");
+
+            // 4) 入场顺序驱动：首动比末动对红区快车道 (A-02 vs B-01) 溢价更高
+            var vLast = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 4, new Dictionary<int, string>());
+            var obsLast = new BotObservation { View = vLast, SeatPlayerId = 4, Round = 1, MaxRounds = 8, Self = vLast.Players[3] };
+            double firstRedGap = spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("A-02"), vp)
+                               - spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("B-01"), vp);
+            double lastRedGap = spatial4.EvaluateCandidateSpatialDelta(obsLast, Cand("A-02"), vp)
+                              - spatial4.EvaluateCandidateSpatialDelta(obsLast, Cand("B-01"), vp);
+            Assert(firstRedGap > lastRedGap + 3.0,
+                $"1st picker must value red-zone speed gap (A-02 vs B-01) more than 4th picker: firstGap={firstRedGap:F2}, lastGap={lastRedGap:F2}");
+
+            // 5) 自选企业 + 在场企业 + 企业家可训练偏好实时决定落点优先级
+            var tunedProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: false, useCampOverlay: false);
+            tunedProf.ActiveEnterpriseProfiles = new Dictionary<string, EnterpriseStrategyOverlay>(StringComparer.Ordinal)
+            {
+                ["enterprise.rhine_lab"] = new EnterpriseStrategyOverlay { EnterpriseId = "enterprise.rhine_lab", EntranceRedRushBias = 4.0, EntranceFlankAloneBias = -3.0 },
+                ["enterprise.blacksteel"] = new EnterpriseStrategyOverlay { EnterpriseId = "enterprise.blacksteel", EntranceRedRushBias = -2.0, EntranceFlankAloneBias = 6.0 }
+            };
+            var vpTuned = new ValueProfileService(tunedProf);
+            var vSelfRhine = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>(),
+                new List<(string, int)> { ("enterprise.rhine_lab", 1), ("enterprise.blacksteel", 0) });
+            var vSelfBlacksteel = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>(),
+                new List<(string, int)> { ("enterprise.rhine_lab", 0), ("enterprise.blacksteel", 1) });
+            var obsRhine = new BotObservation { View = vSelfRhine, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vSelfRhine.Players[0] };
+            var obsBs = new BotObservation { View = vSelfBlacksteel, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vSelfBlacksteel.Players[0] };
+            double rhineHubMinusWing = spatial4.EvaluateCandidateSpatialDelta(obsRhine, Cand("A-02"), vpTuned)
+                                     - spatial4.EvaluateCandidateSpatialDelta(obsRhine, Cand("C-01"), vpTuned);
+            double bsHubMinusWing = spatial4.EvaluateCandidateSpatialDelta(obsBs, Cand("A-02"), vpTuned)
+                                  - spatial4.EvaluateCandidateSpatialDelta(obsBs, Cand("C-01"), vpTuned);
+            Assert(rhineHubMinusWing > bsHubMinusWing + 3.0,
+                $"Self-chosen enterprise overlays must shift hub vs flank entrance preference: rhine={rhineHubMinusWing:F2}, blacksteel={bsHubMinusWing:F2}");
+
+            // 企业家叠加层实时生效
+            var epProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "entrepreneur", "entrepreneur.ability.A01", useRouteOverlay: false, useCampOverlay: false);
+            epProf.ActiveEntrepreneurTuning = (epProf.ActiveEntrepreneurTuning ?? new EntrepreneurLayer3Params { EntrepreneurId = "entrepreneur.ability.A01" }).Clone();
+            epProf.ActiveEntrepreneurTuning.EntranceRedRushBias = 6.0;
+            epProf.ActiveEntrepreneurTuning.EntranceFlankAloneBias = 0.0;
+            double epHighRedGap = spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("A-02"), new ValueProfileService(epProf))
+                                - spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("B-01"), new ValueProfileService(epProf));
+            epProf.ActiveEntrepreneurTuning.EntranceRedRushBias = -4.0;
+            double epLowRedGap = spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("A-02"), new ValueProfileService(epProf))
+                               - spatial4.EvaluateCandidateSpatialDelta(obsFirst, Cand("B-01"), new ValueProfileService(epProf));
+            Assert(epHighRedGap > epLowRedGap + 10.0,
+                $"Entrepreneur EntranceRedRushBias must shift entrance priority: high={epHighRedGap:F2}, low={epLowRedGap:F2}");
+
+            // 5b) 已入场城市（不可选位置）的先后手顺序与所用企业家必须直接影响后入场玩家的避让惩罚
+            var vRival1st = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 4, new Dictionary<int, string> { [1] = "A-02" });
+            var vRival3rd = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 4, new Dictionary<int, string> { [3] = "A-02" });
+            var obsRv1st = new BotObservation { View = vRival1st, SeatPlayerId = 4, Round = 1, MaxRounds = 8, Self = vRival1st.Players[3] };
+            var obsRv3rd = new BotObservation { View = vRival3rd, SeatPlayerId = 4, Round = 1, MaxRounds = 8, Self = vRival3rd.Players[3] };
+            double sA01Vs1st = spatial4.EvaluateCandidateSpatialDelta(obsRv1st, Cand("A-01"), vp);
+            double sA01Vs3rd = spatial4.EvaluateCandidateSpatialDelta(obsRv3rd, Cand("A-01"), vp);
+            Assert(sA01Vs1st < sA01Vs3rd - 1.5,
+                $"1st-mover rival placed on A-02 must repel adjacent same-region A-01 more than 3rd-mover rival: vs1st={sA01Vs1st:F2}, vs3rd={sA01Vs3rd:F2}");
+
+            var rvEpProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "entrepreneur", "entrepreneur.ability.M13", useRouteOverlay: false, useCampOverlay: false);
+            rvEpProf.EntrepreneurProfiles = new Dictionary<string, EntrepreneurLayer3Params>(StringComparer.Ordinal)
+            {
+                ["entrepreneur.ability.P09"] = new EntrepreneurLayer3Params { EntrepreneurId = "entrepreneur.ability.P09", EntranceRivalRepelBias = 5.0, EntranceRedRushBias = 4.0 },
+                ["entrepreneur.ability.T09"] = new EntrepreneurLayer3Params { EntrepreneurId = "entrepreneur.ability.T09", EntranceRivalRepelBias = -1.0, EntranceRedRushBias = -2.0 }
+            };
+            var vpRvEp = new ValueProfileService(rvEpProf);
+            var vRvAggressiveEp = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 2, new Dictionary<int, string> { [1] = "A-02" });
+            vRvAggressiveEp.Entrepreneurs = new EntrepreneurStateView
+            {
+                Enabled = true,
+                Players = new List<EntrepreneurPlayerView>
+                {
+                    new EntrepreneurPlayerView { PlayerId = 1, DefinitionId = "entrepreneur.ability.P09" },
+                    new EntrepreneurPlayerView { PlayerId = 2, DefinitionId = "entrepreneur.ability.M13" }
+                }
+            };
+            var vRvPassiveEp = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 2, new Dictionary<int, string> { [1] = "A-02" });
+            vRvPassiveEp.Entrepreneurs = new EntrepreneurStateView
+            {
+                Enabled = true,
+                Players = new List<EntrepreneurPlayerView>
+                {
+                    new EntrepreneurPlayerView { PlayerId = 1, DefinitionId = "entrepreneur.ability.T09" },
+                    new EntrepreneurPlayerView { PlayerId = 2, DefinitionId = "entrepreneur.ability.M13" }
+                }
+            };
+            double sA01VsAggEp = spatial4.EvaluateCandidateSpatialDelta(
+                new BotObservation { View = vRvAggressiveEp, SeatPlayerId = 2, Round = 1, MaxRounds = 8, Self = vRvAggressiveEp.Players[1] }, Cand("A-01"), vpRvEp);
+            double sA01VsPasEp = spatial4.EvaluateCandidateSpatialDelta(
+                new BotObservation { View = vRvPassiveEp, SeatPlayerId = 2, Round = 1, MaxRounds = 8, Self = vRvPassiveEp.Players[1] }, Cand("A-01"), vpRvEp);
+            Assert(sA01VsAggEp < sA01VsPasEp - 3.0,
+                $"Placed rival with high EntranceRivalRepelBias entrepreneur must repel adjacent A-01 more: agg={sA01VsAggEp:F2}, pas={sA01VsPasEp:F2}");
+
+            // 5c) 城市样式与初始设施供应区作为选座输入实时生效
+            var styleProf = ValueProfileFactory.ComposeEffectiveProfile(factory, "enterprise", string.Empty, useRouteOverlay: false, useCampOverlay: false);
+            styleProf.ActiveCityStyleProfiles = new Dictionary<string, CityStyleStrategyOverlay>(StringComparer.Ordinal)
+            {
+                ["city_style_composite_power_system"] = new CityStyleStrategyOverlay { CityStyleId = "city_style_composite_power_system", EntranceRedRushBias = 8.0, EntranceFlankAloneBias = -4.0 },
+                ["city_style_city_construction_frontier"] = new CityStyleStrategyOverlay { CityStyleId = "city_style_city_construction_frontier", EntranceRedRushBias = -4.0, EntranceFlankAloneBias = 8.0 }
+            };
+            var vpStyle = new ValueProfileService(styleProf);
+            var vStyleRed = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>());
+            vStyleRed.Decks = new PublicDeckStateView { PublicCityStyleSupplyIds = new List<string> { "city_style_composite_power_system" } };
+            var vStyleFlank = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>());
+            vStyleFlank.Decks = new PublicDeckStateView { PublicCityStyleSupplyIds = new List<string> { "city_style_city_construction_frontier" } };
+            double styRedGap = spatial4.EvaluateCandidateSpatialDelta(new BotObservation { View = vStyleRed, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vStyleRed.Players[0] }, Cand("A-02"), vpStyle)
+                             - spatial4.EvaluateCandidateSpatialDelta(new BotObservation { View = vStyleRed, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vStyleRed.Players[0] }, Cand("B-01"), vpStyle);
+            double styFlankGap = spatial4.EvaluateCandidateSpatialDelta(new BotObservation { View = vStyleFlank, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vStyleFlank.Players[0] }, Cand("A-02"), vpStyle)
+                               - spatial4.EvaluateCandidateSpatialDelta(new BotObservation { View = vStyleFlank, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vStyleFlank.Players[0] }, Cand("B-01"), vpStyle);
+            Assert(styRedGap > styFlankGap + 3.0,
+                $"Visible CityStyleStrategyOverlay must shift entrance red-rush preference: redStyleGap={styRedGap:F2}, flankStyleGap={styFlankGap:F2}");
+
+            // 初始设施供应区（廉价+入场节奏+高基础矿需求 vs 昂贵纯金券无入场设施）实时改变选座评分
+            var synthDefs = new GameContentDefinitions
+            {
+                CityStyles = new List<YC.Domain.CityStyles.CityStyleDefinition>
+                {
+                    new YC.Domain.CityStyles.CityStyleDefinition
+                    {
+                        CityStyleId = "synth_blue_style",
+                        Level = 1,
+                        DeclarationRequirement = new YC.Domain.CityStyles.CityStyleRequirement
+                        {
+                            RequiredFacilityCount = 2,
+                            RequiredPatternCells = new List<YC.Domain.CityStyles.CityStylePatternCell>
+                            {
+                                new YC.Domain.CityStyles.CityStylePatternCell { AllowedFacilityColors = new List<string> { "blue" } },
+                                new YC.Domain.CityStyles.CityStylePatternCell { AllowedFacilityColors = new List<string> { "blue" } }
+                            }
+                        }
+                    }
+                },
+                Facilities = new List<YC.Domain.Facilities.FacilityCardDefinition>
+                {
+                    new YC.Domain.Facilities.FacilityCardDefinition
+                    {
+                        FacilityId = "synth_fac_cheap_entry_blue",
+                        Color = "blue",
+                        HasEntryEffect = true,
+                        GoldVoucherCost = 0,
+                        ResourceCost = new ResourceSet { Originium = 1, Iron = 1 }
+                    },
+                    new YC.Domain.Facilities.FacilityCardDefinition
+                    {
+                        FacilityId = "synth_fac_expensive_gold_red",
+                        Color = "red",
+                        HasEntryEffect = false,
+                        GoldVoucherCost = 22,
+                        ResourceCost = new ResourceSet()
+                    }
+                }
+            };
+            var vFacCheap = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>());
+            vFacCheap.Decks = new PublicDeckStateView
+            {
+                PublicCityStyleSupplyIds = new List<string> { "synth_blue_style" },
+                PublicFacilitySupplyIds = new List<string> { "synth_fac_cheap_entry_blue", "synth_fac_cheap_entry_blue" }
+            };
+            var vFacExp = BuildEntranceView(new List<int> { 1, 2, 3, 4 }, 1, new Dictionary<int, string>());
+            vFacExp.Decks = new PublicDeckStateView
+            {
+                PublicCityStyleSupplyIds = new List<string> { "synth_blue_style" },
+                PublicFacilitySupplyIds = new List<string> { "synth_fac_expensive_gold_red", "synth_fac_expensive_gold_red" }
+            };
+            double facCheapScore = spatial4.EvaluateCandidateSpatialDelta(
+                new BotObservation { View = vFacCheap, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vFacCheap.Players[0], PublicDefinitions = synthDefs }, Cand("A-02"), vp);
+            double facExpScore = spatial4.EvaluateCandidateSpatialDelta(
+                new BotObservation { View = vFacExp, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = vFacExp.Players[0], PublicDefinitions = synthDefs }, Cand("A-02"), vp);
+            Assert(Math.Abs(facCheapScore - facExpScore) > 1.0,
+                $"Initial FacilitySupply composition & style color synergy must affect entrance score: cheapBasicBlue={facCheapScore:F2}, expGoldRed={facExpScore:F2}");
+
+            // 6) 三人图 B-01 InitialEntranceReward (2源石+2铁+2碎石) 必须由 BotInteractionCandidateBuilder 精确纳入 SelfDelta
+            var map3 = new MapQueryService(StaticMapDefinitions.Resolve(StaticMapDefinitions.ThreePlayerMapId));
+            var v3 = new GameStateView
+            {
+                GameId = "reg08-3p-reward",
+                StateRevision = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = StaticMapDefinitions.ThreePlayerMapId,
+                Round = 1,
+                MaxRounds = 8,
+                StartPlayerId = 1,
+                LaunchPlayerOrder = new List<int> { 1, 2, 3 },
+                Phase = GamePhase.Entrance,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, InfluenceSupply = 20, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 2, InfluenceSupply = 20, Resources = new ResourceSet { GoldVoucher = 12 } },
+                    new PlayerStateView { PlayerId = 3, InfluenceSupply = 20, Resources = new ResourceSet { GoldVoucher = 18 } }
+                },
+                Map = new PublicMapStateView(),
+                Interactions = new List<InteractionView>
+                {
+                    new InteractionView
+                    {
+                        InteractionId = "int_ent_3p",
+                        Kind = PlayerEntranceEffectExecutor.InteractionTypeId,
+                        AnsweringPlayerId = 1,
+                        AnswerSchema = "candidate_id",
+                        MinSelections = 1,
+                        MaxSelections = 1,
+                        CandidateIds = new List<string> { "A-01", "A-02", "B-01", "B-02", "C-01" }
+                    }
+                }
+            };
+            var adapter3 = new BotCandidateAdapter(map3);
+            var obs3 = new BotObservation { View = v3, SeatPlayerId = 1, Round = 1, MaxRounds = 8, Self = v3.Players[0], OpenRequests = v3.Interactions };
+            var cands3 = adapter3.EnumerateCandidates(obs3, valueProfileService: vp);
+            var b01Cand3 = cands3.Single(c => c.TargetId == "B-01");
+            Assert(b01Cand3.EffectSummary.SelfDelta.Originium == 2 &&
+                   b01Cand3.EffectSummary.SelfDelta.Iron == 2 &&
+                   b01Cand3.EffectSummary.SelfDelta.OriginiumShard == 2 &&
+                   b01Cand3.EffectSummary.CoverageLevel == ValuationCoverageLevel.Full,
+                $"3P map B-01 InitialEntranceReward must be populated in SelfDelta: {b01Cand3.EffectSummary.SelfDelta.Originium}/{b01Cand3.EffectSummary.SelfDelta.Iron}/{b01Cand3.EffectSummary.SelfDelta.OriginiumShard}");
+        }
+
+        private static void TestRegHarvestTollGoldBudgetTable()
+        {
+            var map4 = new MapQueryService(StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId));
+            // 找一条距离起点城市恰好 2 条付费航道（过路费 4 金）的远端格，以及一条恰好 1 条付费航道覆盖 ≥2 个远端格的共享航道
+            string startLoc = map4.Map.Locations.First(l => l != null && l.CanDockCity).LocationId;
+            var route1 = map4.Map.Routes.First(r => r != null && (r.FromLocationId == startLoc || r.ToLocationId == startLoc || (r.CoveredLocationIds != null && r.CoveredLocationIds.Contains(startLoc))));
+            var r1Locs = new List<string>();
+            if (route1.CoveredLocationIds != null) r1Locs.AddRange(route1.CoveredLocationIds);
+            if (!r1Locs.Contains(route1.FromLocationId)) r1Locs.Add(route1.FromLocationId);
+            if (!r1Locs.Contains(route1.ToLocationId)) r1Locs.Add(route1.ToLocationId);
+            string midLoc = r1Locs.First(l => l != startLoc);
+            var route2 = map4.Map.Routes.First(r => r != null && r.RouteId != route1.RouteId &&
+                ((r.CoveredLocationIds != null && r.CoveredLocationIds.Contains(midLoc)) || r.FromLocationId == midLoc || r.ToLocationId == midLoc) &&
+                !((r.CoveredLocationIds != null && r.CoveredLocationIds.Contains(startLoc)) || r.FromLocationId == startLoc || r.ToLocationId == startLoc));
+            var r2Locs = new List<string>();
+            if (route2.CoveredLocationIds != null) r2Locs.AddRange(route2.CoveredLocationIds);
+            if (!r2Locs.Contains(route2.FromLocationId)) r2Locs.Add(route2.FromLocationId);
+            if (!r2Locs.Contains(route2.ToLocationId)) r2Locs.Add(route2.ToLocationId);
+            string farLoc = r2Locs.First(l => l != midLoc && !r1Locs.Contains(l));
+
+            var prof = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: false);
+            prof.FormulaTuning.HarvestTollPotentialWeight = 0.80;
+            prof.FormulaTuning.HarvestTollCliffRampRatio = 0.0; // 纯阶跃悬崖验证
+            var staticVp = new ValueProfileService(prof);
+
+            GameStateView MakeView(int gold, GamePhase phase, List<InfluencePlacementView> infs, List<ResourceTokenView> toks, List<string> roads = null)
+            {
+                return new GameStateView
+                {
+                    GameId = string.Empty, // 合成单测不走缓存
+                    StateRevision = 0,
+                    ViewerRole = GameStateViewerRole.Player,
+                    ViewerPlayerId = 1,
+                    MapId = StaticMapDefinitions.FourPlayerMapId,
+                    Round = 5,
+                    MaxRounds = 8,
+                    Phase = phase,
+                    Players = new List<PlayerStateView>
+                    {
+                        new PlayerStateView
+                        {
+                            PlayerId = 1,
+                            CityLocationId = startLoc,
+                            InfluenceSupply = 15,
+                            Resources = new ResourceSet { GoldVoucher = gold }
+                        }
+                    },
+                    Map = new PublicMapStateView
+                    {
+                        Influences = infs,
+                        ResourceTokens = toks,
+                        RoadRouteIds = roads ?? new List<string>()
+                    }
+                };
+            }
+
+            // 1) 单格远端至纯源石矿（需 4 金过路费）：g=4->2 触发悬崖损失，g=6->4 无额外悬崖损失，且 4->2 与 2->4 严格正负守恒
+            var singleInfs = new List<InfluencePlacementView> { new InfluencePlacementView { InfluenceId = "i_far", PlayerId = 1, LocationId = farLoc, SlotId = $"location:{farLoc}:0" } };
+            var singleToks = new List<ResourceTokenView> { new ResourceTokenView { LocationId = farLoc, ResourceType = ResourceType.PureOriginium, Amount = 1 } };
+
+            var v4 = MakeView(4, GamePhase.ActionRound1, singleInfs, singleToks);
+            var v6 = MakeView(6, GamePhase.ActionRound1, singleInfs, singleToks);
+            var v2 = MakeView(2, GamePhase.ActionRound1, singleInfs, singleToks);
+            var vp4 = DynamicMarginalPricingService.BindObservation(staticVp, new BotObservation { View = v4, SeatPlayerId = 1, Round = 5, MaxRounds = 8, Phase = GamePhase.ActionRound1, Self = v4.Players[0] }, null, map4);
+            var vp6 = DynamicMarginalPricingService.BindObservation(staticVp, new BotObservation { View = v6, SeatPlayerId = 1, Round = 5, MaxRounds = 8, Phase = GamePhase.ActionRound1, Self = v6.Players[0] }, null, map4);
+            var vp2 = DynamicMarginalPricingService.BindObservation(staticVp, new BotObservation { View = v2, SeatPlayerId = 1, Round = 5, MaxRounds = 8, Phase = GamePhase.ActionRound1, Self = v2.Players[0] }, null, map4);
+
+            double spend4to2 = vp4.DynamicPricing.EvaluateResourceDelta(AssetValueKind.GoldVoucher, -2, vp4, 5);
+            double spend6to4 = vp6.DynamicPricing.EvaluateResourceDelta(AssetValueKind.GoldVoucher, -2, vp6, 5);
+            double earn2to4 = vp2.DynamicPricing.EvaluateResourceDelta(AssetValueKind.GoldVoucher, +2, vp2, 5);
+            Assert(spend4to2 < spend6to4 - 4.0,
+                $"Single remote mine (toll=4): spending 4->2 ({spend4to2:F2}) must be significantly costlier than 6->4 ({spend6to4:F2})");
+            Assert(Math.Abs(spend4to2 + earn2to4) < 1e-6,
+                $"Harvest toll potential must be strictly conservative: spend(4->2)={spend4to2:F4} + earn(2->4)={earn2to4:F4} != 0");
+
+            // 2) 采集阶段（ResourceCollection）必须自动关闭势能表，避免采集付过路费时自指惩罚
+            var vCol = MakeView(4, GamePhase.ResourceCollection, singleInfs, singleToks);
+            var vpCol = DynamicMarginalPricingService.BindObservation(staticVp, new BotObservation { View = vCol, SeatPlayerId = 1, Round = 5, MaxRounds = 8, Phase = GamePhase.ResourceCollection, Self = vCol.Players[0] }, null, map4);
+            Assert(vpCol.DynamicPricing.GetCurve(AssetValueKind.GoldVoucher).HarvestTollPotential == null,
+                "ResourceCollection phase must disable HarvestTollPotential to prevent self-penalization");
+
+            // 3) 公路免费连通时（0 过路费）势能表必须为空，不产生虚假低金溢价
+            var vFree = MakeView(4, GamePhase.ActionRound1, singleInfs, singleToks, roads: new List<string> { route1.RouteId, route2.RouteId });
+            var vpFree = DynamicMarginalPricingService.BindObservation(staticVp, new BotObservation { View = vFree, SeatPlayerId = 1, Round = 5, MaxRounds = 8, Phase = GamePhase.ActionRound1, Self = vFree.Players[0] }, null, map4);
+            Assert(vpFree.DynamicPricing.GetCurve(AssetValueKind.GoldVoucher).HarvestTollPotential == null,
+                "Free-connected mine via roads must produce null HarvestTollPotential");
+
+            // 4) 多格共享同一付费航道：只付 1 次 2 金即可同时解锁 2 格矿，Φ[2] 必须大于单格矿的 Φ[2]
+            var sharedRoute = map4.Map.Routes.FirstOrDefault(r => r != null && r.CoveredLocationIds != null && r.CoveredLocationIds.Count >= 3 && r.CoveredLocationIds.Contains(startLoc));
+            Assert(sharedRoute != null, "Expected a shared 3+ location route touching startLoc on 4P map");
+            {
+                var otherLocs = sharedRoute.CoveredLocationIds.Where(l => l != startLoc).Take(2).ToList();
+                var oneInfs = new List<InfluencePlacementView> { new InfluencePlacementView { InfluenceId = "s1", PlayerId = 1, LocationId = otherLocs[0], SlotId = $"location:{otherLocs[0]}:0" } };
+                var oneToks = new List<ResourceTokenView> { new ResourceTokenView { LocationId = otherLocs[0], ResourceType = ResourceType.PureOriginium, Amount = 1 } };
+                var twoInfs = new List<InfluencePlacementView>
+                {
+                    new InfluencePlacementView { InfluenceId = "s1", PlayerId = 1, LocationId = otherLocs[0], SlotId = $"location:{otherLocs[0]}:0" },
+                    new InfluencePlacementView { InfluenceId = "s2", PlayerId = 1, LocationId = otherLocs[1], SlotId = $"location:{otherLocs[1]}:0" }
+                };
+                var twoToks = new List<ResourceTokenView>
+                {
+                    new ResourceTokenView { LocationId = otherLocs[0], ResourceType = ResourceType.PureOriginium, Amount = 1 },
+                    new ResourceTokenView { LocationId = otherLocs[1], ResourceType = ResourceType.PureOriginium, Amount = 1 }
+                };
+                var tblOne = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(MakeView(2, GamePhase.ActionRound1, oneInfs, oneToks), 1, 5, GamePhase.ActionRound1, staticVp, map4);
+                var tblTwo = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(MakeView(2, GamePhase.ActionRound1, twoInfs, twoToks), 1, 5, GamePhase.ActionRound1, staticVp, map4);
+                Assert(tblOne != null && tblTwo != null && tblTwo[2] > tblOne[2] + 5.0,
+                    $"Shared paid route must unlock both mines at g=2: one={tblOne?[2]:F2}, two={tblTwo?[2]:F2}");
+            }
+        }
+
+        private static void TestRegHarvestTollAmountAndCacheIsolation()
+        {
+            var map4 = new MapQueryService(StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId));
+            string startLoc = map4.Map.Locations.First(l => l != null && l.CanDockCity).LocationId;
+            var adjRoute = map4.Map.Routes.First(r => r != null && (r.FromLocationId == startLoc || r.ToLocationId == startLoc || (r.CoveredLocationIds != null && r.CoveredLocationIds.Contains(startLoc))));
+            string nearLoc = (adjRoute.CoveredLocationIds != null && adjRoute.CoveredLocationIds.Any(l => l != startLoc))
+                ? adjRoute.CoveredLocationIds.First(l => l != startLoc)
+                : (adjRoute.FromLocationId == startLoc ? adjRoute.ToLocationId : adjRoute.FromLocationId);
+
+            var profA = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: false);
+            profA.FormulaTuning.HarvestTollPotentialWeight = 0.60;
+            profA.FormulaTuning.HarvestTollCliffRampRatio = 0.0;
+            var vpA = new ValueProfileService(profA);
+
+            var profB = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: false);
+            profB.FormulaTuning.HarvestTollPotentialWeight = 0.60;
+            profB.FormulaTuning.HarvestTollCliffRampRatio = 0.0;
+            profB.RoundConversionCurves[AssetValueKind.Iron] = new[] { 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5 };
+            var vpB = new ValueProfileService(profB);
+
+            GameStateView MakeCachedView(string gid, int rev, GamePhase phase, List<ResourceTokenView> toks)
+            {
+                return new GameStateView
+                {
+                    GameId = gid,
+                    StateRevision = rev,
+                    ViewerRole = GameStateViewerRole.Player,
+                    ViewerPlayerId = 1,
+                    MapId = StaticMapDefinitions.FourPlayerMapId,
+                    Round = 5,
+                    MaxRounds = 8,
+                    Phase = phase,
+                    Players = new List<PlayerStateView>
+                    {
+                        new PlayerStateView { PlayerId = 1, CityLocationId = startLoc, InfluenceSupply = 10, Resources = new ResourceSet { GoldVoucher = 4 } }
+                    },
+                    Map = new PublicMapStateView
+                    {
+                        Influences = new List<InfluencePlacementView> { new InfluencePlacementView { InfluenceId = "i1", PlayerId = 1, LocationId = nearLoc, SlotId = $"location:{nearLoc}:0" } },
+                        ResourceTokens = toks,
+                        RoadRouteIds = new List<string>()
+                    }
+                };
+            }
+
+            // 1) Amount=3 与 3 条 Amount=1 必须严格等价且显著高于 Amount=1；Amount<=0 必须无增益
+            var tAmt1 = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(
+                MakeCachedView("reg10_g0", 10, GamePhase.ActionRound1, new List<ResourceTokenView> { new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 1 } }),
+                1, 5, GamePhase.ActionRound1, vpA, map4);
+            var tAmt3 = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(
+                MakeCachedView("reg10_g1", 10, GamePhase.ActionRound1, new List<ResourceTokenView> { new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 3 } }),
+                1, 5, GamePhase.ActionRound1, vpA, map4);
+            var tThree1 = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(
+                MakeCachedView("reg10_g2", 10, GamePhase.ActionRound1, new List<ResourceTokenView>
+                {
+                    new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 1 },
+                    new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 1 },
+                    new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 1 }
+                }),
+                1, 5, GamePhase.ActionRound1, vpA, map4);
+            Assert(tAmt3 != null && tThree1 != null && Math.Abs(tAmt3[2] - tThree1[2]) < 1e-6 && tAmt3[2] > (tAmt1?[2] ?? 0.0) + 0.5,
+                $"Amount=3 ({tAmt3?[2]:F3}) must equal 3x Amount=1 ({tThree1?[2]:F3}) and exceed Amount=1 ({tAmt1?[2]:F3})");
+
+            var tZero = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(
+                MakeCachedView("reg10_g3", 10, GamePhase.ActionRound1, new List<ResourceTokenView> { new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 0 } }),
+                1, 5, GamePhase.ActionRound1, vpA, map4);
+            Assert(tZero == null, "Amount=0 token must yield null HarvestTollPotential");
+
+            // 2) 相同 GameId/StateRevision/GoldUnit 但不同铁单价配置不得读脏缓存
+            var sameView = MakeCachedView("reg10_cache", 42, GamePhase.ActionRound1, new List<ResourceTokenView> { new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.Iron, Amount = 2 } });
+            var tProfA = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(sameView, 1, 5, GamePhase.ActionRound1, vpA, map4);
+            var tProfB = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(sameView, 1, 5, GamePhase.ActionRound1, vpB, map4);
+            Assert(tProfA != null && tProfB != null && tProfB[2] > tProfA[2] + 2.0,
+                $"Different Iron price profiles on same GameId/Rev must not collide in cache: A={tProfA?[2]:F2}, B={tProfB?[2]:F2}");
+
+            // 3) GameOver 阶段必须返回 null
+            var tOver = DynamicMarginalPricingService.ComputeHarvestTollPotentialTable(
+                MakeCachedView("reg10_over", 99, GamePhase.GameOver, new List<ResourceTokenView> { new ResourceTokenView { LocationId = nearLoc, ResourceType = ResourceType.PureOriginium, Amount = 1 } }),
+                1, 8, GamePhase.GameOver, vpA, map4);
+            Assert(tOver == null, "GameOver phase must return null HarvestTollPotential");
+        }
+
+        private static void TestRegOutletExclusionCapacityRebuildAndExactId()
+        {
+            var prof = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: false);
+            var vp = new ValueProfileService(prof);
+
+            // 构造出口 A(cap=2, floor=8, sourceId="enterprise.special.a1") 与出口 B(cap=1, floor=5, sourceId="enterprise.special.a10")
+            var curve = new ResourceMarginalCurve
+            {
+                Kind = AssetValueKind.Iron,
+                CurrentInventory = 3,
+                TotalOutletCap = 3,
+                SaturationCap = 7,
+                BaseSaturationCap = 6,
+                EndgameUnitsPerBatch = 6,
+                EndgamePointsPerBatch = 1,
+                AvgEndgameUnitValue = 2.0
+            };
+            var spanA = new ResourceBracketSpan(2, 8.0, false, "enterprise.special.a1", capacityUnits: 2);
+            var spanB = new ResourceBracketSpan(3, 5.0, false, "enterprise.special.a10", capacityUnits: 1);
+            curve.OutletSpans.Add(spanA);
+            curve.OutletSpans.Add(spanB);
+            curve.AllOutletSpans.Add(spanA);
+            curve.AllOutletSpans.Add(spanB);
+
+            // 排除 a1 后：a10 不得被误排除，且 a10 的有效容量必须重算为 1（EndUnitInclusive=1），绝不能扩成 3
+            curve.BuildEffectiveOutletView("enterprise.special.a1", false, out var effSpans, out int effCap, out _, out _);
+            Assert(effSpans.Count == 1 && effSpans[0].SourceId == "enterprise.special.a10",
+                $"Excluding a1 must preserve a10 (got count={effSpans.Count})");
+            Assert(effCap == 1 && effSpans[0].EndUnitInclusive == 1,
+                $"After excluding A(cap=2), B(cap=1) must rebuild to EndUnitInclusive=1, got effCap={effCap}, end={effSpans[0].EndUnitInclusive}");
+
+            // token 边界匹配验证：前缀 enterprise.a1 可匹配 enterprise.a1.lv2，绝不匹配 enterprise.a10
+            Assert(ResourceMarginalCurve.MatchesOutletSourceId("enterprise.a1.lv2", "enterprise.a1"), "Expected dot-boundary match");
+            Assert(!ResourceMarginalCurve.MatchesOutletSourceId("enterprise.a10", "enterprise.a1"), "Must not substring-match a1 vs a10");
+        }
+
+        private static void TestRegCompanyVirtualSupplyRollbackAndEnterpriseMultiTarget()
+        {
+            var prof = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "infected", string.Empty, useRouteOverlay: false);
+            var vp = new ValueProfileService(prof);
+            var analyzer = new EffectSpecValuationAnalyzer();
+
+            // 1) Distinct 企业升级 count=2（未传 levels）必须得到 2 级而非 2*2=4 级
+            var distinctSpec = new EffectSpec
+            {
+                EffectTypeId = YC.Domain.Enterprises.EnterpriseDistinctUpgradeFlow.TypeId,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "count", NormalizedValue.CreateInteger(2))
+            };
+            var distinctSum = analyzer.AnalyzeSpecs(new List<EffectSpec> { distinctSpec }, null, 1, 3, vp, ignoreCurrentAffordability: true);
+            Assert(distinctSum.SelfDelta.EnterpriseUpgradeCount == 2,
+                $"EnterpriseDistinctUpgradeFlow(count=2) must count 2 upgrades, got {distinctSum.SelfDelta.EnterpriseUpgradeCount}");
+
+            // 2) 多目标定向升级（A 升 1 级 + B 升 1 级）必须完整保留双目标字典而非合并成 A 升 2 级
+            var upgA = new EffectSpec
+            {
+                EffectTypeId = LuaDomainEffectTypeIds.UpgradeEnterprise,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "enterpriseId", NormalizedValue.CreateString("enterprise.raythean"),
+                    "levels", NormalizedValue.CreateInteger(1))
+            };
+            var upgB = new EffectSpec
+            {
+                EffectTypeId = LuaDomainEffectTypeIds.UpgradeEnterprise,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "enterpriseId", NormalizedValue.CreateString("enterprise.rhine_lab"),
+                    "levels", NormalizedValue.CreateInteger(1))
+            };
+            var multiSum = analyzer.AnalyzeSpecs(new List<EffectSpec> { upgA, upgB }, null, 1, 3, vp, ignoreCurrentAffordability: true);
+            Assert(multiSum.SelfDelta.EnterpriseUpgradeCount == 2,
+                $"Two single-level upgrades must total 2, got {multiSum.SelfDelta.EnterpriseUpgradeCount}");
+            Assert(multiSum.TargetedEnterpriseUpgradeSteps.Count == 2 &&
+                   multiSum.TargetedEnterpriseUpgradeSteps["enterprise.raythean"] == 1 &&
+                   multiSum.TargetedEnterpriseUpgradeSteps["enterprise.rhine_lab"] == 1,
+                $"Multi-target upgrades must track A:1 and B:1 separately, got count={multiSum.TargetedEnterpriseUpgradeSteps.Count}");
+        }
+
+        private static void TestRegStep5AndSectionRTrainableSensitivity()
+        {
+            // 1) 特派统一时间曲线随 DispatchTimeCurveEarlyScale / R7Scale 变化
+            var ftLo = new TacticalFormulaParams { DispatchTimeCurveEarlyScale = 0.80, DispatchTimeCurveR7Scale = 0.20 };
+            var ftHi = new TacticalFormulaParams { DispatchTimeCurveEarlyScale = 2.10, DispatchTimeCurveR7Scale = 0.90 };
+            Assert(StrategicContextService.GetOperatorDispatchTimeFactor(1, GamePhase.ActionRound1, ftHi) >
+                   StrategicContextService.GetOperatorDispatchTimeFactor(1, GamePhase.ActionRound1, ftLo) + 1.0,
+                "DispatchTimeCurveEarlyScale must steer R1 dispatch factor");
+            Assert(StrategicContextService.GetOperatorDispatchTimeFactor(7, GamePhase.ActionRound1, ftHi) >
+                   StrategicContextService.GetOperatorDispatchTimeFactor(7, GamePhase.ActionRound1, ftLo) + 0.5,
+                "DispatchTimeCurveR7Scale must steer R7 dispatch factor");
+
+            // 2) 建房过剩金券补贴随 BuildGoldReserveNoOutlet 变化
+            var prof = ValueProfileFactory.ComposeEffectiveProfile(ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: false);
+            var vp = new ValueProfileService(prof);
+            var cons = new ConsumptionExpectation { HasGoldToScoreOutlet = false };
+            var ftLowRes = new TacticalFormulaParams { BuildGoldReserveNoOutlet = 6.0 };
+            var ftHighRes = new TacticalFormulaParams { BuildGoldReserveNoOutlet = 22.0 };
+            double bLow = StrategicContextService.ComputeExcessBuildGoldLiquidationBonus(cons, ftLowRes, vp, 4, curGold: 18, facilityGoldCost: 8, facilityScore: 2);
+            double bHigh = StrategicContextService.ComputeExcessBuildGoldLiquidationBonus(cons, ftHighRes, vp, 4, curGold: 18, facilityGoldCost: 8, facilityScore: 2);
+            Assert(bLow > bHigh + 0.5, $"Lower BuildGoldReserveNoOutlet must give higher build bonus: low={bLow:F2}, high={bHigh:F2}");
+
+            // 3) ValueProfileFactory 主副企业混合与 R4 提前介入随参数变化
+            var baseP = ValueProfileFactory.CreateDefault();
+            var entOvA = new EnterpriseStrategyOverlay { EnterpriseId = "enterprise.mama_johns", LateGoldCurveDelta = 1.0, UpgradeFocusBias = 8.0 };
+            var entOvB = new EnterpriseStrategyOverlay { EnterpriseId = "enterprise.raythean", LateGoldCurveDelta = 0.0, UpgradeFocusBias = 0.0 };
+            baseP.EnvironmentProfiles["enterprise"].EnterpriseStrategyProfiles["enterprise.mama_johns"] = entOvA;
+            baseP.EnvironmentProfiles["enterprise"].EnterpriseStrategyProfiles["enterprise.raythean"] = entOvB;
+            baseP.EnvironmentProfiles["enterprise"].FormulaTuning.EnterprisePrimaryBlendWeight = 0.85;
+            baseP.EnvironmentProfiles["enterprise"].FormulaTuning.EnterpriseLateGoldR4LeadIn = 0.90;
+            var compHi = ValueProfileFactory.ComposeEffectiveProfile(baseP, "enterprise", string.Empty, useRouteOverlay: false,
+                primaryEnterpriseId: "enterprise.mama_johns", secondaryEnterpriseId: "enterprise.raythean");
+            baseP.EnvironmentProfiles["enterprise"].FormulaTuning.EnterprisePrimaryBlendWeight = 0.40;
+            baseP.EnvironmentProfiles["enterprise"].FormulaTuning.EnterpriseLateGoldR4LeadIn = 0.10;
+            var compLo = ValueProfileFactory.ComposeEffectiveProfile(baseP, "enterprise", string.Empty, useRouteOverlay: false,
+                primaryEnterpriseId: "enterprise.mama_johns", secondaryEnterpriseId: "enterprise.raythean");
+            Assert(compHi.ActiveSeatEnterpriseOverlay.UpgradeFocusBias > compLo.ActiveSeatEnterpriseOverlay.UpgradeFocusBias + 2.0,
+                "EnterprisePrimaryBlendWeight must steer primary/secondary overlay blend");
+            Assert(compHi.RoundConversionCurves[AssetValueKind.GoldVoucher][3] > compLo.RoundConversionCurves[AssetValueKind.GoldVoucher][3] + 0.3,
+                "EnterpriseLateGoldR4LeadIn must steer R4 gold curve lead-in");
+        }
+
+        private static void TestRegUnifiedMainActionBudgetAndCompositeAlignment()
+        {
+            var session = CreateStandardSession(14141);
+            var mapQuery = session.MapQuery;
+            var analyzer = new EffectSpecValuationAnalyzer(mapQuery);
+            var spatial = new SpatialValuationService(mapQuery);
+
+            var extremeProf = ValueProfileFactory.CreateDefault("reg14-extreme-action-main");
+            extremeProf.EnvironmentProfiles["enterprise"].EffectRoundCurves["action.main"] =
+                new double[] { 0.0, -0.87, 0.0, 0.50, -0.35, -1.0, 0.65, -0.25 };
+            extremeProf.EnvironmentProfiles["enterprise"].CityStyleStrategyProfiles["city_style_core_commercial_area"] =
+                new CityStyleStrategyOverlay
+                {
+                    CityStyleId = "city_style_core_commercial_area",
+                    SpecialActionPriorityMult = 0.25
+                };
+            var entR6Prof = ValueProfileFactory.ComposeEffectiveProfile(extremeProf, "enterprise", string.Empty, useRouteOverlay: false);
+            var vpR6 = new ValueProfileService(entR6Prof);
+
+            // 1) 非消耗外层主行动的 ExecuteMainAction（如刻俄柏）进入 ExtraActionCount=1（溢出动数），不受 action.main R6=-1.0 归零影响
+            var execMainSpec = new EffectSpec
+            {
+                EffectTypeId = LuaDomainEffectTypeIds.ExecuteMainAction,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateInteger(1),
+                    "executionMode", NormalizedValue.CreateString("immediate"))
+            };
+            var freeMainSum = analyzer.AnalyzeSpecs(new List<EffectSpec> { execMainSpec }, null, 1, 6, vpR6,
+                ignoreCurrentAffordability: true, overflowActionValue: 13.0, outerConsumesMainAction: false);
+            Assert(freeMainSum.ExtraActionCount == 1 && freeMainSum.SelfDelta.MainActionCount == 0 && !freeMainSum.IncludesWholeActionBudget,
+                $"Free ExecuteMainAction must enter ExtraActionCount=1, got extra={freeMainSum.ExtraActionCount}, main={freeMainSum.SelfDelta.MainActionCount}, whole={freeMainSum.IncludesWholeActionBudget}");
+            double freeMainVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(freeMainSum, vpR6, null, 1, 6, overflowActionValue: 13.0);
+            Assert(Math.Abs(freeMainVal - 13.0) < 1e-6,
+                $"Free ExecuteMainAction at R6 (action.main curve=-1.0) must value at OverflowAction=13.0, got {freeMainVal:F4}");
+
+            // 2) 1 换 2 动（GrantMainActions amount=2，outerConsumesMainAction=true）：第 1 动包装主行动本体，第 2 动进入 ExtraActionCount=1 且绝不被 IncludesWholeActionBudget 吞掉
+            var grant2Spec = new EffectSpec
+            {
+                EffectTypeId = CityStyleSpecialActionEffectTypeIds.GrantMainActions,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateInteger(1),
+                    "amount", NormalizedValue.CreateInteger(2))
+            };
+            var grant2Sum = analyzer.AnalyzeSpecs(new List<EffectSpec> { grant2Spec }, null, 1, 6, vpR6,
+                ignoreCurrentAffordability: true, overflowActionValue: 13.0, outerConsumesMainAction: true);
+            Assert(grant2Sum.IncludesWholeActionBudget && grant2Sum.SelfDelta.MainActionCount == 1 && grant2Sum.ExtraActionCount == 1,
+                $"1-for-2 GrantMainActions must split into MainActionCount=1 + ExtraActionCount=1, got main={grant2Sum.SelfDelta.MainActionCount}, extra={grant2Sum.ExtraActionCount}, whole={grant2Sum.IncludesWholeActionBudget}");
+            var grant2Core = EffectSpecValuationAnalyzer.EvaluateSummaryCore(grant2Sum, vpR6, null, 1, 6, overflowActionValue: 13.0);
+            Assert(Math.Abs(grant2Core.ExtraBudgetValue - 13.0) < 1e-6,
+                $"IncludesWholeActionBudget must NOT swallow ExtraActionCount=+1: extraBudget={grant2Core.ExtraBudgetValue:F4}");
+
+            // 3) R6–R8 免费 MoveCity 与免费 Explore 全回合参与动数计算（不再被 R<=5 截断），且补动移城不受 L3 city.move 曲线倒扣漂移
+            var viewR6 = new GameStateView
+            {
+                GameId = "reg14-r6",
+                Round = 6,
+                MaxRounds = 8,
+                Phase = GamePhase.ActionRound1,
+                RuleConfiguration = new GameRuleConfiguration { EnabledExpansionIds = new List<string> { "core", "enterprise" } },
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView
+                    {
+                        PlayerId = 1,
+                        CityLocationId = "C-02",
+                        InfluenceSupply = 6,
+                        Resources = new ResourceSet { GoldVoucher = 12, OriginiumShard = 4 }
+                    }
+                },
+                Map = new PublicMapStateView(),
+                Decks = new PublicDeckStateView
+                {
+                    EventDeckGreenCount = 6,
+                    EventDeckYellowCount = 6,
+                    EventDeckRedCount = 6
+                }
+            };
+            var freeMoveSpec = new EffectSpec
+            {
+                EffectTypeId = CityMoveEffectTypeIds.Move,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateInteger(1),
+                    "waiveBaseCost", NormalizedValue.CreateBoolean(true),
+                    "consumeMainAction", NormalizedValue.CreateBoolean(false))
+            };
+            var freeMoveR6 = analyzer.AnalyzeSpecs(new List<EffectSpec> { freeMoveSpec }, viewR6, 1, 6, vpR6,
+                overflowActionValue: 12.0, outerConsumesMainAction: false);
+            Assert(freeMoveR6.ExtraActionCount == 1 && freeMoveR6.BonusCityMoveCount == 1,
+                $"Free MoveCity at R6 with unrevealed targets must enter ExtraActionCount=1 & BonusCityMoveCount=1, got extra={freeMoveR6.ExtraActionCount}, bonusMv={freeMoveR6.BonusCityMoveCount}");
+
+            var profMoveLo = ValueProfileFactory.ComposeEffectiveProfile(extremeProf, "enterprise", string.Empty, useRouteOverlay: false);
+            profMoveLo.EffectRoundCurves["city.move"] = new double[] { 0, 0, 0, 0, 0, -0.85, 0, 0 };
+            var profMoveHi = ValueProfileFactory.ComposeEffectiveProfile(extremeProf, "enterprise", string.Empty, useRouteOverlay: false);
+            profMoveHi.EffectRoundCurves["city.move"] = new double[] { 0, 0, 0, 0, 0, 0.85, 0, 0 };
+            var vpMoveLo = new ValueProfileService(profMoveLo);
+            var vpMoveHi = new ValueProfileService(profMoveHi);
+            var obsR6 = new BotObservation { View = viewR6, SeatPlayerId = 1, Round = 6, MaxRounds = 8, Self = viewR6.Players[0] };
+            var sumMoveLo = analyzer.AnalyzeSpecs(new List<EffectSpec> { freeMoveSpec }, viewR6, 1, 6, vpMoveLo, overflowActionValue: 12.0, outerConsumesMainAction: false);
+            var sumMoveHi = analyzer.AnalyzeSpecs(new List<EffectSpec> { freeMoveSpec }, viewR6, 1, 6, vpMoveHi, overflowActionValue: 12.0, outerConsumesMainAction: false);
+            double totMoveLo = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sumMoveLo, vpMoveLo, viewR6, 1, 6, 12.0) +
+                               spatial.EvaluateCandidateSpatialDelta(obsR6, new BotCandidate { Category = "ability_action", EffectSummary = sumMoveLo }, vpMoveLo);
+            double totMoveHi = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(sumMoveHi, vpMoveHi, viewR6, 1, 6, 12.0) +
+                               spatial.EvaluateCandidateSpatialDelta(obsR6, new BotCandidate { Category = "ability_action", EffectSummary = sumMoveHi }, vpMoveHi);
+            Assert(Math.Abs(totMoveHi - totMoveLo) < 1e-6,
+                $"Bonus MoveCity Analyzer+Spatial total must NOT drift with L3 city.move curve (-0.85 vs +0.85): lo={totMoveLo:F4}, hi={totMoveHi:F4}");
+
+            var freeExploreSpec = new EffectSpec
+            {
+                EffectTypeId = ExplorationEffectTypeIds.Explore,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "player", NormalizedValue.CreateInteger(1),
+                    "consumeMainAction", NormalizedValue.CreateBoolean(false))
+            };
+            var freeExploreR6 = analyzer.AnalyzeSpecs(new List<EffectSpec> { freeExploreSpec }, viewR6, 1, 6, vpR6,
+                overflowActionValue: 12.0, outerConsumesMainAction: false);
+            Assert(freeExploreR6.ExtraActionCount == 1,
+                $"Free Explore at R6 with reachable unrevealed tiles must enter ExtraActionCount=1, got {freeExploreR6.ExtraActionCount}");
+
+            // 排除边界守恒：放置 / 调度 / 升企 / 企特 均不计入 ExtraActionCount
+            var nonMainSpecs = new List<EffectSpec>
+            {
+                new EffectSpec
+                {
+                    EffectTypeId = InfluenceEffectTypeIds.PlaceInfluence,
+                    NormalizedArguments = ItemTransferEffectExecutor.Object("player", NormalizedValue.CreateInteger(1), "count", NormalizedValue.CreateInteger(1))
+                },
+                new EffectSpec
+                {
+                    EffectTypeId = InfluenceEffectTypeIds.MoveInfluence,
+                    NormalizedArguments = ItemTransferEffectExecutor.Object("player", NormalizedValue.CreateInteger(1), "count", NormalizedValue.CreateInteger(1))
+                },
+                new EffectSpec
+                {
+                    EffectTypeId = LuaDomainEffectTypeIds.UpgradeEnterprise,
+                    NormalizedArguments = ItemTransferEffectExecutor.Object("levels", NormalizedValue.CreateInteger(1))
+                },
+                new EffectSpec
+                {
+                    EffectTypeId = LuaDomainEffectTypeIds.ActivateEnterpriseSpecial,
+                    NormalizedArguments = ItemTransferEffectExecutor.Object("player", NormalizedValue.CreateInteger(1))
+                }
+            };
+            var nonMainSum = analyzer.AnalyzeSpecs(nonMainSpecs, viewR6, 1, 6, vpR6,
+                ignoreCurrentAffordability: true, overflowActionValue: 12.0, outerConsumesMainAction: false);
+            Assert(nonMainSum.ExtraActionCount == 0,
+                $"Deploy/Dispatch/EnterpriseUpgrade/EnterpriseSpecial must NOT add ExtraActionCount, got {nonMainSum.ExtraActionCount}");
+
+            // 4) 7c 双向精确对齐 + SpecialActionPriorityMult=0.25 剥离内嵌主行动本体 + 'special' 允许池
+            var tacExtreme = new TacticalDecisionService(mapQuery, extremeProf, new TacticalScoringOptions
+            {
+                EnableLocalSpatialEval = false,
+                EnableOneStepStyleEval = false,
+                EnableStrategicBonus = false,
+                EnableRelationBonus = false
+            });
+            var scEnt = new StrategicContext { SeatPlayerId = 1, RouteStance = StrategicRouteStance.RedZone };
+            var baseBuildR6 = new BotCandidate
+            {
+                CandidateId = "m:build_r6",
+                Category = "build_facility",
+                CommandKind = GameCommandKind.BuildFacility,
+                EffectSummary = new CandidateEffectSummary { ConsumesMainAction = true, SelfDelta = new AssetDelta { Score = 2 } }
+            };
+            var commSummaryR6 = new CandidateEffectSummary
+            {
+                ConsumesMainAction = true,
+                IncludesWholeActionBudget = true,
+                SelfDelta = new AssetDelta { Originium = 1, MainActionCount = 1 },
+                AllowedWrappedMainActions = new List<string> { "build", "explore", "move_city", "deploy", "dispatch" }
+            };
+            var boundVpR6 = tacExtreme.ResolveProfileForObservation(obsR6, scEnt);
+            double rawCommR6 = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(commSummaryR6, boundVpR6, viewR6, 1, 6, 10.0);
+            double scalableR6 = Math.Max(0.0, rawCommR6 - boundVpR6.GetEffectValue("action.main", 6));
+            commSummaryR6.MechanismScoreBonus += (0.25 - 1.0) * scalableR6;
+            var commCandR6 = new BotCandidate
+            {
+                CandidateId = "s:core_comm_r6",
+                Category = "ability_action",
+                CommandKind = GameCommandKind.UseSpecialAction,
+                EffectSummary = commSummaryR6
+            };
+            var decR6 = tacExtreme.SelectDecision(obsR6, new[] { baseBuildR6, commCandR6 }, scEnt, null, null, new Random(1));
+            var baseScoreR6 = tacExtreme.ScoreCandidate(obsR6, baseBuildR6, scEnt, null, null);
+            Assert(decR6.SelectedCandidateId == "s:core_comm_r6" &&
+                   decR6.Breakdown.FinalScore > baseScoreR6.FinalScore + 0.25,
+                $"R6 (action.main=-1.0, act_m=0.25) composite core_commercial_area must strictly dominate base build: sel={decR6.SelectedCandidateId}, comm={decR6.Breakdown.FinalScore:F3}, base={baseScoreR6.FinalScore:F3}");
+
+            // R7 反向对齐测试：action.main 曲线 +0.65 (=33.0)，但场上最好允许基础主行动仅值 ~12 分，7c 必须向下对齐而非虚高在 33+ 分
+            var viewR7 = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(viewR6));
+            viewR7.Round = 7;
+            var obsR7 = new BotObservation { View = viewR7, SeatPlayerId = 1, Round = 7, MaxRounds = 8, Self = viewR7.Players[0] };
+            var weakMainR7 = new BotCandidate
+            {
+                CandidateId = "m:weak_explore_r7",
+                Category = "explore_location",
+                CommandKind = GameCommandKind.ExploreLocation,
+                EffectSummary = new CandidateEffectSummary { ConsumesMainAction = true, SelfDelta = new AssetDelta { Score = 1 } }
+            };
+            var strongNonCompR7 = new BotCandidate
+            {
+                CandidateId = "s:strong_non_composite_r7",
+                Category = "ability_action",
+                CommandKind = GameCommandKind.UseSpecialAction,
+                EffectSummary = new CandidateEffectSummary { ConsumesMainAction = true, SelfDelta = new AssetDelta { Score = 2 } }
+            };
+            var restrictedWrappedR7 = new BotCandidate
+            {
+                CandidateId = "s:wrapped_only_explore_r7",
+                Category = "ability_action",
+                CommandKind = GameCommandKind.UseSpecialAction,
+                EffectSummary = new CandidateEffectSummary
+                {
+                    ConsumesMainAction = true,
+                    IncludesWholeActionBudget = true,
+                    SelfDelta = new AssetDelta { GoldVoucher = 1, MainActionCount = 1 },
+                    AllowedWrappedMainActions = new List<string> { "explore" }
+                }
+            };
+            var decR7 = tacExtreme.SelectDecision(obsR7, new[] { weakMainR7, strongNonCompR7, restrictedWrappedR7 }, scEnt, null, null, new Random(1));
+            Assert(decR7.SelectedCandidateId == "s:strong_non_composite_r7",
+                $"R7 (action.main=+0.65=33.0) bidirectional 7c must align restricted wrapped main down to weak explore (~12) so 2-VP strong special (~24) wins: sel={decR7.SelectedCandidateId}, score={decR7.Breakdown.FinalScore:F3}");
+
+            // 允许 'special'（如 GrantMainActions 无限制）时，bestAllowedGross 必须纳入非复合特殊行动（24 分）+ 自身增量超越单做该特殊行动
+            var unrestrictedGrantR6 = new BotCandidate
+            {
+                CandidateId = "s:unrestricted_grant_r6",
+                Category = "ability_action",
+                CommandKind = GameCommandKind.UseSpecialAction,
+                EffectSummary = new CandidateEffectSummary
+                {
+                    ConsumesMainAction = true,
+                    IncludesWholeActionBudget = true,
+                    SelfDelta = new AssetDelta { Score = 1, MainActionCount = 1 }
+                }
+            };
+            var decUnres = tacExtreme.SelectDecision(obsR6, new[] { weakMainR7, strongNonCompR7, unrestrictedGrantR6 }, scEnt, null, null, new Random(1));
+            Assert(decUnres.SelectedCandidateId == "s:unrestricted_grant_r6",
+                $"Unrestricted wrapped main action must include non-composite 'special' in bestAllowedGross: sel={decUnres.SelectedCandidateId}");
+
+            // 5) 即时主行动子交互入口（MainActionEntrySelectionInteraction）真实盘面估值：
+            //    总资源 >= 4（模拟刚领完核心商业区 4 金券），但买不起任何设施时 build 必须评为不可达（<=-20），
+            //    且在红区边 C-03 有未探索红区邻格 G-03 + 充足源石碎时，必须选高价值 explore / move_city，绝不被旧硬编码 build=14 / deploy=12 劫持
+            string redBorderCity = "C-03";
+            var liveView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            liveView.Round = 4;
+            liveView.Phase = GamePhase.ActionRound1;
+            liveView.CurrentPlayerId = 1;
+            var viewP1 = liveView.Players.Single(p => p.PlayerId == 1);
+            viewP1.CityLocationId = redBorderCity;
+            viewP1.InfluenceSupply = 6;
+            // 仅给 3 源石碎 + 1 金券（合计 4 资源 >= 2，旧逻辑必触发 build=14.0，但实际买不起任何金券/多资源设施，却足够免费探索邻近红区格 G-03 或付 2 碎移城！）
+            viewP1.Resources = new ResourceSet { GoldVoucher = 1, OriginiumShard = 3, Originium = 0, Iron = 0, PureOriginium = 0 };
+            if (liveView.ItemZones?.Items != null)
+            {
+                // 清空投影实体资源，确保投影 ClientState 与 Resources 严格一致
+                liveView.ItemZones.Items.RemoveAll(it => it != null && it.TypeId != null && it.TypeId.IndexOf("resource", StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            liveView.Map.ResourceTokens.Clear();
+            liveView.Decks.EventDeckGreenCount = 6;
+            liveView.Decks.EventDeckYellowCount = 6;
+            liveView.Decks.EventDeckRedCount = 6;
+            liveView.StateRevision += 10;
+            liveView.Interactions.Clear();
+            var immReq = new InteractionView
+            {
+                InteractionId = "int_imm_main_entry",
+                Kind = LuaDomainEffectTypeIds.MainActionEntrySelectionInteraction,
+                AnsweringPlayerId = 1,
+                Status = "open",
+                AnswerSchema = "candidate_id",
+                MinSelections = 1,
+                MaxSelections = 1,
+                AllowDecline = true,
+                CandidateIds = new List<string> { "deploy", "dispatch", "explore", "move_city", "build" },
+                PromptParameters = ItemTransferEffectExecutor.Object(
+                    "allowedActionTypes", NormalizedValue.CreateArray(new List<NormalizedValue>
+                    {
+                        NormalizedValue.CreateString("deploy"),
+                        NormalizedValue.CreateString("dispatch"),
+                        NormalizedValue.CreateString("explore"),
+                        NormalizedValue.CreateString("move_city"),
+                        NormalizedValue.CreateString("build")
+                    }))
+            };
+            liveView.Interactions.Add(immReq);
+            var adapter = new BotCandidateAdapter(mapQuery, session.ActiveCatalog.ContentDefinitions, session.ActiveCatalog.TextCatalog, session.EffectRegistry);
+            var entryObs = BotObservationBuilder.Build(liveView, 1);
+            entryObs.PublicDefinitions = session.ActiveCatalog.ContentDefinitions;
+            if (entryObs.OpenRequests.Count == 0) entryObs.OpenRequests.Add(immReq);
+            var entrySc = new StrategicContext
+            {
+                SeatPlayerId = 1,
+                RouteStance = StrategicRouteStance.RedZone,
+                OverflowAction = new OverflowActionPlan { MarginalActionValue = 13.0, LostActionValue = 14.04 }
+            };
+            var entryPol = (TacticalDecisionService)Program.CreatePolicy("hard", mapQuery);
+            var entryVp = entryPol.ResolveProfileForObservation(entryObs, entrySc);
+            var entryCands = adapter.EnumerateCandidates(entryObs, strategicContext: entrySc, valueProfileService: entryVp);
+            var buildEntryCand = entryCands.Single(c => c.CandidateId == "immediate_main_action:build");
+            var deployEntryCand = entryCands.Single(c => c.CandidateId == "immediate_main_action:deploy");
+            var entryDec = entryPol.SelectDecision(entryObs, entryCands, entrySc, null, null, new Random(1));
+            Assert(buildEntryCand.EffectSummary.MechanismScoreBonus <= -20.0,
+                $"Unaffordable build inside MainActionEntrySelectionInteraction must score <= -20 (not hardcoded 14.0), got {buildEntryCand.EffectSummary.MechanismScoreBonus:F2}");
+            Assert((entryDec.SelectedCandidateId == "immediate_main_action:move_city" || entryDec.SelectedCandidateId == "immediate_main_action:explore") &&
+                   entryDec.Breakdown.FinalScore > deployEntryCand.EffectSummary.MechanismScoreBonus + 1.0,
+                $"Immediate main action entry at RedZone border must pick move_city/explore over deploy (no hardcoded deploy=12 hijack): sel={entryDec.SelectedCandidateId}, score={entryDec.Breakdown.FinalScore:F2}, deploy={deployEntryCand.EffectSummary.MechanismScoreBonus:F2}");
+
+            // 6) R2 在 C-02 (dRed=2) 且场上仅剩唯一进红区咽喉格 C-03 (dRed=1) 未被探索时：
+            //    MainActionEntrySelectionInteraction 中 explore 必须计入红区咽喉路径亏动惩罚，得分严格低于合法 move_city
+            var chokeView = JsonConvert.DeserializeObject<GameStateView>(JsonConvert.SerializeObject(liveView));
+            chokeView.Round = 2;
+            chokeView.StateRevision += 10;
+            var chokeP1 = chokeView.Players.Single(p => p.PlayerId == 1);
+            chokeP1.CityLocationId = "C-02";
+            chokeP1.InfluenceSupply = 6;
+            chokeP1.Resources = new ResourceSet { GoldVoucher = 0, OriginiumShard = 3 };
+            if (chokeView.Players.Count >= 2)
+                chokeView.Players[1].CityLocationId = "A-01";
+            chokeView.Map.ResourceTokens.Clear();
+            foreach (var loc in mapQuery.Map.Locations)
+            {
+                if (loc == null || string.Equals(loc.LocationId, "C-03", StringComparison.Ordinal))
+                    continue;
+                chokeView.Map.ResourceTokens.Add(new ResourceTokenView
+                {
+                    LocationId = loc.LocationId,
+                    ResourceType = ResourceType.Originium,
+                    Amount = 2
+                });
+            }
+            var chokeObs = BotObservationBuilder.Build(chokeView, 1);
+            chokeObs.PublicDefinitions = session.ActiveCatalog.ContentDefinitions;
+            if (chokeObs.OpenRequests.Count == 0) chokeObs.OpenRequests.Add(immReq);
+            var chokeSc = new StrategicContext
+            {
+                SeatPlayerId = 1,
+                RouteStance = StrategicRouteStance.RedZone,
+                OverflowAction = new OverflowActionPlan { MarginalActionValue = 16.0, LostActionValue = 17.28 }
+            };
+            // 故意传入未叠加路线姿态的基础 ValueProfileService，同时验证自动补齐 RedZoneOverlay 后路径亏动必生效
+            var chokeCands = adapter.EnumerateCandidates(chokeObs, strategicContext: chokeSc, valueProfileService: new ValueProfileService());
+            var chokeExpCand = chokeCands.Single(c => c.CandidateId == "immediate_main_action:explore");
+            var chokeMoveCand = chokeCands.Single(c => c.CandidateId == "immediate_main_action:move_city");
+            Assert(chokeMoveCand.EffectSummary.MechanismScoreBonus > chokeExpCand.EffectSummary.MechanismScoreBonus + 1.0,
+                $"R2 at C-02 with only RedZone choke C-03 unrevealed must penalize explore below move_city: move={chokeMoveCand.EffectSummary.MechanismScoreBonus:F2}, explore={chokeExpCand.EffectSummary.MechanismScoreBonus:F2}");
+
+            // 7) DIY MainActionDeploy / MainActionDispatch 边界：
+            //    外层不耗主行动时不落入 action.main 曲线；外层耗 1 动时正确占用外层槽，使同效果后续 Build 正常获得 ExtraActionCount=1
+            var diyDeploySpec = new EffectSpec
+            {
+                EffectTypeId = LuaDomainEffectTypeIds.MainActionDeploy,
+                NormalizedArguments = ItemTransferEffectExecutor.Object("player", NormalizedValue.CreateInteger(1))
+            };
+            var diyFreeDeploySum = analyzer.AnalyzeSpecs(new List<EffectSpec> { diyDeploySpec }, viewR6, 1, 6, vpR6,
+                overflowActionValue: 13.0, outerConsumesMainAction: false);
+            Assert(diyFreeDeploySum.ExtraActionCount == 0 &&
+                   diyFreeDeploySum.SelfDelta.MainActionCount == 0 &&
+                   !diyFreeDeploySum.IncludesWholeActionBudget &&
+                   diyFreeDeploySum.SelfDelta.PlaceInfluenceCount == 1,
+                $"Free MainActionDeploy must map to PlaceInfluenceCount=1 (not action.main curve or ExtraActionCount), got place={diyFreeDeploySum.SelfDelta.PlaceInfluenceCount}, main={diyFreeDeploySum.SelfDelta.MainActionCount}, extra={diyFreeDeploySum.ExtraActionCount}");
+
+            var diyBuildAfterDeploy = new List<EffectSpec>
+            {
+                diyDeploySpec,
+                new EffectSpec
+                {
+                    EffectTypeId = FacilityEntryEffectTypeIds.Build,
+                    NormalizedArguments = ItemTransferEffectExecutor.Object(
+                        "player", NormalizedValue.CreateInteger(1),
+                        "paymentMode", NormalizedValue.CreateString("free"),
+                        "consumeMainAction", NormalizedValue.CreateBoolean(false))
+                }
+            };
+            var diyComboSum = analyzer.AnalyzeSpecs(diyBuildAfterDeploy, viewR6, 1, 6, vpR6,
+                ignoreCurrentAffordability: true, overflowActionValue: 13.0, outerConsumesMainAction: true);
+            Assert(diyComboSum.ExtraActionCount == 1 && diyComboSum.SelfDelta.PlaceInfluenceCount == 1 && diyComboSum.SelfDelta.BuildFacilityCount == 1,
+                $"Outer 1-main-action (MainActionDeploy + Build) must consume outer slot on Deploy so subsequent Build gets ExtraActionCount=1, got extra={diyComboSum.ExtraActionCount}");
+        }
+
+        private static void TestRegZeroMainActionWaiverAndRhineLabDepartmentValuation()
+        {
+            HeadlessMatchSession session = null;
+            for (int trySeed = 20261221; trySeed < 20261260; trySeed++)
+            {
+                var candidateSession = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+                {
+                    ContentRoot = Path.GetFullPath("Assets/StreamingAssets/Content/core"),
+                    RuleModeId = "standard",
+                    EnabledExpansionIds = new List<string> { "core", "enterprise" },
+                    PlayerCount = 4,
+                    GameId = "reg15-rhine-and-zero-action-" + trySeed,
+                    ExplicitSeed = trySeed
+                });
+                var coordTry = new BotSeatCoordinator(
+                    candidateSession.MapQuery,
+                    candidateSession.ActiveCatalog.ContentDefinitions,
+                    candidateSession.ActiveCatalog.TextCatalog,
+                    candidateSession.EffectRegistry);
+                for (int pid = 1; pid <= 4; pid++)
+                {
+                    coordTry.RegisterBotSeat(pid, Program.CreatePolicy("hard", candidateSession.MapQuery), trySeed * 31 + pid, candidateSession.Session.State.GameId);
+                }
+
+                int safety = 0;
+                while (safety++ < 220)
+                {
+                    var st = candidateSession.Session.State;
+                    if ((st.Phase == GamePhase.ActionRound1 || st.Phase == GamePhase.ActionRound2) &&
+                        string.IsNullOrEmpty(st.EffectRuntime?.ActiveSettlementWindowId) &&
+                        !st.HasOpenActionableInteraction())
+                    {
+                        break;
+                    }
+                    bool stepped = false;
+                    for (int pid = 1; pid <= 4; pid++)
+                    {
+                        if (coordTry.TryStepSingleSeat(candidateSession.Session, pid, out _, out _))
+                        {
+                            stepped = true;
+                            break;
+                        }
+                    }
+                    if (!stepped) break;
+                }
+
+                var checkView = candidateSession.Session.ProjectFor(GameStateViewer.Player(1));
+                bool hasPublicRhine = Enumerable.Range(1, 4).Any(pid =>
+                    EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(
+                        candidateSession.Session.ProjectFor(GameStateViewer.Player(pid)), pid)
+                    .Any(e => e.DefId == "enterprise.rhine_lab"));
+                if (hasPublicRhine &&
+                    (candidateSession.Session.State.Phase == GamePhase.ActionRound1 ||
+                     candidateSession.Session.State.Phase == GamePhase.ActionRound2))
+                {
+                    session = candidateSession;
+                    break;
+                }
+            }
+            Assert(session != null, "REG15 failed to find a 4P enterprise match seed with public enterprise.rhine_lab");
+
+            var liveState = session.Session.State;
+            int activePid = liveState.CurrentPlayerId;
+            Assert(activePid >= 1 && activePid <= 4, $"Expected active player in [1..4], got {activePid}");
+
+            // 1) 正常有合法主要行动时，未执行主要行动前提交 EndAction 必须照常被拒绝
+            var prematureEnd = session.Session.Submit(new GameCommand { PlayerId = activePid, Kind = GameCommandKind.EndAction });
+            Assert(!prematureEnd.Succeeded && prematureEnd.Validation?.ErrorCode == CommandErrorCode.InvalidTarget,
+                $"EndAction before main action when legal main actions exist must be rejected, got Succeeded={prematureEnd.Succeeded}, Code={prematureEnd.Validation?.ErrorCode}");
+
+            // 2) 莱茵生命企业特效与科室估值回归（基于真实对局投影验证）
+            int rhineHolderPid = Enumerable.Range(1, 4).First(pid =>
+                EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(
+                    session.Session.ProjectFor(GameStateViewer.Player(pid)), pid)
+                .Any(e => e.DefId == "enterprise.rhine_lab"));
+            var viewForRhine = session.Session.ProjectFor(GameStateViewer.Player(rhineHolderPid));
+            var rhineSeat = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(viewForRhine, rhineHolderPid)
+                .First(e => e.DefId == "enterprise.rhine_lab");
+            string rhineItemId = rhineSeat.ItemId;
+
+            var profile = ValueProfileFactory.ComposeEffectiveProfile(
+                ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: true);
+            var vp = new ValueProfileService(profile);
+            var analyzer = new EffectSpecValuationAnalyzer(session.MapQuery);
+            var adapter = new BotCandidateAdapter(
+                session.MapQuery,
+                session.ActiveCatalog.ContentDefinitions,
+                session.ActiveCatalog.TextCatalog,
+                session.EffectRegistry);
+
+            // 2a) 结构科 5 级（ChangeEnterpriseLevel levelDelta=-1, resolveArrivalReward=true）在有 3 源石碎时必须正确结算 4 级到达奖励（3 碎换 1 至纯），不得归零
+            viewForRhine.Round = 6;
+            var selfView = viewForRhine.Players.Single(p => p.PlayerId == rhineHolderPid);
+            selfView.Resources = new ResourceSet { GoldVoucher = 4, Originium = 4, OriginiumShard = 4, Iron = 2, PureOriginium = 1 };
+            if (viewForRhine.ItemZones?.Items != null)
+            {
+                viewForRhine.ItemZones.Items.RemoveAll(it => it != null && it.TypeId != null && it.TypeId.IndexOf("resource", StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            var previewForRhine = GameStateViewProjector.ToClientState(viewForRhine);
+            if (previewForRhine.EffectRuntime == null) previewForRhine.EffectRuntime = new EffectRuntimeState();
+
+            Assert(session.EffectRegistry.TryPreviewEnterpriseAbilitySpecs(
+                       previewForRhine, rhineHolderPid, rhineItemId, "enterprise.department.structural.level_5.reward", out var structL5Specs) &&
+                   structL5Specs != null && structL5Specs.Count > 0,
+                "Failed to preview structural.level_5.reward specs");
+            var structL5Sum = analyzer.AnalyzeSpecs(
+                structL5Specs, viewForRhine, rhineHolderPid, 6, vp,
+                sourceCategory: "enterprise.department",
+                sourceDefinitionId: "enterprise.department.structural.level_5.reward",
+                effectRegistry: session.EffectRegistry,
+                previewState: previewForRhine,
+                ignoreCurrentAffordability: false,
+                preserveDirectConditionNetValue: false,
+                overflowActionValue: 12.0);
+            double structL5Val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(structL5Sum, vp, viewForRhine, rhineHolderPid, 6, 12.0);
+            Assert(structL5Sum.SelfDelta.PureOriginium == 1 && structL5Sum.SelfDelta.OriginiumShard == -3 && structL5Val > 2.5,
+                $"Structural L5 (-1 level + resolve L4 arrival) must resolve 3 Shard -> +1 Pure (val>2.5), got Pure={structL5Sum.SelfDelta.PureOriginium}, Shard={structL5Sum.SelfDelta.OriginiumShard}, val={structL5Val:F2}");
+
+            // 定位真实盘面上的莱茵合作标记与 3 张科室板
+            string localCoopId = "cooperation_" + rhineHolderPid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var coopZone = viewForRhine.ItemZones.Zones.First(z =>
+                z?.Zone != null && z.Zone.ParentId == rhineItemId && z.Zone.LocalZoneId == localCoopId);
+            var rhineMarker = viewForRhine.ItemZones.Items.First(i => i != null && i.ZoneId == coopZone.Zone.ZoneId);
+            var deptSlotZone = viewForRhine.ItemZones.Zones.First(z =>
+                z?.Zone != null && z.Zone.ParentId == rhineItemId && z.Zone.LocalZoneId == "active_department");
+            var deptPoolZone = viewForRhine.ItemZones.Zones.First(z =>
+                z?.Zone != null && z.Zone.LocalZoneId == "departments");
+            var deptDefItem = viewForRhine.ItemZones.Items.First(i => i != null && i.DefinitionId == "enterprise.department.defense");
+            var deptEngItem = viewForRhine.ItemZones.Items.First(i => i != null && i.DefinitionId == "enterprise.department.engineering");
+            var deptStrItem = viewForRhine.ItemZones.Items.First(i => i != null && i.DefinitionId == "enterprise.department.structural");
+
+            var swSpec = new EffectSpec
+            {
+                EffectTypeId = LuaDomainEffectTypeIds.SwitchDepartment,
+                NormalizedArguments = ItemTransferEffectExecutor.Object(
+                    "apiVersion", NormalizedValue.CreateInteger(1),
+                    "player", NormalizedValue.CreateString(rhineHolderPid.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                    "enterpriseItemId", NormalizedValue.CreateString(rhineItemId))
+            };
+
+            // 2b) L1（轮次 R7）：1 级切换无即时奖励，不得虚报 3.7~6.0 固定正分误导空转
+            rhineMarker.SlotId = "level_1";
+            deptDefItem.ZoneId = deptSlotZone.Zone.ZoneId;
+            deptEngItem.ZoneId = deptPoolZone.Zone.ZoneId;
+            deptStrItem.ZoneId = deptPoolZone.Zone.ZoneId;
+            viewForRhine.Round = 7;
+            viewForRhine.StateRevision += 1;
+            var previewL1 = GameStateViewProjector.ToClientState(viewForRhine);
+            if (previewL1.EffectRuntime == null) previewL1.EffectRuntime = new EffectRuntimeState();
+            var swL1Sum = analyzer.AnalyzeSpecs(new List<EffectSpec> { swSpec }, viewForRhine, rhineHolderPid, 7, vp,
+                effectRegistry: session.EffectRegistry, previewState: previewL1, ignoreCurrentAffordability: false, overflowActionValue: 12.0);
+            double swL1Val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(swL1Sum, vp, viewForRhine, rhineHolderPid, 7, 12.0);
+            Assert(swL1Val <= 0.05, $"Rhine Lab L1 SwitchDepartment at R7 must give ~0 immediate value (no arrival reward at L1), got {swL1Val:F2}");
+
+            // 2c) L4 真实可付性穿透校验：
+            //     仅 2 金 + 4 源石 + 1 碎时，扣完工程科 4 级前置 3 源石后买不起任何供应区设施（且不足结构科 3 碎），必须拒绝空亏 3 源石（val ~ 0）；
+            //     当补足 18 金 + 4 源石（足以在付 3 源石后买下供应区高分设施，而 1 碎仍付不起结构科 4 级）时，必须精准激活工程科 4 级额外建设（val > 8, BuildFacilityCount == 1）
+            rhineMarker.SlotId = "level_4";
+            viewForRhine.Round = 6;
+            viewForRhine.StateRevision += 1;
+            selfView.Resources = new ResourceSet { GoldVoucher = 2, Originium = 4, OriginiumShard = 1, Iron = 0, PureOriginium = 0 };
+            var previewL4Broke = GameStateViewProjector.ToClientState(viewForRhine);
+            if (previewL4Broke.EffectRuntime == null) previewL4Broke.EffectRuntime = new EffectRuntimeState();
+            var swL4BrokeSum = analyzer.AnalyzeSpecs(new List<EffectSpec> { swSpec }, viewForRhine, rhineHolderPid, 6, vp,
+                effectRegistry: session.EffectRegistry, previewState: previewL4Broke, ignoreCurrentAffordability: false, overflowActionValue: 12.0);
+            double swL4BrokeVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(swL4BrokeSum, vp, viewForRhine, rhineHolderPid, 6, 12.0);
+            Assert(swL4BrokeVal <= 0.5 && swL4BrokeSum.SelfDelta.BuildFacilityCount == 0,
+                $"Rhine Lab L4 SwitchDepartment when unable to afford any facility after paying 3 Ori must NOT bait empty switch, got val={swL4BrokeVal:F2}");
+
+            viewForRhine.StateRevision += 1;
+            selfView.Resources = new ResourceSet { GoldVoucher = 18, Originium = 4, OriginiumShard = 1, Iron = 0, PureOriginium = 0 };
+            var previewL4 = GameStateViewProjector.ToClientState(viewForRhine);
+            if (previewL4.EffectRuntime == null) previewL4.EffectRuntime = new EffectRuntimeState();
+            var swL4Sum = analyzer.AnalyzeSpecs(new List<EffectSpec> { swSpec }, viewForRhine, rhineHolderPid, 6, vp,
+                effectRegistry: session.EffectRegistry, previewState: previewL4, ignoreCurrentAffordability: false, overflowActionValue: 12.0);
+            double swL4Val = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(swL4Sum, vp, viewForRhine, rhineHolderPid, 6, 12.0);
+            Assert(swL4Val > 8.0 && swL4Sum.SelfDelta.BuildFacilityCount == 1 && swL4Sum.SelfDelta.Originium <= -3,
+                $"Rhine Lab L4 SwitchDepartment with 18 Gold + 4 Originium must resolve Engineering L4 bonus build (val>8, build=1, ori<=-3), got val={swL4Val:F2}, build={swL4Sum.SelfDelta.BuildFacilityCount}, ori={swL4Sum.SelfDelta.Originium}");
+
+            // 2d) L5（enterprise.department 实战选科室交互：仅有 2 金券 + 1 至纯源石时，防卫科 5 级 25 金不可付，必须精准选工程科 5 级 1 至纯免费建 <=23 金大房）
+            rhineMarker.SlotId = "level_5";
+            deptDefItem.ZoneId = deptPoolZone.Zone.ZoneId;
+            deptEngItem.ZoneId = deptPoolZone.Zone.ZoneId;
+            deptStrItem.ZoneId = deptSlotZone.Zone.ZoneId;
+            viewForRhine.Round = 7;
+            viewForRhine.StateRevision += 1;
+            selfView.Resources = new ResourceSet { GoldVoucher = 2, Originium = 0, OriginiumShard = 0, Iron = 0, PureOriginium = 1 };
+            viewForRhine.Interactions.Clear();
+            var deptReq = new InteractionView
+            {
+                InteractionId = "reg15_dept_switch_l5",
+                Kind = "enterprise.department",
+                AnsweringPlayerId = rhineHolderPid,
+                Status = "open",
+                AnswerSchema = "candidate_id",
+                MinSelections = 1,
+                MaxSelections = 1,
+                AllowDecline = false,
+                StateRevision = viewForRhine.StateRevision,
+                CandidateIds = new List<string> { deptDefItem.ItemId, deptEngItem.ItemId }
+            };
+            viewForRhine.Interactions.Add(deptReq);
+            var deptObs = BotObservationBuilder.Build(viewForRhine, rhineHolderPid);
+            deptObs.PublicDefinitions = session.ActiveCatalog.ContentDefinitions;
+            if (deptObs.OpenRequests.Count == 0) deptObs.OpenRequests.Add(deptReq);
+            var deptCands = adapter.EnumerateCandidates(deptObs, valueProfileService: vp);
+            var defCand = deptCands.Single(c => c.OptionIds.Contains(deptDefItem.ItemId));
+            var engCand = deptCands.Single(c => c.OptionIds.Contains(deptEngItem.ItemId));
+            Assert(engCand.EffectSummary.MechanismScoreBonus > defCand.EffectSummary.MechanismScoreBonus + 5.0,
+                $"At L5 with 2 Gold & 1 Pure, enterprise.department must strongly prefer affordable Engineering L5 over unaffordable Defense L5: eng={engCand.EffectSummary.MechanismScoreBonus:F2}, def={defCand.EffectSummary.MechanismScoreBonus:F2}");
+
+            // 3) 极端零可执行主要行动盘面边界回归（对应 Gen061 Seed 78613407 R8 ActionRound2）：
+            //    通过实体区域（ItemZones）封死当前玩家全部 6 类主要行动，验证 EndAction 合法放弃不可执行预算推进而非死锁
+            var boxedPlayer = liveState.FindPlayer(activePid);
+            boxedPlayer.HasMovedCityThisRound = true;
+            boxedPlayer.Resources = new ResourceSet { GoldVoucher = 0, Originium = 0, OriginiumShard = 0, Iron = 0, PureOriginium = 0 };
+            if (liveState.ItemZones?.Items != null)
+            {
+                string retiredZoneId = liveState.ItemZones.Zones
+                    .First(z => z != null && !string.IsNullOrEmpty(z.ZoneId) &&
+                                (z.LocalZoneId == "public_retired" ||
+                                 z.LocalZoneId == "secret_retired" ||
+                                 z.ZoneId.IndexOf("retired", StringComparison.OrdinalIgnoreCase) >= 0))
+                    .ZoneId;
+
+                // 将当前玩家供应区标记、已宣告样式标记、手牌/盖牌及资源实体退回真实游戏盒区域，确保无部署供应与无特殊行动
+                var activeOwnedZones = new HashSet<string>(
+                    liveState.ItemZones.Zones
+                        .Where(z => z != null && z.OwnerPlayerId == activePid &&
+                                    z.LocalZoneId != "city_board" &&
+                                    !z.LocalZoneId.StartsWith("cooperation_", StringComparison.Ordinal))
+                        .Select(z => z.ZoneId),
+                    StringComparer.Ordinal);
+                foreach (var it in liveState.ItemZones.Items)
+                {
+                    if (it == null || it.TypeId == "core.mobile_city") continue;
+                    if (activeOwnedZones.Contains(it.ZoneId))
+                    {
+                        it.ZoneId = retiredZoneId;
+                        it.SlotId = string.Empty;
+                    }
+                }
+
+                // 将当前玩家在地图上的影响力标记也收回真实游戏盒区域（0 供应 + 0 场上己方标记 => 部署与调度均无合法目标），并清空绿/黄/红事件牌堆（无未探索事件牌可探）
+                var mapInfZoneIds = new HashSet<string>(
+                    liveState.ItemZones.Zones.Where(z => z != null && z.TemplateId == "core.zone.influence_slots").Select(z => z.ZoneId),
+                    StringComparer.Ordinal);
+                var eventDeckZoneIds = new HashSet<string>(
+                    liveState.ItemZones.Zones.Where(z => z != null && z.LocalZoneId != null && z.LocalZoneId.StartsWith("event_deck_", StringComparison.Ordinal)).Select(z => z.ZoneId),
+                    StringComparer.Ordinal);
+                foreach (var it in liveState.ItemZones.Items)
+                {
+                    if (it == null) continue;
+                    if (mapInfZoneIds.Contains(it.ZoneId) && it.OwnerSubject?.PlayerId == activePid)
+                    {
+                        it.ZoneId = retiredZoneId;
+                        it.SlotId = string.Empty;
+                    }
+                    else if (eventDeckZoneIds.Contains(it.ZoneId))
+                    {
+                        it.ZoneId = retiredZoneId;
+                        it.SlotId = string.Empty;
+                    }
+                }
+            }
+
+            var boxedEnd = session.Session.Submit(new GameCommand { PlayerId = activePid, Kind = GameCommandKind.EndAction });
+            Assert(boxedEnd.Succeeded,
+                $"When all 6 main action types have 0 executable targets on live board, EndAction must forfeit budget and advance instead of deadlocking: {boxedEnd.Validation?.ErrorCode}:{boxedEnd.Validation?.Reason}");
+        }
+
+        private static void TestRegLargeStyleProtectionAndEndgameGoldCap()
+        {
+            HeadlessMatchSession session = null;
+            for (int seed = 9201; seed < 9320; seed++)
+            {
+                var cand = HeadlessMatchSessionFactory.Create(new HeadlessSimOptions
+                {
+                    ContentRoot = Path.GetFullPath("Assets/StreamingAssets/Content/core"),
+                    RuleModeId = "standard",
+                    EnabledExpansionIds = new List<string> { "core", "enterprise" },
+                    PlayerCount = 4,
+                    GameId = "reg16-style-and-gold-" + seed,
+                    ExplicitSeed = seed
+                });
+                bool hasMama = cand.Session.State.ItemZones?.Items != null &&
+                               cand.Session.State.ItemZones.Items.Any(it => it != null && it.DefinitionId == "enterprise.mama_johns");
+                bool hasFussen = cand.Session.State.ItemZones?.Items != null &&
+                                 cand.Session.State.ItemZones.Items.Any(it => it != null && it.DefinitionId == "enterprise.fussen_bank");
+                if (hasMama && hasFussen)
+                {
+                    session = cand;
+                    break;
+                }
+            }
+            Assert(session != null, "Expected to find a seed with enterprise.mama_johns and enterprise.fussen_bank");
+
+            var defs = session.ActiveCatalog.ContentDefinitions;
+            var vp = new ValueProfileService(ValueProfileFactory.ComposeEffectiveProfile(
+                ValueProfileFactory.CreateDefault(), "enterprise", string.Empty, useRouteOverlay: false));
+            var inspector = new ContentCapabilityInspector(defs, session.EffectRegistry, new EffectSpecValuationAnalyzer(session.MapQuery));
+
+            // 1) 金券换分出口结构化元数据校验：约翰老妈 L4 起解锁 25 金换 3 分；纯产金企业富森银行不得误判为耗金出口
+            var mamaItem = session.Session.State.ItemZones.Items.First(it => it != null && it.DefinitionId == "enterprise.mama_johns");
+            var fussenItem = session.Session.State.ItemZones.Items.First(it => it != null && it.DefinitionId == "enterprise.fussen_bank");
+            var initView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            var mamaFeat = inspector.InspectEnterprise(session.Session.State, initView, 1, 2, mamaItem.ItemId, "enterprise.mama_johns", 1, vp, 10.0, 10.0);
+            var fussenFeat = inspector.InspectEnterprise(session.Session.State, initView, 1, 2, fussenItem.ItemId, "enterprise.fussen_bank", 1, vp, 10.0, 10.0);
+            Assert(mamaFeat.HasGoldToScoreOutlet && mamaFeat.MinGoldOutletLevel == 4 && mamaFeat.MaxSingleGoldOutletCost == 25,
+                $"Mama John's must detect MinGoldOutletLevel=4 and MaxSingleGoldOutletCost=25, got has={mamaFeat.HasGoldToScoreOutlet}, minLv={mamaFeat.MinGoldOutletLevel}, maxGold={mamaFeat.MaxSingleGoldOutletCost}");
+            Assert(!fussenFeat.HasGoldToScoreOutlet,
+                "Pure Gold-producing Fussen Bank must not be misclassified as HasGoldToScoreOutlet");
+
+            // 2) 6 格 II 级大板（源石工业中枢，补主要行动）中轴槽位 [4,7] 防 2 格小板早熟吞噬 + R6 错过窗口自动放行
+            var eval = new OneStepCityStyleEvaluator(defs);
+            string facBlue = defs.Facilities.First(f => string.Equals(f.Color, "blue", StringComparison.OrdinalIgnoreCase)).FacilityId;
+            string facYellow = defs.Facilities.First(f => string.Equals(f.Color, "yellow", StringComparison.OrdinalIgnoreCase)).FacilityId;
+            var styleView = session.Session.ProjectFor(GameStateViewer.Player(1));
+            styleView.Round = 2;
+            styleView.MaxRounds = 8;
+            styleView.Phase = GamePhase.ActionRound1;
+            styleView.Interactions.Clear();
+            styleView.Decks.PublicCityStyleSupplyIds = new List<string>
+            {
+                "city_style_source_stone_industrial_hub",
+                "city_style_material_relay_station"
+            };
+            styleView.Map.Facilities.RemoveAll(f => f.PlayerId == 1);
+            // 槽位 4(蓝) + 槽位 7(黄) 既凑齐 2 格物资中继站，又正好是源石工业中枢在 4x3 面板下唯一的 [1,1]/[2,1] 中轴核心格
+            styleView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facBlue, CityBoardSlotIndex = 4, ContentInstanceId = "reg16-f4" });
+            styleView.Map.Facilities.Add(new FacilityPlacementView { PlayerId = 1, FacilityCardId = facYellow, CityBoardSlotIndex = 7, ContentInstanceId = "reg16-f7" });
+
+            double scoreUnit = vp.GetBaseUnitPrice(AssetValueKind.Score);
+            double slotFriction = TacticalDecisionService.ComputeStyleExclusivitySlotFrictionCost(vp, vp.Profile.FormulaTuning);
+            var engineMap = new Dictionary<string, double>(StringComparer.Ordinal)
+            {
+                ["city_style_source_stone_industrial_hub"] = 10.0
+            };
+
+            // R2（剩余建设充足且 missing=4 <= maxFeasible=6）：吃掉 [4,7] 会令 6 格源石工业中枢几何锁死，机会损失必须压过 2VP 小板直分
+            var r2Excl = eval.EvaluateMutuallyExclusiveStyleChoices(
+                styleView, 1, styleView.Decks.PublicCityStyleSupplyIds, scoreUnit,
+                remainingBuildOpportunities: 8, estimatedSingleBuildNetCost: slotFriction,
+                contentDefs: defs, allowOverlay: false, explicitMatchedSlotsByStyleId: null,
+                firstUnlockEngineBonusesByStyleId: engineMap,
+                maxFeasibleLargeStyleMissing: TacticalDecisionService.GetMaxFeasibleLargeStyleMissingForRound(2));
+            var r2Relay = r2Excl.Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(r2Relay.ImmediateReady &&
+                   r2Relay.ForegoneAlternativeStyleId == "city_style_source_stone_industrial_hub" &&
+                   r2Relay.ForegoneAlternativeValue > r2Relay.DirectScoreValue + 2.0,
+                $"At R2, consuming spine [4,7] for 2-VP relay must incur foregone loss exceeding its 2-VP direct score: direct={r2Relay.DirectScoreValue:F2}, loss={r2Relay.ForegoneAlternativeValue:F2}");
+
+            // R6（missing=4 > maxFeasible=2，大板窗口已过）：源石工业中枢止损归零，物资中继站机会损失归 0 立即变现
+            var r6Excl = eval.EvaluateMutuallyExclusiveStyleChoices(
+                styleView, 1, styleView.Decks.PublicCityStyleSupplyIds, scoreUnit,
+                remainingBuildOpportunities: 5, estimatedSingleBuildNetCost: slotFriction,
+                contentDefs: defs, allowOverlay: false, explicitMatchedSlotsByStyleId: null,
+                firstUnlockEngineBonusesByStyleId: engineMap,
+                maxFeasibleLargeStyleMissing: TacticalDecisionService.GetMaxFeasibleLargeStyleMissingForRound(6));
+            var r6Relay = r6Excl.Single(x => x.StyleId == "city_style_material_relay_station");
+            Assert(r6Relay.ImmediateReady && Math.Abs(r6Relay.ForegoneAlternativeValue) < 1e-6,
+                $"At R6 when 6-cell style still misses 4 cells (> maxFeasible=2), stop-loss must release 2-cell relay with 0 foregone loss, got {r6Relay.ForegoneAlternativeValue:F2}");
+
+            // 3) 末轮（R8）角色牌已打出后，25+ 幽灵金券托底必须撤除，释放余金用于建房
+            var r8View = session.Session.ProjectFor(GameStateViewer.Player(1));
+            r8View.Round = 8;
+            r8View.MaxRounds = 8;
+            r8View.Phase = GamePhase.ActionRound2;
+            var r8Self = r8View.Players.Single(p => p.PlayerId == 1);
+            r8Self.UsedCharacterThisRound = true;
+            r8Self.HasCoveredCharacterCard = false;
+            r8Self.ActedMainActionThisTurn = false;
+            r8Self.RemainingMainActionsThisTurn = 1;
+            r8Self.Resources = new ResourceSet { GoldVoucher = 20, Originium = 2, OriginiumShard = 2, Iron = 2 };
+            var r8Obs = BotObservationBuilder.Build(r8View, 1);
+            var fakeOldConsCtx = new StrategicContext
+            {
+                SeatPlayerId = 1,
+                Consumption = new ConsumptionExpectation
+                {
+                    HasGoldToScoreOutlet = true,
+                    GoldReserveTarget = 28,
+                    ReachableCardFinisherGoldTarget = 0
+                },
+                DynamicBoardEngines = new DynamicBoardEnginePlan()
+            };
+            var snapAfterChar = DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(vp, r8Obs, fakeOldConsCtx, fakeOldConsCtx.DynamicBoardEngines, session.MapQuery);
+            double gold18Val = Math.Abs(snapAfterChar.EvaluateResourceDelta(AssetValueKind.GoldVoucher, -6, vp, 8)) / 6.0;
+            double finisherFloor = Math.Max(0.85, vp.GetBaseUnitPrice(AssetValueKind.GoldVoucher) * (vp.Profile.FormulaTuning?.GoldFinisherReserveFloorRatio ?? 0.90));
+            Assert(gold18Val < finisherFloor - 0.25,
+                $"At R8 AR2 after covered character card is already spent, unbacked 28-Gold reserve must be released (avg unit={gold18Val:F3} < floor={finisherFloor:F3})");
+        }
+
+        private static void TestRegThreeEnterpriseHardStylePresetsAndSaveRoundtrip()
+        {
+            var session = CreateStandardSession(20261230);
+
+            // 1) 三套困难模型预设编译、版本隔离、关系倍率正交不变式（严格保持 1.0x 训练关系权重与动态路线）
+            var bBal = BotDifficultyCatalog.CreateHardPresetBundle(BotHardModelPresetId.Balanced);
+            var bAgg = BotDifficultyCatalog.CreateHardPresetBundle(BotHardModelPresetId.Aggressive);
+            var bFarm = BotDifficultyCatalog.CreateHardPresetBundle(BotHardModelPresetId.Farming);
+
+            Assert(bBal.ValueProfile.ProfileVersion == ValueProfileFactory.EnterpriseBalancedVersion,
+                $"Balanced preset version mismatch: {bBal.ValueProfile.ProfileVersion}");
+            Assert(bAgg.ValueProfile.ProfileVersion == ValueProfileFactory.EnterpriseAggressiveVersion,
+                $"Aggressive preset version mismatch: {bAgg.ValueProfile.ProfileVersion}");
+            Assert(bFarm.ValueProfile.ProfileVersion == ValueProfileFactory.EnterpriseFarmingVersion,
+                $"Farming preset version mismatch: {bFarm.ValueProfile.ProfileVersion}");
+
+            foreach (var b in new[] { bBal, bAgg, bFarm })
+            {
+                Assert(b.ScoringOptions.EnableDynamicRouteStance &&
+                       b.ScoringOptions.FixedRouteStance == StrategicRouteStance.Undecided &&
+                       b.ScoringOptions.EnableRelationBonus &&
+                       Math.Abs((b.ScoringOptions.RelationStyleScale ?? 1.0) - 1.0) < 1e-9 &&
+                       Math.Abs(b.ScoringOptions.RelationLambda - 5.0) < 1e-9 &&
+                       Math.Abs(b.ScoringOptions.Temperature) < 1e-9,
+                    $"Hard preset {b.ValueProfile.ProfileVersion} must preserve 1.0x trained relation scale & auto route stance");
+
+                var composedEnt = ValueProfileFactory.ComposeEffectiveProfile(b.ValueProfile, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: false);
+                double effLambda = BotConfigResolver.ResolveEffectiveRelationLambda(composedEnt, b.ScoringOptions);
+                Assert(Math.Abs(effLambda - composedEnt.FormulaTuning.RelationLambda) < 1e-9,
+                    $"Effective RelationLambda must equal trained FormulaTuning.RelationLambda ({composedEnt.FormulaTuning.RelationLambda}), got {effLambda}");
+            }
+
+            var defaultHardBundle = BotDifficultyCatalog.CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Balanced, BotRouteStrategyId.Auto);
+            string fpDefHardEnt = BotConfigResolver.ComputeConfigFingerprint(defaultHardBundle.ValueProfile, bBal.ScoringOptions, "enterprise", "v1");
+            string fpBalEnt = BotConfigResolver.ComputeConfigFingerprint(bBal.ValueProfile, bBal.ScoringOptions, "enterprise", "v1");
+            string fpAggEnt = BotConfigResolver.ComputeConfigFingerprint(bAgg.ValueProfile, bAgg.ScoringOptions, "enterprise", "v1");
+            string fpFarmEnt = BotConfigResolver.ComputeConfigFingerprint(bFarm.ValueProfile, bFarm.ScoringOptions, "enterprise", "v1");
+            Assert(fpDefHardEnt == fpBalEnt && defaultHardBundle.ValueProfile.ProfileVersion == ValueProfileFactory.EnterpriseBalancedVersion,
+                "Default Hard bundle must use Balanced (1229 A_ema) enterprise preset");
+            Assert(fpBalEnt != fpAggEnt && fpBalEnt != fpFarmEnt && fpAggEnt != fpFarmEnt,
+                "All three Hard enterprise presets must produce distinct fingerprints");
+
+            // 若本地存在三份源训练候选 JSON，逐字段做 769 维无损对齐校验（误差 <= 1e-4）
+            static void AssertEnterpriseEnvMatchesJsonIfPresent(ValueProfile embedded, string relJsonPath)
+            {
+                string fullPath = Path.GetFullPath(relJsonPath);
+                if (!File.Exists(fullPath)) return;
+                var jsonBundle = BotConfigResolver.LoadBundleFromJson(File.ReadAllText(fullPath));
+                var embEnv = embedded.EnvironmentProfiles["enterprise"];
+                var srcEnv = jsonBundle.ValueProfile.EnvironmentProfiles["enterprise"];
+                const double tol = 1.5e-4;
+
+                Assert(Math.Abs(embEnv.Ar1CharacterHoldThresholdScale - srcEnv.Ar1CharacterHoldThresholdScale) <= tol,
+                    $"{relJsonPath}: Ar1CharacterHoldThresholdScale mismatch ({embEnv.Ar1CharacterHoldThresholdScale} vs {srcEnv.Ar1CharacterHoldThresholdScale})");
+
+                foreach (AssetValueKind kind in Enum.GetValues(typeof(AssetValueKind)))
+                {
+                    for (int r = 0; r < 8; r++)
+                    {
+                        double a = embEnv.RoundConversionCurves[kind][r];
+                        double e = srcEnv.RoundConversionCurves[kind][r];
+                        Assert(Math.Abs(a - e) <= tol, $"{relJsonPath}: RoundConversionCurves[{kind}][{r}] mismatch ({a} vs {e})");
+                    }
+                }
+                foreach (var kv in srcEnv.EffectRoundCurves)
+                {
+                    for (int r = 0; r < 8; r++)
+                    {
+                        double a = embEnv.EffectRoundCurves[kv.Key][r];
+                        double e = kv.Value[r];
+                        Assert(Math.Abs(a - e) <= tol, $"{relJsonPath}: EffectRoundCurves[{kv.Key}][{r}] mismatch ({a} vs {e})");
+                    }
+                }
+
+                static void AssertNumericFieldsEqual(object actual, object expected, string prefix)
+                {
+                    var fields = expected.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+                    foreach (var f in fields)
+                    {
+                        if (f.FieldType == typeof(double))
+                        {
+                            double a = (double)f.GetValue(actual);
+                            double e = (double)f.GetValue(expected);
+                            Assert(Math.Abs(a - e) <= tol, $"{prefix}.{f.Name} mismatch ({a} vs {e})");
+                        }
+                    }
+                }
+
+                AssertNumericFieldsEqual(embEnv.RedZoneOverlay, srcEnv.RedZoneOverlay, relJsonPath + ":RedZoneOverlay");
+                AssertNumericFieldsEqual(embEnv.CampOverlay, srcEnv.CampOverlay, relJsonPath + ":CampOverlay");
+                AssertNumericFieldsEqual(embEnv.StrategicTuning, srcEnv.StrategicTuning, relJsonPath + ":StrategicTuning");
+                AssertNumericFieldsEqual(embEnv.FormulaTuning, srcEnv.FormulaTuning, relJsonPath + ":FormulaTuning");
+
+                foreach (var kv in srcEnv.EnterpriseStrategyProfiles)
+                {
+                    Assert(embEnv.EnterpriseStrategyProfiles.TryGetValue(kv.Key, out var embOv), $"{relJsonPath}: missing EnterpriseStrategyProfiles[{kv.Key}]");
+                    AssertNumericFieldsEqual(embOv, kv.Value, $"{relJsonPath}:EntOverlay[{kv.Key}]");
+                }
+                foreach (var kv in srcEnv.EnterprisePairSynergies)
+                {
+                    Assert(embEnv.EnterprisePairSynergies.TryGetValue(kv.Key, out double a) && Math.Abs(a - kv.Value) <= tol,
+                        $"{relJsonPath}: EnterprisePairSynergies[{kv.Key}] mismatch");
+                }
+                foreach (var kv in srcEnv.CityStyleStrategyProfiles)
+                {
+                    Assert(embEnv.CityStyleStrategyProfiles.TryGetValue(kv.Key, out var embSt), $"{relJsonPath}: missing CityStyleStrategyProfiles[{kv.Key}]");
+                    AssertNumericFieldsEqual(embSt, kv.Value, $"{relJsonPath}:StyleOverlay[{kv.Key}]");
+                }
+            }
+
+            AssertEnterpriseEnvMatchesJsonIfPresent(bBal.ValueProfile, "Artifacts/ai-eval/mcl_enterprise_14h_20261229/candidates/A_ema.json");
+            AssertEnterpriseEnvMatchesJsonIfPresent(bAgg.ValueProfile, "Artifacts/ai-eval/mcl_enterprise_14h_20261229/candidates/hof_Aema_g036.json");
+            AssertEnterpriseEnvMatchesJsonIfPresent(bFarm.ValueProfile, "Artifacts/ai-eval/mcl_enterprise_20h_20261226/candidates/A_ema.json");
+
+            // 2) 房间 BotSeatProfileCatalog 规范化与摘要校验（困难保留三档风格，标准/简单折叠为默认且不展示风格尾缀）
+            Assert(BotSeatProfileCatalog.RelationStyleSelectable && !BotSeatProfileCatalog.RouteStyleSelectable,
+                "RelationStyleSelectable must be enabled while RouteStyleSelectable stays false");
+            var expectedHardStyles = new[]
+            {
+                ("balanced", "均衡稳健", BotHardModelPresetId.Balanced),
+                ("vindictive", "强压对抗", BotHardModelPresetId.Aggressive),
+                ("neutral", "高分经营", BotHardModelPresetId.Farming)
+            };
+            foreach (var (styleId, expectedLabel, expectedPreset) in expectedHardStyles)
+            {
+                Assert(BotSeatProfileCatalog.TryNormalize(new BotSeatProfile
+                {
+                    DifficultyId = "hard",
+                    RelationStyleId = styleId
+                }, 1, out var normHard, out string errHard), $"Hard style {styleId} normalize failed: {errHard}");
+                Assert(normHard.RelationStyleId == styleId, $"Hard style {styleId} was unexpectedly altered to {normHard.RelationStyleId}");
+                Assert(BotSeatProfileCatalog.FormatSummary(normHard).Contains(expectedLabel),
+                    $"Hard summary for {styleId} must contain '{expectedLabel}', got '{BotSeatProfileCatalog.FormatSummary(normHard)}'");
+                Assert(BotDifficultyCatalog.MapHardPresetFromRoomStyle(styleId) == expectedPreset &&
+                       BotDifficultyCatalog.RoomStyleFromHardPreset(expectedPreset) == styleId,
+                    $"Hard preset <-> room style mapping mismatch for {styleId}");
+            }
+            foreach (string nonHard in new[] { "easy", "normal" })
+            {
+                Assert(BotSeatProfileCatalog.TryNormalize(new BotSeatProfile
+                {
+                    DifficultyId = nonHard,
+                    RelationStyleId = "vindictive"
+                }, 1, out var normOther, out _), $"{nonHard} normalize failed");
+                Assert(normOther.RelationStyleId == BotSeatProfileCatalog.DefaultRelationStyleId,
+                    $"{nonHard} difficulty must reset RelationStyleId to balanced, got {normOther.RelationStyleId}");
+                Assert(!BotSeatProfileCatalog.FormatSummary(normOther).Contains("强压对抗") &&
+                       !BotSeatProfileCatalog.FormatSummary(normOther).Contains("均衡稳健"),
+                    $"{nonHard} summary must not append hard style label: {BotSeatProfileCatalog.FormatSummary(normOther)}");
+            }
+
+            // 3) 1 真人 + 3 困难不同风格人机同桌存读档无损往返（含 ConfigFingerprint 精确命中不误标 Dirty）
+            var hostCtrl = new BotMatchController(LaunchMode.Host, session.MapQuery);
+            var seatSpecs = new[]
+            {
+                (Pid: 2, Preset: BotHardModelPresetId.Balanced, Ver: ValueProfileFactory.EnterpriseBalancedVersion),
+                (Pid: 3, Preset: BotHardModelPresetId.Aggressive, Ver: ValueProfileFactory.EnterpriseAggressiveVersion),
+                (Pid: 4, Preset: BotHardModelPresetId.Farming, Ver: ValueProfileFactory.EnterpriseFarmingVersion)
+            };
+            foreach (var sp in seatSpecs)
+            {
+                hostCtrl.ConfigureBotSeat(new BotSeatConfiguration
+                {
+                    PlayerId = sp.Pid,
+                    Difficulty = BotDifficultyId.Hard,
+                    Style = BotRelationStyleId.Balanced,
+                    UseHardPreset = true,
+                    HardPreset = sp.Preset,
+                    RouteStrategy = BotRouteStrategyId.Auto,
+                    BotRngSeed = 9000 + sp.Pid,
+                    DisplayName = "测试人机" + sp.Pid
+                }, session.MapQuery, "reg17-save-game");
+                hostCtrl.Coordinator.Seats[sp.Pid].StrategicContext = new StrategicContext
+                {
+                    SeatPlayerId = sp.Pid,
+                    LastUpdatedRevision = 12,
+                    Dirty = false
+                };
+            }
+
+            string savedJson = hostCtrl.ExportBotStateJson("reg17-save-game");
+            Assert(!string.IsNullOrEmpty(savedJson), "ExportBotStateJson returned empty JSON");
+
+            var restoredCtrl = new BotMatchController(LaunchMode.Host, session.MapQuery);
+            Assert(restoredCtrl.RestoreFromBotStateJson(savedJson, session.MapQuery, restoredStateRevision: 15, maxEventSequence: 30),
+                "RestoreFromBotStateJson failed for 3 Hard style presets");
+
+            foreach (var sp in seatSpecs)
+            {
+                Assert(restoredCtrl.TryGetSeatConfiguration(sp.Pid, out var recCfg) &&
+                       recCfg.UseHardPreset &&
+                       recCfg.HardPreset == sp.Preset &&
+                       recCfg.Style == BotRelationStyleId.Balanced,
+                    $"Seat {sp.Pid} failed to roundtrip UseHardPreset/HardPreset/Balanced style");
+                var recTac = restoredCtrl.Coordinator.Seats[sp.Pid].Policy as TacticalDecisionService;
+                Assert(recTac != null && recTac.ValueProfile.Profile.ProfileVersion == sp.Ver,
+                    $"Seat {sp.Pid} restored wrong ProfileVersion: {recTac?.ValueProfile?.Profile?.ProfileVersion} (expected {sp.Ver})");
+                Assert(!restoredCtrl.Coordinator.Seats[sp.Pid].StrategicContext.Dirty,
+                    $"Seat {sp.Pid} StrategicContext was unexpectedly marked Dirty on identical preset restore (fingerprint mismatch)");
+            }
         }
     }
 }

@@ -1409,6 +1409,9 @@ namespace YC.AI.Strategic
                                  + (extraAfterHand > 0.0 ? Math.Min(1.2, extraAfterHand / totalCycle) : 0.0);
                 double pDiscardPlay = extraAfterHand > 0.0 ? Math.Min(1.5, extraAfterHand / totalCycle) : 0.0;
 
+                var ftBud = ActiveFormula;
+                double singleFaceProb = Math.Max(0.10, Math.Min(1.0, ftBud.EnterpriseBudgetSingleFaceProb));
+                double persistUpgFac = Math.Max(0.05, ftBud.EnterpriseBudgetPersistUpgFactor);
                 double ExpectedCardUpgrade(string itemId, string defId, out bool hasSpecTrig)
                 {
                     capabilityInspector.InspectCharacterUpgradePotential(
@@ -1417,7 +1420,7 @@ namespace YC.AI.Strategic
                         cardInstanceId: itemId ?? string.Empty);
                     if (sUpg <= 0 && tUpg <= 0) return 0.0;
                     if (sUpg > 0 && tUpg > 0) return 0.5 * (sUpg + tUpg) * 0.92;
-                    return Math.Max(sUpg, tUpg) * 0.72;
+                    return Math.Max(sUpg, tUpg) * singleFaceProb;
                 }
 
                 foreach (var cov in coveredItems)
@@ -1449,7 +1452,7 @@ namespace YC.AI.Strategic
                         cardInstanceId: persistItems[i].ItemId ?? string.Empty);
                     int remCleanups = Math.Max(0, 9 - round) - (phase > GamePhase.Cleanup ? 1 : 0);
                     if (pUpg > 0 && remCleanups > 0)
-                        fromChars += pUpg * remCleanups * 0.60;
+                        fromChars += pUpg * remCleanups * persistUpgFac;
                     if (hasTrig && remCleanups > 0)
                         specialTriggerExpected += remCleanups * 0.50;
                 }
@@ -1457,6 +1460,7 @@ namespace YC.AI.Strategic
 
             // 3. 已宣告城市样式剩余升级次数 + 已解锁升级类企业特效（如罗德岛 L1 / 岩蹄 L2）
             double fromStylesAndSpecials = 0.0;
+            var ftBudSty = ActiveFormula;
             if (self?.DeclaredCityStyles != null)
             {
                 int remActionRounds = Math.Max(0, 8 - round) * 2 + (phase <= GamePhase.ActionRound1 ? 2 : (phase == GamePhase.ActionRound2 ? 1 : 0));
@@ -1467,7 +1471,7 @@ namespace YC.AI.Strategic
                     if (styleUpg > 0)
                     {
                         int usable = Math.Min(st.RemainingSpecialActionUses, Math.Max(0, remActionRounds));
-                        fromStylesAndSpecials += styleUpg * usable * 0.85;
+                        fromStylesAndSpecials += styleUpg * usable * Math.Max(0.10, ftBudSty.EnterpriseBudgetStyleUpgFactor);
                     }
                 }
             }
@@ -1495,7 +1499,7 @@ namespace YC.AI.Strategic
                 }
                 if (maxUnlockedUpgSpecial > 0)
                 {
-                    fromStylesAndSpecials += maxUnlockedUpgSpecial * Math.Min(specialTriggerExpected * 0.45, Math.Max(0, 8 - round) * 0.70);
+                    fromStylesAndSpecials += maxUnlockedUpgSpecial * Math.Min(specialTriggerExpected * Math.Max(0.05, ftBudSty.EnterpriseBudgetSpecialTrigFactor), Math.Max(0, 8 - round) * 0.70);
                 }
             }
 
@@ -1523,21 +1527,77 @@ namespace YC.AI.Strategic
         private double EstimateOperatorDispatchForRound(int estRound)
         {
             double baseRef = ActiveProfile.GetEffectValue("operator.dispatch", estRound);
-            double tf = GetOperatorDispatchTimeFactor(estRound, GamePhase.RoundStart);
+            double tf = GetOperatorDispatchTimeFactor(estRound, GamePhase.RoundStart, ActiveFormula);
             return baseRef * tf;
         }
 
-        internal static double GetOperatorDispatchTimeFactor(int round, GamePhase phase)
+        internal static double GetOperatorDispatchTimeFactor(int round, GamePhase phase, TacticalFormulaParams ft = null)
         {
-            if (round <= 1) return 1.50;
-            if (round == 2) return 1.40;
-            if (round == 3) return 1.25;
-            if (round == 4) return 1.10;
-            if (round == 5) return 0.90;
-            if (round == 6) return 0.70;
-            if (round == 7) return 0.45;
+            double early = Math.Max(0.20, ft?.DispatchTimeCurveEarlyScale ?? 1.50);
+            double r7 = Math.Max(0.05, ft?.DispatchTimeCurveR7Scale ?? 0.45);
+            if (round <= 1) return early;
+            if (round <= 7)
+            {
+                // 保持默认锚点曲线形状（R1=1.50, R2=1.40, R3=1.25, R4=1.10, R5=0.90, R6=0.70, R7=0.45），随 early/r7 两个可训端锚点平滑缩放
+                double t;
+                switch (round)
+                {
+                    case 2: t = 0.095238; break;
+                    case 3: t = 0.238095; break;
+                    case 4: t = 0.380952; break;
+                    case 5: t = 0.571429; break;
+                    case 6: t = 0.761905; break;
+                    default: t = 1.0; break;
+                }
+                return early + (r7 - early) * t;
+            }
             bool beforeCover = phase == GamePhase.RoundStart || phase == GamePhase.CharacterCover;
-            return beforeCover ? 0.35 : 0.05;
+            return beforeCover ? Math.Max(0.05, r7 * 0.7778) : 0.05;
+        }
+
+        /// <summary>
+        /// 统一建房过剩金券清算补贴（供 BotActionRoundCandidateBuilder 与 BotInteractionCandidateBuilder 共用）。
+        /// </summary>
+        internal static double ComputeExcessBuildGoldLiquidationBonus(
+            ConsumptionExpectation cons,
+            TacticalFormulaParams ft,
+            ValueProfileService vp,
+            int round,
+            int curGold,
+            int facilityGoldCost,
+            int facilityScore)
+        {
+            if (ft == null || vp == null || facilityGoldCost <= 0) return 0.0;
+            int withOutBase = (int)Math.Round(Math.Max(0.0, ft.BuildGoldReserveWithOutlet));
+            int noOutBase = (int)Math.Round(Math.Max(0.0, ft.BuildGoldReserveNoOutlet));
+            int consTgt = cons?.HasGoldToScoreOutlet == true
+                ? (cons.GoldReserveTarget > 0 ? cons.GoldReserveTarget : withOutBase)
+                : noOutBase;
+            int baseResTgt = cons?.HasGoldToScoreOutlet == true ? Math.Max(withOutBase, consTgt) : noOutBase;
+            int effectiveReserve = round >= 8
+                ? (cons?.HasGoldToScoreOutlet == true
+                    ? (cons.GoldReserveTarget > 0 ? Math.Min(cons.GoldReserveTarget, Math.Max(0, withOutBase / 2)) : Math.Max(0, withOutBase / 2))
+                    : 0)
+                : round == 7
+                    ? (cons?.HasGoldToScoreOutlet == true && cons.GoldReserveTarget > 0
+                        ? Math.Min(cons.GoldReserveTarget, baseResTgt / 2)
+                        : baseResTgt / 2)
+                    : baseResTgt;
+            int excessPortion = Math.Max(0, Math.Min(facilityGoldCost, curGold - effectiveReserve));
+            if (excessPortion <= 0) return 0.0;
+
+            double earlyCap = Math.Max(0.05, Math.Min(1.0, ft.BuildEarlySurplusGoldRatioCap));
+            double expiringGoldRatio = round >= 8
+                ? ft.ExcessGoldRatioR8
+                : round == 7
+                    ? ft.ExcessGoldRatioR7
+                    : round == 6
+                        ? ft.ExcessGoldRatioR6
+                        : Math.Min(earlyCap, (curGold - effectiveReserve) / 36.0);
+            if (facilityScore <= 0)
+                expiringGoldRatio *= ft.ExcessGoldZeroVpDiscount;
+            double effGoldUnit = Math.Max(0.0, vp.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, round));
+            return excessPortion * effGoldUnit * expiringGoldRatio * ft.ExcessGoldBuildLiquidationScale;
         }
 
         internal static double GetOperatorDispatchExpectedUses(int round, GamePhase phase, int totalDeckCards = 6)
@@ -1558,25 +1618,53 @@ namespace YC.AI.Strategic
             int round = Math.Max(1, obs.Round);
             var exp = new ConsumptionExpectation();
 
-            // 1. 扫描自己手牌/盖牌/弃牌中是否有高额度金券转化终结技（结构化识别，无卡名特判）
+            int maxRounds = view.MaxRounds > 0 ? view.MaxRounds : (obs.MaxRounds > 0 ? obs.MaxRounds : 8);
+            bool beforeThisRoundCover = obs.Phase == GamePhase.RoundStart || obs.Phase == GamePhase.CharacterCover;
+            int remCoverPhases = Math.Max(0, maxRounds - round) + (beforeThisRoundCover ? 1 : 0);
+
+            // 1. 扫描自己手牌/盖牌/弃牌中是否有本局剩余回合真实可打出的高额度金券转化终结技（结构化识别，无卡名特判）
             bool hasHighGoldConvertCard = false;
             int finisherGoldTarget = 0;
             if (view.ItemZones?.Zones != null && view.ItemZones.Items != null)
             {
-                var ownCardZones = new HashSet<string>(
-                    view.ItemZones.Zones
-                        .Where(z => z?.Zone != null &&
-                                    z.Zone.OwnerPlayerId == self.PlayerId &&
-                                    IsCharacterDeckZone(z.Zone.TemplateId, z.Zone.LocalZoneId))
-                        .Select(z => z.Zone.ZoneId),
-                    StringComparer.Ordinal);
+                var coveredZones = new HashSet<string>(StringComparer.Ordinal);
+                var handZones = new HashSet<string>(StringComparer.Ordinal);
+                var discardZones = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var z in view.ItemZones.Zones)
+                {
+                    var zn = z?.Zone;
+                    if (zn == null || zn.OwnerPlayerId != self.PlayerId) continue;
+                    string tpl = zn.TemplateId ?? string.Empty;
+                    string loc = zn.LocalZoneId ?? string.Empty;
+                    if (tpl == "core.zone.character_covered" || loc == "character_covered")
+                        coveredZones.Add(zn.ZoneId);
+                    else if (tpl == "core.zone.character_hand" || loc == "hand" || loc == "character_hand")
+                        handZones.Add(zn.ZoneId);
+                    else if (tpl == "core.zone.character_discard" || loc == "discard" || loc == "character_discard")
+                        discardZones.Add(zn.ZoneId);
+                }
+
+                int actualHandCount = 0;
+                for (int i = 0; i < view.ItemZones.Items.Count; i++)
+                {
+                    var it = view.ItemZones.Items[i];
+                    if (it != null && handZones.Contains(it.ZoneId))
+                        actualHandCount++;
+                }
+                bool handReachable = remCoverPhases >= 1;
+                // 盖牌阶段仅当无手牌时才将弃牌区回手：若剩余盖牌轮数 <= 当前手牌数，弃牌堆角色在本局结束前不可能回手打出
+                bool discardReachable = remCoverPhases > actualHandCount;
+
                 var checkedDefs = new HashSet<string>(StringComparer.Ordinal);
                 string resWindowProfileFp = YC.AI.Config.BotConfigResolver.ComputeProfileFingerprint((ActiveProfile ?? new ValueProfileService()).WithoutDynamicPricing().Profile);
                 foreach (var it in view.ItemZones.Items)
                 {
-                    if (it == null || !ownCardZones.Contains(it.ZoneId) || string.IsNullOrEmpty(it.DefinitionId))
+                    if (it == null || string.IsNullOrEmpty(it.DefinitionId))
                         continue;
-                    if (!checkedDefs.Add(it.DefinitionId)) continue;
+                    bool cardReachable = coveredZones.Contains(it.ZoneId) ||
+                                         (handReachable && handZones.Contains(it.ZoneId)) ||
+                                         (discardReachable && discardZones.Contains(it.ZoneId));
+                    if (!cardReachable || !checkedDefs.Add(it.DefinitionId)) continue;
 
                     capabilityInspector.InspectCharacterDeckCapabilities(
                         previewState, view, self.PlayerId, round, ActiveProfile, it.DefinitionId,
@@ -1590,9 +1678,10 @@ namespace YC.AI.Strategic
                 }
             }
 
-            // 2. 检测己方企业能力出口与预留资源
+            // 2. 检测己方企业能力出口与预留资源（尾盘严格校验金券换分等级是否可达及剩余可发动次数）
             var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, self.PlayerId);
             bool hasGoldToScoreEnt = false;
+            int maxEntSingleGoldCost = 0;
             bool hasBasicToScoreEnt = false;
             bool hasPendingBuildMilestone = false;
             double dispatchUnit = EstimateOperatorDispatchForRound(round);
@@ -1603,7 +1692,22 @@ namespace YC.AI.Strategic
                 if (string.IsNullOrEmpty(st.DefId)) continue;
                 var feat = capabilityInspector.InspectEnterprise(
                     previewState, view, self.PlayerId, round, st.ItemId, st.DefId, st.Level, ActiveProfile, dispatchUnit, overflowVal);
-                if (feat.HasGoldToScoreOutlet) hasGoldToScoreEnt = true;
+                if (feat.HasGoldToScoreOutlet)
+                {
+                    int maxReachableLv = round <= 5
+                        ? 5
+                        : round == 6
+                            ? Math.Min(5, st.Level + 2)
+                            : round == 7
+                                ? Math.Min(5, st.Level + 1)
+                                : st.Level;
+                    int reqLv = feat.MinGoldOutletLevel > 0 ? feat.MinGoldOutletLevel : 1;
+                    if (maxReachableLv >= reqLv)
+                    {
+                        hasGoldToScoreEnt = true;
+                        maxEntSingleGoldCost = Math.Max(maxEntSingleGoldCost, feat.MaxSingleGoldOutletCost > 0 ? feat.MaxSingleGoldOutletCost : 8);
+                    }
+                }
                 if (feat.HasBasicToScoreOutlet) hasBasicToScoreEnt = true;
                 if (feat.HasBuildSpecial)
                 {
@@ -1622,24 +1726,58 @@ namespace YC.AI.Strategic
                 }
             }
 
-            double maxSaleMult = 1.0;
+            double entSaleSum = 0.0;
+            int entSaleCnt = 0;
             foreach (var st in entStates)
             {
                 if (!string.IsNullOrEmpty(st.DefId))
                 {
-                    double sm = ActiveProfile.Profile?.ResolveEnterpriseOverlay(st.DefId)?.SaleAggressionMult ?? 1.0;
-                    if (sm > maxSaleMult) maxSaleMult = sm;
+                    var ovSale = ActiveProfile.Profile?.ResolveEnterpriseOverlay(st.DefId);
+                    if (ovSale != null)
+                    {
+                        entSaleSum += ovSale.SaleAggressionMult;
+                        entSaleCnt++;
+                    }
                 }
             }
-            double seatSaleMult = ActiveProfile.Profile?.ActiveSeatEnterpriseOverlay?.SaleAggressionMult ?? maxSaleMult;
-            double effectiveSaleMult = Math.Max(0.35, Math.Max(maxSaleMult, seatSaleMult));
+            double entSaleAvg = entSaleCnt > 0 ? (entSaleSum / entSaleCnt) : 1.0;
+            double seatSaleMult = ActiveProfile.Profile?.ActiveSeatEnterpriseOverlay?.SaleAggressionMult ?? entSaleAvg;
+            double effectiveSaleMult = Math.Max(0.35, entSaleCnt > 0 ? 0.5 * (entSaleAvg + seatSaleMult) : seatSaleMult);
 
             var ftCons = ActiveFormula;
             exp.HasGoldToScoreOutlet = hasHighGoldConvertCard || hasGoldToScoreEnt;
             exp.HasBasicToScoreOutlet = hasBasicToScoreEnt;
-            if (hasHighGoldConvertCard) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(Math.Max(25, finisherGoldTarget) * Math.Max(1.0, effectiveSaleMult * 0.85)));
-            else if (hasGoldToScoreEnt) exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(ftCons.EnterpriseOutletGoldReserveBase * effectiveSaleMult));
-            else exp.GoldReserveTarget = Math.Max(1, (int)Math.Round(ftCons.DefaultGoldReserveTarget));
+            exp.ReachableCardFinisherGoldTarget = hasHighGoldConvertCard ? Math.Max(12, finisherGoldTarget) : 0;
+            if (hasHighGoldConvertCard)
+            {
+                exp.GoldReserveTarget = Math.Max(25, (int)Math.Round(Math.Max(25, finisherGoldTarget) * Math.Max(1.0, effectiveSaleMult * 0.85)));
+            }
+            else if (hasGoldToScoreEnt)
+            {
+                int fullEntReserve = Math.Max(20, (int)Math.Round(ftCons.EnterpriseOutletGoldReserveBase * effectiveSaleMult));
+                if (round <= 5)
+                {
+                    exp.GoldReserveTarget = fullEntReserve;
+                }
+                else
+                {
+                    int singleCall = Math.Max(6, maxEntSingleGoldCost);
+                    int estRemTriggers = round == 6
+                        ? 3
+                        : round == 7
+                            ? 2
+                            : (obs.Phase >= GamePhase.ResourceCollection ? 0 : ((!self.UsedCharacterThisRound && (self.HasCoveredCharacterCard || beforeThisRoundCover)) ? 1 : 0));
+                    double paramScale = Math.Max(0.60, Math.Min(1.35, (ftCons.EnterpriseOutletGoldReserveBase / 28.0) * effectiveSaleMult));
+                    int lateCap = (int)Math.Round(estRemTriggers * singleCall * paramScale);
+                    exp.GoldReserveTarget = Math.Min(fullEntReserve, Math.Max(0, lateCap));
+                    if (round >= 8 && exp.GoldReserveTarget <= 0)
+                        exp.HasGoldToScoreOutlet = false;
+                }
+            }
+            else
+            {
+                exp.GoldReserveTarget = Math.Max(1, (int)Math.Round(ftCons.DefaultGoldReserveTarget));
+            }
 
             var tracker = ctx.CardTracker;
             if (round <= 7 && tracker != null &&
@@ -1684,18 +1822,21 @@ namespace YC.AI.Strategic
             double pressure = 0.0;
             if (round >= 5)
             {
-                double roundFactor = round == 5 ? 0.35 : round == 6 ? 0.60 : round == 7 ? 0.85 : 1.00;
-                if (exp.HasGoldToScoreOutlet && gold < exp.GoldReserveTarget && basicBook >= 12)
+                double earlySlp = Math.Max(0.05, Math.Min(0.95, ftCons.LiquidationEarlyRoundSlope));
+                double roundFactor = round >= 8
+                    ? 1.00
+                    : earlySlp + (round - 5) * ((1.00 - earlySlp) / 3.0);
+                if (exp.HasGoldToScoreOutlet && gold < exp.GoldReserveTarget && basicBook >= ftCons.LiquidationOutletBasicThreshold)
                 {
                     pressure = Math.Min(1.0, roundFactor + ftCons.LiquidationOutletPressureBoost);
                 }
-                else if (basicBook >= 20 && !hasImprovedEndgameRatio)
+                else if (basicBook >= ftCons.LiquidationNoOutletBasicThreshold && !hasImprovedEndgameRatio)
                 {
                     pressure = roundFactor * ftCons.LiquidationNoOutletMult;
                 }
                 else if (round >= 7 && !hasImprovedEndgameRatio && (ori % 9 >= 3 || shard % 8 >= 3 || iron % 6 >= 2))
                 {
-                    pressure = Math.Max(pressure, 0.55);
+                    pressure = Math.Max(pressure, Math.Max(0.0, Math.Min(1.0, ftCons.LiquidationEndgameRemainderPressure)));
                 }
             }
             var tuningCons = ActiveTuning;
@@ -2424,9 +2565,9 @@ namespace YC.AI.Strategic
                     }
                 }
 
-                double finalMarginal = Math.Min(22.0, Math.Max(0.0, bestVal));
+                double finalMarginal = Math.Min(ftOvf.OverflowMarginalValueCap, Math.Max(0.0, bestVal));
                 ctx.OverflowAction.MarginalActionValue = finalMarginal;
-                ctx.OverflowAction.LostActionValue = Math.Min(28.0, finalMarginal * lostActionMult);
+                ctx.OverflowAction.LostActionValue = Math.Min(ftOvf.LostActionValueCap, finalMarginal * lostActionMult);
                 ctx.OverflowAction.BestOverflowPurpose = bestPurpose;
             }
         }

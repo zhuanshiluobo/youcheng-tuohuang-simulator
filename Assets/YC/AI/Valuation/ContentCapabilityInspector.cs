@@ -23,6 +23,8 @@ namespace YC.AI.Valuation
         public bool HasExtraActionSpecial;
         public bool IsSharedMarkerPool;
         public bool HasGoldToScoreOutlet;
+        public int MinGoldOutletLevel;
+        public int MaxSingleGoldOutletCost;
         public bool HasBasicToScoreOutlet;
         public int ReservedOriginium;
         public int ReservedShard;
@@ -354,11 +356,18 @@ namespace YC.AI.Valuation
                         var leftSpecs = sp.NestedEffectGroups[0];
                         var rightSpecs = sp.NestedEffectGroups[1];
                         bool rightScores = ContainsAnyScoreOrBuild(rightSpecs);
-                        if (ContainsResourceCost(leftSpecs, out int ori, out int shard, out int iron, out bool usesGold))
+                        if (ContainsResourceCost(leftSpecs, out int ori, out int shard, out int iron, out int gold, out bool usesGold))
                         {
                             if (rightScores || hasScoreGain)
                             {
-                                if (usesGold) feat.HasGoldToScoreOutlet = true;
+                                if (usesGold)
+                                {
+                                    feat.HasGoldToScoreOutlet = true;
+                                    if (level > 0 && (feat.MinGoldOutletLevel <= 0 || level < feat.MinGoldOutletLevel))
+                                        feat.MinGoldOutletLevel = level;
+                                    if (gold > feat.MaxSingleGoldOutletCost)
+                                        feat.MaxSingleGoldOutletCost = gold;
+                                }
                                 if (ori > 0 || shard > 0 || iron > 0) feat.HasBasicToScoreOutlet = true;
                             }
                             if (ContainsBuildSpec(rightSpecs))
@@ -2341,11 +2350,12 @@ namespace YC.AI.Valuation
             return false;
         }
 
-        private static bool ContainsResourceCost(IList<EffectSpec> specs, out int originium, out int shard, out int iron, out bool usesGold)
+        private static bool ContainsResourceCost(IList<EffectSpec> specs, out int originium, out int shard, out int iron, out int gold, out bool usesGold)
         {
             originium = 0;
             shard = 0;
             iron = 0;
+            gold = 0;
             usesGold = false;
             if (specs == null) return false;
 
@@ -2368,7 +2378,7 @@ namespace YC.AI.Valuation
                             if (rt == ResourceType.Originium) originium += amt;
                             else if (rt == ResourceType.OriginiumShard) shard += amt;
                             else if (rt == ResourceType.Iron) iron += amt;
-                            else if (rt == ResourceType.GoldVoucher) usesGold = true;
+                            else if (rt == ResourceType.GoldVoucher) { gold += amt; usesGold = true; }
                         }
                     }
                     else if (EffectSpecValuationAnalyzer.TryParseResourceType(ReadString(args, "resourceType"), out var rt))
@@ -2380,7 +2390,7 @@ namespace YC.AI.Valuation
                             if (rt == ResourceType.Originium) originium += amt;
                             else if (rt == ResourceType.OriginiumShard) shard += amt;
                             else if (rt == ResourceType.Iron) iron += amt;
-                            else if (rt == ResourceType.GoldVoucher) usesGold = true;
+                            else if (rt == ResourceType.GoldVoucher) { gold += amt; usesGold = true; }
                         }
                     }
                 }

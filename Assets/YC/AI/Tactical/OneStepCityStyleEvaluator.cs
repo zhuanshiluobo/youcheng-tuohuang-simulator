@@ -245,8 +245,15 @@ namespace YC.AI.Tactical
                 if (afterFit > beforeFit)
                 {
                     double scoreTilt = ft.StyleScoreTiltBase + Math.Min(ft.StyleScoreTiltCap, styleDef.Score * ft.StyleScoreTiltSlope);
+                    double gapBonus = (afterFit - beforeFit) * ft.StyleGapBaseUnit * scoreTilt * styleWeight;
+                    int reqCells = Math.Max(2, styleDef.DeclarationRequirement?.RequiredFacilityCount ?? 2);
+                    if (isPrimary && reqCells >= 4 && boardPlan != null && boardPlan.ProtectBoardFromSmallConsume)
+                    {
+                        double progressRatio = Math.Min(1.0, Math.Max(0.0, (double)afterFit / reqCells));
+                        gapBonus += (afterFit - beforeFit) * ((double)styleDef.Score / reqCells) * ft.StyleImmediateScoreMult * (0.28 + 0.32 * progressRatio);
+                    }
                     result.BestGapReduction = Math.Max(result.BestGapReduction, afterFit - beforeFit);
-                    result.BonusScore = Math.Max(result.BonusScore, (afterFit - beforeFit) * ft.StyleGapBaseUnit * scoreTilt * styleWeight);
+                    result.BonusScore = Math.Max(result.BonusScore, gapBonus);
                 }
             }
 
@@ -985,7 +992,9 @@ namespace YC.AI.Tactical
             double estimatedSingleBuildNetCost,
             GameContentDefinitions contentDefs = null,
             bool allowOverlay = false,
-            IReadOnlyDictionary<string, IReadOnlyList<int>> explicitMatchedSlotsByStyleId = null)
+            IReadOnlyDictionary<string, IReadOnlyList<int>> explicitMatchedSlotsByStyleId = null,
+            IReadOnlyDictionary<string, double> firstUnlockEngineBonusesByStyleId = null,
+            int maxFeasibleLargeStyleMissing = 99)
         {
             var results = new List<MutuallyExclusiveStyleEvaluation>();
             if (view == null || candidateStyleIds == null || candidateStyleIds.Count == 0)
@@ -1049,6 +1058,16 @@ namespace YC.AI.Tactical
                     return 0.0;
                 }
 
+                double ResolveFirstUnlockEngineBonus(CityStyleDefinition sDef, int extraDeclOnThis)
+                {
+                    if (sDef == null || firstUnlockEngineBonusesByStyleId == null || string.IsNullOrEmpty(sDef.CityStyleId))
+                        return 0.0;
+                    int alreadyDecl = declaredCountByStyle.TryGetValue(sDef.CityStyleId, out int c) ? c : CountPlayerDeclarations(view, self, sDef);
+                    if (alreadyDecl + extraDeclOnThis > 0)
+                        return 0.0;
+                    return firstUnlockEngineBonusesByStyleId.TryGetValue(sDef.CityStyleId, out double b) && b > 0.0 ? b : 0.0;
+                }
+
                 matchOut = matcher.Match(stateProbe, playerId, styleDef);
                 if (matchOut.Succeeded)
                 {
@@ -1056,21 +1075,23 @@ namespace YC.AI.Tactical
                     missingCells = 0;
                     unavailable = false;
                     placementOut = null;
-                    return styleDef.Score * scoreUnitValue;
+                    return styleDef.Score * scoreUnitValue + ResolveFirstUnlockEngineBonus(styleDef, extraDeclaredOnThisStyle);
                 }
 
                 isImmediate = false;
                 placementOut = FindBestPatternPlacementWithExcludedSlots(viewRef, playerId, styleDef, effectiveDefs, allowOverlay, excludedSlots, excludedInstanceIds);
                 missingCells = placementOut != null ? placementOut.Missing : 99;
                 bool blocked = placementOut == null || !placementOut.HasValidGeometry || (!allowOverlay && placementOut.BlockedSlots > 0);
-                bool enoughBuilds = remainingBuildOpportunities >= missingCells && missingCells > 0;
+                bool isLargeOrL2 = styleDef.Level >= 2 || (styleDef.DeclarationRequirement?.RequiredFacilityCount ?? 0) >= 4;
+                bool withinWindow = !isLargeOrL2 || missingCells <= maxFeasibleLargeStyleMissing;
+                bool enoughBuilds = withinWindow && remainingBuildOpportunities >= missingCells && missingCells > 0;
                 if (blocked || !enoughBuilds)
                 {
                     unavailable = true;
                     return 0.0;
                 }
                 unavailable = false;
-                return Math.Max(0.0, styleDef.Score * scoreUnitValue - missingCells * Math.Max(0.0, estimatedSingleBuildNetCost));
+                return Math.Max(0.0, styleDef.Score * scoreUnitValue + ResolveFirstUnlockEngineBonus(styleDef, extraDeclaredOnThisStyle) - missingCells * Math.Max(0.0, estimatedSingleBuildNetCost));
             }
 
             // 第一遍：计算未消耗任何新设施前的各样式基准可达净值（纳入已有宣告次数上限、本局供应集合与玩家影响力库存）
@@ -1211,7 +1232,9 @@ namespace YC.AI.Tactical
                     eval.ImmediateReady = false;
                     eval.MissingCells = placement != null ? placement.Missing : 99;
                     bool blocked = placement == null || !placement.HasValidGeometry || (!allowOverlay && placement.BlockedSlots > 0);
-                    bool enoughBuilds = remainingBuildOpportunities >= eval.MissingCells && eval.MissingCells > 0;
+                    bool isLargeOrL2 = def.Level >= 2 || (def.DeclarationRequirement?.RequiredFacilityCount ?? 0) >= 4;
+                    bool withinWindow = !isLargeOrL2 || eval.MissingCells <= maxFeasibleLargeStyleMissing;
+                    bool enoughBuilds = withinWindow && remainingBuildOpportunities >= eval.MissingCells && eval.MissingCells > 0;
                     if (blocked || !enoughBuilds)
                     {
                         eval.RequiresUnavailableBuild = true;
@@ -1219,7 +1242,16 @@ namespace YC.AI.Tactical
                     }
                     else
                     {
-                        double expectedGain = def.Score * scoreUnitValue - eval.MissingCells * Math.Max(0.0, estimatedSingleBuildNetCost);
+                        double firstBonus = 0.0;
+                        if (firstUnlockEngineBonusesByStyleId != null &&
+                            !string.IsNullOrEmpty(def.CityStyleId) &&
+                            (declaredCountByStyle.TryGetValue(def.CityStyleId, out int dCnt) ? dCnt : CountPlayerDeclarations(view, self, def)) == 0 &&
+                            firstUnlockEngineBonusesByStyleId.TryGetValue(def.CityStyleId, out double eb) &&
+                            eb > 0.0)
+                        {
+                            firstBonus = eb;
+                        }
+                        double expectedGain = def.Score * scoreUnitValue + firstBonus - eval.MissingCells * Math.Max(0.0, estimatedSingleBuildNetCost);
                         eval.NetOpportunityValue = Math.Max(0.0, expectedGain);
                     }
                 }

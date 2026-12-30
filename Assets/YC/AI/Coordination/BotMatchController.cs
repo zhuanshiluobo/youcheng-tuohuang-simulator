@@ -16,6 +16,8 @@ namespace YC.AI.Coordination
         public int PlayerId;
         public BotDifficultyId Difficulty = BotDifficultyId.Hard;
         public BotRelationStyleId Style = BotRelationStyleId.Balanced;
+        public bool UseHardPreset;
+        public BotHardModelPresetId HardPreset = BotHardModelPresetId.Balanced;
         public BotRouteStrategyId RouteStrategy = BotRouteStrategyId.Auto;
         public int BotRngSeed;
         public string DisplayName = string.Empty;
@@ -63,12 +65,18 @@ namespace YC.AI.Coordination
                 throw new InvalidOperationException("联机客户端禁止运行 Bot 控制权，必须由房主唯一驱动。");
             }
             configs[config.PlayerId] = config;
-            var policy = customPolicy ?? BotDifficultyCatalog.CreatePolicy(
-                config.Difficulty,
-                config.Style,
-                config.RouteStrategy,
-                mapQuery,
-                config.EffectValueOverrides);
+            var policy = customPolicy ?? (config.Difficulty == BotDifficultyId.Hard && config.UseHardPreset
+                ? BotDifficultyCatalog.CreateHardPresetPolicy(
+                    config.HardPreset,
+                    config.RouteStrategy,
+                    mapQuery,
+                    config.EffectValueOverrides)
+                : BotDifficultyCatalog.CreatePolicy(
+                    config.Difficulty,
+                    config.Style,
+                    config.RouteStrategy,
+                    mapQuery,
+                    config.EffectValueOverrides));
             Coordinator.RegisterBotSeat(config.PlayerId, policy, config.BotRngSeed, gameId);
         }
 
@@ -112,7 +120,11 @@ namespace YC.AI.Coordination
                 gameId,
                 Coordinator,
                 pid => configs.TryGetValue(pid, out var cfg)
-                    ? (cfg.Difficulty.ToString().ToLowerInvariant(), cfg.Style.ToString().ToLowerInvariant(), cfg.BotRngSeed)
+                    ? (cfg.Difficulty.ToString().ToLowerInvariant(),
+                       cfg.Difficulty == BotDifficultyId.Hard && cfg.UseHardPreset
+                           ? BotDifficultyCatalog.RoomStyleFromHardPreset(cfg.HardPreset)
+                           : cfg.Style.ToString().ToLowerInvariant(),
+                       cfg.BotRngSeed)
                     : ("hard", "balanced", pid * 1009),
                 pid => configs.TryGetValue(pid, out var cfg) ? cfg : null);
         }
@@ -131,13 +143,18 @@ namespace YC.AI.Coordination
             {
                 if (snap == null) continue;
                 var diff = ParseDifficulty(snap.DifficultyId);
-                var style = ParseStyle(snap.StyleId);
+                var hardPreset = BotHardModelPresetId.Balanced;
+                bool useHardPreset = diff == BotDifficultyId.Hard &&
+                    BotDifficultyCatalog.TryResolveHardPresetByProfileVersion(snap.ValueProfileVersion, out hardPreset);
+                var style = useHardPreset ? BotRelationStyleId.Balanced : ParseStyle(snap.StyleId);
                 var route = ParseRoute(snap.RouteStrategyId);
                 ConfigureBotSeat(new BotSeatConfiguration
                 {
                     PlayerId = snap.PlayerId,
                     Difficulty = diff,
                     Style = style,
+                    UseHardPreset = useHardPreset,
+                    HardPreset = hardPreset,
                     RouteStrategy = route,
                     BotRngSeed = snap.BotRngSeed,
                     DisplayName = snap.DisplayName ?? string.Empty,

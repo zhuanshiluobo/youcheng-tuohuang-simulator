@@ -115,10 +115,13 @@ namespace YC.Tests.PlayMode.ExpansionRules
 
             yield return fixture.Capture("01-添加人机弹窗默认", dialog);
 
-            // 2. 行动倾向与交互倾向已关闭不展示；选择困难并展开高级设置调整 influence.place
+            // 2. 行动倾向关闭不展示；困难风格在默认标准难度下隐藏，切换困难难度后显示；展开高级设置调整 influence.place
             Assert.That(FindNamedChild(dialogPanel.transform, "BotRouteStyleSection"), Is.Null);
-            Assert.That(FindNamedChild(dialogPanel.transform, "BotRelationStyleSection"), Is.Null);
+            var relationSection = FindNamedChild(dialogPanel.transform, "BotRelationStyleSection");
+            Assert.That(relationSection, Is.Not.Null);
+            Assert.That(relationSection.activeSelf, Is.False, "默认标准难度下应隐藏困难风格区");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_hard"), "选择困难难度");
+            Assert.That(relationSection.activeSelf, Is.True, "选择困难难度后应显示困难风格区");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "BotAdvancedToggleButton"), "展开高级效果数值设置");
 
             var effectRow = FindNamedChild(dialogPanel.transform, "EffectRow_influence.place");
@@ -163,7 +166,9 @@ namespace YC.Tests.PlayMode.ExpansionRules
             // 4. 点击“人机设置”编辑并全部恢复默认 + 修改难度
             yield return fixture.Click(configBtn.gameObject, "打开人机编辑弹窗");
             Assert.That(dialogPanel.activeInHierarchy, Is.True);
+            Assert.That(FindNamedChild(dialogPanel.transform, "BotRelationStyleSection").activeSelf, Is.True);
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "Option_easy"), "切换简单难度");
+            Assert.That(FindNamedChild(dialogPanel.transform, "BotRelationStyleSection").activeSelf, Is.False);
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "BotResetAllEffectsButton"), "全部恢复默认数值");
             yield return fixture.Click(FindNamedChild(dialogPanel.transform, "RoomSwapAccept"), "保存人机设置");
             yield return Idle(controller);

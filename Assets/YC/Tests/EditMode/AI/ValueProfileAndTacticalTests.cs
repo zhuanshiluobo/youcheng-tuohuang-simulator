@@ -197,5 +197,69 @@ namespace YC.Tests.EditMode.AI
                 if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
             }
         }
+
+        [Test]
+        public void EnterpriseRoutePlacementPrioritizesActiveTollSavingsAndCollectionOverDeadRoutesAndDuplicates()
+        {
+            var map = new MapQueryService(StaticMapDefinitions.Resolve(StaticMapDefinitions.FourPlayerMapId));
+            var spatial = new SpatialValuationService(map);
+            var factory = ValueProfileFactory.CreateDefault();
+            var campVp = new ValueProfileService(ValueProfileFactory.ComposeEffectiveProfile(
+                factory, "enterprise", string.Empty, useRouteOverlay: true, useCampOverlay: true));
+
+            var view = new GameStateView
+            {
+                GameId = "editmode-route-spatial",
+                StateRevision = 1,
+                ViewerRole = GameStateViewerRole.Player,
+                ViewerPlayerId = 1,
+                MapId = StaticMapDefinitions.FourPlayerMapId,
+                Round = 1,
+                MaxRounds = 8,
+                Phase = GamePhase.ActionRound2,
+                Players = new List<PlayerStateView>
+                {
+                    new PlayerStateView { PlayerId = 1, CityLocationId = "G-01", InfluenceSupply = 23, Resources = new ResourceSet { GoldVoucher = 10 } },
+                    new PlayerStateView { PlayerId = 2, CityLocationId = "A-01", InfluenceSupply = 24, Resources = new ResourceSet { GoldVoucher = 4 } },
+                    new PlayerStateView { PlayerId = 3, CityLocationId = "A-03", InfluenceSupply = 24, Resources = new ResourceSet { GoldVoucher = 18 } },
+                    new PlayerStateView { PlayerId = 4, CityLocationId = "B-03", InfluenceSupply = 24, Resources = new ResourceSet { GoldVoucher = 10 } }
+                },
+                Map = new PublicMapStateView
+                {
+                    Influences = new List<InfluencePlacementView>
+                    {
+                        new InfluencePlacementView { InfluenceId = "b_b01", PlayerId = 1, LocationId = "B-01", SlotId = "location:B-01:0" },
+                        new InfluencePlacementView { InfluenceId = "y_a02", PlayerId = 3, LocationId = "A-02", SlotId = "location:A-02:0" },
+                        new InfluencePlacementView { InfluenceId = "g_b02", PlayerId = 4, LocationId = "B-02", SlotId = "location:B-02:0" }
+                    },
+                    ResourceTokens = new List<ResourceTokenView>
+                    {
+                        new ResourceTokenView { LocationId = "G-01", ResourceType = ResourceType.Iron, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-01", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                        new ResourceTokenView { LocationId = "A-01", ResourceType = ResourceType.OriginiumShard, Amount = 1 },
+                        new ResourceTokenView { LocationId = "A-02", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "A-03", ResourceType = ResourceType.Iron, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-02", ResourceType = ResourceType.Originium, Amount = 1 },
+                        new ResourceTokenView { LocationId = "B-03", ResourceType = ResourceType.OriginiumShard, Amount = 1 }
+                    }
+                }
+            };
+
+            var obs1 = BotObservationBuilder.Build(view, 1);
+            double r2 = spatial.EvaluateCandidateSpatialDelta(obs1, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = "route:R2:0" }, campVp);
+            double r1 = spatial.EvaluateCandidateSpatialDelta(obs1, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = "route:R1:0" }, campVp);
+            double e1 = spatial.EvaluateCandidateSpatialDelta(obs1, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = "route:E1:0" }, campVp);
+            Assert.That(r2, Is.GreaterThan(r1 + 3.0));
+            Assert.That(r2, Is.GreaterThan(e1 + 5.0));
+
+            view.Map.Influences.Add(new InfluencePlacementView { InfluenceId = "b_r2", PlayerId = 1, RouteId = "R2", SlotId = "route:R2:0" });
+            view.StateRevision++;
+            var obs2 = BotObservationBuilder.Build(view, 1);
+            double c2 = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = "route:C2:0" }, campVp);
+            double e1Second = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = "route:E1:0" }, campVp);
+            double r2Dup = spatial.EvaluateCandidateSpatialDelta(obs2, new BotCandidate { RequestKind = "effect.influence.place.target", TargetId = "route:R2:1" }, campVp);
+            Assert.That(c2, Is.GreaterThan(e1Second + 3.0));
+            Assert.That(r2Dup, Is.LessThan(c2 - 5.0));
+        }
     }
 }

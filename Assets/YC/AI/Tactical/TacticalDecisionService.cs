@@ -80,6 +80,7 @@ namespace YC.AI.Tactical
         private readonly Dictionary<string, ValueProfileService> effectiveProfileCache = new Dictionary<string, ValueProfileService>(StringComparer.Ordinal);
         private readonly object profileCacheLock = new object();
         private readonly SpatialValuationService spatialService;
+        private readonly IMapQueryService mapQuery;
         private readonly OneStepCityStyleEvaluator styleEvaluator;
         private readonly PhaseDecisionService phaseDecisionService;
         private readonly TacticalScoringOptions options;
@@ -100,6 +101,7 @@ namespace YC.AI.Tactical
             fixedReferenceOverlay = new ValueProfileService(BuildFixedReferenceOverlay(valueProfileService.Profile));
             redZoneRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, this.options.RedZoneOverlay ?? RouteStanceOverlayParams.CreateDefaultRedZone()));
             campRouteOverlay = new ValueProfileService(BuildRouteOverlay(valueProfileService.Profile, this.options.CampOverlay ?? RouteStanceOverlayParams.CreateDefaultCamp()));
+            this.mapQuery = mapQuery;
             spatialService = new SpatialValuationService(mapQuery);
             styleEvaluator = new OneStepCityStyleEvaluator();
             PolicyId = policyId;
@@ -224,7 +226,7 @@ namespace YC.AI.Tactical
             if (!hasEnvOverride && !hasEntOverride)
             {
                 return options.EnableConversionCurve
-                    ? DynamicMarginalPricingService.BindObservation(routeBaseSvc, observation, strategicContext)
+                    ? DynamicMarginalPricingService.BindObservation(routeBaseSvc, observation, strategicContext, mapQuery)
                     : routeBaseSvc;
             }
 
@@ -254,7 +256,7 @@ namespace YC.AI.Tactical
             }
 
             return options.EnableConversionCurve
-                ? DynamicMarginalPricingService.BindObservation(staticComposedSvc, observation, strategicContext)
+                ? DynamicMarginalPricingService.BindObservation(staticComposedSvc, observation, strategicContext, mapQuery)
                 : staticComposedSvc;
         }
 
@@ -464,7 +466,8 @@ namespace YC.AI.Tactical
                     if (candidateStyleIds.Count > 1)
                     {
                         double scoreUnitVal = routeProfileSvc.GetBaseUnitPrice(AssetValueKind.Score);
-                        double estBuildNetCost = Math.Max(4.0, routeProfileSvc.GetEffectReferenceValue("facility.build") * ft.StyleExclBuildCostRatio);
+                        double estBuildNetCost = ComputeStyleExclusivitySlotFrictionCost(routeProfileSvc, ft);
+                        int maxFeasibleLargeMissing = GetMaxFeasibleLargeStyleMissingForRound(Math.Max(1, observation.Round));
                         bool allowOverlay = strategicContext?.StyleBoardPlan?.PreferDeclareBeforeOverlay == true;
                         Dictionary<string, IReadOnlyList<int>> explicitSlotsMap = null;
                         if (candidate.Command?.Parameters != null &&
@@ -502,7 +505,9 @@ namespace YC.AI.Tactical
                             estBuildNetCost,
                             observation.PublicDefinitions,
                             allowOverlay,
-                            explicitSlotsMap);
+                            explicitSlotsMap,
+                            firstUnlockEngineBonusesByStyleId: null,
+                            maxFeasibleLargeStyleMissing: maxFeasibleLargeMissing);
                         var selfEval = exclusives.FirstOrDefault(e =>
                             e != null && string.Equals(e.StyleId, summary.CityStyleId, StringComparison.Ordinal));
                         if (selfEval != null && selfEval.ImmediateReady)
@@ -547,12 +552,32 @@ namespace YC.AI.Tactical
                 }
             }
 
+            bool hasEmbeddedMainAction =
+                (candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
+                summary.ConsumesMainAction &&
+                summary.SelfDelta != null &&
+                summary.SelfDelta.MainActionCount > 0 &&
+                (summary.IncludesWholeActionBudget ||
+                 summary.ExtraActionCount <= 0 ||
+                 summary.SelfDelta.MainActionCount > summary.ExtraActionCount);
+            double embeddedMainContrib = hasEmbeddedMainAction
+                ? routeProfileSvc.GetEffectValue("action.main", round)
+                : 0.0;
+
             if ((candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
                 summary.ConsumesMainAction &&
                 Math.Abs(routeProfileSvc.Profile.SpecialActionScale - 1.0) > 1e-6)
             {
                 double scale = routeProfileSvc.Profile.SpecialActionScale;
-                breakdown.BaseNetValue *= scale;
+                if (hasEmbeddedMainAction)
+                {
+                    // 内嵌主行动本体不参与特殊行动倍率缩放，仅缩放特动自身增量部分
+                    breakdown.BaseNetValue = embeddedMainContrib + (breakdown.BaseNetValue - embeddedMainContrib) * scale;
+                }
+                else
+                {
+                    breakdown.BaseNetValue *= scale;
+                }
                 breakdown.ConversionDelta *= scale;
                 breakdown.Sources.Add("profile:special_action_scale");
             }
@@ -747,26 +772,19 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 7c. 复合特殊行动内嵌主行动基准对齐（在评分冻结前完成，禁止选择后二次篡改 ScoreBreakdown）
-            if (compositeMainFloorByCategory != null &&
-                (candidate.Category == "ability_action" || candidate.Category == "use_special_action") &&
-                summary.ConsumesMainAction &&
-                summary.SelfDelta != null &&
-                summary.SelfDelta.MainActionCount > 0)
+            // 7c. 复合特殊行动内嵌主行动基准精确对齐（在评分冻结前完成，禁止选择后二次篡改 ScoreBreakdown）
+            // 扣除实际通过 routeProfileSvc.GetEffectValue("action.main", round) 计入的第 1 动估值，并双向精确替换为盘面最优允许主行动毛分 bestAllowedGross
+            if (compositeMainFloorByCategory != null && hasEmbeddedMainAction)
             {
                 double bestAllowedGross = ResolveBestAllowedMainGross(summary, compositeMainFloorByCategory);
-                double mainRef = valueProfileService.Profile.EffectReferenceValues.TryGetValue("action.main", out var mainRefEntry) && mainRefEntry != null
-                    ? mainRefEntry.DefaultValue
-                    : 20.0;
-                double specialScale = breakdown.Sources.Contains("profile:special_action_scale")
-                    ? routeProfileSvc.Profile.SpecialActionScale
-                    : 1.0;
-                double currentMainContrib = mainRef * specialScale;
-                if (bestAllowedGross > currentMainContrib)
+                if (!double.IsNegativeInfinity(bestAllowedGross))
                 {
-                    double uplift = bestAllowedGross - currentMainContrib;
-                    breakdown.BaseNetValue += uplift;
-                    breakdown.Sources.Add("composite_special:best_main_floor");
+                    double alignDelta = bestAllowedGross - embeddedMainContrib;
+                    if (Math.Abs(alignDelta) > 1e-9)
+                    {
+                        breakdown.BaseNetValue += alignDelta;
+                        breakdown.Sources.Add("composite_special:best_main_floor");
+                    }
                 }
             }
 
@@ -852,6 +870,7 @@ namespace YC.AI.Tactical
                 case "move_city": return "move_city";
                 case "deploy": return "deploy_influence";
                 case "dispatch": return "dispatch_influence";
+                case "special": return "non_composite_special";
                 default: return string.Empty;
             }
         }
@@ -859,6 +878,16 @@ namespace YC.AI.Tactical
         private static bool IsBasicMainActionCategory(string cat) =>
             cat == "build_facility" || cat == "explore_location" || cat == "move_city" ||
             cat == "deploy_influence" || cat == "dispatch_influence";
+
+        private static bool IsAllowedWrappedMainCategory(string cat) =>
+            IsBasicMainActionCategory(cat) || cat == "non_composite_special";
+
+        private static bool IsNonCompositeMainSpecialCandidate(BotCandidate c) =>
+            c != null &&
+            (c.Category == "ability_action" || c.Category == "use_special_action") &&
+            c.EffectSummary != null &&
+            c.EffectSummary.ConsumesMainAction &&
+            (c.EffectSummary.SelfDelta == null || c.EffectSummary.SelfDelta.MainActionCount <= 0);
 
         private static double ResolveBestAllowedMainGross(
             CandidateEffectSummary summary,
@@ -882,7 +911,7 @@ namespace YC.AI.Tactical
             double best = double.NegativeInfinity;
             foreach (var kv in bestGrossByCategory)
             {
-                if (allowedCats != null ? !allowedCats.Contains(kv.Key) : !IsBasicMainActionCategory(kv.Key))
+                if (allowedCats != null ? !allowedCats.Contains(kv.Key) : !IsAllowedWrappedMainCategory(kv.Key))
                     continue;
                 if (kv.Value > best) best = kv.Value;
             }
@@ -964,12 +993,15 @@ namespace YC.AI.Tactical
                 for (int i = 0; i < eligible.Count; i++)
                 {
                     var c = eligible[i];
-                    if (!IsBasicMainActionCategory(c.Category)) continue;
+                    bool isBasicMain = IsBasicMainActionCategory(c.Category);
+                    bool isNonCompSpecial = !isBasicMain && IsNonCompositeMainSpecialCandidate(c);
+                    if (!isBasicMain && !isNonCompSpecial) continue;
                     var bd = ScoreCandidateCore(observation, c, strategicContext, ledger, operationIntent, null, freezeBreakdown: true, preResolvedProfileSvc: windowProfileSvc);
                     preScoredBasic[c.CandidateId] = bd;
                     double gross = bd.FinalScore + bd.ActionOpportunityCost;
-                    if (!bestMainGrossByCat.TryGetValue(c.Category, out double prev) || gross > prev)
-                        bestMainGrossByCat[c.Category] = gross;
+                    string catKey = isBasicMain ? c.Category : "non_composite_special";
+                    if (!bestMainGrossByCat.TryGetValue(catKey, out double prev) || gross > prev)
+                        bestMainGrossByCat[catKey] = gross;
                 }
             }
 
@@ -1183,6 +1215,18 @@ namespace YC.AI.Tactical
 
             string ruleCondOwnerId = props.FirstOrDefault(p => p.Name == "ruleConditionOwnerEffectId")?.Value?.StringValue;
             return !string.IsNullOrEmpty(ruleCondOwnerId);
+        }
+
+        internal static double ComputeStyleExclusivitySlotFrictionCost(ValueProfileService vp, TacticalFormulaParams ft)
+        {
+            double scoreUnitVal = vp?.GetBaseUnitPrice(AssetValueKind.Score) ?? 5.5;
+            double ratio = Math.Max(0.10, Math.Min(1.60, ft?.StyleExclBuildCostRatio ?? 0.65));
+            return Math.Max(1.5, scoreUnitVal * (0.50 + 0.55 * ratio));
+        }
+
+        internal static int GetMaxFeasibleLargeStyleMissingForRound(int round)
+        {
+            return round <= 2 ? 6 : round <= 4 ? 5 : round == 5 ? 4 : round == 6 ? 2 : round == 7 ? 1 : 0;
         }
 
         internal static int EstimateRemainingBuildOpportunities(BotObservation observation)

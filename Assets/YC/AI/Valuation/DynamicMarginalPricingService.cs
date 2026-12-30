@@ -10,8 +10,10 @@ using YC.Domain.Effects;
 using YC.Domain.Facilities;
 using YC.Domain.Influence;
 using YC.Domain.Items;
+using YC.Domain.Maps;
 using YC.Domain.Rules;
 using YC.Domain.State;
+using YC.Domain.Travel;
 
 namespace YC.AI.Valuation
 {
@@ -20,12 +22,16 @@ namespace YC.AI.Valuation
         public readonly int EndUnitInclusive;
         public readonly double FloorUnitPrice;
         public readonly bool IsCleanupOrQuick;
+        public readonly string SourceId;
+        public readonly int CapacityUnits;
 
-        public ResourceBracketSpan(int endUnitInclusive, double floorUnitPrice, bool isCleanupOrQuick)
+        public ResourceBracketSpan(int endUnitInclusive, double floorUnitPrice, bool isCleanupOrQuick, string sourceId = "", int capacityUnits = 0)
         {
             EndUnitInclusive = endUnitInclusive;
             FloorUnitPrice = floorUnitPrice;
             IsCleanupOrQuick = isCleanupOrQuick;
+            SourceId = sourceId ?? string.Empty;
+            CapacityUnits = capacityUnits > 0 ? capacityUnits : Math.Max(1, endUnitInclusive);
         }
     }
 
@@ -34,16 +40,126 @@ namespace YC.AI.Valuation
         public AssetValueKind Kind;
         public int CurrentInventory;
         public List<ResourceBracketSpan> OutletSpans = new List<ResourceBracketSpan>(4);
+        /// <summary>未截断的原始有序出口明细（含每条出口自身 CapacityUnits），用于排除自指出口时精确重算累计容量与饱和上限。</summary>
+        public List<ResourceBracketSpan> AllOutletSpans = new List<ResourceBracketSpan>(4);
         public int CleanupOrQuickOutletCap;
         public int TotalOutletCap;
         public int NearDeficitTarget;
         public double NearDeficitBoost;
         public bool HasEarlyShardScarcity;
         public int SaturationCap;
+        public int BaseSaturationCap;
+        public bool HasStrategicGoldOutlet;
         public int EndgameUnitsPerBatch;
         public int EndgamePointsPerBatch = 1;
         public double AvgEndgameUnitValue;
         public bool HasCustomEndgameRule;
+        /// <summary>
+        /// 方案二：离散金券采集过路费预算势能表 Φ[g]（g = 0..MaxToll，单调不降）：
+        /// 以势函数差 Φ(after) - Φ(cur) 精确刻画单格/多格共享付费航道的采矿盈余跃迁悬崖，正负严格守恒。
+        /// </summary>
+        public double[] HarvestTollPotential;
+
+        public double EvaluateHarvestTollPotentialAt(int goldQty)
+        {
+            if (HarvestTollPotential == null || HarvestTollPotential.Length == 0 || goldQty <= 0)
+                return 0.0;
+            int idx = goldQty >= HarvestTollPotential.Length ? HarvestTollPotential.Length - 1 : goldQty;
+            return HarvestTollPotential[idx];
+        }
+
+        internal static bool MatchesOutletSourceId(string spanSourceId, string excludeId)
+        {
+            if (string.IsNullOrEmpty(spanSourceId) || string.IsNullOrEmpty(excludeId))
+                return false;
+            if (string.Equals(spanSourceId, excludeId, StringComparison.Ordinal))
+                return true;
+            if (spanSourceId.Length > excludeId.Length &&
+                spanSourceId.StartsWith(excludeId, StringComparison.Ordinal))
+            {
+                char sep = spanSourceId[excludeId.Length];
+                if (sep == '.' || sep == ':' || sep == '/')
+                    return true;
+            }
+            if (excludeId.Length > spanSourceId.Length &&
+                excludeId.StartsWith(spanSourceId, StringComparison.Ordinal))
+            {
+                char sep = excludeId[spanSourceId.Length];
+                if (sep == '.' || sep == ':' || sep == '/')
+                    return true;
+            }
+            return false;
+        }
+
+        internal void BuildEffectiveOutletView(
+            string excludeOutletSourceId,
+            bool excludeGenericGoldFinisherReserve,
+            out List<ResourceBracketSpan> effSpans,
+            out int effTotalCap,
+            out int effCleanCap,
+            out int effSatCap)
+        {
+            bool hasExclude = !string.IsNullOrEmpty(excludeOutletSourceId);
+            if (!hasExclude && !excludeGenericGoldFinisherReserve)
+            {
+                effSpans = OutletSpans;
+                effTotalCap = TotalOutletCap;
+                effCleanCap = CleanupOrQuickOutletCap;
+                effSatCap = SaturationCap;
+                return;
+            }
+
+            var rawList = (AllOutletSpans != null && AllOutletSpans.Count > 0) ? AllOutletSpans : OutletSpans;
+            if (rawList == null || rawList.Count == 0)
+            {
+                effSpans = OutletSpans;
+                effTotalCap = 0;
+                effCleanCap = 0;
+                effSatCap = BaseSaturationCap > 0 ? Math.Max(2, BaseSaturationCap) : SaturationCap;
+                return;
+            }
+
+            var rebuilt = new List<ResourceBracketSpan>(rawList.Count);
+            int cumUnits = 0;
+            int cleanCap = 0;
+            int prevEnd = 0;
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                var sp = rawList[i];
+                int cap = AllOutletSpans != null && AllOutletSpans.Count > 0
+                    ? sp.CapacityUnits
+                    : Math.Max(1, sp.EndUnitInclusive - prevEnd);
+                prevEnd = sp.EndUnitInclusive;
+
+                bool isFinisherReserve = string.Equals(sp.SourceId, "strategic.gold_finisher_reserve", StringComparison.Ordinal);
+                bool isBasicReserve = string.Equals(sp.SourceId, "strategic.basic_reserve", StringComparison.Ordinal);
+                if (excludeGenericGoldFinisherReserve && isFinisherReserve)
+                    continue;
+                if (hasExclude && !isFinisherReserve && !isBasicReserve && MatchesOutletSourceId(sp.SourceId, excludeOutletSourceId))
+                    continue;
+
+                int maxCap = isFinisherReserve ? 45 : 40;
+                int addCap = Math.Min(cap, Math.Max(0, maxCap - cumUnits));
+                if (addCap <= 0) continue;
+                cumUnits += addCap;
+                if (sp.IsCleanupOrQuick) cleanCap += addCap;
+                rebuilt.Add(new ResourceBracketSpan(cumUnits, sp.FloorUnitPrice, sp.IsCleanupOrQuick, sp.SourceId, addCap));
+            }
+
+            effSpans = rebuilt;
+            effTotalCap = cumUnits;
+            effCleanCap = cleanCap;
+            int baseSat = BaseSaturationCap > 0 ? BaseSaturationCap : Math.Max(2, SaturationCap - TotalOutletCap);
+            if (Kind == AssetValueKind.GoldVoucher)
+            {
+                bool hasGoldOutlet = effTotalCap >= 12 || (HasStrategicGoldOutlet && !excludeGenericGoldFinisherReserve);
+                effSatCap = hasGoldOutlet ? Math.Max(baseSat, effTotalCap + 4) : Math.Max(effTotalCap + 2, baseSat);
+            }
+            else
+            {
+                effSatCap = Math.Max(effTotalCap + 2, baseSat);
+            }
+        }
     }
 
     /// <summary>
@@ -239,6 +355,32 @@ namespace YC.AI.Valuation
         /// </summary>
         public double EvaluateResourceDelta(AssetValueKind kind, int deltaQty, ValueProfileService vp, int round)
         {
+            return EvaluateResourceDeltaInternal(kind, deltaQty, vp, round, excludeOutletSourceId: null, excludeGenericGoldFinisherReserve: false);
+        }
+
+        /// <summary>
+        /// 计算执行某个资源直兑分数/至纯出口自身时的原料机会成本：剔除该出口自身（及通用终结技金券预留）造成的自指地板价抬升，
+        /// 仅保留其余真实竞争出口与回合留存价值，避免“出口把原料抬太高反而否决执行出口自身”。
+        /// </summary>
+        public double EvaluateResourceDeltaExcludingOutlet(
+            AssetValueKind kind,
+            int deltaQty,
+            ValueProfileService vp,
+            int round,
+            string excludeOutletSourceId,
+            bool excludeGenericGoldFinisherReserve = false)
+        {
+            return EvaluateResourceDeltaInternal(kind, deltaQty, vp, round, excludeOutletSourceId, excludeGenericGoldFinisherReserve);
+        }
+
+        private double EvaluateResourceDeltaInternal(
+            AssetValueKind kind,
+            int deltaQty,
+            ValueProfileService vp,
+            int round,
+            string excludeOutletSourceId,
+            bool excludeGenericGoldFinisherReserve)
+        {
             if (deltaQty == 0 || vp == null) return 0.0;
             if (kind == AssetValueKind.Score)
             {
@@ -253,30 +395,47 @@ namespace YC.AI.Valuation
 
             int r = Math.Max(1, round);
             int cur = Math.Max(0, curve.CurrentInventory);
+            curve.BuildEffectiveOutletView(
+                excludeOutletSourceId,
+                excludeGenericGoldFinisherReserve,
+                out var effSpans,
+                out int effTotalCap,
+                out int effCleanCap,
+                out int effSatCap);
             double sum = 0.0;
 
             if (deltaQty > 0)
             {
-                int target = cur + deltaQty;
+                long targetLong = (long)cur + deltaQty;
+                int target = targetLong > int.MaxValue - 1 ? int.MaxValue - 1 : (int)targetLong;
                 for (int u = cur + 1; u <= target; u++)
                 {
-                    sum += ComputeUnitMarginalValue(curve, u, vp, r);
+                    sum += ComputeUnitMarginalValue(curve, u, vp, r, effSpans, effTotalCap, effCleanCap, effSatCap);
+                }
+                if (kind == AssetValueKind.GoldVoucher && curve.HarvestTollPotential != null)
+                {
+                    sum += curve.EvaluateHarvestTollPotentialAt(target) - curve.EvaluateHarvestTollPotentialAt(cur);
                 }
                 return sum;
             }
             else
             {
-                int after = cur + deltaQty;
-                int lowPositive = Math.Max(1, after + 1);
+                long afterLong = (long)cur + deltaQty;
+                int after = afterLong < int.MinValue + 1 ? int.MinValue + 1 : (int)afterLong;
+                int lowPositive = after >= 0 ? after + 1 : 1;
                 for (int u = lowPositive; u <= cur; u++)
                 {
-                    sum -= ComputeUnitMarginalValue(curve, u, vp, r);
+                    sum -= ComputeUnitMarginalValue(curve, u, vp, r, effSpans, effTotalCap, effCleanCap, effSatCap);
                 }
                 if (after < 0)
                 {
                     // ignoreCurrentAffordability 前瞻透支部分按第 1 单位边际价计入
-                    int overdraft = -after;
-                    sum -= overdraft * ComputeUnitMarginalValue(curve, 1, vp, r);
+                    double overdraft = -(double)after;
+                    sum -= overdraft * ComputeUnitMarginalValue(curve, 1, vp, r, effSpans, effTotalCap, effCleanCap, effSatCap);
+                }
+                if (kind == AssetValueKind.GoldVoucher && curve.HarvestTollPotential != null)
+                {
+                    sum += curve.EvaluateHarvestTollPotentialAt(Math.Max(0, after)) - curve.EvaluateHarvestTollPotentialAt(cur);
                 }
                 return sum;
             }
@@ -284,12 +443,21 @@ namespace YC.AI.Valuation
 
         public double PeekNextUnitMarginalValue(AssetValueKind kind, ValueProfileService vp, int round)
         {
+            if (vp == null) return 0.0;
             var curve = GetCurve(kind);
             if (curve == null) return vp.GetEffectiveUnitPrice(kind, round);
-            return ComputeUnitMarginalValue(curve, Math.Max(1, curve.CurrentInventory + 1), vp, Math.Max(1, round));
+            return EvaluateResourceDelta(kind, 1, vp, Math.Max(1, round));
         }
 
-        private double ComputeUnitMarginalValue(ResourceMarginalCurve curve, int unitIndex1Based, ValueProfileService vp, int round)
+        private double ComputeUnitMarginalValue(
+            ResourceMarginalCurve curve,
+            int unitIndex1Based,
+            ValueProfileService vp,
+            int round,
+            List<ResourceBracketSpan> effSpans,
+            int effTotalOutletCap,
+            int effCleanupOrQuickCap,
+            int effSaturationCap)
         {
             int u = Math.Max(1, unitIndex1Based);
             double scorePrice = vp.GetBaseUnitPrice(AssetValueKind.Score);
@@ -310,30 +478,31 @@ namespace YC.AI.Valuation
             }
 
             double val = baseUnit;
+            var ftUnit = vp?.Profile?.FormulaTuning;
 
-            // 1. 自定义终局资源计分规则（如 P07）在 R5-R8 对基准单价的牵引
+            // 1. 自定义终局资源计分规则（如 P07 / DIY 特殊计分效果）生效时的可训练回合牵引变量
             if (curve.HasCustomEndgameRule && round >= 5)
             {
-                double customBlend = Math.Min(0.80, (round - 4) * 0.22);
+                double blendSlope = Math.Max(0.0, ftUnit?.CustomEndgameBlendSlope ?? 0.22);
+                double blendCap = Math.Max(0.0, Math.Min(1.0, ftUnit?.CustomEndgameBlendCap ?? 0.80));
+                double customBlend = Math.Min(blendCap, (round - 4) * blendSlope);
                 val = val * (1.0 - customBlend) + curve.AvgEndgameUnitValue * customBlend;
             }
 
-            // 2. 已激活持续牌 / 企业特效 / 城市样式的专项燃料分段出口保底单价
-            if (curve.OutletSpans != null && curve.OutletSpans.Count > 0 && u <= curve.TotalOutletCap)
+            // 2. 已激活持续牌 / 企业特效 / 城市样式的专项燃料分段出口保底单价（已按排除出口后的有效容量重排）
+            if (effSpans != null && effSpans.Count > 0 && u <= effTotalOutletCap)
             {
-                for (int i = 0; i < curve.OutletSpans.Count; i++)
+                for (int i = 0; i < effSpans.Count; i++)
                 {
-                    if (u <= curve.OutletSpans[i].EndUnitInclusive)
-                    {
-                        if (curve.OutletSpans[i].FloorUnitPrice > val)
-                            val = curve.OutletSpans[i].FloorUnitPrice;
-                        break;
-                    }
+                    var span = effSpans[i];
+                    if (u > span.EndUnitInclusive) continue;
+                    if (span.FloorUnitPrice > val)
+                        val = span.FloorUnitPrice;
+                    break;
                 }
             }
 
             // 3. 红区前中期源石碎刚需 & 供应区高价值设施差 1~2 矿凑齐的缺口溢价
-            var ftUnit = vp?.Profile?.FormulaTuning;
             if (curve.HasEarlyShardScarcity && u <= 2 && round <= 6)
             {
                 val = Math.Max(val, baseUnit + (ftUnit?.EarlyShardScarcityUnitPremium ?? 1.15));
@@ -344,9 +513,9 @@ namespace YC.AI.Valuation
             }
 
             // 4. 库存溢出边际递减（超出本局发动机与建房消化上限的囤积部分向终局保底汇率衰减）
-            if (u > curve.SaturationCap)
+            if (u > effSaturationCap)
             {
-                int excess = u - curve.SaturationCap;
+                int excess = u - effSaturationCap;
                 double decay = Math.Exp(-(ftUnit?.InventoryOverflowDecayRate ?? 0.30) * excess);
                 if (val > curve.AvgEndgameUnitValue)
                 {
@@ -355,7 +524,7 @@ namespace YC.AI.Valuation
             }
 
             // 5. R7-R8 终局阶梯凑整（6 铁 / 8 碎 / 9 岩 = 1VP，余金平局权重，或 P07 自定义倍率）
-            if (IsTerminalLiquidationWindow && u > curve.CleanupOrQuickOutletCap)
+            if (IsTerminalLiquidationWindow && u > effCleanupOrQuickCap)
             {
                 // 最终回合清算窗口（末轮采集/末轮收尾且无后续常规行动）：超出可用收尾/快速出口的部分严格按正式资源计分跨档计价，
                 // 撤掉无条件零头奖励；金券仅保留极小同分裁决权重，绝不压过任何整胜利分。
@@ -374,7 +543,7 @@ namespace YC.AI.Valuation
                 return (u % k == 0) ? batchValue : 0.0;
             }
 
-            if (round >= 7 && u > curve.CleanupOrQuickOutletCap)
+            if (round >= 7 && u > effCleanupOrQuickCap)
             {
                 double stepVal = ComputeEndgameStepValue(curve, u, scorePrice, scoringCfg.TailFractionDiscount, scoringCfg.GoldVoucherTiebreakWeight);
                 double wEnd = 0.0;
@@ -387,20 +556,20 @@ namespace YC.AI.Valuation
                     }
                     else if (RemainingMainActionsInRound == 1)
                     {
-                        wEnd = u <= curve.TotalOutletCap
+                        wEnd = u <= effTotalOutletCap
                             ? (ftUnit?.EndgameStepWeightR8OneActInOutlet ?? 0.15)
                             : (ftUnit?.EndgameStepWeightR8OneActExcess ?? 0.78);
                     }
                     else
                     {
-                        wEnd = u <= curve.TotalOutletCap
+                        wEnd = u <= effTotalOutletCap
                             ? (ftUnit?.EndgameStepWeightR8TwoActInOutlet ?? 0.10)
                             : (ftUnit?.EndgameStepWeightR8TwoActExcess ?? 0.50);
                     }
                 }
                 else // round == 7
                 {
-                    if (u > curve.TotalOutletCap + 2)
+                    if (u > effTotalOutletCap + 2)
                         wEnd = ftUnit?.EndgameStepWeightR7Excess ?? 0.28;
                 }
 
@@ -1021,7 +1190,8 @@ namespace YC.AI.Valuation
         public static ValueProfileService BindObservation(
             ValueProfileService baseProfile,
             BotObservation observation,
-            StrategicContext strategicContext = null)
+            StrategicContext strategicContext = null,
+            IMapQueryService mapQuery = null)
         {
             if (baseProfile == null || observation?.View == null || observation.Self == null)
                 return baseProfile;
@@ -1042,7 +1212,7 @@ namespace YC.AI.Valuation
                     boardPlan,
                     ComputeCurrentRedZoneShardDemand(observation.View, Math.Max(1, observation.Round), strategicContext));
             }
-            var snapshot = BuildSnapshotFromBoardPlan(baseProfile, observation, strategicContext, boardPlan);
+            var snapshot = BuildSnapshotFromBoardPlan(baseProfile, observation, strategicContext, boardPlan, mapQuery);
             return baseProfile.WithDynamicPricing(snapshot);
         }
 
@@ -1050,7 +1220,8 @@ namespace YC.AI.Valuation
             ValueProfileService baseProfile,
             BotObservation observation,
             StrategicContext strategicContext,
-            DynamicBoardEnginePlan boardPlan)
+            DynamicBoardEnginePlan boardPlan,
+            IMapQueryService mapQuery = null)
         {
             var staticVp = baseProfile.WithoutDynamicPricing();
             var self = observation.Self;
@@ -1112,35 +1283,72 @@ namespace YC.AI.Valuation
 
                     int cumUnits = 0;
                     int cleanCap = 0;
-                    for (int i = 0; i < matching.Count && cumUnits < 40; i++)
+                    int rawCum = 0;
+                    for (int i = 0; i < matching.Count; i++)
                     {
-                        int addCap = Math.Min(matching[i].CapacityUnits, 40 - cumUnits);
-                        cumUnits += addCap;
-                        if (matching[i].IsCleanupOrQuickOutlet)
-                            cleanCap += addCap;
-                        c.OutletSpans.Add(new ResourceBracketSpan(cumUnits, matching[i].ReservationUnitFloor, matching[i].IsCleanupOrQuickOutlet));
+                        var mo = matching[i];
+                        rawCum += mo.CapacityUnits;
+                        c.AllOutletSpans.Add(new ResourceBracketSpan(rawCum, mo.ReservationUnitFloor, mo.IsCleanupOrQuickOutlet, mo.SourceId, mo.CapacityUnits));
+                        if (cumUnits < 40)
+                        {
+                            int addCap = Math.Min(mo.CapacityUnits, 40 - cumUnits);
+                            cumUnits += addCap;
+                            if (mo.IsCleanupOrQuickOutlet)
+                                cleanCap += addCap;
+                            c.OutletSpans.Add(new ResourceBracketSpan(cumUnits, mo.ReservationUnitFloor, mo.IsCleanupOrQuickOutlet, mo.SourceId, addCap));
+                        }
                     }
                     c.TotalOutletCap = cumUnits;
                     c.CleanupOrQuickOutletCap = cleanCap;
                 }
 
                 var ftCurve = staticVp.Profile?.FormulaTuning;
-                // 兼容第三层 ConsumptionExpectation 专项预留（例如牌库中的大额金券换分终结技）
-                if (kind == AssetValueKind.GoldVoucher && cons != null && cons.HasGoldToScoreOutlet && cons.GoldReserveTarget > c.TotalOutletCap)
+                // 兼容第三层 ConsumptionExpectation 专项预留（例如牌库中的大额金券换分终结技；末轮严格按当前尚未消耗的真实触发窗口封顶）
+                int effectiveConsGoldTarget = cons?.GoldReserveTarget ?? 0;
+                if (kind == AssetValueKind.GoldVoucher && cons != null && cons.HasGoldToScoreOutlet && round >= 8)
                 {
-                    int extraGoldCap = Math.Min(45, cons.GoldReserveTarget) - c.TotalOutletCap;
+                    bool beforeCover = phase == GamePhase.RoundStart || phase == GamePhase.CharacterCover;
+                    bool canStillPlayCoveredCard = beforeCover || (!(self?.UsedCharacterThisRound ?? false) && (self?.HasCoveredCharacterCard ?? false));
+                    if (remMainActions <= 0 || phase >= GamePhase.ResourceCollection)
+                    {
+                        effectiveConsGoldTarget = 0;
+                    }
+                    else if (!canStillPlayCoveredCard && cons.ReachableCardFinisherGoldTarget > 0)
+                    {
+                        // 大额金券角色牌终结技已打出或未盖入末轮，撤除其 25+ 金券专项托底
+                        effectiveConsGoldTarget = 0;
+                    }
+                    else if (!canStillPlayCoveredCard && !hasDoubleUse)
+                    {
+                        // 末轮角色牌已消费完毕且无双发持续引擎，企业特效仅能靠版图已有样式/设施触发（已在 TotalOutletCap 内核算）
+                        effectiveConsGoldTarget = c.TotalOutletCap;
+                    }
+                }
+                if (kind == AssetValueKind.GoldVoucher && cons != null && cons.HasGoldToScoreOutlet && effectiveConsGoldTarget > c.TotalOutletCap)
+                {
+                    int extraGoldCap = Math.Min(45, effectiveConsGoldTarget) - c.TotalOutletCap;
                     if (extraGoldCap > 0)
                     {
                         double finisherFloor = Math.Max(0.85, staticVp.GetBaseUnitPrice(AssetValueKind.GoldVoucher) * (ftCurve?.GoldFinisherReserveFloorRatio ?? 0.90));
                         c.TotalOutletCap += extraGoldCap;
-                        c.OutletSpans.Add(new ResourceBracketSpan(c.TotalOutletCap, finisherFloor, false));
+                        var finSpan = new ResourceBracketSpan(c.TotalOutletCap, finisherFloor, false, "strategic.gold_finisher_reserve", extraGoldCap);
+                        c.OutletSpans.Add(finSpan);
+                        c.AllOutletSpans.Add(finSpan);
                     }
                 }
                 else if (strategicReserve > c.TotalOutletCap && kind != AssetValueKind.GoldVoucher && kind != AssetValueKind.PureOriginium)
                 {
                     double baseU = staticVp.GetEffectiveUnitPrice(kind, round);
-                    c.TotalOutletCap = Math.Min(12, strategicReserve);
-                    c.OutletSpans.Add(new ResourceBracketSpan(c.TotalOutletCap, baseU * (ftCurve?.StrategicBasicReserveFloorMult ?? 1.12), false));
+                    int prevCap = c.TotalOutletCap;
+                    int nextCap = Math.Min(12, strategicReserve);
+                    int addResCap = Math.Max(0, nextCap - prevCap);
+                    if (addResCap > 0)
+                    {
+                        c.TotalOutletCap = nextCap;
+                        var resSpan = new ResourceBracketSpan(c.TotalOutletCap, baseU * (ftCurve?.StrategicBasicReserveFloorMult ?? 1.12), false, "strategic.basic_reserve", addResCap);
+                        c.OutletSpans.Add(resSpan);
+                        c.AllOutletSpans.Add(resSpan);
+                    }
                 }
 
                 if (nearTarget > 0)
@@ -1157,15 +1365,20 @@ namespace YC.AI.Valuation
 
                 if (kind == AssetValueKind.GoldVoucher)
                 {
-                    bool hasGoldOutlet = c.TotalOutletCap >= 12 || (cons?.HasGoldToScoreOutlet ?? false);
+                    bool hasConsGold = cons?.HasGoldToScoreOutlet ?? false;
+                    c.HasStrategicGoldOutlet = hasConsGold;
+                    bool hasGoldOutlet = c.TotalOutletCap >= 12 || hasConsGold;
                     double gSatRaw = round <= 5 ? 26.0 : (round == 6 ? 20.0 : (round == 7 ? 14.0 : (remMainActions > 0 ? 12.0 : 4.0)));
-                    int baseGoldSat = Math.Max(2, (int)Math.Round(gSatRaw * (ftCurve?.GoldSaturationCapScale ?? 1.00)));
+                    double noOutletMult = hasGoldOutlet ? 1.0 : Math.Max(0.20, ftCurve?.NoOutletGoldSaturationScale ?? 0.62);
+                    int baseGoldSat = Math.Max(2, (int)Math.Round(gSatRaw * noOutletMult * (ftCurve?.GoldSaturationCapScale ?? 1.00)));
+                    c.BaseSaturationCap = baseGoldSat;
                     c.SaturationCap = hasGoldOutlet ? Math.Max(baseGoldSat, c.TotalOutletCap + 4) : Math.Max(c.TotalOutletCap + 2, baseGoldSat);
                 }
                 else
                 {
                     double bSatRaw = round <= 4 ? 7.0 : (round <= 6 ? 6.0 : (remMainActions > 0 ? 5.0 : 3.0));
                     int baseMinSat = Math.Max(2, (int)Math.Round(bSatRaw * (ftCurve?.BasicSaturationCapScale ?? 1.00)));
+                    c.BaseSaturationCap = baseMinSat;
                     c.SaturationCap = Math.Max(c.TotalOutletCap + 2, baseMinSat);
                 }
 
@@ -1189,6 +1402,16 @@ namespace YC.AI.Valuation
                 nearI, cons?.ReservedIron ?? 0);
             var goldCurve = BuildCurve(AssetValueKind.GoldVoucher, res?.GoldVoucher ?? 0, 0, 0,
                 0, cons?.ReservedGold ?? 0);
+            if (mapQuery != null && observation?.View != null)
+            {
+                goldCurve.HarvestTollPotential = ComputeHarvestTollPotentialTable(
+                    observation.View,
+                    observation.SeatPlayerId,
+                    round,
+                    phase,
+                    staticVp,
+                    mapQuery);
+            }
             var pureCurve = BuildCurve(AssetValueKind.PureOriginium, res?.PureOriginium ?? 0, 1, cfg.PureOriginiumScorePerUnit,
                 0, 0);
 
@@ -1461,15 +1684,23 @@ namespace YC.AI.Valuation
                             var ftOut = staticVp.Profile?.FormulaTuning;
                             double ptRatio = ftOut?.FuelOutletFloorPassThroughRatio ?? 0.76;
                             double fixPrem = ftOut?.FuelOutletFixedPartPremium ?? 1.15;
-                            double unitShare = (deliverableVal / totalUnits) * ptRatio * discountMultiplier;
+                            double baseO = Math.Max(0.5, staticVp.GetBaseUnitPrice(AssetValueKind.Originium));
+                            double baseS = Math.Max(0.5, staticVp.GetBaseUnitPrice(AssetValueKind.OriginiumShard));
+                            double baseI = Math.Max(0.5, staticVp.GetBaseUnitPrice(AssetValueKind.Iron));
+                            double baseG = Math.Max(0.2, staticVp.GetBaseUnitPrice(AssetValueKind.GoldVoucher));
+                            double avgFlexBase = allowedKinds.Average(k => Math.Max(0.2, staticVp.GetBaseUnitPrice(k)));
+                            double weightedTotal = fixedOrig * baseO + fixedShard * baseS + fixedIron * baseI + fixedGold * baseG + flexAmt * avgFlexBase;
+                            double scaleFactor = weightedTotal > 1e-6 ? (deliverableVal / weightedTotal) * ptRatio * discountMultiplier : 0.0;
                             if (fixedShard > 0)
-                                EmitOutlet(sourceId, AssetValueKind.OriginiumShard, fixedShard, deliverableVal, unitShare * fixPrem, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, AssetValueKind.OriginiumShard, fixedShard, deliverableVal, baseS * scaleFactor * fixPrem, isCleanupOrQuick, staticVp, round, output);
                             if (fixedOrig > 0)
-                                EmitOutlet(sourceId, AssetValueKind.Originium, fixedOrig, deliverableVal, unitShare * fixPrem, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, AssetValueKind.Originium, fixedOrig, deliverableVal, baseO * scaleFactor * fixPrem, isCleanupOrQuick, staticVp, round, output);
                             if (fixedIron > 0)
-                                EmitOutlet(sourceId, AssetValueKind.Iron, fixedIron, deliverableVal, unitShare * fixPrem, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, AssetValueKind.Iron, fixedIron, deliverableVal, baseI * scaleFactor * fixPrem, isCleanupOrQuick, staticVp, round, output);
+                            if (fixedGold > 0)
+                                EmitOutlet(sourceId, AssetValueKind.GoldVoucher, fixedGold, deliverableVal, baseG * scaleFactor * fixPrem, isCleanupOrQuick, staticVp, round, output);
                             foreach (var ak in allowedKinds)
-                                EmitOutlet(sourceId, ak, flexAmt, deliverableVal, unitShare, isCleanupOrQuick, staticVp, round, output);
+                                EmitOutlet(sourceId, ak, flexAmt, deliverableVal, Math.Max(0.2, staticVp.GetBaseUnitPrice(ak)) * scaleFactor, isCleanupOrQuick, staticVp, round, output);
                             return;
                         }
                     }
@@ -1524,6 +1755,23 @@ namespace YC.AI.Valuation
             {
                 double unitFloor = (deliverableVal / cG) * ptCost * discountMultiplier;
                 EmitOutlet(sourceId, AssetValueKind.GoldVoucher, cG, deliverableVal, unitFloor, isCleanupOrQuick, staticVp, round, output);
+            }
+            else if (totalBasic > 0 && cG > 0)
+            {
+                // 混合支付（固定基本材料 + 固定金券）：按基础参考价权重守恒分摊保底价值，确保分摊总额严格不超过出口产出
+                double bO = Math.Max(0.5, staticVp.GetBaseUnitPrice(AssetValueKind.Originium));
+                double bS = Math.Max(0.5, staticVp.GetBaseUnitPrice(AssetValueKind.OriginiumShard));
+                double bI = Math.Max(0.5, staticVp.GetBaseUnitPrice(AssetValueKind.Iron));
+                double bG = Math.Max(0.2, staticVp.GetBaseUnitPrice(AssetValueKind.GoldVoucher));
+                double weightedDenom = cO * bO + cS * bS + cI * bI + cG * bG;
+                if (weightedDenom > 1e-6)
+                {
+                    double ratio = (deliverableVal / weightedDenom) * ptCost * discountMultiplier;
+                    if (cO > 0) EmitOutlet(sourceId, AssetValueKind.Originium, cO, deliverableVal, bO * ratio, isCleanupOrQuick, staticVp, round, output);
+                    if (cS > 0) EmitOutlet(sourceId, AssetValueKind.OriginiumShard, cS, deliverableVal, bS * ratio, isCleanupOrQuick, staticVp, round, output);
+                    if (cI > 0) EmitOutlet(sourceId, AssetValueKind.Iron, cI, deliverableVal, bI * ratio, isCleanupOrQuick, staticVp, round, output);
+                    EmitOutlet(sourceId, AssetValueKind.GoldVoucher, cG, deliverableVal, bG * ratio, isCleanupOrQuick, staticVp, round, output);
+                }
             }
         }
 
@@ -1584,6 +1832,515 @@ namespace YC.AI.Valuation
                 default:
                     return false;
             }
+        }
+
+        private const int MaxHarvestTollBudget = 12;
+
+        private struct CachedHarvestTollEntry
+        {
+            public string GameId;
+            public string ContentPackHash;
+            public string SelfCity;
+            public int StateRevision;
+            public int PlayerId;
+            public int Round;
+            public GamePhase Phase;
+            public ulong BoardHash;
+            public double PotWeight;
+            public double RampRatio;
+            public double NextDisc;
+            public double GoldUnit;
+            public double OrigUnit;
+            public double ShardUnit;
+            public double IronUnit;
+            public double PureUnit;
+            public double[] Table;
+        }
+
+        [ThreadStatic]
+        private static CachedHarvestTollEntry[] tlsHarvestTollCache;
+        [ThreadStatic]
+        private static int tlsHarvestTollNextSlot;
+
+        private static ulong ComputeHarvestTollBoardHash(GameStateView view, IMapQueryService mapQuery, string selfCity)
+        {
+            const ulong fnvOffset = 14695981039346656037UL;
+            const ulong fnvPrime = 1099511628211UL;
+            ulong h = fnvOffset;
+
+            void MixStr(string s)
+            {
+                h = (h ^ 0xFFUL) * fnvPrime;
+                if (string.IsNullOrEmpty(s)) return;
+                for (int i = 0; i < s.Length; i++)
+                    h = (h ^ s[i]) * fnvPrime;
+            }
+            void MixInt(int v)
+            {
+                h = (h ^ (uint)v) * fnvPrime;
+            }
+
+            MixStr(mapQuery?.Map?.MapId);
+            MixStr(selfCity);
+            if (view.Map.RoadRouteIds != null)
+            {
+                MixInt(view.Map.RoadRouteIds.Count);
+                for (int i = 0; i < view.Map.RoadRouteIds.Count; i++)
+                    MixStr(view.Map.RoadRouteIds[i]);
+            }
+            if (view.Map.Influences != null)
+            {
+                MixInt(view.Map.Influences.Count);
+                for (int i = 0; i < view.Map.Influences.Count; i++)
+                {
+                    var inf = view.Map.Influences[i];
+                    if (inf == null) continue;
+                    MixInt(inf.PlayerId);
+                    MixInt(EffectSpecValuationAnalyzer.IsCompanyInfluence(inf) ? 1 : 0);
+                    MixStr(inf.LocationId);
+                    MixStr(inf.RouteId);
+                    MixStr(inf.SlotId);
+                }
+            }
+            if (view.Map.ResourceTokens != null)
+            {
+                MixInt(view.Map.ResourceTokens.Count);
+                for (int i = 0; i < view.Map.ResourceTokens.Count; i++)
+                {
+                    var tok = view.Map.ResourceTokens[i];
+                    if (tok == null) continue;
+                    MixStr(tok.LocationId);
+                    MixInt((int)tok.ResourceType);
+                    MixInt(tok.Amount);
+                }
+            }
+            if (view.CompanyControl != null)
+            {
+                MixInt(view.CompanyControl.Count);
+                for (int i = 0; i < view.CompanyControl.Count; i++)
+                {
+                    var cc = view.CompanyControl[i];
+                    if (cc != null) MixInt(cc.PlayerId);
+                }
+            }
+            if (view.ItemZones?.Items != null)
+            {
+                MixInt(view.ItemZones.Items.Count);
+                for (int i = 0; i < view.ItemZones.Items.Count; i++)
+                {
+                    var it = view.ItemZones.Items[i];
+                    if (it != null && string.Equals(it.DefinitionId, CompanyInfluenceRules.ContractDefinitionId, StringComparison.Ordinal))
+                    {
+                        MixStr(it.ZoneId);
+                    }
+                }
+            }
+            return h;
+        }
+
+        /// <summary>
+        /// 方案二：计算当前盘面以离散金券预算 g = 0..MaxHarvestTollBudget 支付采集过路费可解锁的净采矿盈余查表 Φ[g]。
+        /// 兼容单格远端矿、多格共享付费航道及免费公路/己方航道桥接；采集阶段与终局最后一次采集后自动返回 null。
+        /// </summary>
+        internal static double[] ComputeHarvestTollPotentialTable(
+            GameStateView view,
+            int playerId,
+            int round,
+            GamePhase phase,
+            ValueProfileService staticVp,
+            IMapQueryService mapQuery)
+        {
+            if (view?.Map == null || mapQuery?.Map == null || staticVp == null || playerId <= 0)
+                return null;
+            if (phase == GamePhase.ResourceCollection ||
+                phase == GamePhase.Setup ||
+                phase == GamePhase.Entrance ||
+                phase == GamePhase.FinalScoring ||
+                phase == GamePhase.GameOver)
+                return null;
+
+            int maxRounds = view.MaxRounds > 0 ? view.MaxRounds : 8;
+            var ft = staticVp.Profile?.FormulaTuning;
+            double potWeight = Math.Max(0.0, ft?.HarvestTollPotentialWeight ?? 0.60);
+            double rampRatio = Math.Max(0.0, Math.Min(1.0, ft?.HarvestTollCliffRampRatio ?? 0.15));
+            double nextDisc = Math.Max(0.0, Math.Min(1.0, ft?.HarvestTollNextRoundDiscount ?? 0.45));
+
+            double phaseScale;
+            if (phase == GamePhase.Cleanup)
+            {
+                if (round >= maxRounds) return null;
+                phaseScale = nextDisc;
+            }
+            else
+            {
+                phaseScale = 1.0;
+            }
+
+            double effScale = potWeight * phaseScale;
+            if (effScale <= 1e-6) return null;
+
+            var self = view.Players?.FirstOrDefault(p => p != null && p.PlayerId == playerId);
+            string selfCity = self?.CityLocationId ?? string.Empty;
+            if (string.IsNullOrEmpty(selfCity)) return null;
+
+            double baseGoldUnit = Math.Max(0.05, staticVp.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, round));
+            double origUnit = staticVp.GetEffectiveUnitPrice(AssetValueKind.Originium, round);
+            double shardUnit = staticVp.GetEffectiveUnitPrice(AssetValueKind.OriginiumShard, round);
+            double ironUnit = staticVp.GetEffectiveUnitPrice(AssetValueKind.Iron, round);
+            double pureUnit = staticVp.GetEffectiveUnitPrice(AssetValueKind.PureOriginium, round);
+            string packHash = view.ContentPackHash ?? string.Empty;
+            bool canCache = !string.IsNullOrEmpty(view.GameId) && view.StateRevision > 0;
+            ulong boardHash = canCache ? ComputeHarvestTollBoardHash(view, mapQuery, selfCity) : 0UL;
+            if (canCache && tlsHarvestTollCache != null)
+            {
+                for (int ci = 0; ci < tlsHarvestTollCache.Length; ci++)
+                {
+                    ref var e = ref tlsHarvestTollCache[ci];
+                    if (e.StateRevision == view.StateRevision &&
+                        e.PlayerId == playerId &&
+                        e.Round == round &&
+                        e.Phase == phase &&
+                        e.BoardHash == boardHash &&
+                        e.PotWeight == potWeight &&
+                        e.RampRatio == rampRatio &&
+                        e.NextDisc == nextDisc &&
+                        e.GoldUnit == baseGoldUnit &&
+                        e.OrigUnit == origUnit &&
+                        e.ShardUnit == shardUnit &&
+                        e.IronUnit == ironUnit &&
+                        e.PureUnit == pureUnit &&
+                        string.Equals(e.SelfCity, selfCity, StringComparison.Ordinal) &&
+                        string.Equals(e.ContentPackHash, packHash, StringComparison.Ordinal) &&
+                        string.Equals(e.GameId, view.GameId, StringComparison.Ordinal))
+                    {
+                        return e.Table;
+                    }
+                }
+            }
+
+            double[] computed = BuildHarvestTollPotentialUncached(
+                view, playerId, selfCity, round, staticVp, mapQuery, baseGoldUnit, effScale, rampRatio);
+
+            if (canCache)
+            {
+                if (tlsHarvestTollCache == null)
+                    tlsHarvestTollCache = new CachedHarvestTollEntry[4];
+                int slot = tlsHarvestTollNextSlot++ & 3;
+                tlsHarvestTollCache[slot] = new CachedHarvestTollEntry
+                {
+                    GameId = view.GameId,
+                    ContentPackHash = packHash,
+                    SelfCity = selfCity,
+                    StateRevision = view.StateRevision,
+                    PlayerId = playerId,
+                    Round = round,
+                    Phase = phase,
+                    BoardHash = boardHash,
+                    PotWeight = potWeight,
+                    RampRatio = rampRatio,
+                    NextDisc = nextDisc,
+                    GoldUnit = baseGoldUnit,
+                    OrigUnit = origUnit,
+                    ShardUnit = shardUnit,
+                    IronUnit = ironUnit,
+                    PureUnit = pureUnit,
+                    Table = computed
+                };
+            }
+            return computed;
+        }
+
+        private static double[] BuildHarvestTollPotentialUncached(
+            GameStateView view,
+            int playerId,
+            string selfCity,
+            int round,
+            ValueProfileService staticVp,
+            IMapQueryService mapQuery,
+            double baseGoldUnit,
+            double effScale,
+            double rampRatio)
+        {
+            var roads = new HashSet<string>(view.Map.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
+            var ownRoutes = new HashSet<string>(StringComparer.Ordinal);
+            var mineLocSet = new HashSet<string>(StringComparer.Ordinal);
+            bool hasCompanyInfOnMap = false;
+
+            if (view.Map.Influences != null)
+            {
+                for (int i = 0; i < view.Map.Influences.Count; i++)
+                {
+                    var inf = view.Map.Influences[i];
+                    if (inf == null) continue;
+                    if (EffectSpecValuationAnalyzer.IsCompanyInfluence(inf))
+                    {
+                        hasCompanyInfOnMap = true;
+                        continue;
+                    }
+                    if (inf.PlayerId != playerId) continue;
+                    if (!string.IsNullOrEmpty(inf.RouteId))
+                    {
+                        ownRoutes.Add(inf.RouteId);
+                    }
+                    else if (!string.IsNullOrEmpty(inf.LocationId))
+                    {
+                        mineLocSet.Add(inf.LocationId);
+                    }
+                    else if (!string.IsNullOrEmpty(inf.SlotId) &&
+                             InfluenceSlotReference.TryParse(mapQuery, inf.SlotId, out var slotRef, out _))
+                    {
+                        if (slotRef.Kind == InfluenceSlotKind.Route && !string.IsNullOrEmpty(slotRef.RouteId))
+                            ownRoutes.Add(slotRef.RouteId);
+                        else if (slotRef.Kind == InfluenceSlotKind.Location && !string.IsNullOrEmpty(slotRef.LocationId))
+                            mineLocSet.Add(slotRef.LocationId);
+                    }
+                }
+            }
+
+            if (hasCompanyInfOnMap)
+            {
+                var compFacts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, playerId, staticVp.Profile?.FormulaTuning);
+                if (compFacts.SelfHasContract && view.Map.Influences != null)
+                {
+                    for (int i = 0; i < view.Map.Influences.Count; i++)
+                    {
+                        var inf = view.Map.Influences[i];
+                        if (EffectSpecValuationAnalyzer.IsCompanyInfluence(inf) && !string.IsNullOrEmpty(inf.LocationId))
+                            mineLocSet.Add(inf.LocationId);
+                    }
+                }
+            }
+
+            mineLocSet.Remove(selfCity);
+            if (mineLocSet.Count == 0 || view.Map.ResourceTokens == null || view.Map.ResourceTokens.Count == 0)
+                return null;
+
+            var mineValByLoc = new Dictionary<string, double>(StringComparer.Ordinal);
+            for (int i = 0; i < view.Map.ResourceTokens.Count; i++)
+            {
+                var tok = view.Map.ResourceTokens[i];
+                if (tok == null || tok.Amount <= 0 || string.IsNullOrEmpty(tok.LocationId) || !mineLocSet.Contains(tok.LocationId))
+                    continue;
+                double v = tok.Amount * staticVp.GetEffectiveUnitPrice(ValueProfile.ToAssetKind(tok.ResourceType), round);
+                if (v > 0.0)
+                    mineValByLoc[tok.LocationId] = (mineValByLoc.TryGetValue(tok.LocationId, out double curV) ? curV : 0.0) + v;
+            }
+            if (mineValByLoc.Count == 0) return null;
+
+            // 构建免费连通分量（公路 + 己方占领航道缩点），压缩状态空间以精确处理单格与多格共享付费航道
+            var freeAdj = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var paidRouteCovers = new List<(int Cost, List<string> Covered)>();
+            int unitToll = Math.Max(1, RouteTollService.RouteCostGoldVoucher);
+
+            if (mapQuery.Map.Routes != null)
+            {
+                for (int rIdx = 0; rIdx < mapQuery.Map.Routes.Count; rIdx++)
+                {
+                    var r = mapQuery.Map.Routes[rIdx];
+                    if (r == null || string.IsNullOrEmpty(r.RouteId)) continue;
+                    var covered = new List<string>(4);
+                    if (r.CoveredLocationIds != null)
+                    {
+                        for (int ci = 0; ci < r.CoveredLocationIds.Count; ci++)
+                        {
+                            string lid = r.CoveredLocationIds[ci];
+                            if (!string.IsNullOrEmpty(lid) && !covered.Contains(lid))
+                                covered.Add(lid);
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(r.FromLocationId) && !covered.Contains(r.FromLocationId))
+                        covered.Add(r.FromLocationId);
+                    if (!string.IsNullOrEmpty(r.ToLocationId) && !covered.Contains(r.ToLocationId))
+                        covered.Add(r.ToLocationId);
+                    if (covered.Count < 2) continue;
+
+                    if (roads.Contains(r.RouteId) || ownRoutes.Contains(r.RouteId))
+                    {
+                        for (int a = 0; a < covered.Count; a++)
+                        {
+                            if (!freeAdj.TryGetValue(covered[a], out var lst))
+                                freeAdj[covered[a]] = lst = new List<string>(4);
+                            for (int b = 0; b < covered.Count; b++)
+                            {
+                                if (a != b && !lst.Contains(covered[b]))
+                                    lst.Add(covered[b]);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        paidRouteCovers.Add((unitToll, covered));
+                    }
+                }
+            }
+
+            // 为所有出现在地图或免费图中的地点分配连通分量编号（最多 64 个分量，单 ulong 掩码表达）
+            var compByLoc = new Dictionary<string, int>(StringComparer.Ordinal);
+            var compMineVal = new List<double>(32);
+            int AssignComponent(string seedLoc)
+            {
+                if (compByLoc.TryGetValue(seedLoc, out int existing)) return existing;
+                int cid = compMineVal.Count;
+                if (cid >= 63) return -1;
+                double sumVal = 0.0;
+                var q = new Queue<string>();
+                q.Enqueue(seedLoc);
+                compByLoc[seedLoc] = cid;
+                while (q.Count > 0)
+                {
+                    string cur = q.Dequeue();
+                    if (mineValByLoc.TryGetValue(cur, out double mv))
+                        sumVal += mv;
+                    if (freeAdj.TryGetValue(cur, out var nbrs))
+                    {
+                        for (int ni = 0; ni < nbrs.Count; ni++)
+                        {
+                            if (!compByLoc.ContainsKey(nbrs[ni]))
+                            {
+                                compByLoc[nbrs[ni]] = cid;
+                                q.Enqueue(nbrs[ni]);
+                            }
+                        }
+                    }
+                }
+                compMineVal.Add(sumVal);
+                return cid;
+            }
+
+            int startComp = AssignComponent(selfCity);
+            if (startComp < 0) return null;
+
+            bool anyPaidMine = false;
+            foreach (var kv in mineValByLoc)
+            {
+                int cid = AssignComponent(kv.Key);
+                if (cid >= 0 && cid != startComp && kv.Value > 1e-6)
+                    anyPaidMine = true;
+            }
+            if (!anyPaidMine) return null;
+
+            // 将每条付费航道压缩为所连接的连通分量掩码，并去重相同掩码取最小费用
+            var paidMaskCost = new Dictionary<ulong, int>();
+            for (int i = 0; i < paidRouteCovers.Count; i++)
+            {
+                ulong mask = 0UL;
+                var cov = paidRouteCovers[i].Covered;
+                for (int j = 0; j < cov.Count; j++)
+                {
+                    int cid = AssignComponent(cov[j]);
+                    if (cid >= 0) mask |= (1UL << cid);
+                }
+                if (mask == 0UL || (mask & (mask - 1UL)) == 0UL) continue;
+                int cost = paidRouteCovers[i].Cost;
+                if (!paidMaskCost.TryGetValue(mask, out int prevCost) || cost < prevCost)
+                    paidMaskCost[mask] = cost;
+            }
+            if (paidMaskCost.Count == 0) return null;
+
+            var paidEdges = new List<(ulong Mask, int Cost)>(paidMaskCost.Count);
+            foreach (var kv in paidMaskCost)
+                paidEdges.Add((kv.Key, kv.Value));
+
+            int compCount = compMineVal.Count;
+            ulong startMask = 1UL << startComp;
+            var bestGross = new double[MaxHarvestTollBudget + 1];
+
+            // 有界按费用桶扩展（Dijkstra 桶队列，g = 0..MaxHarvestTollBudget，最多展开 64 个分量集合状态）
+            var buckets = new Queue<ulong>[MaxHarvestTollBudget + 1];
+            for (int g = 0; g <= MaxHarvestTollBudget; g++)
+                buckets[g] = new Queue<ulong>();
+            var bestTollForMask = new Dictionary<ulong, int> { [startMask] = 0 };
+            buckets[0].Enqueue(startMask);
+
+            int expanded = 0;
+            const int MaxExpandedStates = 64;
+            for (int g = 0; g <= MaxHarvestTollBudget && expanded < MaxExpandedStates; g++)
+            {
+                while (buckets[g].Count > 0 && expanded < MaxExpandedStates)
+                {
+                    ulong mask = buckets[g].Dequeue();
+                    if (bestTollForMask.TryGetValue(mask, out int recorded) && recorded < g)
+                        continue;
+                    expanded++;
+
+                    ulong newlyConnected = mask & ~startMask;
+                    if (newlyConnected != 0UL)
+                    {
+                        double gross = 0.0;
+                        for (int c = 0; c < compCount; c++)
+                        {
+                            if ((newlyConnected & (1UL << c)) != 0UL)
+                                gross += compMineVal[c];
+                        }
+                        if (gross > bestGross[g]) bestGross[g] = gross;
+                    }
+
+                    for (int ei = 0; ei < paidEdges.Count; ei++)
+                    {
+                        var edge = paidEdges[ei];
+                        int nextG = g + edge.Cost;
+                        if (nextG > MaxHarvestTollBudget) continue;
+                        if ((edge.Mask & mask) == 0UL) continue;
+                        ulong nextMask = mask | edge.Mask;
+                        if (nextMask == mask) continue;
+                        if (!bestTollForMask.TryGetValue(nextMask, out int prevG) || nextG < prevG)
+                        {
+                            bestTollForMask[nextMask] = nextG;
+                            buckets[nextG].Enqueue(nextMask);
+                        }
+                    }
+                }
+            }
+
+            // 生成单调不降的离散净采矿盈余表 bestNet[g] = max_{t<=g}(max(0, bestGross[t] - t * baseGoldUnit))
+            var bestNet = new double[MaxHarvestTollBudget + 1];
+            for (int g = 1; g <= MaxHarvestTollBudget; g++)
+            {
+                double rawNet = Math.Max(0.0, bestGross[g] - g * baseGoldUnit);
+                bestNet[g] = Math.Max(bestNet[g - 1], rawNet);
+            }
+            if (bestNet[MaxHarvestTollBudget] <= 1e-6) return null;
+
+            // 可选跃迁前线性斜坡混合（rampRatio = 0 时为纯阶跃悬崖）
+            var potential = new double[MaxHarvestTollBudget + 1];
+            if (rampRatio <= 1e-6)
+            {
+                for (int g = 0; g <= MaxHarvestTollBudget; g++)
+                    potential[g] = effScale * bestNet[g];
+                return potential;
+            }
+
+            var jumpG = new List<int>(8) { 0 };
+            for (int g = 1; g <= MaxHarvestTollBudget; g++)
+            {
+                if (bestNet[g] > bestNet[g - 1] + 1e-6)
+                    jumpG.Add(g);
+            }
+
+            var ramp = new double[MaxHarvestTollBudget + 1];
+            int seg = 0;
+            for (int g = 1; g <= MaxHarvestTollBudget; g++)
+            {
+                while (seg + 1 < jumpG.Count && g > jumpG[seg + 1])
+                    seg++;
+                if (seg + 1 < jumpG.Count)
+                {
+                    int g0 = jumpG[seg];
+                    int g1 = jumpG[seg + 1];
+                    double t = (g - g0) / (double)(g1 - g0);
+                    ramp[g] = bestNet[g0] + t * (bestNet[g1] - bestNet[g0]);
+                }
+                else
+                {
+                    ramp[g] = bestNet[g];
+                }
+            }
+
+            for (int g = 0; g <= MaxHarvestTollBudget; g++)
+            {
+                potential[g] = effScale * ((1.0 - rampRatio) * bestNet[g] + rampRatio * ramp[g]);
+            }
+            return potential;
         }
     }
 }

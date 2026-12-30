@@ -93,6 +93,13 @@ namespace YC.AI.Contracts
         public int ExtraActionCount;
         public int UnboundCityMoveCount;
         public int UnboundExploreCount;
+        public int CompanyPlaceInfluenceCount;
+        public int CompanyMoveInfluenceCount;
+        public string TargetEnterpriseUpgradeId = string.Empty;
+        public Dictionary<string, int> TargetedEnterpriseUpgradeSteps = new Dictionary<string, int>(StringComparer.Ordinal);
+        public double ExplorePlaceholderAdded;
+        public double CityMovePlaceholderAdded;
+        public int BonusCityMoveCount;
         public bool HasTraversedRoutePlacement;
         public string CityStyleId = string.Empty;
         public double MechanismScoreBonus;

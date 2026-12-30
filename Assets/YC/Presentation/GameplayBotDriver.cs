@@ -361,33 +361,45 @@ namespace YC.Presentation
             {
                 var profile = seat.BotProfile ?? BotSeatProfileCatalog.CreateDefault();
                 var diff = MapDifficulty(profile.DifficultyId);
-                var rel = BotSeatProfileCatalog.RelationStyleSelectable
-                    ? MapRelationStyle(profile.RelationStyleId)
-                    : BotRelationStyleId.Balanced;
+                bool isHard = diff == BotDifficultyId.Hard;
                 var configuredRoute = BotSeatProfileCatalog.RouteStyleSelectable
                     ? MapRouteStrategy(profile.RouteStyleId)
                     : BotRouteStrategyId.Auto;
                 var effectiveRouteId = BotSeatProfileCatalog.RouteStyleSelectable
                     ? profile.RouteStyleId
                     : BotSeatProfileCatalog.DefaultRouteStyleId;
-                var effectiveRelationId = BotSeatProfileCatalog.RelationStyleSelectable
-                    ? profile.RelationStyleId
+                var effectiveRelationId = BotSeatProfileCatalog.RelationStyleSelectable && isHard
+                    ? (string.IsNullOrWhiteSpace(profile.RelationStyleId)
+                        ? BotSeatProfileCatalog.DefaultRelationStyleId
+                        : profile.RelationStyleId)
                     : BotSeatProfileCatalog.DefaultRelationStyleId;
                 var policyId = $"room_bot.{profile.DifficultyId}.{effectiveRouteId}.{effectiveRelationId}";
-                var policy = BotDifficultyCatalog.CreatePolicy(
-                    diff,
-                    rel,
-                    configuredRoute,
-                    mapQuery,
-                    profile.EffectValueOverrides,
-                    policyId);
+                var hardPreset = isHard
+                    ? BotDifficultyCatalog.MapHardPresetFromRoomStyle(effectiveRelationId)
+                    : BotHardModelPresetId.Balanced;
+                var policy = isHard
+                    ? BotDifficultyCatalog.CreateHardPresetPolicy(
+                        hardPreset,
+                        configuredRoute,
+                        mapQuery,
+                        profile.EffectValueOverrides,
+                        policyId)
+                    : BotDifficultyCatalog.CreatePolicy(
+                        diff,
+                        BotRelationStyleId.Balanced,
+                        configuredRoute,
+                        mapQuery,
+                        profile.EffectValueOverrides,
+                        policyId);
                 var botSeed = ComputeStableSeed(gameId + ":" + seat.PlayerId);
 
                 var seatConfig = new BotSeatConfiguration
                 {
                     PlayerId = seat.PlayerId,
                     Difficulty = diff,
-                    Style = rel,
+                    Style = BotRelationStyleId.Balanced,
+                    UseHardPreset = isHard,
+                    HardPreset = hardPreset,
                     RouteStrategy = configuredRoute,
                     BotRngSeed = botSeed,
                     DisplayName = profile.DisplayName ?? string.Empty,

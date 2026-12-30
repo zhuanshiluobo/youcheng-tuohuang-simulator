@@ -242,105 +242,15 @@ namespace YC.AI.Adapters
             }
 
             // H. 调度影响力（过滤企业棋子，并按同物理类型共享合法目标或逐枚查询以兼容混合专属指示物）
-            var ownInfluences = canDispatch
-                ? clientState.Map.Influences.Where(i => i != null && i.PlayerId == playerId && i.OwnerSubject?.SubjectType != "company").ToList()
-                : new List<InfluencePlacement>();
-            if (ownInfluences.Count > 0)
+            if (canDispatch)
             {
-                bool legacyProjectionActive = ItemZoneLegacyProjection.IsActive(clientState);
-                var sharedMoveTargetsByType = legacyProjectionActive
-                    ? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
-                    : null;
-                Dictionary<string, string> itemTypeById = null;
-                if (sharedMoveTargetsByType != null && clientState.ItemZones?.Items != null)
-                {
-                    itemTypeById = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var it in clientState.ItemZones.Items)
-                    {
-                        if (it != null && !string.IsNullOrEmpty(it.ItemId))
-                            itemTypeById[it.ItemId] = it.TypeId ?? string.Empty;
-                    }
-                }
-
-                foreach (var inf in ownInfluences)
-                {
-                    string stableId = InfluenceIdentity.GetStableId(clientState, inf);
-                    IReadOnlyList<string> moveTargets;
-                    if (sharedMoveTargetsByType != null)
-                    {
-                        string typeKey = itemTypeById != null && itemTypeById.TryGetValue(stableId, out string tId)
-                            ? tId
-                            : string.Empty;
-                        if (!sharedMoveTargetsByType.TryGetValue(typeKey, out moveTargets))
-                        {
-                            moveTargets = ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
-                            sharedMoveTargetsByType[typeKey] = moveTargets;
-                        }
-                    }
-                    else
-                    {
-                        moveTargets = ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
-                    }
-                    foreach (string targetSlot in moveTargets)
-                    {
-                        if (string.Equals(targetSlot, inf.SlotId, StringComparison.Ordinal)) continue;
-                        if (!ctx.InfluenceQuery.CanMove(clientState, playerId, stableId, targetSlot).IsValid) continue;
-                        var cmd = new GameCommand
-                        {
-                            PlayerId = playerId,
-                            Kind = GameCommandKind.DispatchInfluence,
-                            SourceId = stableId,
-                            TargetId = targetSlot
-                        };
-                        output.Add(new BotCandidate
-                        {
-                            CandidateId = $"dispatch:{stableId}->{targetSlot}",
-                            Category = "dispatch_influence",
-                            CommandKind = GameCommandKind.DispatchInfluence,
-                            Command = cmd,
-                            SourceId = stableId,
-                            TargetId = targetSlot,
-                            EffectSummary = new CandidateEffectSummary
-                            {
-                                SourceCategory = "dispatch_influence",
-                                TargetSlotId = targetSlot,
-                                SelfDelta = new AssetDelta { MoveInfluenceCount = 1 },
-                                ConsumesMainAction = true,
-                                CoverageLevel = ValuationCoverageLevel.Full
-                            }
-                        });
-                    }
-                }
+                EnumerateDispatchInfluenceCandidates(ctx, clientState, output);
             }
 
             // I. 部署影响力
             if (canDeploy)
             {
-                foreach (string slot in ctx.InfluenceQuery.GetLegalPlacementSlotIds(clientState, playerId))
-                {
-                    var cmd = new GameCommand
-                    {
-                        PlayerId = playerId,
-                        Kind = GameCommandKind.DeployInfluence,
-                        TargetId = slot
-                    };
-                    output.Add(new BotCandidate
-                    {
-                        CandidateId = "deploy:" + slot,
-                        Category = "deploy_influence",
-                        CommandKind = GameCommandKind.DeployInfluence,
-                        Command = cmd,
-                        TargetId = slot,
-                        EffectSummary = new CandidateEffectSummary
-                        {
-                            SourceCategory = "deploy_influence",
-                            TargetSlotId = slot,
-                            SelfDelta = new AssetDelta { PlaceInfluenceCount = 1 },
-                            ConsumesMainAction = true,
-                            CoverageLevel = ValuationCoverageLevel.Full
-                        }
-                    });
-                }
+                EnumerateDeployInfluenceCandidates(ctx, clientState, output);
             }
 
             // J. 已完成至少一次主行动后的可选额外主行动结束，或极端零候选兜底 EndAction
@@ -368,7 +278,119 @@ namespace YC.AI.Adapters
             ApplySameTurnResourceUnlockLookahead(ctx, clientState, nearAffordableBuilds, canMove, output);
         }
 
-        private struct UnlockFacilityShortfall
+        internal static void EnumerateDispatchInfluenceCandidates(
+            CandidateEvaluationContext ctx,
+            GameState clientState,
+            List<BotCandidate> output)
+        {
+            if (clientState?.Map?.Influences == null || ctx.InfluenceQuery == null) return;
+            int playerId = ctx.PlayerId;
+            var ownInfluences = clientState.Map.Influences
+                .Where(i => i != null && i.PlayerId == playerId && i.OwnerSubject?.SubjectType != "company")
+                .ToList();
+            if (ownInfluences.Count == 0) return;
+
+            bool legacyProjectionActive = ItemZoneLegacyProjection.IsActive(clientState);
+            var sharedMoveTargetsByType = legacyProjectionActive
+                ? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+                : null;
+            Dictionary<string, string> itemTypeById = null;
+            if (sharedMoveTargetsByType != null && clientState.ItemZones?.Items != null)
+            {
+                itemTypeById = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var it in clientState.ItemZones.Items)
+                {
+                    if (it != null && !string.IsNullOrEmpty(it.ItemId))
+                        itemTypeById[it.ItemId] = it.TypeId ?? string.Empty;
+                }
+            }
+
+            foreach (var inf in ownInfluences)
+            {
+                string stableId = InfluenceIdentity.GetStableId(clientState, inf);
+                IReadOnlyList<string> moveTargets;
+                if (sharedMoveTargetsByType != null)
+                {
+                    string typeKey = itemTypeById != null && itemTypeById.TryGetValue(stableId, out string tId)
+                        ? tId
+                        : string.Empty;
+                    if (!sharedMoveTargetsByType.TryGetValue(typeKey, out moveTargets))
+                    {
+                        moveTargets = ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
+                        sharedMoveTargetsByType[typeKey] = moveTargets;
+                    }
+                }
+                else
+                {
+                    moveTargets = ctx.InfluenceQuery.GetLegalMovementSlotIds(clientState, stableId);
+                }
+                foreach (string targetSlot in moveTargets)
+                {
+                    if (string.Equals(targetSlot, inf.SlotId, StringComparison.Ordinal)) continue;
+                    if (!ctx.InfluenceQuery.CanMove(clientState, playerId, stableId, targetSlot).IsValid) continue;
+                    var cmd = new GameCommand
+                    {
+                        PlayerId = playerId,
+                        Kind = GameCommandKind.DispatchInfluence,
+                        SourceId = stableId,
+                        TargetId = targetSlot
+                    };
+                    output.Add(new BotCandidate
+                    {
+                        CandidateId = $"dispatch:{stableId}->{targetSlot}",
+                        Category = "dispatch_influence",
+                        CommandKind = GameCommandKind.DispatchInfluence,
+                        Command = cmd,
+                        SourceId = stableId,
+                        TargetId = targetSlot,
+                        EffectSummary = new CandidateEffectSummary
+                        {
+                            SourceCategory = "dispatch_influence",
+                            TargetSlotId = targetSlot,
+                            SelfDelta = new AssetDelta { MoveInfluenceCount = 1 },
+                            ConsumesMainAction = true,
+                            CoverageLevel = ValuationCoverageLevel.Full
+                        }
+                    });
+                }
+            }
+        }
+
+        internal static void EnumerateDeployInfluenceCandidates(
+            CandidateEvaluationContext ctx,
+            GameState clientState,
+            List<BotCandidate> output)
+        {
+            if (clientState == null || ctx.InfluenceQuery == null || (ctx.Self?.InfluenceSupply ?? 0) <= 0) return;
+            int playerId = ctx.PlayerId;
+            foreach (string slot in ctx.InfluenceQuery.GetLegalPlacementSlotIds(clientState, playerId))
+            {
+                var cmd = new GameCommand
+                {
+                    PlayerId = playerId,
+                    Kind = GameCommandKind.DeployInfluence,
+                    TargetId = slot
+                };
+                output.Add(new BotCandidate
+                {
+                    CandidateId = "deploy:" + slot,
+                    Category = "deploy_influence",
+                    CommandKind = GameCommandKind.DeployInfluence,
+                    Command = cmd,
+                    TargetId = slot,
+                    EffectSummary = new CandidateEffectSummary
+                    {
+                        SourceCategory = "deploy_influence",
+                        TargetSlotId = slot,
+                        SelfDelta = new AssetDelta { PlaceInfluenceCount = 1 },
+                        ConsumesMainAction = true,
+                        CoverageLevel = ValuationCoverageLevel.Full
+                    }
+                });
+            }
+        }
+
+        internal struct UnlockFacilityShortfall
         {
             public int NeedOri;
             public int NeedShard;
@@ -408,7 +430,10 @@ namespace YC.AI.Adapters
                     if (c.Category == "build_facility" && !c.EffectSummary.IsOverlayBuild)
                     {
                         approx += ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus;
-                        var stMatch = ctx.StyleEvaluator.EvaluateBestSlotForFacility(ctx.View, ctx.PlayerId, c.EffectSummary.FacilityDefinitionId, ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty);
+                        var stMatch = ctx.StyleEvaluator.EvaluateBestSlotForFacility(
+                            ctx.View, ctx.PlayerId, c.EffectSummary.FacilityDefinitionId,
+                            ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty,
+                            ctx.PublicDefinitions, ctx.StrategicContext?.StyleBoardPlan, ctx.ValueProfile.Profile?.FormulaTuning);
                         if (stMatch != null) approx += stMatch.BonusScore * (stMatch.ImmediateDeclarationReady ? 1.0 : ctx.ValueProfile.Profile.CityStyleGapScale);
                     }
                     if (approx > currentAffordableBest) currentAffordableBest = approx;
@@ -492,6 +517,35 @@ namespace YC.AI.Adapters
             var matcher = new CityStylePatternMatcher();
             var declarationService = new DeclareCityStyleService();
             var boardPlanOuter = ctx.StrategicContext?.StyleBoardPlan;
+            var ftDecl = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+            int remBuildOpps = YC.AI.Tactical.TacticalDecisionService.EstimateRemainingBuildOpportunities(ctx.Observation);
+            int maxFeasibleLargeMissing = YC.AI.Tactical.TacticalDecisionService.GetMaxFeasibleLargeStyleMissingForRound(ctx.Round);
+
+            Dictionary<string, double> firstUnlockEngineBonuses = null;
+            if (ctx.Round <= 6 && clientState.Decks?.CityStyleSupply != null && ctx.CapabilityInspector != null)
+            {
+                firstUnlockEngineBonuses = new Dictionary<string, double>(StringComparer.Ordinal);
+                double overflowEst = ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0;
+                foreach (string sItemId in clientState.Decks.CityStyleSupply)
+                {
+                    var sDef = CityStyleDatabase.Get(clientState, sItemId);
+                    if (sDef == null || string.IsNullOrEmpty(sDef.CityStyleId) || firstUnlockEngineBonuses.ContainsKey(sDef.CityStyleId))
+                        continue;
+                    if (YC.AI.Tactical.OneStepCityStyleEvaluator.CountPlayerDeclarations(ctx.View, ctx.Self, sDef) > 0)
+                        continue;
+                    var stFeat = ctx.CapabilityInspector.InspectCityStyle(
+                        ctx.PreviewStateOrNull, ctx.View, ctx.PlayerId, ctx.Round, sDef.CityStyleId, ctx.ValueProfile, overflowEst);
+                    if (stFeat != null && stFeat.IsEngineStyle && stFeat.EstimatedSpecialNetValue > 0.0)
+                    {
+                        int remRnds = stFeat.HasFiniteUsageTrack
+                            ? Math.Min(Math.Max(1, stFeat.InitialUsageCharges), Math.Max(0, 8 - ctx.Round))
+                            : Math.Max(0, 8 - ctx.Round);
+                        double eb = Math.Min(ftDecl.StyleDeclareEngineCap, stFeat.EstimatedSpecialNetValue * ftDecl.StyleDeclareEngineRate * remRnds);
+                        if (eb > 0.0)
+                            firstUnlockEngineBonuses[sDef.CityStyleId] = eb;
+                    }
+                }
+            }
 
             foreach (string styleItemId in clientState.Decks.CityStyleSupply)
             {
@@ -501,6 +555,12 @@ namespace YC.AI.Adapters
                 if (!match.Succeeded || !declarationService.Validate(clientState, ctx.PlayerId, styleItemId, match.UsedCityBoardSlotIndexes).IsValid)
                     continue;
 
+                int alreadyDeclared = YC.AI.Tactical.OneStepCityStyleEvaluator.CountPlayerDeclarations(ctx.View, ctx.Self, def);
+                int plannedRepeatTarget = 0;
+                bool hasPlannedRepeat = boardPlanOuter?.TargetDeclareCounts != null &&
+                                        boardPlanOuter.TargetDeclareCounts.TryGetValue(def.CityStyleId, out plannedRepeatTarget) &&
+                                        alreadyDeclared < plannedRepeatTarget;
+                bool cannibalizesProtectedPrimary = false;
                 if (boardPlanOuter != null &&
                     boardPlanOuter.ProtectBoardFromSmallConsume &&
                     boardPlanOuter.ReservedPrimarySlots != null &&
@@ -517,6 +577,10 @@ namespace YC.AI.Adapters
                         declarationService.Validate(clientState, ctx.PlayerId, styleItemId, altMatch.UsedCityBoardSlotIndexes).IsValid)
                     {
                         match = altMatch;
+                    }
+                    else if (!hasPlannedRepeat && def.Score <= 3)
+                    {
+                        cannibalizesProtectedPrimary = true;
                     }
                 }
 
@@ -540,29 +604,25 @@ namespace YC.AI.Adapters
                 }
                 double declStratBonus = 0.0;
                 var boardPlan = boardPlanOuter;
-                int alreadyDeclared = YC.AI.Tactical.OneStepCityStyleEvaluator.CountPlayerDeclarations(ctx.View, ctx.Self, def);
 
                 // 1) 首次解锁发动机样式（含 4~7 分 II 级强力特动样式与早中期起步特动）计入未来特动生命周期固有价值
                 // 注：设施互斥机会成本、目标规划对齐（ActiveGoals）与主攻样式加分统一由 TacticalDecisionService 在单源评分中核算，
                 // 不再在此处重复叠加 +4/+8/+2.5 等固定战略分或手工蚕食罚分。
-                var ftDecl = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
-                if (alreadyDeclared == 0 && ctx.Round <= 6)
+                if (alreadyDeclared == 0 && ctx.Round <= 6 &&
+                    firstUnlockEngineBonuses != null &&
+                    firstUnlockEngineBonuses.TryGetValue(def.CityStyleId, out double selfEngineBonus))
                 {
-                    var stFeat = ctx.CapabilityInspector.InspectCityStyle(
-                        ctx.PreviewStateOrNull, ctx.View, ctx.PlayerId, ctx.Round, def.CityStyleId, ctx.ValueProfile,
-                        ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
-                    if (stFeat != null && stFeat.IsEngineStyle && stFeat.EstimatedSpecialNetValue > 0.0)
-                    {
-                        int remRnds = stFeat.HasFiniteUsageTrack
-                            ? Math.Min(Math.Max(1, stFeat.InitialUsageCharges), Math.Max(0, 8 - ctx.Round))
-                            : Math.Max(0, 8 - ctx.Round);
-                        declStratBonus += Math.Min(ftDecl.StyleDeclareEngineCap, stFeat.EstimatedSpecialNetValue * ftDecl.StyleDeclareEngineRate * remRnds);
-                    }
+                    declStratBonus += selfEngineBonus;
                 }
 
                 if (boardPlan?.PreferDeclareBeforeOverlay == true)
                 {
                     declStratBonus += ftDecl.StyleDeclareBeforeOverlayBonus;
+                }
+
+                if (cannibalizesProtectedPrimary && remBuildOpps > 0)
+                {
+                    declStratBonus -= ftDecl.StyleReservedSlotProtectPenalty;
                 }
 
                 // 2) 通过统一设施互斥求解器核算消耗共享设施对竞争样式造成的精确机会成本（单源求解，评分器侧不再重复扣减）
@@ -575,14 +635,15 @@ namespace YC.AI.Adapters
                 if (competingStyleIds.Count > 1)
                 {
                     double scoreUnitVal = ctx.ValueProfile.GetBaseUnitPrice(AssetValueKind.Score);
-                    double estBuildNetCost = Math.Max(4.0, ctx.ValueProfile.GetEffectReferenceValue("facility.build") * ftDecl.StyleExclBuildCostRatio);
-                    int remBuildOpps = YC.AI.Tactical.TacticalDecisionService.EstimateRemainingBuildOpportunities(ctx.Observation);
+                    double estBuildNetCost = YC.AI.Tactical.TacticalDecisionService.ComputeStyleExclusivitySlotFrictionCost(ctx.ValueProfile, ftDecl);
                     bool allowOverlay = boardPlan?.PreferDeclareBeforeOverlay == true;
                     var explicitSlotsMap = match.UsedCityBoardSlotIndexes != null && match.UsedCityBoardSlotIndexes.Count > 0
                         ? new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal) { [def.CityStyleId] = match.UsedCityBoardSlotIndexes }
                         : null;
                     var exclusives = ctx.StyleEvaluator.EvaluateMutuallyExclusiveStyleChoices(
-                        ctx.View, ctx.PlayerId, competingStyleIds, scoreUnitVal, remBuildOpps, estBuildNetCost, ctx.PublicDefinitions, allowOverlay, explicitSlotsMap);
+                        ctx.View, ctx.PlayerId, competingStyleIds, scoreUnitVal, remBuildOpps, estBuildNetCost,
+                        ctx.PublicDefinitions, allowOverlay, explicitSlotsMap,
+                        firstUnlockEngineBonuses, maxFeasibleLargeMissing);
                     var selfEval = exclusives.FirstOrDefault(e =>
                         e != null && string.Equals(e.StyleId, def.CityStyleId, StringComparison.Ordinal));
                     if (selfEval != null && selfEval.ImmediateReady)
@@ -685,7 +746,7 @@ namespace YC.AI.Adapters
             return probe;
         }
 
-        private static void EnumerateBuildFacilityCandidates(
+        internal static void EnumerateBuildFacilityCandidates(
             CandidateEvaluationContext ctx,
             GameState clientState,
             List<BotCandidate> output,
@@ -988,27 +1049,8 @@ namespace YC.AI.Adapters
                                     facilityDef.GoldVoucherCost > 0 &&
                                     (facilityDef.Score >= 1 || hasEntry))
                                 {
-                                    int baseResTgt = consBuild?.HasGoldToScoreOutlet == true ? Math.Max(24, consBuild.GoldReserveTarget) : 14;
-                                    int effectiveReserve = ctx.Round >= 8
-                                        ? (consBuild?.HasGoldToScoreOutlet == true ? 12 : 0)
-                                        : ctx.Round == 7
-                                            ? baseResTgt / 2
-                                            : baseResTgt;
-                                    int excessPortion = Math.Max(0, Math.Min(facilityDef.GoldVoucherCost, curGoldNow - effectiveReserve));
-                                    if (excessPortion > 0)
-                                    {
-                                        double expiringGoldRatio = ctx.Round >= 8
-                                            ? ftBuild.ExcessGoldRatioR8
-                                            : ctx.Round == 7
-                                                ? ftBuild.ExcessGoldRatioR7
-                                                : ctx.Round == 6
-                                                    ? ftBuild.ExcessGoldRatioR6
-                                                    : Math.Min(0.50, (curGoldNow - effectiveReserve) / 36.0);
-                                        if (facilityDef.Score <= 0)
-                                            expiringGoldRatio *= ftBuild.ExcessGoldZeroVpDiscount;
-                                        double effGoldUnit = Math.Max(0.0, ctx.ValueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, ctx.Round));
-                                        buildStratBonus += excessPortion * effGoldUnit * expiringGoldRatio * ftBuild.ExcessGoldBuildLiquidationScale;
-                                    }
+                                    buildStratBonus += YC.AI.Strategic.StrategicContextService.ComputeExcessBuildGoldLiquidationBonus(
+                                        consBuild, ftBuild, ctx.ValueProfile, ctx.Round, curGoldNow, facilityDef.GoldVoucherCost, facilityDef.Score);
                                 }
                                 if (facFeat.IsWildcardRetirable)
                                 {
@@ -1165,7 +1207,9 @@ namespace YC.AI.Adapters
                                     double prospVal = ctx.ValueProfile.EvaluateDelta(prospDelta, ctx.Round, false).TotalValue +
                                                       ctx.ValueProfile.Profile.BuildFacilityBoardProgressBonus;
                                     var stFit = ctx.StyleEvaluator.EvaluateBestSlotForFacility(
-                                        ctx.View, ctx.PlayerId, facilityDef.FacilityId, ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty);
+                                        ctx.View, ctx.PlayerId, facilityDef.FacilityId,
+                                        ctx.StrategicContext?.PrimaryStyleDirection?.CityStyleId ?? string.Empty,
+                                        ctx.PublicDefinitions, ctx.StrategicContext?.StyleBoardPlan, ctx.ValueProfile.Profile?.FormulaTuning);
                                     if (stFit != null)
                                         prospVal += stFit.BonusScore * (stFit.ImmediateDeclarationReady ? 1.0 : ctx.ValueProfile.Profile.CityStyleGapScale);
                                     if (facilityDef.HasEntryEffect) prospVal += 10.0;
@@ -1202,16 +1246,20 @@ namespace YC.AI.Adapters
             }
         }
 
-        private static void EnumerateAbilityActionCandidates(
+        internal static void EnumerateAbilityActionCandidates(
             CandidateEvaluationContext ctx,
             bool quickOnly,
-            List<BotCandidate> output)
+            List<BotCandidate> output,
+            IReadOnlyList<AbilityActionOption> abilityOptionsOverride = null)
         {
+            ctx.EnsureDynamicPricingBound();
             var view = ctx.View;
             int playerId = ctx.PlayerId;
             var preview = ctx.PreviewStateOrNull;
+            var abilityList = abilityOptionsOverride ?? ctx.Observation?.AbilityActions;
+            if (abilityList == null) return;
 
-            foreach (var ability in ctx.Observation.AbilityActions)
+            foreach (var ability in abilityList)
             {
                 bool isQuick = string.Equals(ability.EntryKind, "quick", StringComparison.OrdinalIgnoreCase);
                 bool isSpecial = string.Equals(ability.EntryKind, "special", StringComparison.OrdinalIgnoreCase);
@@ -1427,38 +1475,52 @@ namespace YC.AI.Adapters
 
                     if (analyzed)
                     {
-                        if (!EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta))
+                        bool canAffordSpecial = summary.MechanismScoreBonus > -30.0 &&
+                                                EffectSpecValuationAnalyzer.CanAffordDelta(ctx.Self?.Resources, summary.SelfDelta);
+                        if (!canAffordSpecial)
                         {
-                            summary.MechanismScoreBonus -= 60.0;
+                            if (summary.MechanismScoreBonus > -30.0)
+                                summary.MechanismScoreBonus -= 60.0;
                         }
-                        else if (matchedSpecial != null && !string.IsNullOrEmpty(matchedSpecial.CityStyleId))
+                        else
                         {
-                            var stOvAct = ctx.ValueProfile.Profile?.ResolveCityStyleOverlay(matchedSpecial.CityStyleId);
-                            if (stOvAct != null && Math.Abs(stOvAct.SpecialActionPriorityMult - 1.0) > 1e-6)
+                            if (matchedSpecial != null && !string.IsNullOrEmpty(matchedSpecial.CityStyleId))
                             {
-                                double baseActVal = Math.Max(4.0, EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
-                                    summary, ctx.ValueProfile, view, playerId, ctx.Round,
-                                    ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0));
-                                summary.MechanismScoreBonus += (Math.Max(0.20, stOvAct.SpecialActionPriorityMult) - 1.0) * baseActVal;
+                                var stOvAct = ctx.ValueProfile.Profile?.ResolveCityStyleOverlay(matchedSpecial.CityStyleId);
+                                if (stOvAct != null && Math.Abs(stOvAct.SpecialActionPriorityMult - 1.0) > 1e-6)
+                                {
+                                    bool isWrappedMain = summary.IncludesWholeActionBudget &&
+                                                         summary.ConsumesMainAction &&
+                                                         summary.SelfDelta != null &&
+                                                         summary.SelfDelta.MainActionCount > 0;
+                                    double rawNetVal = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
+                                        summary, ctx.ValueProfile, view, playerId, ctx.Round,
+                                        ctx.StrategicContext?.OverflowAction?.MarginalActionValue ?? 10.0);
+                                    // 1 换 1 包装主行动（如核心商业区/拓荒指挥中枢/源石工业中枢第 1 动）仅缩放样式增量，严禁把内嵌主行动本体打折成严格劣解
+                                    double baseActVal = isWrappedMain
+                                        ? Math.Max(0.0, rawNetVal - ctx.ValueProfile.GetEffectValue("action.main", ctx.Round))
+                                        : Math.Max(4.0, rawNetVal);
+                                    summary.MechanismScoreBonus += (Math.Max(0.20, stOvAct.SpecialActionPriorityMult) - 1.0) * baseActVal;
+                                }
                             }
-                        }
-                        if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
-                        {
-                            summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDelta(summary.SelfDelta.EnterpriseUpgradeCount);
-                        }
-                        if (summary.SelfDelta.EnterpriseSpecialCount > 0)
-                        {
-                            double staticSpec = summary.SelfDelta.EnterpriseSpecialCount * ctx.ValueProfile.GetEffectValue("enterprise.special", ctx.Round);
-                            double realSpec = ctx.EntFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
-                                preview, view, playerId, ctx.GetPlayerEnterpriseStates(), ctx.ValueProfile, ctx.StrategicContext,
-                                out bool hasSpec,
-                                topCount: summary.SelfDelta.EnterpriseSpecialCount,
-                                bonusLevelsBeforeSpecial: summary.SelfDelta.EnterpriseUpgradeCount);
-                            if (!hasSpec && summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                            if (summary.SelfDelta.EnterpriseUpgradeCount > 0)
                             {
-                                realSpec = 12.0;
+                                summary.MechanismScoreBonus += ctx.GetEnterpriseUpgradeProgressionDeltaForSummary(summary, isExtraAcquisition: true, isImmediateExecution: true);
                             }
-                            summary.MechanismScoreBonus += (realSpec - staticSpec);
+                            if (summary.SelfDelta.EnterpriseSpecialCount > 0)
+                            {
+                                double staticSpec = summary.SelfDelta.EnterpriseSpecialCount * ctx.ValueProfile.GetEffectValue("enterprise.special", ctx.Round);
+                                double realSpec = ctx.EntFacValuation.EvaluateBestAffordableEnterpriseSpecialValue(
+                                    preview, view, playerId, ctx.GetPlayerEnterpriseStates(), ctx.ValueProfile, ctx.StrategicContext,
+                                    out bool hasSpec,
+                                    topCount: summary.SelfDelta.EnterpriseSpecialCount,
+                                    bonusLevelsBeforeSpecial: summary.SelfDelta.EnterpriseUpgradeCount);
+                                if (!hasSpec && summary.SelfDelta.EnterpriseUpgradeCount > 0)
+                                {
+                                    realSpec = 12.0;
+                                }
+                                summary.MechanismScoreBonus += (realSpec - staticSpec);
+                            }
                         }
                         if (summary.GrantsActionRoundCharacterDoubleUse)
                         {
@@ -1519,9 +1581,9 @@ namespace YC.AI.Adapters
                                     var ftFin = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
                                     double prelimNet = EffectSpecValuationAnalyzer.EvaluateSummaryNetValue(
                                         summary, ctx.ValueProfile, view, playerId, ctx.Round, overflowVal);
-                                    if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesTwo && ctx.Round <= 4 && prelimNet < 18.0)
+                                    if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesTwo && ctx.Round <= 4 && prelimNet < ftFin.Finite2UseSaveNetThreshold)
                                         summary.MechanismScoreBonus -= ftFin.Finite2UseSavePenalty;
-                                    else if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesOne && ctx.Round <= 6 && prelimNet < 22.0)
+                                    else if (finiteDecl.MarkerArea == CityStyleMarkerAreas.UsesOne && ctx.Round <= 6 && prelimNet < ftFin.Finite1UseSaveNetThreshold)
                                         summary.MechanismScoreBonus -= ftFin.Finite1UseSavePenalty;
                                 }
                             }

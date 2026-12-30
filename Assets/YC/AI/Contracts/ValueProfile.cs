@@ -62,6 +62,22 @@ namespace YC.AI.Contracts
     [Serializable]
     public sealed class ValueProfile
     {
+        /// <summary>离线训练诊断：记录当前席位决策期间实际读取过的企业/双企/城市样式条件叠加层键（未开启时为 null，零开销）。</summary>
+        [ThreadStatic] private static HashSet<string> overlayAccessSink;
+
+        public static HashSet<string> OverlayAccessSink
+        {
+            get => overlayAccessSink;
+            set => overlayAccessSink = value;
+        }
+
+        public static void RecordOverlayAccess(string prefix, string key)
+        {
+            var sink = overlayAccessSink;
+            if (sink == null || string.IsNullOrEmpty(key)) return;
+            sink.Add(prefix + key);
+        }
+
         public string ProfileVersion = "yc.value_profile.v1";
         public Dictionary<AssetValueKind, double> ReferencePrices = new Dictionary<AssetValueKind, double>();
         public Dictionary<string, EffectReferenceEntry> EffectReferenceValues = new Dictionary<string, EffectReferenceEntry>(StringComparer.Ordinal);
@@ -109,6 +125,7 @@ namespace YC.AI.Contracts
         {
             var dict = ActiveEnterpriseProfiles;
             if (dict == null || dict.Count == 0) return null;
+            RecordOverlayAccess("ent:", enterpriseDefId);
             if (!string.IsNullOrEmpty(enterpriseDefId) && dict.TryGetValue(enterpriseDefId, out var ov))
                 return ov;
             dict.TryGetValue("default", out var defOv);
@@ -121,6 +138,7 @@ namespace YC.AI.Contracts
                 string.Equals(defA, defB, StringComparison.Ordinal))
                 return 0.0;
             string key = string.CompareOrdinal(defA, defB) < 0 ? (defA + "|" + defB) : (defB + "|" + defA);
+            RecordOverlayAccess("pair:", key);
             return ActiveEnterprisePairSynergies.TryGetValue(key, out double syn) ? syn : 0.0;
         }
 
@@ -128,6 +146,7 @@ namespace YC.AI.Contracts
         {
             var dict = ActiveCityStyleProfiles;
             if (dict == null || dict.Count == 0) return null;
+            RecordOverlayAccess("style:", cityStyleId);
             if (!string.IsNullOrEmpty(cityStyleId) && dict.TryGetValue(cityStyleId, out var ov))
                 return ov;
             dict.TryGetValue("default", out var defOv);
@@ -331,7 +350,7 @@ namespace YC.AI.Contracts
         public double EnterpriseEarlySpecialOrderWeight = 0.14;
         public double EnterpriseExtraDispatchScale = 1.00;
 
-        // --- H. 空间估值深化：探红区边路亏动、强矿占领/清子封锁/失守/吸矿与多子折扣（40 维） ---
+        // --- H. 空间估值深化：探红区边路亏动、强矿占领/清子封锁/失守/吸矿、对称红区门户保护与多子折扣（46 维） ---
         public double LocationTargetHarvestScale = 0.55;
         public double LocationTargetRegionScale = 0.50;
         public double LocationFallbackHarvestScale = 0.50;
@@ -361,6 +380,12 @@ namespace YC.AI.Contracts
         public double StrongholdOppDenialBase = 0.40;
         public double StrongholdOppDenialHarmSlope = 0.50;
         public double StrongholdOppExtraSlope = 0.75;
+        public double StrongholdOppDenialLowMineScale = 0.35;
+        public double StrongholdOppDenialTollWeight = 0.65;
+        public double StrongholdOppDenialTollFloor = 0.20;
+        public double RedApproachRetreatPenaltyRatio = 1.00;
+        public double RedGatewayLeaveBasePenalty = 0.55;
+        public double RedGatewayLeaveFirstOrderBonus = 0.75;
         public double StrongholdHoldLossResCap = 2.50;
         public double StrongholdHoldHorizonOffset = 1.15;
         public double StrongholdHoldHorizonCap = 4.60;
@@ -549,6 +574,125 @@ namespace YC.AI.Contracts
         public double EntrepreneurBlueprintStackBonus = 19.50;
         public double EntrepreneurStorageRemoveOwnBonus = 4.50;
 
+        // --- O. 岩蹄安保公司影响力操作与升级矩阵公式（34 维） ---
+        public double CompanyPlaceSharedContractMult = 0.72;
+        public double CompanyPlaceProspectBase = 0.30;
+        public double CompanyPlaceProspectSlope = 0.70;
+        public double CompanyPlaceOppLeakScale = 0.35;
+        public double CompanyPlaceFeedOppPenalty = 0.45;
+        public double CompanyMoveActiveScale = 0.65;
+        public double CompanyMoveProspectBase = 0.20;
+        public double CompanyMoveProspectSlope = 0.45;
+        public double CompanyMoveNoContractScale = 0.05;
+        public double CompanyContractExpectedSelfLowLvAdd = 1.50;
+        public double CompanyContractExpectedSelfHighLvAdd = 0.50;
+        public double CompanyContractExpectedOppCoPlayAdd = 1.80;
+        public double CompanyContractMarkerScaleBase = 0.25;
+        public double CompanyContractMarkerScaleSlope = 0.1875;
+        public double CompanyContractMarkerScaleCap = 1.75;
+        public double CompanyContractRaceBehind2Factor = 0.60;
+        public double CompanyContractRaceBehind1Factor = 0.85;
+        public double CompanyProspectWeightLv4 = 0.70;
+        public double CompanyProspectWeightLv3 = 0.50;
+        public double CompanyProspectWeightLv2 = 0.35;
+        public double CompanyProspectWeightLv1 = 0.25;
+        public double CompanyProspectWeightLv0 = 0.15;
+        public double CompanyPairSetupAddWeight = 0.35;
+        public double CompanyPairSetupRemoveWeight = 0.30;
+        public double CompanyProspectRegionScale = 0.25;
+        public double CompanyEarlyRoutePenalty = 0.15;
+        public double CompanyDuplicateLocPenalty = 0.35;
+        public double CompanyProspectHarvestScale = 0.55;
+        public double CompanyMoveProspectFromLossScale = 0.45;
+        public double CompanyRemoveUnownedProspectPenalty = 1.00;
+        public double CompanyRemoveUnownedBasePenalty = 0.25;
+        public double CompanyRemoveOppBaseScale = 0.50;
+        public double CompanyReplaceSelfOwnedRetentionBonus = 1.00;
+        public double CompanyReplaceOppTempoScale = 0.60;
+
+        // --- P. 入场落点优先级：拓扑、顺位、已入场城市(顺位/企业家/企业)、在场企业、自选企业、城市样式、初始设施供应区与企业家驱动（29 维） ---
+        public double EntranceRedDistWeight = 4.50;
+        public double EntranceForwardExitWeight = 2.20;
+        public double EntranceYellowAdjWeight = 1.40;
+        public double EntranceHubDegreeWeight = 0.80;
+        public double EntranceSameRegionRivalPenalty = 5.50;
+        public double EntranceAdjRivalPenalty = 2.20;
+        public double EntranceSharedExitRivalPenalty = 2.00;
+        public double EntranceTwoHopRivalPenalty = 0.75;
+        public double EntranceRivalOrderThreatScale = 0.45;
+        public double EntranceOrderRedBiasSlope = 2.50;
+        public double EntranceOrderHubBiasSlope = 1.20;
+        public double EntranceOrderAvoidRivalSlope = 1.50;
+        public double EntranceEntRouteBiasScale = 0.25;
+        public double EntranceTableEntRedScale = 0.35;
+        public double EntranceTableEntCrowdScale = 0.30;
+        public double EntranceRivalEntThreatScale = 0.15;
+        public double EntranceTableStyleRedScale = 0.25;
+        public double EntranceTableStyleFlankScale = 0.25;
+        public double EntranceStyleReqFlankWeight = 0.80;
+        public double EntranceFacAffordRedWeight = 0.00;
+        public double EntranceFacAffordFlankWeight = 1.20;
+        public double EntranceFacStyleSynRedWeight = -0.60;
+        public double EntranceFacStyleSynFlankWeight = 1.50;
+        public double EntranceFacEntryRedWeight = 0.80;
+        public double EntranceFacBasicDemandYellowWeight = 1.20;
+        public double EntrepreneurEntranceRedRushScale = 1.00;
+        public double EntrepreneurEntranceFlankScale = 1.00;
+        public double EntranceRivalEpCorridorScale = 0.15;
+        public double EntranceRivalEpNeighborScale = 0.20;
+
+        // --- Q. 特殊计分规则牵引、无出口金券饱和、主动企业升级加速与采集过路费离散预算表（7 维） ---
+        public double CustomEndgameBlendSlope = 0.22;
+        public double CustomEndgameBlendCap = 0.80;
+        public double NoOutletGoldSaturationScale = 0.62;
+        public double EnterpriseImmediateAccelTempoWeight = 0.38;
+        public double HarvestTollPotentialWeight = 0.60;
+        public double HarvestTollCliffRampRatio = 0.15;
+        public double HarvestTollNextRoundDiscount = 0.45;
+
+        // --- R. A 类高价值参数扩展：第 2 组路线交通/节费收费(11) + 第 4 组企业时间价值与预算预测(8) + 第 5 组清算/建房预留/特派曲线(11) + 第 6 组入场折算与混合(7) = 37 维 ---
+        // R2. 路线节费、收费与潜在交通 (11 维)
+        public double RouteOwnActiveSavingScale = 1.35;
+        public double RouteMultiMineSavingBoost = 1.15;
+        public double RouteDenyOppTollFactor = 0.50;
+        public double RouteOppActiveTollScale = 1.05;
+        public double RouteSharedOwnerDenomBias = 2.00;
+        public double RouteMultiHopTollCertainty = 0.65;
+        public double RouteSpecSelfTrafficScale = 0.28;
+        public double RouteSpecOppForwardScale = 0.38;
+        public double RouteSpecOppSideScale = 0.18;
+        public double LocationFreeRouteHarvestBonus = 1.15;
+        public double LocationEstTollCostDiscount = 0.55;
+        // R4. 企业时间价值与剩余升级预算预测 (8 维)
+        public double EnterpriseEarlyOrderStep2Cap = 5.00;
+        public double EnterpriseEarlyOrderStep2Ratio = 0.57;
+        public double EnterpriseEarlyGenericUpgradeBonus = 4.00;
+        public double EnterpriseHandSpecialAccelBonus = 7.00;
+        public double EnterpriseBudgetSingleFaceProb = 0.72;
+        public double EnterpriseBudgetPersistUpgFactor = 0.60;
+        public double EnterpriseBudgetStyleUpgFactor = 0.85;
+        public double EnterpriseBudgetSpecialTrigFactor = 0.45;
+        // R5. 末期清算、建房金券预留、有限特动门槛与特派时间曲线 (11 维)
+        public double LiquidationEarlyRoundSlope = 0.35;
+        public double LiquidationOutletBasicThreshold = 12.00;
+        public double LiquidationNoOutletBasicThreshold = 20.00;
+        public double LiquidationEndgameRemainderPressure = 0.55;
+        public double BuildGoldReserveWithOutlet = 24.00;
+        public double BuildGoldReserveNoOutlet = 14.00;
+        public double BuildEarlySurplusGoldRatioCap = 0.50;
+        public double Finite2UseSaveNetThreshold = 18.00;
+        public double Finite1UseSaveNetThreshold = 22.00;
+        public double DispatchTimeCurveEarlyScale = 1.50;
+        public double DispatchTimeCurveR7Scale = 0.45;
+        // R6. 入场特征折算与企业/样式参数混合 (7 维)
+        public double EntranceFacAffordNormDenom = 24.00;
+        public double EntranceFacStyleSynMult = 2.00;
+        public double EntranceStyleRouteToRedWeight = 0.25;
+        public double EntranceStyleTempoToFlankWeight = 0.15;
+        public double EntranceFlankToNeighborThreat = 0.25;
+        public double EnterprisePrimaryBlendWeight = 0.65;
+        public double EnterpriseLateGoldR4LeadIn = 0.50;
+
         public TacticalFormulaParams Clone() => (TacticalFormulaParams)MemberwiseClone();
     }
 
@@ -591,6 +735,8 @@ namespace YC.AI.Contracts
         public double FacilityBuildDriveDelta = 0.0;
         public double RouteRedZoneBiasDelta = 0.0;
         public double SaleAggressionMult = 1.0;
+        public double EntranceRedRushBias = 0.0;
+        public double EntranceFlankAloneBias = 0.0;
 
         public EnterpriseStrategyOverlay Clone() => (EnterpriseStrategyOverlay)MemberwiseClone();
     }
@@ -604,6 +750,8 @@ namespace YC.AI.Contracts
         public double SpecialActionPriorityMult = 1.0;
         public double BoardBuildTempoDelta = 0.0;
         public double RouteRedZoneBiasDelta = 0.0;
+        public double EntranceRedRushBias = 0.0;
+        public double EntranceFlankAloneBias = 0.0;
 
         public CityStyleStrategyOverlay Clone() => (CityStyleStrategyOverlay)MemberwiseClone();
     }
@@ -633,6 +781,9 @@ namespace YC.AI.Contracts
         public double LiquidationScaleMult = 1.0;
         public double ScoreConversionScaleMult = 1.0;
         public double EnterpriseCoopScaleMult = 1.0;
+        public double EntranceRedRushBias = 0.0;
+        public double EntranceFlankAloneBias = 0.0;
+        public double EntranceRivalRepelBias = 0.0;
         /// <summary>该企业家专属的第三层资源回合曲线增量（叠加在 entrepreneur 环境层的 RoundConversionCurves 之上，每条长度必须为 8）。</summary>
         public Dictionary<AssetValueKind, double[]> RoundConversionCurveDeltas = new Dictionary<AssetValueKind, double[]>();
         /// <summary>该企业家专属的第三层效果价值曲线增量（叠加在 entrepreneur 环境层的 EffectRoundCurves 之上，每条长度必须为 8）。</summary>

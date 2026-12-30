@@ -706,20 +706,20 @@ namespace YC.AI.Config
                 ("eff_move_inf", "influence.move", 2.50, allModes),
                 ("eff_rem_own", "influence.remove_own", 2.50, allModes),
                 ("eff_rem_marker", "card.remove_marker", 2.50, allModes),
-                ("eff_discard", "character.discard", 2.50, allModes),
+                ("eff_discard", "card.discard_hand", 2.50, allModes),
                 ("eff_main_act", "action.main", 2.50, allModes),
                 ("eff_cover", "character.cover", 2.50, allModes),
                 ("eff_build", "facility.build", 2.50, allModes),
                 ("eff_city_move", "city.move", 2.50, allModes),
-                ("eff_harvest", "resource.harvest", 2.50, allModes),
+                ("eff_harvest", "location.harvest", 2.50, allModes),
                 ("eff_ev_green", "event.green", 2.50, allModes),
                 ("eff_ev_yellow", "event.yellow", 2.50, allModes),
                 ("eff_ev_red", "event.red", 2.50, allModes),
                 ("eff_upg", "enterprise.upgrade", 2.60, entModes),
                 ("eff_spec", "enterprise.special", 2.60, entModes),
-                ("eff_contract", "enterprise.contract", 2.50, entModes),
+                ("eff_contract", "reward.contract", 2.50, entModes),
                 ("eff_disp", "operator.dispatch", 2.50, infModes),
-                ("eff_honor", "honor.award", 2.50, infModes),
+                ("eff_honor", "reward.honor", 2.50, infModes),
             };
             foreach (var ec in effCurves)
             {
@@ -773,7 +773,7 @@ namespace YC.AI.Config
                     Math.Min(-12.0, rs.Lo), Math.Max(48.0, rs.Hi), rs.Lo, rs.Hi, "override", rs.Field);
             }
 
-            // E. 全量 TacticalFormulaParams (100 维)
+            // E. 全量 TacticalFormulaParams (422 维)
             var ft = profile.FormulaTuning ?? new TacticalFormulaParams();
             var formulaSpecs = new (string Key, double Def, double Lo, double Hi, string Field, List<string> Modes)[]
             {
@@ -882,7 +882,7 @@ namespace YC.AI.Config
                 ("ft_ent_opp_spill", ft.EnterpriseOppSpilloverRate, 0.00, 0.50, "FormulaTuning.EnterpriseOppSpilloverRate", entModes),
                 ("ft_ent_early_ord", ft.EnterpriseEarlySpecialOrderWeight, 0.00, 0.40, "FormulaTuning.EnterpriseEarlySpecialOrderWeight", entModes),
                 ("ft_ent_disp_scale", ft.EnterpriseExtraDispatchScale, 0.40, 1.80, "FormulaTuning.EnterpriseExtraDispatchScale", entModes),
-                // H. 空间估值深化 (40 维)
+                // H. 空间估值深化 (46 维)
                 ("ft_loc_tgt_harv_s", ft.LocationTargetHarvestScale, 0.15, 1.20, "FormulaTuning.LocationTargetHarvestScale", allModes),
                 ("ft_loc_tgt_reg_s", ft.LocationTargetRegionScale, 0.10, 1.20, "FormulaTuning.LocationTargetRegionScale", allModes),
                 ("ft_loc_fb_harv_s", ft.LocationFallbackHarvestScale, 0.10, 1.20, "FormulaTuning.LocationFallbackHarvestScale", allModes),
@@ -912,6 +912,12 @@ namespace YC.AI.Config
                 ("ft_sh_deny_base", ft.StrongholdOppDenialBase, 0.00, 1.10, "FormulaTuning.StrongholdOppDenialBase", allModes),
                 ("ft_sh_deny_harm", ft.StrongholdOppDenialHarmSlope, 0.00, 1.50, "FormulaTuning.StrongholdOppDenialHarmSlope", allModes),
                 ("ft_sh_deny_ext", ft.StrongholdOppExtraSlope, 0.10, 1.50, "FormulaTuning.StrongholdOppExtraSlope", allModes),
+                ("ft_sh_deny_low_s", ft.StrongholdOppDenialLowMineScale, 0.00, 1.20, "FormulaTuning.StrongholdOppDenialLowMineScale", allModes),
+                ("ft_sh_deny_toll_w", ft.StrongholdOppDenialTollWeight, 0.00, 1.50, "FormulaTuning.StrongholdOppDenialTollWeight", allModes),
+                ("ft_sh_deny_toll_f", ft.StrongholdOppDenialTollFloor, 0.00, 1.00, "FormulaTuning.StrongholdOppDenialTollFloor", allModes),
+                ("ft_rz_retreat_r", ft.RedApproachRetreatPenaltyRatio, 0.00, 2.00, "FormulaTuning.RedApproachRetreatPenaltyRatio", allModes),
+                ("ft_rz_gw_base", ft.RedGatewayLeaveBasePenalty, 0.00, 2.00, "FormulaTuning.RedGatewayLeaveBasePenalty", allModes),
+                ("ft_rz_gw_first", ft.RedGatewayLeaveFirstOrderBonus, 0.00, 2.50, "FormulaTuning.RedGatewayLeaveFirstOrderBonus", allModes),
                 ("ft_sh_hold_cap", ft.StrongholdHoldLossResCap, 1.00, 4.50, "FormulaTuning.StrongholdHoldLossResCap", allModes),
                 ("ft_sh_hold_hoff", ft.StrongholdHoldHorizonOffset, 0.20, 2.50, "FormulaTuning.StrongholdHoldHorizonOffset", allModes),
                 ("ft_sh_hold_hcap", ft.StrongholdHoldHorizonCap, 1.50, 7.50, "FormulaTuning.StrongholdHoldHorizonCap", allModes),
@@ -1093,6 +1099,117 @@ namespace YC.AI.Config
                 ("ft_ep_f_cdest", ft.EntrepreneurFaceCityDestBonus, 2.00, 16.00, "FormulaTuning.EntrepreneurFaceCityDestBonus", epModes),
                 ("ft_ep_bp_stk_b", ft.EntrepreneurBlueprintStackBonus, 6.00, 34.00, "FormulaTuning.EntrepreneurBlueprintStackBonus", epModes),
                 ("ft_ep_stor_rem", ft.EntrepreneurStorageRemoveOwnBonus, 0.00, 12.00, "FormulaTuning.EntrepreneurStorageRemoveOwnBonus", epModes),
+                // O. 岩蹄安保公司影响力操作与升级矩阵公式 (34 维)
+                ("ft_comp_plc_sh_m", ft.CompanyPlaceSharedContractMult, 0.15, 1.20, "FormulaTuning.CompanyPlaceSharedContractMult", infModes),
+                ("ft_comp_plc_pr_b", ft.CompanyPlaceProspectBase, 0.00, 0.85, "FormulaTuning.CompanyPlaceProspectBase", infModes),
+                ("ft_comp_plc_pr_s", ft.CompanyPlaceProspectSlope, 0.10, 1.40, "FormulaTuning.CompanyPlaceProspectSlope", infModes),
+                ("ft_comp_plc_leak", ft.CompanyPlaceOppLeakScale, 0.00, 1.20, "FormulaTuning.CompanyPlaceOppLeakScale", infModes),
+                ("ft_comp_plc_feed", ft.CompanyPlaceFeedOppPenalty, 0.00, 1.40, "FormulaTuning.CompanyPlaceFeedOppPenalty", infModes),
+                ("ft_comp_mv_act_s", ft.CompanyMoveActiveScale, 0.10, 1.40, "FormulaTuning.CompanyMoveActiveScale", infModes),
+                ("ft_comp_mv_pr_b", ft.CompanyMoveProspectBase, 0.00, 0.80, "FormulaTuning.CompanyMoveProspectBase", infModes),
+                ("ft_comp_mv_pr_s", ft.CompanyMoveProspectSlope, 0.00, 1.20, "FormulaTuning.CompanyMoveProspectSlope", infModes),
+                ("ft_comp_mv_noc_s", ft.CompanyMoveNoContractScale, 0.00, 0.50, "FormulaTuning.CompanyMoveNoContractScale", infModes),
+                ("ft_comp_ct_self_lo", ft.CompanyContractExpectedSelfLowLvAdd, 0.00, 4.00, "FormulaTuning.CompanyContractExpectedSelfLowLvAdd", infModes),
+                ("ft_comp_ct_self_hi", ft.CompanyContractExpectedSelfHighLvAdd, 0.00, 2.50, "FormulaTuning.CompanyContractExpectedSelfHighLvAdd", infModes),
+                ("ft_comp_ct_opp_add", ft.CompanyContractExpectedOppCoPlayAdd, 0.00, 4.00, "FormulaTuning.CompanyContractExpectedOppCoPlayAdd", infModes),
+                ("ft_comp_ct_mk_base", ft.CompanyContractMarkerScaleBase, 0.00, 0.90, "FormulaTuning.CompanyContractMarkerScaleBase", infModes),
+                ("ft_comp_ct_mk_slope", ft.CompanyContractMarkerScaleSlope, 0.02, 0.45, "FormulaTuning.CompanyContractMarkerScaleSlope", infModes),
+                ("ft_comp_ct_mk_cap", ft.CompanyContractMarkerScaleCap, 1.00, 3.00, "FormulaTuning.CompanyContractMarkerScaleCap", infModes),
+                ("ft_comp_ct_race2", ft.CompanyContractRaceBehind2Factor, 0.10, 1.00, "FormulaTuning.CompanyContractRaceBehind2Factor", infModes),
+                ("ft_comp_ct_race1", ft.CompanyContractRaceBehind1Factor, 0.30, 1.10, "FormulaTuning.CompanyContractRaceBehind1Factor", infModes),
+                ("ft_comp_pr_lv4", ft.CompanyProspectWeightLv4, 0.20, 1.00, "FormulaTuning.CompanyProspectWeightLv4", infModes),
+                ("ft_comp_pr_lv3", ft.CompanyProspectWeightLv3, 0.10, 0.95, "FormulaTuning.CompanyProspectWeightLv3", infModes),
+                ("ft_comp_pr_lv2", ft.CompanyProspectWeightLv2, 0.05, 0.85, "FormulaTuning.CompanyProspectWeightLv2", infModes),
+                ("ft_comp_pr_lv1", ft.CompanyProspectWeightLv1, 0.00, 0.70, "FormulaTuning.CompanyProspectWeightLv1", infModes),
+                ("ft_comp_pr_lv0", ft.CompanyProspectWeightLv0, 0.00, 0.55, "FormulaTuning.CompanyProspectWeightLv0", infModes),
+                ("ft_comp_pair_add", ft.CompanyPairSetupAddWeight, 0.00, 0.85, "FormulaTuning.CompanyPairSetupAddWeight", infModes),
+                ("ft_comp_pair_rem", ft.CompanyPairSetupRemoveWeight, 0.00, 0.85, "FormulaTuning.CompanyPairSetupRemoveWeight", infModes),
+                ("ft_comp_pr_reg_s", ft.CompanyProspectRegionScale, 0.00, 0.85, "FormulaTuning.CompanyProspectRegionScale", infModes),
+                ("ft_comp_rt_ear_p", ft.CompanyEarlyRoutePenalty, 0.00, 3.00, "FormulaTuning.CompanyEarlyRoutePenalty", infModes),
+                ("ft_comp_dup_loc_p", ft.CompanyDuplicateLocPenalty, 0.00, 4.00, "FormulaTuning.CompanyDuplicateLocPenalty", infModes),
+                ("ft_comp_pr_harv_s", ft.CompanyProspectHarvestScale, 0.05, 1.20, "FormulaTuning.CompanyProspectHarvestScale", infModes),
+                ("ft_comp_mv_pr_loss", ft.CompanyMoveProspectFromLossScale, 0.00, 1.20, "FormulaTuning.CompanyMoveProspectFromLossScale", infModes),
+                ("ft_comp_rem_un_pr", ft.CompanyRemoveUnownedProspectPenalty, 0.00, 6.00, "FormulaTuning.CompanyRemoveUnownedProspectPenalty", infModes),
+                ("ft_comp_rem_un_b", ft.CompanyRemoveUnownedBasePenalty, 0.00, 4.00, "FormulaTuning.CompanyRemoveUnownedBasePenalty", infModes),
+                ("ft_comp_rem_opp_b", ft.CompanyRemoveOppBaseScale, 0.00, 1.40, "FormulaTuning.CompanyRemoveOppBaseScale", infModes),
+                ("ft_comp_rep_ret_b", ft.CompanyReplaceSelfOwnedRetentionBonus, 0.00, 6.00, "FormulaTuning.CompanyReplaceSelfOwnedRetentionBonus", infModes),
+                ("ft_comp_rep_tmp_s", ft.CompanyReplaceOppTempoScale, 0.00, 1.40, "FormulaTuning.CompanyReplaceOppTempoScale", infModes),
+                // P. 入场落点优先级：拓扑、顺位、已入场城市(顺位/企业家/企业)、在场企业、自选企业、城市样式、初始设施供应区与企业家驱动 (29 维)
+                ("ft_ent_loc_rz_d", ft.EntranceRedDistWeight, 0.00, 14.00, "FormulaTuning.EntranceRedDistWeight", allModes),
+                ("ft_ent_loc_fwd_e", ft.EntranceForwardExitWeight, 0.00, 8.00, "FormulaTuning.EntranceForwardExitWeight", allModes),
+                ("ft_ent_loc_yel_a", ft.EntranceYellowAdjWeight, -3.00, 7.00, "FormulaTuning.EntranceYellowAdjWeight", allModes),
+                ("ft_ent_loc_hub_w", ft.EntranceHubDegreeWeight, -6.00, 8.00, "FormulaTuning.EntranceHubDegreeWeight", allModes),
+                ("ft_ent_loc_sreg_p", ft.EntranceSameRegionRivalPenalty, -4.00, 16.00, "FormulaTuning.EntranceSameRegionRivalPenalty", allModes),
+                ("ft_ent_loc_adjr_p", ft.EntranceAdjRivalPenalty, -4.00, 10.00, "FormulaTuning.EntranceAdjRivalPenalty", allModes),
+                ("ft_ent_loc_shre_p", ft.EntranceSharedExitRivalPenalty, -3.00, 10.00, "FormulaTuning.EntranceSharedExitRivalPenalty", allModes),
+                ("ft_ent_loc_2hop_p", ft.EntranceTwoHopRivalPenalty, -2.00, 5.00, "FormulaTuning.EntranceTwoHopRivalPenalty", allModes),
+                ("ft_ent_loc_rv_ord", ft.EntranceRivalOrderThreatScale, -0.50, 2.00, "FormulaTuning.EntranceRivalOrderThreatScale", allModes),
+                ("ft_ent_loc_ord_rz", ft.EntranceOrderRedBiasSlope, -8.00, 12.00, "FormulaTuning.EntranceOrderRedBiasSlope", allModes),
+                ("ft_ent_loc_ord_hb", ft.EntranceOrderHubBiasSlope, -8.00, 10.00, "FormulaTuning.EntranceOrderHubBiasSlope", allModes),
+                ("ft_ent_loc_ord_av", ft.EntranceOrderAvoidRivalSlope, -6.00, 10.00, "FormulaTuning.EntranceOrderAvoidRivalSlope", allModes),
+                ("ft_ent_loc_erz_s", ft.EntranceEntRouteBiasScale, -0.50, 1.50, "FormulaTuning.EntranceEntRouteBiasScale", entModes),
+                ("ft_ent_loc_tr_s", ft.EntranceTableEntRedScale, -1.00, 1.50, "FormulaTuning.EntranceTableEntRedScale", entModes),
+                ("ft_ent_loc_tc_s", ft.EntranceTableEntCrowdScale, -1.00, 1.50, "FormulaTuning.EntranceTableEntCrowdScale", entModes),
+                ("ft_ent_loc_rv_ent", ft.EntranceRivalEntThreatScale, -0.80, 1.00, "FormulaTuning.EntranceRivalEntThreatScale", entModes),
+                ("ft_ent_loc_sty_rz", ft.EntranceTableStyleRedScale, -1.00, 1.50, "FormulaTuning.EntranceTableStyleRedScale", entModes),
+                ("ft_ent_loc_sty_flk", ft.EntranceTableStyleFlankScale, -1.00, 1.50, "FormulaTuning.EntranceTableStyleFlankScale", entModes),
+                ("ft_ent_sty_req_flk", ft.EntranceStyleReqFlankWeight, -6.00, 6.00, "FormulaTuning.EntranceStyleReqFlankWeight", allModes),
+                ("ft_ent_fac_aff_rz", ft.EntranceFacAffordRedWeight, -8.00, 8.00, "FormulaTuning.EntranceFacAffordRedWeight", allModes),
+                ("ft_ent_fac_aff_flk", ft.EntranceFacAffordFlankWeight, -8.00, 8.00, "FormulaTuning.EntranceFacAffordFlankWeight", allModes),
+                ("ft_ent_fac_syn_rz", ft.EntranceFacStyleSynRedWeight, -8.00, 8.00, "FormulaTuning.EntranceFacStyleSynRedWeight", allModes),
+                ("ft_ent_fac_syn_flk", ft.EntranceFacStyleSynFlankWeight, -8.00, 8.00, "FormulaTuning.EntranceFacStyleSynFlankWeight", allModes),
+                ("ft_ent_fac_ent_rz", ft.EntranceFacEntryRedWeight, -8.00, 8.00, "FormulaTuning.EntranceFacEntryRedWeight", allModes),
+                ("ft_ent_fac_bas_yl", ft.EntranceFacBasicDemandYellowWeight, -8.00, 8.00, "FormulaTuning.EntranceFacBasicDemandYellowWeight", allModes),
+                ("ft_ep_ent_rz_s", ft.EntrepreneurEntranceRedRushScale, 0.00, 2.50, "FormulaTuning.EntrepreneurEntranceRedRushScale", epModes),
+                ("ft_ep_ent_flk_s", ft.EntrepreneurEntranceFlankScale, 0.00, 2.50, "FormulaTuning.EntrepreneurEntranceFlankScale", epModes),
+                ("ft_ep_rv_cor_s", ft.EntranceRivalEpCorridorScale, -0.80, 1.00, "FormulaTuning.EntranceRivalEpCorridorScale", epModes),
+                ("ft_ep_rv_nbr_s", ft.EntranceRivalEpNeighborScale, -0.80, 1.20, "FormulaTuning.EntranceRivalEpNeighborScale", epModes),
+                // Q. 特殊计分规则牵引、无出口金券饱和、主动企业升级加速与采集过路费离散预算表 (7 维)
+                ("ft_cust_end_slope", ft.CustomEndgameBlendSlope, 0.00, 0.50, "FormulaTuning.CustomEndgameBlendSlope", allModes),
+                ("ft_cust_end_cap", ft.CustomEndgameBlendCap, 0.10, 1.00, "FormulaTuning.CustomEndgameBlendCap", allModes),
+                ("ft_no_out_gold_sat", ft.NoOutletGoldSaturationScale, 0.25, 1.25, "FormulaTuning.NoOutletGoldSaturationScale", allModes),
+                ("ft_ent_imm_accel_w", ft.EnterpriseImmediateAccelTempoWeight, 0.00, 1.00, "FormulaTuning.EnterpriseImmediateAccelTempoWeight", entModes),
+                ("ft_harv_toll_pot_w", ft.HarvestTollPotentialWeight, 0.00, 1.50, "FormulaTuning.HarvestTollPotentialWeight", allModes),
+                ("ft_harv_toll_ramp", ft.HarvestTollCliffRampRatio, 0.00, 0.65, "FormulaTuning.HarvestTollCliffRampRatio", allModes),
+                ("ft_harv_toll_next_d", ft.HarvestTollNextRoundDiscount, 0.00, 1.00, "FormulaTuning.HarvestTollNextRoundDiscount", allModes),
+                // R. A 类高价值参数扩展：第 2/4/5/6 组 (37 维)
+                ("ft_rt_own_sav_s", ft.RouteOwnActiveSavingScale, 0.30, 3.00, "FormulaTuning.RouteOwnActiveSavingScale", allModes),
+                ("ft_rt_multi_mine_b", ft.RouteMultiMineSavingBoost, 1.00, 2.00, "FormulaTuning.RouteMultiMineSavingBoost", allModes),
+                ("ft_rt_deny_opp_f", ft.RouteDenyOppTollFactor, 0.00, 1.80, "FormulaTuning.RouteDenyOppTollFactor", allModes),
+                ("ft_rt_opp_toll_s", ft.RouteOppActiveTollScale, 0.20, 2.80, "FormulaTuning.RouteOppActiveTollScale", allModes),
+                ("ft_rt_share_bias", ft.RouteSharedOwnerDenomBias, 1.00, 5.00, "FormulaTuning.RouteSharedOwnerDenomBias", allModes),
+                ("ft_rt_mhop_cert", ft.RouteMultiHopTollCertainty, 0.15, 1.00, "FormulaTuning.RouteMultiHopTollCertainty", allModes),
+                ("ft_rt_spec_self_s", ft.RouteSpecSelfTrafficScale, 0.00, 1.00, "FormulaTuning.RouteSpecSelfTrafficScale", allModes),
+                ("ft_rt_spec_oppf_s", ft.RouteSpecOppForwardScale, 0.00, 1.20, "FormulaTuning.RouteSpecOppForwardScale", allModes),
+                ("ft_rt_spec_opps_s", ft.RouteSpecOppSideScale, 0.00, 0.80, "FormulaTuning.RouteSpecOppSideScale", allModes),
+                ("ft_loc_free_rt_b", ft.LocationFreeRouteHarvestBonus, 1.00, 1.60, "FormulaTuning.LocationFreeRouteHarvestBonus", allModes),
+                ("ft_loc_toll_disc", ft.LocationEstTollCostDiscount, 0.10, 1.20, "FormulaTuning.LocationEstTollCostDiscount", allModes),
+                ("ft_ent_ord_s2_cap", ft.EnterpriseEarlyOrderStep2Cap, 0.00, 12.00, "FormulaTuning.EnterpriseEarlyOrderStep2Cap", entModes),
+                ("ft_ent_ord_s2_r", ft.EnterpriseEarlyOrderStep2Ratio, 0.00, 1.20, "FormulaTuning.EnterpriseEarlyOrderStep2Ratio", entModes),
+                ("ft_ent_gen_upg_b", ft.EnterpriseEarlyGenericUpgradeBonus, 0.00, 12.00, "FormulaTuning.EnterpriseEarlyGenericUpgradeBonus", entModes),
+                ("ft_ent_hnd_acc_b", ft.EnterpriseHandSpecialAccelBonus, 0.00, 16.00, "FormulaTuning.EnterpriseHandSpecialAccelBonus", entModes),
+                ("ft_ent_bud_1face", ft.EnterpriseBudgetSingleFaceProb, 0.25, 1.00, "FormulaTuning.EnterpriseBudgetSingleFaceProb", entModes),
+                ("ft_ent_bud_pers", ft.EnterpriseBudgetPersistUpgFactor, 0.10, 1.20, "FormulaTuning.EnterpriseBudgetPersistUpgFactor", entModes),
+                ("ft_ent_bud_sty", ft.EnterpriseBudgetStyleUpgFactor, 0.20, 1.20, "FormulaTuning.EnterpriseBudgetStyleUpgFactor", entModes),
+                ("ft_ent_bud_strig", ft.EnterpriseBudgetSpecialTrigFactor, 0.05, 1.20, "FormulaTuning.EnterpriseBudgetSpecialTrigFactor", entModes),
+                ("ft_liq_early_slp", ft.LiquidationEarlyRoundSlope, 0.05, 0.80, "FormulaTuning.LiquidationEarlyRoundSlope", allModes),
+                ("ft_liq_out_thr", ft.LiquidationOutletBasicThreshold, 4.00, 24.00, "FormulaTuning.LiquidationOutletBasicThreshold", allModes),
+                ("ft_liq_no_thr", ft.LiquidationNoOutletBasicThreshold, 8.00, 36.00, "FormulaTuning.LiquidationNoOutletBasicThreshold", allModes),
+                ("ft_liq_rem_pres", ft.LiquidationEndgameRemainderPressure, 0.05, 1.00, "FormulaTuning.LiquidationEndgameRemainderPressure", allModes),
+                ("ft_bld_gres_out", ft.BuildGoldReserveWithOutlet, 10.00, 38.00, "FormulaTuning.BuildGoldReserveWithOutlet", allModes),
+                ("ft_bld_gres_no", ft.BuildGoldReserveNoOutlet, 4.00, 26.00, "FormulaTuning.BuildGoldReserveNoOutlet", allModes),
+                ("ft_bld_esurp_cap", ft.BuildEarlySurplusGoldRatioCap, 0.05, 1.00, "FormulaTuning.BuildEarlySurplusGoldRatioCap", allModes),
+                ("ft_fin_2u_thr", ft.Finite2UseSaveNetThreshold, 6.00, 32.00, "FormulaTuning.Finite2UseSaveNetThreshold", entModes),
+                ("ft_fin_1u_thr", ft.Finite1UseSaveNetThreshold, 8.00, 38.00, "FormulaTuning.Finite1UseSaveNetThreshold", entModes),
+                ("ft_disp_t_early", ft.DispatchTimeCurveEarlyScale, 0.60, 2.50, "FormulaTuning.DispatchTimeCurveEarlyScale", infModes),
+                ("ft_disp_t_r7", ft.DispatchTimeCurveR7Scale, 0.10, 1.20, "FormulaTuning.DispatchTimeCurveR7Scale", infModes),
+                ("ft_ent_aff_den", ft.EntranceFacAffordNormDenom, 12.00, 40.00, "FormulaTuning.EntranceFacAffordNormDenom", allModes),
+                ("ft_ent_fsyn_m", ft.EntranceFacStyleSynMult, 0.50, 4.00, "FormulaTuning.EntranceFacStyleSynMult", allModes),
+                ("ft_ent_st_rz_w", ft.EntranceStyleRouteToRedWeight, 0.00, 1.00, "FormulaTuning.EntranceStyleRouteToRedWeight", entModes),
+                ("ft_ent_st_flk_w", ft.EntranceStyleTempoToFlankWeight, 0.00, 1.00, "FormulaTuning.EntranceStyleTempoToFlankWeight", entModes),
+                ("ft_ent_flk_thr", ft.EntranceFlankToNeighborThreat, 0.00, 1.00, "FormulaTuning.EntranceFlankToNeighborThreat", allModes),
+                ("ft_ent_pri_w", ft.EnterprisePrimaryBlendWeight, 0.35, 0.90, "FormulaTuning.EnterprisePrimaryBlendWeight", entModes),
+                ("ft_ent_lg_r4", ft.EnterpriseLateGoldR4LeadIn, 0.00, 1.00, "FormulaTuning.EnterpriseLateGoldR4LeadIn", entModes),
             };
             foreach (var f in formulaSpecs)
             {
@@ -1104,62 +1221,82 @@ namespace YC.AI.Config
             Add("style_relation_scale", "房间关系风格倍率（Neutral=0, Balanced=1, Vindictive=2）", "multiplier", "BotDifficultyCatalog",
                 1.0, 0.0, 4.0, 0.0, 2.0, "multiplier", "TacticalScoringOptions.RelationStyleScale");
 
-            // G. 企业专属叠加层 (64 维) + 双企协同矩阵 (28 维) + 城市样式叠加层 (60 维) = 152 维
-            var entKeys = new (string Id, string Pfx)[]
+            // G. 企业专属叠加层 + 双企协同矩阵 + 城市样式叠加层
+            // - enterprise: 8 家企业(64) + C(8,2)=28 双企协同 + 12 城市样式(60) = 152 维（总 656 维）
+            // - infected / entrepreneur: 10 家企业(80) + C(10,2)=45 双企协同 + 15 城市样式(75) = 200 维（infected 总 765 维 / entrepreneur 总 777 维）
+            var entKeys = new (string Id, string Pfx, List<string> Modes)[]
             {
-                ("enterprise.blacksteel", "eo_bs"),
-                ("enterprise.fussen_bank", "eo_fb"),
-                ("enterprise.hyde_brothers", "eo_hb"),
-                ("enterprise.mama_johns", "eo_mj"),
-                ("enterprise.raythean", "eo_rt"),
-                ("enterprise.rhine_lab", "eo_rl"),
-                ("enterprise.rhodes_island", "eo_ri"),
-                ("enterprise.rim_billiton", "eo_rb"),
+                ("enterprise.blacksteel",                   "eo_bs",  entModes),
+                ("enterprise.fussen_bank",                  "eo_fb",  entModes),
+                ("enterprise.hyde_brothers",                "eo_hb",  entModes),
+                ("enterprise.mama_johns",                   "eo_mj",  entModes),
+                ("enterprise.raythean",                     "eo_rt",  entModes),
+                ("enterprise.rhine_lab",                    "eo_rl",  entModes),
+                ("enterprise.rhodes_island",                "eo_ri",  entOnlyModes),
+                ("enterprise.rim_billiton",                 "eo_rb",  entModes),
+                ("infected.enterprise.maylander_foundation","eo_mf",  infModes),
+                ("infected.enterprise.rhodes_island",       "eo_iri", infModes),
+                ("infected.enterprise.stonehoove_security", "eo_sh",  infModes),
             };
             foreach (var ek in entKeys)
             {
                 bool isMj = ek.Id == "enterprise.mama_johns";
-                Add($"{ek.Pfx}_draft", $"企业叠加 {ek.Id} DraftPreference", "value_unit", "PhaseDecisionService", 0.0, -30.0, 40.0, -18.0, 26.0, "override", $"EnterpriseProfiles[{ek.Id}].DraftPreference", entOnlyModes);
-                Add($"{ek.Pfx}_upg", $"企业叠加 {ek.Id} UpgradePriority", "value_unit", "EnterpriseAndFacilityValuationService", isMj ? 5.0 : 0.0, -10.0, 20.0, -5.0, 14.0, "override", $"EnterpriseProfiles[{ek.Id}].UpgradePriority", entOnlyModes);
-                Add($"{ek.Pfx}_spec_m", $"企业叠加 {ek.Id} SpecialActionScale", "multiplier", "EnterpriseAndFacilityValuationService", isMj ? 1.25 : 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"EnterpriseProfiles[{ek.Id}].SpecialActionScale", entOnlyModes);
-                Add($"{ek.Pfx}_lgold", $"企业叠加 {ek.Id} LateGoldBonus", "ratio", "ValueProfileService", isMj ? 0.65 : 0.0, -1.5, 4.0, -0.85, 2.40, "override", $"EnterpriseProfiles[{ek.Id}].LateGoldBonus", entOnlyModes);
-                Add($"{ek.Pfx}_bres", $"企业叠加 {ek.Id} BasicResourceCurveOffset", "ratio", "ValueProfileService", 0.0, -1.5, 3.0, -0.75, 1.80, "override", $"EnterpriseProfiles[{ek.Id}].BasicResourceCurveOffset", entOnlyModes);
-                Add($"{ek.Pfx}_fbld", $"企业叠加 {ek.Id} FacilityBuildBonus", "value_unit", "TacticalDecisionService", 0.0, -25.0, 40.0, -12.0, 24.0, "override", $"EnterpriseProfiles[{ek.Id}].FacilityBuildBonus", entOnlyModes);
-                Add($"{ek.Pfx}_rz", $"企业叠加 {ek.Id} RedZoneStanceBias", "value_unit", "StrategicContextService", 0.0, -30.0, 30.0, -18.0, 18.0, "override", $"EnterpriseProfiles[{ek.Id}].RedZoneStanceBias", entOnlyModes);
-                Add($"{ek.Pfx}_sale_m", $"企业叠加 {ek.Id} ResourceSaleUrgencyMult", "multiplier", "TacticalDecisionService", isMj ? 1.65 : 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"EnterpriseProfiles[{ek.Id}].ResourceSaleUrgencyMult", entOnlyModes);
+                Add($"{ek.Pfx}_draft", $"企业叠加 {ek.Id} DraftPreferenceBias", "value_unit", "PhaseDecisionService", 0.0, -30.0, 40.0, -18.0, 26.0, "override", $"EnterpriseStrategyProfiles[{ek.Id}].DraftPreferenceBias", ek.Modes);
+                Add($"{ek.Pfx}_upg", $"企业叠加 {ek.Id} UpgradeFocusBias", "value_unit", "EnterpriseAndFacilityValuationService", isMj ? 5.0 : 0.0, -10.0, 20.0, -5.0, 14.0, "override", $"EnterpriseStrategyProfiles[{ek.Id}].UpgradeFocusBias", ek.Modes);
+                Add($"{ek.Pfx}_spec_m", $"企业叠加 {ek.Id} SpecialPriorityMult", "multiplier", "EnterpriseAndFacilityValuationService", isMj ? 1.25 : 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"EnterpriseStrategyProfiles[{ek.Id}].SpecialPriorityMult", ek.Modes);
+                Add($"{ek.Pfx}_lgold", $"企业叠加 {ek.Id} LateGoldCurveDelta", "ratio", "ValueProfileService", isMj ? 0.65 : 0.0, -1.5, 4.0, -0.85, 2.40, "override", $"EnterpriseStrategyProfiles[{ek.Id}].LateGoldCurveDelta", ek.Modes);
+                Add($"{ek.Pfx}_bres", $"企业叠加 {ek.Id} BasicResourceCurveDelta", "ratio", "ValueProfileService", 0.0, -1.5, 3.0, -0.75, 1.80, "override", $"EnterpriseStrategyProfiles[{ek.Id}].BasicResourceCurveDelta", ek.Modes);
+                Add($"{ek.Pfx}_fbld", $"企业叠加 {ek.Id} FacilityBuildDriveDelta", "value_unit", "TacticalDecisionService", 0.0, -25.0, 40.0, -12.0, 24.0, "override", $"EnterpriseStrategyProfiles[{ek.Id}].FacilityBuildDriveDelta", ek.Modes);
+                Add($"{ek.Pfx}_rz", $"企业叠加 {ek.Id} RouteRedZoneBiasDelta", "value_unit", "StrategicContextService", 0.0, -30.0, 30.0, -18.0, 18.0, "override", $"EnterpriseStrategyProfiles[{ek.Id}].RouteRedZoneBiasDelta", ek.Modes);
+                Add($"{ek.Pfx}_sale_m", $"企业叠加 {ek.Id} SaleAggressionMult", "multiplier", "StrategicContextService", isMj ? 1.65 : 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"EnterpriseStrategyProfiles[{ek.Id}].SaleAggressionMult", ek.Modes);
+                Add($"{ek.Pfx}_ent_rz", $"企业叠加 {ek.Id} EntranceRedRushBias", "value_unit", "SpatialValuationService", 0.0, -18.0, 20.0, -10.0, 12.0, "override", $"EnterpriseStrategyProfiles[{ek.Id}].EntranceRedRushBias", ek.Modes);
+                Add($"{ek.Pfx}_ent_flk", $"企业叠加 {ek.Id} EntranceFlankAloneBias", "value_unit", "SpatialValuationService", 0.0, -18.0, 20.0, -10.0, 12.0, "override", $"EnterpriseStrategyProfiles[{ek.Id}].EntranceFlankAloneBias", ek.Modes);
             }
             for (int i = 0; i < entKeys.Length; i++)
             {
                 for (int j = i + 1; j < entKeys.Length; j++)
                 {
+                    bool iEntOnly = ReferenceEquals(entKeys[i].Modes, entOnlyModes);
+                    bool jEntOnly = ReferenceEquals(entKeys[j].Modes, entOnlyModes);
+                    bool iInfOnly = ReferenceEquals(entKeys[i].Modes, infModes);
+                    bool jInfOnly = ReferenceEquals(entKeys[j].Modes, infModes);
+                    if ((iEntOnly && jInfOnly) || (iInfOnly && jEntOnly)) continue;
+                    var pairModes = (iEntOnly || jEntOnly) ? entOnlyModes
+                        : (iInfOnly || jInfOnly) ? infModes
+                        : entModes;
                     string s1 = entKeys[i].Pfx.Substring(3);
                     string s2 = entKeys[j].Pfx.Substring(3);
                     Add($"epair_{s1}_{s2}", $"双企协同 {entKeys[i].Id}|{entKeys[j].Id}", "value_unit", "PhaseDecisionService",
-                        0.0, -30.0, 40.0, -16.0, 24.0, "override", $"EnterprisePairSynergies[{entKeys[i].Id}|{entKeys[j].Id}]", entOnlyModes);
+                        0.0, -30.0, 40.0, -16.0, 24.0, "override", $"EnterprisePairSynergies[{entKeys[i].Id}|{entKeys[j].Id}]", pairModes);
                 }
             }
-            var styleKeys = new (string Id, string Pfx)[]
+            var styleKeys = new (string Id, string Pfx, List<string> Modes)[]
             {
-                ("city_style_city_construction_frontier", "so_ccf"),
-                ("city_style_composite_power_system", "so_cps"),
-                ("city_style_core_commercial_area", "so_cca"),
-                ("city_style_efficient_mobile_management_system", "so_emm"),
-                ("city_style_large_enterprise_park", "so_lep"),
-                ("city_style_material_relay_station", "so_mrs"),
-                ("city_style_military_industrial_area", "so_mia"),
-                ("city_style_mobilization_support_system", "so_mss"),
-                ("city_style_pioneer_command_hub", "so_pch"),
-                ("city_style_pioneer_outpost", "so_po"),
-                ("city_style_security_district", "so_sd"),
-                ("city_style_source_stone_industrial_hub", "so_ssi"),
+                ("city_style_city_construction_frontier",          "so_ccf", entModes),
+                ("city_style_composite_power_system",              "so_cps", entModes),
+                ("city_style_core_commercial_area",                "so_cca", entModes),
+                ("city_style_efficient_mobile_management_system",  "so_emm", entModes),
+                ("city_style_large_enterprise_park",               "so_lep", entModes),
+                ("city_style_material_relay_station",              "so_mrs", entModes),
+                ("city_style_military_industrial_area",            "so_mia", entModes),
+                ("city_style_mobilization_support_system",         "so_mss", entModes),
+                ("city_style_pioneer_command_hub",                 "so_pch", entModes),
+                ("city_style_pioneer_outpost",                     "so_po",  entModes),
+                ("city_style_security_district",                   "so_sd",  entModes),
+                ("city_style_source_stone_industrial_hub",         "so_ssi", entModes),
+                ("infected.city_style.district_management",        "so_dm",  infModes),
+                ("infected.city_style.emerging_buildings",         "so_eb",  infModes),
+                ("infected.city_style.enterprise_offices",         "so_eo",  infModes),
             };
             foreach (var sk in styleKeys)
             {
-                Add($"{sk.Pfx}_plan", $"样式叠加 {sk.Id} PlanPriority", "value_unit", "StrategicContextService", 0.0, -35.0, 45.0, -20.0, 30.0, "override", $"CityStyleProfiles[{sk.Id}].PlanPriority", entOnlyModes);
-                Add($"{sk.Pfx}_decl_m", $"样式叠加 {sk.Id} DeclarationUrgencyMult", "multiplier", "BotActionRoundCandidateBuilder", 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"CityStyleProfiles[{sk.Id}].DeclarationUrgencyMult", entOnlyModes);
-                Add($"{sk.Pfx}_act_m", $"样式叠加 {sk.Id} SpecialActionScale", "multiplier", "TacticalDecisionService", 1.0, 0.10, 4.0, 0.25, 2.80, "override", $"CityStyleProfiles[{sk.Id}].SpecialActionScale", entOnlyModes);
-                Add($"{sk.Pfx}_tempo", $"样式叠加 {sk.Id} TempoBoost", "value_unit", "StrategicContextService", 0.0, -25.0, 40.0, -12.0, 24.0, "override", $"CityStyleProfiles[{sk.Id}].TempoBoost", entOnlyModes);
-                Add($"{sk.Pfx}_rz", $"样式叠加 {sk.Id} RedZoneStanceBias", "value_unit", "StrategicContextService", 0.0, -30.0, 30.0, -16.0, 16.0, "override", $"CityStyleProfiles[{sk.Id}].RedZoneStanceBias", entOnlyModes);
+                Add($"{sk.Pfx}_plan", $"样式叠加 {sk.Id} TargetPlanPriorityBias", "value_unit", "StrategicContextService", 0.0, -35.0, 45.0, -20.0, 30.0, "override", $"CityStyleStrategyProfiles[{sk.Id}].TargetPlanPriorityBias", sk.Modes);
+                Add($"{sk.Pfx}_decl_m", $"样式叠加 {sk.Id} DeclarationUrgencyMult", "multiplier", "BotActionRoundCandidateBuilder", 1.0, 0.10, 4.0, 0.30, 2.80, "override", $"CityStyleStrategyProfiles[{sk.Id}].DeclarationUrgencyMult", sk.Modes);
+                Add($"{sk.Pfx}_act_m", $"样式叠加 {sk.Id} SpecialActionPriorityMult", "multiplier", "TacticalDecisionService", 1.0, 0.10, 4.0, 0.25, 2.80, "override", $"CityStyleStrategyProfiles[{sk.Id}].SpecialActionPriorityMult", sk.Modes);
+                Add($"{sk.Pfx}_tempo", $"样式叠加 {sk.Id} BoardBuildTempoDelta", "value_unit", "StrategicContextService", 0.0, -25.0, 40.0, -12.0, 24.0, "override", $"CityStyleStrategyProfiles[{sk.Id}].BoardBuildTempoDelta", sk.Modes);
+                Add($"{sk.Pfx}_rz", $"样式叠加 {sk.Id} RouteRedZoneBiasDelta", "value_unit", "StrategicContextService", 0.0, -30.0, 30.0, -16.0, 16.0, "override", $"CityStyleStrategyProfiles[{sk.Id}].RouteRedZoneBiasDelta", sk.Modes);
+                Add($"{sk.Pfx}_ent_rz", $"样式叠加 {sk.Id} EntranceRedRushBias", "value_unit", "SpatialValuationService", 0.0, -18.0, 20.0, -10.0, 12.0, "override", $"CityStyleStrategyProfiles[{sk.Id}].EntranceRedRushBias", sk.Modes);
+                Add($"{sk.Pfx}_ent_flk", $"样式叠加 {sk.Id} EntranceFlankAloneBias", "value_unit", "SpatialValuationService", 0.0, -18.0, 20.0, -10.0, 12.0, "override", $"CityStyleStrategyProfiles[{sk.Id}].EntranceFlankAloneBias", sk.Modes);
             }
 
             return manifest;

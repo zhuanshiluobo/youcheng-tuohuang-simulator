@@ -90,7 +90,7 @@ namespace YC.Application.Sessions
         public const string DefaultRouteStyleId = "auto";
         public const string DefaultRelationStyleId = "balanced";
         public const bool RouteStyleSelectable = false;
-        public const bool RelationStyleSelectable = false;
+        public const bool RelationStyleSelectable = true;
         public const int MaxDisplayNameLength = 24;
 
         private static readonly BotOptionDescriptor[] DifficultyList =
@@ -109,9 +109,9 @@ namespace YC.Application.Sessions
 
         private static readonly BotOptionDescriptor[] RelationStyleList =
         {
-            new BotOptionDescriptor("balanced", "礼尚往来", "按对局内实际发生的互助与冲突记录对称回应，不无故针对特定玩家"),
-            new BotOptionDescriptor("neutral", "理性中立", "更关注自身净收益，尽量减少情绪报复"),
-            new BotOptionDescriptor("vindictive", "恩怨分明", "对受损来源施加更高反制权重")
+            new BotOptionDescriptor("balanced", "均衡稳健", "本轮主干演化模型：攻防节奏、大板规划与终局收官均衡，适合作为困难默认对手"),
+            new BotOptionDescriptor("vindictive", "强压对抗", "本轮名人堂压制模型：积极争夺关键航道、拆换影响力并反制领跑玩家"),
+            new BotOptionDescriptor("neutral", "高分经营", "上轮长训经营模型：侧重自身企业升级、资源转化与城市建设拿分")
         };
 
         private static readonly BotEffectValueDescriptor[] AdvancedEffectList =
@@ -195,7 +195,7 @@ namespace YC.Application.Sessions
                 candidate.RouteStyleId = DefaultRouteStyleId;
             }
 
-            if (!RelationStyleSelectable)
+            if (!RelationStyleSelectable || !string.Equals(candidate.DifficultyId, "hard", StringComparison.Ordinal))
             {
                 candidate.RelationStyleId = DefaultRelationStyleId;
             }
@@ -334,7 +334,10 @@ namespace YC.Application.Sessions
             var customCount = profile.EffectValueOverrides == null ? 0 : profile.EffectValueOverrides.Count;
             var parts = new List<string> { diff };
             if (RouteStyleSelectable) parts.Add(GetRouteStyleName(profile.RouteStyleId));
-            if (RelationStyleSelectable) parts.Add(GetRelationStyleName(profile.RelationStyleId));
+            if (RelationStyleSelectable && string.Equals(profile.DifficultyId, "hard", StringComparison.Ordinal))
+            {
+                parts.Add(GetRelationStyleName(profile.RelationStyleId));
+            }
             if (customCount > 0) parts.Add($"自定义{customCount}项");
             return "人机｜" + string.Join("·", parts);
         }

@@ -74,7 +74,7 @@ namespace YC.AI.Adapters
                     var warmed = DynamicMarginalPricingService.ExtractOrGetCachedBoardEnginePlan(
                         PreviewStateOrNull, View, PlayerId, Round, EffectRegistry, PublicDefinitions, SpecAnalyzer, ValueProfile, StrategicContext);
                     ValueProfile = ValueProfile.WithDynamicPricing(
-                        DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(ValueProfile, Observation, StrategicContext, warmed));
+                        DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(ValueProfile, Observation, StrategicContext, warmed, MapQuery));
                 }
                 return;
             }
@@ -90,7 +90,7 @@ namespace YC.AI.Adapters
                     PreviewStateOrNull, View, PlayerId, Round, EffectRegistry, PublicDefinitions, SpecAnalyzer, ValueProfile, StrategicContext);
             }
 
-            var snapshot = DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(ValueProfile, Observation, StrategicContext, boardPlan);
+            var snapshot = DynamicMarginalPricingService.BuildSnapshotFromBoardPlan(ValueProfile, Observation, StrategicContext, boardPlan, MapQuery);
             ValueProfile = ValueProfile.WithDynamicPricing(snapshot);
         }
         public CurrentOperationIntent Intent { get; }
@@ -110,6 +110,7 @@ namespace YC.AI.Adapters
         private List<EnterpriseSeatState> cachedEnterpriseStates;
         private EnterpriseAndFacilityValuationService.EnterpriseTrackPlan cachedEnterpriseTrackPlan;
         private readonly Dictionary<int, double> cachedUpgradeProgDeltas = new Dictionary<int, double>();
+        private readonly Dictionary<string, double> cachedTargetedUpgradeProgDeltas = new Dictionary<string, double>(StringComparer.Ordinal);
         private bool? cachedHasSpecialTrigger;
 
         public GameState ClientState => clientStateLazy.Value;
@@ -196,10 +197,11 @@ namespace YC.AI.Adapters
             return cachedEnterpriseTrackPlan;
         }
 
-        public double GetEnterpriseUpgradeProgressionDelta(int upgradeCount)
+        public double GetEnterpriseUpgradeProgressionDelta(int upgradeCount, bool isExtraAcquisition = false)
         {
             if (upgradeCount <= 0) return 0.0;
-            if (cachedUpgradeProgDeltas.TryGetValue(upgradeCount, out double cached))
+            int cacheKey = isExtraAcquisition ? -upgradeCount : upgradeCount;
+            if (cachedUpgradeProgDeltas.TryGetValue(cacheKey, out double cached))
                 return cached;
 
             var states = GetPlayerEnterpriseStates();
@@ -210,10 +212,57 @@ namespace YC.AI.Adapters
                 PreviewStateOrNull, View, PlayerId, states, ValueProfile, upgradeCount,
                 overflowVal, hasOfficeSynergy,
                 estimatedRemainingUpgrades: estRemBudget,
-                isExtraAcquisition: false,
+                isExtraAcquisition: isExtraAcquisition,
                 precomputedPlan: GetEnterpriseTrackPlan());
-            cachedUpgradeProgDeltas[upgradeCount] = val;
+            cachedUpgradeProgDeltas[cacheKey] = val;
             return val;
+        }
+
+        public double GetTargetedEnterpriseUpgradeProgressionDelta(string targetEnterpriseId, int upgradeCount)
+        {
+            if (upgradeCount <= 0 || string.IsNullOrEmpty(targetEnterpriseId)) return 0.0;
+            string key = targetEnterpriseId + "|" + upgradeCount.ToString(CultureInfo.InvariantCulture);
+            if (cachedTargetedUpgradeProgDeltas.TryGetValue(key, out double cached))
+                return cached;
+
+            var states = GetPlayerEnterpriseStates();
+            double overflowVal = EffectSpecValuationAnalyzer.ResolveMarginalActionValue(StrategicContext, ValueProfile);
+            bool hasOfficeSynergy = (StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
+            double estRemBudget = StrategicContext?.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0;
+            double val = EntFacValuation.EvaluateTargetedEnterpriseUpgradeProgressionDelta(
+                PreviewStateOrNull, View, PlayerId, states, ValueProfile,
+                targetEnterpriseId, upgradeCount, overflowVal, hasOfficeSynergy,
+                estimatedRemainingUpgrades: estRemBudget,
+                precomputedPlan: GetEnterpriseTrackPlan());
+            cachedTargetedUpgradeProgDeltas[key] = val;
+            return val;
+        }
+
+        public double GetEnterpriseUpgradeProgressionDeltaForSummary(
+            CandidateEffectSummary summary,
+            bool isExtraAcquisition = false,
+            bool isImmediateExecution = true)
+        {
+            if (summary == null || summary.SelfDelta.EnterpriseUpgradeCount <= 0)
+                return 0.0;
+            int totalCount = summary.SelfDelta.EnterpriseUpgradeCount;
+            bool hasDictTargets = summary.TargetedEnterpriseUpgradeSteps != null && summary.TargetedEnterpriseUpgradeSteps.Count > 0;
+            if (!hasDictTargets && string.IsNullOrEmpty(summary.TargetEnterpriseUpgradeId))
+            {
+                return GetEnterpriseUpgradeProgressionDelta(totalCount, isExtraAcquisition);
+            }
+
+            var states = GetPlayerEnterpriseStates();
+            double overflowVal = EffectSpecValuationAnalyzer.ResolveMarginalActionValue(StrategicContext, ValueProfile);
+            bool hasOfficeSynergy = (StrategicContext?.CardTracker?.SupplyEnterpriseSpecialFacilityCount ?? 0) > 0;
+            double estRemBudget = StrategicContext?.EnterpriseFocus?.EstimatedRemainingUpgrades ?? -1.0;
+            return EntFacValuation.EvaluateEnterpriseUpgradeSummaryDelta(
+                PreviewStateOrNull, View, PlayerId, states, ValueProfile,
+                totalCount, summary.TargetedEnterpriseUpgradeSteps, summary.TargetEnterpriseUpgradeId,
+                overflowVal, hasOfficeSynergy, estRemBudget,
+                isExtraAcquisition: isExtraAcquisition,
+                isImmediateExecution: isImmediateExecution,
+                precomputedPlan: GetEnterpriseTrackPlan());
         }
 
         public bool HasEnterpriseSpecialTriggerInHandOrCovered()

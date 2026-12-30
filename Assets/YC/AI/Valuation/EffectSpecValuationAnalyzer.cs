@@ -136,7 +136,10 @@ namespace YC.AI.Valuation
                 MapQuery = effMap,
                 OverflowActionValue = effOverflow
             };
+            var companyFacts = InspectCompanyInfluenceBoard(view, selfPlayerId, vp?.Profile?.FormulaTuning);
+            ctx.CompanyFacts = companyFacts;
             ctx.VirtualSupplyRemaining = ignoreCurrentAffordability ? 20 : (ctx.SelfPlayer?.InfluenceSupply ?? 20);
+            ctx.VirtualCompanySupplyRemaining = companyFacts.CompanySupplyRemaining;
             var piece = EvaluateValuationPreviewNode(previewNode, ctx, depth: 0, out bool q, out bool unc);
             MergeSummary(result, piece);
             result.CoverageLevel = !q && unc
@@ -176,7 +179,9 @@ namespace YC.AI.Valuation
             bool outerConsumesMainAction = false,
             AssetDelta initialPendingCost = null,
             int extraOccupiedBoardSlots = 0,
-            string excludeFacilityItemId = "")
+            string excludeFacilityItemId = "",
+            int switchDepartmentLevelOverride = -1,
+            int departmentRecursionDepth = 0)
         {
             var vp = valueProfile ?? new ValueProfileService();
             int effRound = Math.Max(1, round);
@@ -191,6 +196,9 @@ namespace YC.AI.Valuation
             string exclFacKey = !string.IsNullOrEmpty(excludeFacilityItemId)
                 ? $"|exFac:{excludeFacilityItemId}"
                 : string.Empty;
+            string swLvKey = switchDepartmentLevelOverride >= 0
+                ? $"|swLv:{switchDepartmentLevelOverride}"
+                : string.Empty;
             string dynKey = vp.DynamicPricing == null
                 ? string.Empty
                 : $"|dp:{(int)Math.Round(vp.DynamicPricing.RemoveOwnTriggerBonusPerUse * 10.0)}:{vp.DynamicPricing.RemainingMainActionsInRound}:{vp.DynamicPricing.GetCurve(AssetValueKind.Originium)?.CurrentInventory ?? 0},{vp.DynamicPricing.GetCurve(AssetValueKind.OriginiumShard)?.CurrentInventory ?? 0},{vp.DynamicPricing.GetCurve(AssetValueKind.Iron)?.CurrentInventory ?? 0},{vp.DynamicPricing.GetCurve(AssetValueKind.GoldVoucher)?.CurrentInventory ?? 0}";
@@ -201,7 +209,7 @@ namespace YC.AI.Valuation
                   (outerConsumesMainAction ? "|om" : "|fm") +
                   "|ov" + ((int)Math.Round(effOverflow * 10.0)).ToString(CultureInfo.InvariantCulture) +
                   (effMap?.Map != null && !string.IsNullOrEmpty(effMap.Map.MapId) ? "|" + effMap.Map.MapId : string.Empty) +
-                  pendingKey + extraSlotKey + exclFacKey + dynKey;
+                  pendingKey + extraSlotKey + exclFacKey + swLvKey + dynKey;
 
             if (!string.IsNullOrEmpty(effCacheKey))
             {
@@ -247,13 +255,18 @@ namespace YC.AI.Valuation
                 OuterConsumesMainAction = outerConsumesMainAction,
                 ExtraOccupiedBoardSlots = Math.Max(0, extraOccupiedBoardSlots),
                 ExcludeFacilityItemId = excludeFacilityItemId ?? string.Empty,
-                SourceDefinitionId = sourceDefinitionId ?? string.Empty
+                SourceDefinitionId = sourceDefinitionId ?? string.Empty,
+                SwitchDepartmentLevelOverride = switchDepartmentLevelOverride,
+                DepartmentRecursionDepth = departmentRecursionDepth
             };
             if (initialPendingCost != null)
             {
                 AddAssetDelta(ctx.PendingCostDelta, initialPendingCost);
             }
+            var companyFacts = InspectCompanyInfluenceBoard(view, selfPlayerId, vp?.Profile?.FormulaTuning);
+            ctx.CompanyFacts = companyFacts;
             ctx.VirtualSupplyRemaining = ignoreCurrentAffordability ? 20 : (ctx.SelfPlayer?.InfluenceSupply ?? 20);
+            ctx.VirtualCompanySupplyRemaining = companyFacts.CompanySupplyRemaining;
             bool anyQuantified = false;
             bool anyUncovered = false;
             for (int i = 0; i < specs.Count; i++)
@@ -470,24 +483,60 @@ namespace YC.AI.Valuation
                     includeActionBudget: summary.IncludesWholeActionBudget);
                 result.BaseNetValue = assetVal.BaseNetValue;
                 result.ConversionDelta = assetVal.ConversionDelta;
+                if (summary.IncludesWholeActionBudget &&
+                    summary.SelfDelta.BuildFacilityCount > 0 &&
+                    (summary.ExtraActionCount > 0 || Math.Abs(summary.MechanismScoreBonus) > 1e-9 || summary.SelfDelta.Score != 0))
+                {
+                    // 具体 Effect.Build 已独立评估建房净收益与补动，避免伴随 IncludesWholeActionBudget 时再叠加抽象 facility.build 参考分
+                    result.BaseNetValue -= summary.SelfDelta.BuildFacilityCount * effectiveProfile.GetEffectValue("facility.build", r);
+                }
 
-                // 大额金券直兑分数出口（如约翰老妈 Lv4 支付 25G 换 3VP）：消耗的是超出建房刚需的溢出/专项金券池，按 GoldToScoreOutletCostRatio 封顶机会成本，避免高金券预期反过来否决兑分本身
+                // 资源直兑分数/至纯出口（官方与任意 DIY 转化卡统一适用）：
+                // 逐回合转化价值严格交由 8 回合转化曲线 c[x, r] 与库存饱和表达；此处仅剔除“该出口自身”造成的自指地板价抬升，
+                // 避免出口把原料边际价抬高后反过来否决执行转化自身（不覆盖 R1–R5 的常规回合曲线差异）。
+                // 若终局清算窗口已由 TryEvaluateTerminalConstrainedDelta 联合约束求解器精确计价，禁止再叠加单资源退款防止重复补偿。
                 if (useConversionCurve &&
-                    summary.SelfDelta.GoldVoucher <= -15 &&
+                    effectiveProfile.DynamicPricing != null &&
+                    !effectiveProfile.DynamicPricing.HasActiveCleanupConstraintOutlets &&
                     (summary.SelfDelta.Score > 0 || summary.SelfDelta.PureOriginium > 0) &&
                     summary.SelfDelta.BuildFacilityCount <= 0)
                 {
-                    int paidGold = -summary.SelfDelta.GoldVoucher;
-                    double actualChargedGoldUnit = effectiveProfile.DynamicPricing != null
-                        ? Math.Abs(effectiveProfile.DynamicPricing.EvaluateResourceDelta(AssetValueKind.GoldVoucher, -paidGold, effectiveProfile, r)) / paidGold
-                        : effectiveProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, r);
-                    double baseGoldUnit = effectiveProfile.GetBaseUnitPrice(AssetValueKind.GoldVoucher);
-                    double outletRatio = effectiveProfile.Profile?.FormulaTuning?.GoldToScoreOutletCostRatio ?? 0.62;
-                    double cappedOutletGoldUnit = Math.Min(actualChargedGoldUnit, baseGoldUnit * outletRatio);
-                    if (actualChargedGoldUnit > cappedOutletGoldUnit)
+                    string srcOutletId = summary.SourceDefinitionId ?? string.Empty;
+
+                    void StripSelfOutletFloor(AssetValueKind kind, int deltaVal, bool excludeGenericGoldReserve)
                     {
-                        result.ConversionDelta += paidGold * (actualChargedGoldUnit - cappedOutletGoldUnit);
+                        if (deltaVal >= 0) return;
+                        int paidQty = -deltaVal;
+                        double actualCharged = Math.Abs(effectiveProfile.DynamicPricing.EvaluateResourceDelta(kind, -paidQty, effectiveProfile, r));
+                        double nonSelfCost = Math.Abs(effectiveProfile.DynamicPricing.EvaluateResourceDeltaExcludingOutlet(
+                            kind, -paidQty, effectiveProfile, r, srcOutletId, excludeGenericGoldFinisherReserve: excludeGenericGoldReserve));
+                        double targetCost = nonSelfCost;
+                        // 仅对 R6+ 大额金券终结技（如 >=20 金直兑多 VP）保留可训练封顶参数（仅封顶非路费势能部分，不削弱独立采集路费机会成本）
+                        if (kind == AssetValueKind.GoldVoucher && paidQty >= 20 && r >= 6)
+                        {
+                            double baseGoldUnit = effectiveProfile.GetBaseUnitPrice(AssetValueKind.GoldVoucher);
+                            double outletRatio = effectiveProfile.Profile?.FormulaTuning?.GoldToScoreOutletCostRatio ?? 0.62;
+                            var gCurve = effectiveProfile.DynamicPricing.GetCurve(AssetValueKind.GoldVoucher);
+                            double tollCostPart = 0.0;
+                            if (gCurve != null && gCurve.HarvestTollPotential != null)
+                            {
+                                int curG = Math.Max(0, gCurve.CurrentInventory);
+                                int afterG = Math.Max(0, curG - paidQty);
+                                tollCostPart = Math.Max(0.0, gCurve.EvaluateHarvestTollPotentialAt(curG) - gCurve.EvaluateHarvestTollPotentialAt(afterG));
+                            }
+                            double nonTollCost = Math.Max(0.0, nonSelfCost - tollCostPart);
+                            targetCost = Math.Min(nonTollCost, paidQty * baseGoldUnit * outletRatio) + tollCostPart;
+                        }
+                        if (actualCharged > targetCost)
+                        {
+                            result.ConversionDelta += (actualCharged - targetCost);
+                        }
                     }
+
+                    StripSelfOutletFloor(AssetValueKind.GoldVoucher, summary.SelfDelta.GoldVoucher, excludeGenericGoldReserve: true);
+                    StripSelfOutletFloor(AssetValueKind.Originium, summary.SelfDelta.Originium, excludeGenericGoldReserve: false);
+                    StripSelfOutletFloor(AssetValueKind.OriginiumShard, summary.SelfDelta.OriginiumShard, excludeGenericGoldReserve: false);
+                    StripSelfOutletFloor(AssetValueKind.Iron, summary.SelfDelta.Iron, excludeGenericGoldReserve: false);
                 }
             }
 
@@ -529,10 +578,16 @@ namespace YC.AI.Valuation
                 {
                     if (summary.SelfDelta.MainActionCount > 1)
                     {
-                        // 1 换 >=2 主行动（如 1 特换 2 动）：第 1 动覆盖 action.main，多出部分按溢出动数折算差值
+                        // 1 换 >=2 主行动（兼容手构造摘要）：第 1 动覆盖 action.main，多出部分按溢出动数折算差值
                         double mainRef = valueProfile.GetEffectValue("action.main", r);
                         extraBudgetVal += (summary.SelfDelta.MainActionCount - 1) * (effOverflow - mainRef);
                         extraTag = "extra_action:multi_main_overflow";
+                    }
+                    // 整行动预算复合摘要中若同时合并了正补动（ExtraActionCount > 0，如 1 换 2 动的第 2 动或附赠免动建房/移城/探索），绝不可被 IncludesWholeActionBudget 吞掉
+                    if (summary.ExtraActionCount > 0)
+                    {
+                        extraBudgetVal += summary.ExtraActionCount * effOverflow;
+                        extraTag = string.IsNullOrEmpty(extraTag) ? "extra_action:overflow_plan" : (extraTag + "+extra_action");
                     }
                     // 整行动预算复合摘要中若还合并了独立亏动（ExtraActionCount < 0），绝不可被 IncludesWholeActionBudget 吞掉
                     if (summary.ExtraActionCount < 0)
@@ -1136,6 +1191,8 @@ namespace YC.AI.Valuation
             public bool IsCleanupContext;
             public bool DefaultAsCost;
             public int VirtualSupplyRemaining;
+            public int VirtualCompanySupplyRemaining;
+            public CompanyInfluenceBoardFacts CompanyFacts;
             public EffectRegistry EffectRegistry;
             public GameState PreviewState;
             public bool IgnoreCurrentAffordability;
@@ -1148,6 +1205,8 @@ namespace YC.AI.Valuation
             public int ExtraOccupiedBoardSlots;
             public string ExcludeFacilityItemId = string.Empty;
             public string SourceDefinitionId = string.Empty;
+            public int SwitchDepartmentLevelOverride = -1;
+            public int DepartmentRecursionDepth;
             public bool HasSupplyRefreshInContext;
             public int SeenUnboundCityMoveCount;
             public Dictionary<string, int> PinnedLocationPlacements = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1394,6 +1453,8 @@ namespace YC.AI.Valuation
                 int count = Math.Max(1, ReadInt(args, "count", ReadInt(args, "amount", 1)));
                 var ownerObj = GetProp(args, "ownerSubject");
                 string subjType = ownerObj?.Kind == NormalizedValueKind.Object ? ReadString(ownerObj, "subjectType") : "player";
+                if (string.IsNullOrEmpty(subjType) && ownerObj?.Kind == NormalizedValueKind.Object)
+                    subjType = ReadString(ownerObj, "kind");
                 if (string.IsNullOrEmpty(subjType) || string.Equals(subjType, "player", StringComparison.OrdinalIgnoreCase))
                 {
                     if (ctx.DefaultAsCost)
@@ -1431,14 +1492,43 @@ namespace YC.AI.Valuation
                 }
                 else
                 {
-                    // 非玩家共享/公司标记（如安保影响力或 DIY 阵营标记）
+                    // 非玩家共享/公司标记（如岩蹄安保影响力或 DIY 阵营标记）
                     string companyId = ReadString(ownerObj, "definitionId");
                     if (string.IsNullOrEmpty(companyId)) companyId = ReadString(ownerObj, "instanceId");
-                    double sharedVal = 0.0;
-                    bool hasSharedMarkerVal = !string.IsNullOrEmpty(companyId) &&
-                                              ctx.ValueProfile.TryGetSpecialMarkerValue(companyId, ctx.Round, out sharedVal);
-                    double sharedPlaceRatio = ctx.ValueProfile.Profile?.FormulaTuning?.SharedCompanyInfluencePlaceRatio ?? 0.45;
-                    s.MechanismScoreBonus += count * (hasSharedMarkerVal ? sharedVal : ctx.ValueProfile.GetEffectValue("influence.place", ctx.Round) * sharedPlaceRatio);
+                    if (string.IsNullOrEmpty(companyId)) companyId = ReadString(ownerObj, "companyId");
+                    var ftComp = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                    var facts = ctx.CompanyFacts ?? InspectCompanyInfluenceBoard(ctx.View, ctx.SelfPlayerId, ftComp);
+                    int usable = Math.Min(count, Math.Max(0, ctx.VirtualCompanySupplyRemaining));
+                    ctx.VirtualCompanySupplyRemaining = Math.Max(0, ctx.VirtualCompanySupplyRemaining - usable);
+                    s.CompanyPlaceInfluenceCount += usable;
+                    if (usable > 0)
+                    {
+                        double sharedVal = 0.0;
+                        bool hasSharedMarkerVal = !string.IsNullOrEmpty(companyId) &&
+                                                  ctx.ValueProfile.TryGetSpecialMarkerValue(companyId, ctx.Round, out sharedVal);
+                        double sharedPlaceRatio = ftComp.SharedCompanyInfluencePlaceRatio;
+                        double baseUnit = hasSharedMarkerVal
+                            ? sharedVal
+                            : ctx.ValueProfile.GetEffectValue("influence.place", ctx.Round) * sharedPlaceRatio;
+                        double harmWeight = Math.Max(0.0, ctx.ValueProfile.Profile?.OpponentHarmWeight ?? ftComp.OpponentHarmWeight);
+                        double unitFactor;
+                        if (facts.SelfHasContract)
+                        {
+                            unitFactor = facts.OpponentContractHolders.Count > 0 ? ftComp.CompanyPlaceSharedContractMult : 1.00;
+                        }
+                        else if (facts.RemainingContractsInPool > 0)
+                        {
+                            double prospect = facts.SelfContractProspectWeight;
+                            double oppLeak = facts.OpponentContractHolders.Count > 0 ? (ftComp.CompanyPlaceOppLeakScale * harmWeight) : 0.0;
+                            unitFactor = (ftComp.CompanyPlaceProspectBase + ftComp.CompanyPlaceProspectSlope * prospect) - oppLeak;
+                        }
+                        else
+                        {
+                            // 终身安保合约已全被对手拿走，再往场上放岩蹄标记只帮对手加区控与采集
+                            unitFactor = facts.OpponentContractHolders.Count > 0 ? (-ftComp.CompanyPlaceFeedOppPenalty * harmWeight) : 0.0;
+                        }
+                        s.MechanismScoreBonus += usable * baseUnit * unitFactor;
+                    }
                     quantified = true;
                 }
             }
@@ -1526,7 +1616,29 @@ namespace YC.AI.Valuation
             else if (typeId == InfluenceEffectTypeIds.MoveInfluence)
             {
                 int count = Math.Max(1, ReadInt(args, "count", ReadInt(args, "amount", 1)));
-                s.SelfDelta.MoveInfluenceCount += count;
+                if (IsCompanyOnlyMoveSpec(args, ctx.View))
+                {
+                    var ftMove = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                    var facts = ctx.CompanyFacts ?? InspectCompanyInfluenceBoard(ctx.View, ctx.SelfPlayerId, ftMove);
+                    int onBoard = facts.OnBoardCompanyCount + Math.Max(0, s.CompanyPlaceInfluenceCount);
+                    int usable = ctx.IgnoreCurrentAffordability ? count : Math.Min(count, onBoard);
+                    if (usable > 0)
+                    {
+                        s.CompanyMoveInfluenceCount += usable;
+                        double moveRef = ctx.ValueProfile.GetEffectValue("influence.move", ctx.Round);
+                        double sharedRatio = ftMove.SharedCompanyInfluencePlaceRatio;
+                        double moveScale = (facts.SelfHasContract || facts.OpponentContractHolders.Count > 0)
+                            ? ftMove.CompanyMoveActiveScale
+                            : (facts.RemainingContractsInPool > 0
+                                ? (ftMove.CompanyMoveProspectBase + ftMove.CompanyMoveProspectSlope * facts.SelfContractProspectWeight)
+                                : ftMove.CompanyMoveNoContractScale);
+                        s.MechanismScoreBonus += usable * moveRef * sharedRatio * moveScale;
+                    }
+                }
+                else
+                {
+                    s.SelfDelta.MoveInfluenceCount += count;
+                }
                 quantified = true;
             }
             else if (typeId == LuaDomainEffectTypeIds.PlaceRoad)
@@ -1768,15 +1880,18 @@ namespace YC.AI.Valuation
                     s.SelfDelta.PlaceInfluenceCount += 1;
                 }
                 if (!waive) s.SelfDelta.OriginiumShard -= 2;
-                if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5 && moveUtilityFactor >= 0.5)
+                if (TryConsumeAsBonusAction(consumeMain, ctx) && moveUtilityFactor >= 0.5)
                 {
-                    // 前期不占主行动的移动：由长期规划溢出动数用途估算补动价值，仅额外计入免路费差值
+                    // 全回合不占主行动（或同动第 2+ 跳）的有效移城统一进入动数引擎，仅额外计入免路费差值
                     s.ExtraActionCount += 1;
+                    s.BonusCityMoveCount += 1;
                     if (waive) s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.CityMoveWaiveCostBonus ?? 3.0);
                 }
                 else
                 {
-                    s.MechanismScoreBonus += ctx.ValueProfile.GetEffectValue("city.move", ctx.Round) * moveUtilityFactor;
+                    double movePlaceholder = ctx.ValueProfile.GetEffectValue("city.move", ctx.Round) * moveUtilityFactor;
+                    s.MechanismScoreBonus += movePlaceholder;
+                    s.CityMovePlaceholderAdded += movePlaceholder;
                 }
                 quantified = true;
             }
@@ -1801,14 +1916,16 @@ namespace YC.AI.Valuation
                         ctx.VirtualSupplyRemaining--;
                         s.SelfDelta.PlaceInfluenceCount += 1;
                     }
-                    if (TryConsumeAsBonusAction(consumeMain, ctx) && ctx.Round <= 5)
+                    if (TryConsumeAsBonusAction(consumeMain, ctx))
                     {
-                        // 前期不占主行动的探索：由 ExtraActionCount 与空间增量联合估价，不重复叠加固定奖励
+                        // 全回合不占主行动（或同动第 2+ 次）的合法探索统一进入动数引擎，由 ExtraActionCount 与空间增量联合估价，不重复叠加固定奖励
                         s.ExtraActionCount += 1;
                     }
                     else
                     {
-                        s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.ExploreFlatMechanismValue ?? 8.0);
+                        double flatExplore = ctx.ValueProfile.Profile?.FormulaTuning?.ExploreFlatMechanismValue ?? 8.0;
+                        s.MechanismScoreBonus += flatExplore;
+                        s.ExplorePlaceholderAdded += flatExplore;
                     }
                     quantified = true;
                 }
@@ -1834,8 +1951,35 @@ namespace YC.AI.Valuation
                      typeId == LuaDomainEffectTypeIds.MainActionSpecial)
             {
                 int grantCount = Math.Max(1, ReadInt(args, "count", ReadInt(args, "amount", 1)));
-                s.SelfDelta.MainActionCount += grantCount;
-                s.IncludesWholeActionBudget = true;
+                bool isDeployOnly = typeId == LuaDomainEffectTypeIds.MainActionDeploy;
+                bool isDispatchOnly = typeId == LuaDomainEffectTypeIds.MainActionDispatch;
+                for (int gi = 0; gi < grantCount; gi++)
+                {
+                    bool isBonus = TryConsumeAsBonusAction(false, ctx);
+                    if (isDeployOnly)
+                    {
+                        if (ctx.VirtualSupplyRemaining > 0)
+                        {
+                            ctx.VirtualSupplyRemaining--;
+                            s.SelfDelta.PlaceInfluenceCount += 1;
+                        }
+                    }
+                    else if (isDispatchOnly)
+                    {
+                        s.SelfDelta.MoveInfluenceCount += 1;
+                    }
+                    else if (isBonus)
+                    {
+                        // 免外层主行动槽的额外主要行动（如角色牌赠动、1 换 2 动多出的第 2+ 动）统一走动数计算引擎
+                        s.ExtraActionCount += 1;
+                    }
+                    else
+                    {
+                        // 1 换 1 包装外层主行动本体（决策现场由 7c 按最优允许主行动毛分双向精确替换）
+                        s.SelfDelta.MainActionCount += 1;
+                        s.IncludesWholeActionBudget = true;
+                    }
+                }
                 var allowedProp = GetProp(args, "allowedActionTypes");
                 if (allowedProp?.Kind == NormalizedValueKind.Array && allowedProp.Items != null)
                 {
@@ -1854,11 +1998,16 @@ namespace YC.AI.Valuation
                      typeId == EnterpriseEffectExecutor.ChangeLevelTypeId ||
                      typeId == EnterpriseDistinctUpgradeFlow.TypeId)
             {
-                int levels = ReadInt(args, "levels", ReadInt(args, "levelDelta", ReadInt(args, "count", 1)));
-                int distinctCount = typeId == EnterpriseDistinctUpgradeFlow.TypeId ? ReadInt(args, "count", 1) : 1;
+                bool isDistinctFlow = typeId == EnterpriseDistinctUpgradeFlow.TypeId;
+                int levels = isDistinctFlow
+                    ? ReadInt(args, "levels", ReadInt(args, "levelDelta", 1))
+                    : ReadInt(args, "levels", ReadInt(args, "levelDelta", ReadInt(args, "count", 1)));
+                int distinctCount = isDistinctFlow ? ReadInt(args, "count", 1) : 1;
                 int targetPid = ResolveTargetPlayerArg(args, ctx.SelfPlayerId);
                 if (levels > 0 && distinctCount > 0 && targetPid == ctx.SelfPlayerId)
                 {
+                    string singleEnt = ReadRefOrString(args, "enterpriseId");
+                    if (string.IsNullOrEmpty(singleEnt)) singleEnt = ReadRefOrString(args, "enterpriseItemId");
                     int effectiveUpgradable = distinctCount;
                     if (!ctx.IgnoreCurrentAffordability && ctx.View != null)
                     {
@@ -1875,20 +2024,15 @@ namespace YC.AI.Valuation
                                     st.Level < 5 && (allowedIds.Contains(st.ItemId) || allowedIds.Contains(st.DefId)));
                                 effectiveUpgradable = Math.Min(distinctCount, upgradableInPool);
                             }
+                            else if (!string.IsNullOrEmpty(singleEnt))
+                            {
+                                int matchedNonMax = entStates.Count(st => st.Level < 5 && (st.ItemId == singleEnt || st.DefId == singleEnt));
+                                if (entStates.Any(st => st.ItemId == singleEnt || st.DefId == singleEnt))
+                                    effectiveUpgradable = Math.Min(distinctCount, matchedNonMax);
+                            }
                             else
                             {
-                                string singleEnt = ReadRefOrString(args, "enterpriseId");
-                                if (string.IsNullOrEmpty(singleEnt)) singleEnt = ReadRefOrString(args, "enterpriseItemId");
-                                if (!string.IsNullOrEmpty(singleEnt))
-                                {
-                                    int matchedNonMax = entStates.Count(st => st.Level < 5 && (st.ItemId == singleEnt || st.DefId == singleEnt));
-                                    if (entStates.Any(st => st.ItemId == singleEnt || st.DefId == singleEnt))
-                                        effectiveUpgradable = Math.Min(distinctCount, matchedNonMax);
-                                }
-                                else
-                                {
-                                    effectiveUpgradable = Math.Min(distinctCount, entStates.Count(st => st.Level < 5));
-                                }
+                                effectiveUpgradable = Math.Min(distinctCount, entStates.Count(st => st.Level < 5));
                             }
                         }
                     }
@@ -1899,7 +2043,75 @@ namespace YC.AI.Valuation
                     }
                     else
                     {
-                        s.SelfDelta.EnterpriseUpgradeCount += levels * Math.Max(1, effectiveUpgradable);
+                        int addedSteps = levels * Math.Max(1, effectiveUpgradable);
+                        s.SelfDelta.EnterpriseUpgradeCount += addedSteps;
+                        if (!string.IsNullOrEmpty(singleEnt))
+                        {
+                            if (string.IsNullOrEmpty(s.TargetEnterpriseUpgradeId))
+                                s.TargetEnterpriseUpgradeId = singleEnt;
+                            s.TargetedEnterpriseUpgradeSteps[singleEnt] =
+                                (s.TargetedEnterpriseUpgradeSteps.TryGetValue(singleEnt, out int prevSteps) ? prevSteps : 0) + addedSteps;
+                        }
+                    }
+                }
+                else if (typeId == EnterpriseEffectExecutor.ChangeLevelTypeId &&
+                         levels < 0 &&
+                         targetPid == ctx.SelfPlayerId &&
+                         ctx.DepartmentRecursionDepth < 2)
+                {
+                    // 例如结构科 5 级：当前企业从 5 级降至 4 级并立即结算当前科室的 4 级到达奖励（同时重新腾出 4->5 升级格）
+                    bool resolveArrival = ReadBool(args, "resolveArrivalReward", false);
+                    string entRef = ReadRefOrString(args, "enterpriseItemId");
+                    if (string.IsNullOrEmpty(entRef)) entRef = ReadRefOrString(args, "enterpriseId");
+                    int curLv = !string.IsNullOrEmpty(entRef) && ctx.View != null
+                        ? EnterpriseAndFacilityValuationService.GetPlayerEnterpriseLevel(ctx.View, targetPid, entRef)
+                        : -1;
+                    int impliedFromLv = EnterpriseAndFacilityValuationService.ExtractEnterpriseSpecialLevel(ctx.SourceDefinitionId, string.Empty);
+                    int fromLv = curLv > 0 ? curLv : (impliedFromLv >= 2 ? impliedFromLv : 5);
+                    if (ctx.IgnoreCurrentAffordability && impliedFromLv > fromLv)
+                        fromLv = impliedFromLv;
+                    int toLv = Math.Max(0, fromLv + levels);
+
+                    if (resolveArrival && toLv >= 1 && ctx.EffectRegistry?.EnterpriseDefinitions != null && ctx.PreviewState != null)
+                    {
+                        string arrivalAbilityId = ResolveArrivalAbilityForNegativeLevelChange(ctx, entRef, toLv);
+                        if (!string.IsNullOrEmpty(arrivalAbilityId) &&
+                            !string.Equals(arrivalAbilityId, ctx.SourceDefinitionId, StringComparison.Ordinal) &&
+                            TryPreviewCachedDepartmentOrSwitchSpecs(ctx.EffectRegistry, ctx.PreviewState, targetPid, entRef ?? string.Empty, arrivalAbilityId, out var arrSpecs) &&
+                            arrSpecs != null && arrSpecs.Count > 0)
+                        {
+                            var arrSum = AnalyzeSpecs(
+                                arrSpecs,
+                                ctx.View,
+                                targetPid,
+                                ctx.Round,
+                                ctx.ValueProfile,
+                                isCleanupContext: ctx.IsCleanupContext,
+                                defaultAsCost: false,
+                                cacheKey: $"chg_lv_arr:{entRef}:{arrivalAbilityId}:r{ctx.Round}",
+                                sourceCategory: "enterprise.arrival_reward",
+                                sourceDefinitionId: arrivalAbilityId,
+                                effectRegistry: ctx.EffectRegistry,
+                                previewState: ctx.PreviewState,
+                                ignoreCurrentAffordability: ctx.IgnoreCurrentAffordability,
+                                preserveDirectConditionNetValue: ctx.PreserveDirectConditionNetValue,
+                                mapQuery: ctx.MapQuery,
+                                overflowActionValue: ctx.OverflowActionValue,
+                                departmentRecursionDepth: ctx.DepartmentRecursionDepth + 1);
+                            if (arrSum != null && arrSum.CoverageLevel != ValuationCoverageLevel.Uncovered)
+                            {
+                                MergeSummary(s, arrSum);
+                            }
+                        }
+                        if (fromLv >= 5 && toLv == 4 && ctx.Round <= 7)
+                        {
+                            // 从满级 5 降回 4 不损失任何终局直分，且为剩余回合重新腾出再次冲 5 领高阶奖励的轨道容量
+                            s.MechanismScoreBonus += 1.5 * Math.Max(0.25, (8.0 - ctx.Round) / 4.0);
+                        }
+                    }
+                    else if (!resolveArrival && fromLv > toLv)
+                    {
+                        s.MechanismScoreBonus -= 2.5 * (fromLv - toLv);
                     }
                 }
                 quantified = true;
@@ -1930,21 +2142,14 @@ namespace YC.AI.Valuation
             }
             else if (typeId == LuaDomainEffectTypeIds.SwitchDepartment)
             {
-                s.MechanismScoreBonus += (ctx.ValueProfile.Profile?.FormulaTuning?.SwitchDepartmentValue ?? 6.0);
+                EvaluateSwitchDepartmentSpec(args, ctx, s);
                 quantified = true;
             }
             else if (typeId == LuaDomainEffectTypeIds.DispatchOperator || typeId == OperatorDispatchFlow.ReplaceTypeId)
             {
                 double dispRef = ctx.ValueProfile.GetEffectValue("operator.dispatch", ctx.Round);
                 var phase = ctx.View?.Phase ?? GamePhase.ActionRound1;
-                double timeFactor = ctx.Round <= 1 ? 1.50
-                    : ctx.Round == 2 ? 1.40
-                    : ctx.Round == 3 ? 1.25
-                    : ctx.Round == 4 ? 1.10
-                    : ctx.Round == 5 ? 0.90
-                    : ctx.Round == 6 ? 0.70
-                    : ctx.Round == 7 ? 0.45
-                    : ((phase == GamePhase.RoundStart || phase == GamePhase.CharacterCover) ? 0.35 : 0.05);
+                double timeFactor = YC.AI.Strategic.StrategicContextService.GetOperatorDispatchTimeFactor(ctx.Round, phase, ctx.ValueProfile.Profile?.FormulaTuning);
                 s.MechanismScoreBonus += dispRef * timeFactor;
                 quantified = true;
             }
@@ -1953,9 +2158,33 @@ namespace YC.AI.Valuation
                 string role = ReadString(args, "poolRole");
                 if (role == "contracts")
                 {
-                    s.MechanismScoreBonus += ctx.ValueProfile.TryGetSpecialMarkerValue(CompanyInfluenceRules.ContractDefinitionId, ctx.Round, out double contractVal)
-                        ? contractVal
-                        : ctx.ValueProfile.GetEffectValue("reward.contract", ctx.Round);
+                    var ftCt = ctx.ValueProfile.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+                    var facts = ctx.CompanyFacts ?? InspectCompanyInfluenceBoard(ctx.View, ctx.SelfPlayerId, ftCt);
+                    if (!facts.SelfHasContract && facts.RemainingContractsInPool > 0)
+                    {
+                        double baseContractVal = ctx.ValueProfile.TryGetSpecialMarkerValue(CompanyInfluenceRules.ContractDefinitionId, ctx.Round, out double contractVal)
+                            ? contractVal
+                            : ctx.ValueProfile.GetEffectValue("reward.contract", ctx.Round);
+                        double remainRoundFrac = Math.Max(0.0, Math.Min(1.0, (8.0 - ctx.Round) / 7.0));
+                        int stepsToL5 = facts.SelfStonehooveLevel >= 0 ? Math.Max(0, 5 - facts.SelfStonehooveLevel) : 5;
+                        double expectedExtraSelf = (stepsToL5 > 0 ? 1.0 : 0.0) +
+                            (facts.SelfStonehooveLevel <= 2 ? ftCt.CompanyContractExpectedSelfLowLvAdd : ftCt.CompanyContractExpectedSelfHighLvAdd) * remainRoundFrac;
+                        double expectedExtraOpps = facts.CoPlayingOpponentCount * ftCt.CompanyContractExpectedOppCoPlayAdd * remainRoundFrac;
+                        double expectedMarkers = Math.Min(8.0, facts.OnBoardCompanyCount + Math.Min(facts.CompanySupplyRemaining, expectedExtraSelf + expectedExtraOpps));
+                        double mkBase = Math.Max(0.0, ftCt.CompanyContractMarkerScaleBase);
+                        double mkCap = Math.Max(mkBase, ftCt.CompanyContractMarkerScaleCap);
+                        double markerScale = Math.Max(mkBase, Math.Min(mkCap, mkBase + ftCt.CompanyContractMarkerScaleSlope * expectedMarkers));
+                        double raceFactor = 1.0;
+                        if (facts.RemainingContractsInPool == 1 && facts.SelfStonehooveLevel >= 0)
+                        {
+                            int maxNonHolderOppLv = facts.MaxNonHolderOpponentStonehooveLevel;
+                            if (maxNonHolderOppLv >= facts.SelfStonehooveLevel + 2)
+                                raceFactor = ftCt.CompanyContractRaceBehind2Factor;
+                            else if (maxNonHolderOppLv >= facts.SelfStonehooveLevel + 1)
+                                raceFactor = ftCt.CompanyContractRaceBehind1Factor;
+                        }
+                        s.MechanismScoreBonus += baseContractVal * markerScale * raceFactor;
+                    }
                 }
                 else
                 {
@@ -2268,6 +2497,7 @@ namespace YC.AI.Valuation
             bool isOptional = spec.AllowDecline || ReadBool(spec.NormalizedArguments, "optional", true);
 
             int savedSupply = ctx.VirtualSupplyRemaining;
+            int savedCompSupply = ctx.VirtualCompanySupplyRemaining;
             int savedOuterSlots = ctx.ConsumedOuterMainActionSlots;
 
             // 左式（成本）
@@ -2325,6 +2555,7 @@ namespace YC.AI.Valuation
             if (!leftPayable)
             {
                 ctx.VirtualSupplyRemaining = savedSupply;
+                ctx.VirtualCompanySupplyRemaining = savedCompSupply;
                 ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                 if (isOptional && !keepDirectOutcome)
                 {
@@ -2355,6 +2586,7 @@ namespace YC.AI.Valuation
                 {
                     // 整卡/前瞻模式下可选且净负期望：理性对局可跳过不亏
                     ctx.VirtualSupplyRemaining = savedSupply;
+                    ctx.VirtualCompanySupplyRemaining = savedCompSupply;
                     ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                     quantified = true;
                     return new CandidateEffectSummary
@@ -2425,17 +2657,20 @@ namespace YC.AI.Valuation
             int minSel = ReadInt(args, "minSelections", 1);
             int maxSel = Math.Max(minSel, ReadInt(args, "maxSelections", minSel));
             int savedSupply = ctx.VirtualSupplyRemaining;
+            int savedCompSupply = ctx.VirtualCompanySupplyRemaining;
             int savedOuterSlots = ctx.ConsumedOuterMainActionSlots;
-            var evaluatedBranches = new List<(CandidateEffectSummary Summary, double NetValue, bool Affordable, bool Q, bool Unc, int ConsumedSupply, int OuterAfter)>();
+            var evaluatedBranches = new List<(CandidateEffectSummary Summary, double NetValue, bool Affordable, bool Q, bool Unc, int ConsumedSupply, int ConsumedCompSupply, int OuterAfter)>();
             for (int i = 0; i < groups.Count; i++)
             {
                 ctx.VirtualSupplyRemaining = savedSupply;
+                ctx.VirtualCompanySupplyRemaining = savedCompSupply;
                 ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                 var br = EvaluateSpecList(groups[i], ctx, depth + 1, out bool bq, out bool bunc);
                 int consumed = Math.Max(0, savedSupply - ctx.VirtualSupplyRemaining);
+                int consumedComp = Math.Max(0, savedCompSupply - ctx.VirtualCompanySupplyRemaining);
                 bool afford = ctx.IgnoreCurrentAffordability || CanAffordDelta(ctx.SelfPlayer?.Resources, br.SelfDelta);
                 double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
-                evaluatedBranches.Add((br, val, afford, bq, bunc, consumed, ctx.ConsumedOuterMainActionSlots));
+                evaluatedBranches.Add((br, val, afford, bq, bunc, consumed, consumedComp, ctx.ConsumedOuterMainActionSlots));
             }
 
             var ranked = evaluatedBranches
@@ -2445,6 +2680,7 @@ namespace YC.AI.Valuation
 
             int takeCount = Math.Min(ranked.Count, Math.Max(1, maxSel));
             int totalConsumed = 0;
+            int totalCompConsumed = 0;
             int maxOuterAfter = savedOuterSlots;
             for (int i = 0; i < takeCount; i++)
             {
@@ -2454,9 +2690,11 @@ namespace YC.AI.Valuation
                 quantified |= br.Q;
                 hasUncovered |= br.Unc;
                 totalConsumed += br.ConsumedSupply;
+                totalCompConsumed += br.ConsumedCompSupply;
                 if (br.OuterAfter > maxOuterAfter) maxOuterAfter = br.OuterAfter;
             }
             ctx.VirtualSupplyRemaining = Math.Max(0, savedSupply - totalConsumed);
+            ctx.VirtualCompanySupplyRemaining = Math.Max(0, savedCompSupply - totalCompConsumed);
             ctx.ConsumedOuterMainActionSlots = maxOuterAfter;
 
             return s;
@@ -2485,8 +2723,9 @@ namespace YC.AI.Valuation
             bool allowEnd = ReadBool(spec.NormalizedArguments, "allowEndAction", false);
 
             int savedSupply = ctx.VirtualSupplyRemaining;
+            int savedCompSupply = ctx.VirtualCompanySupplyRemaining;
             int savedOuterSlots = ctx.ConsumedOuterMainActionSlots;
-            var rows = new List<(int Index, int MaxExec, CandidateEffectSummary Sum, double StepVal, bool Q, bool Unc, int StepConsumedSupply, int OuterAfter)>();
+            var rows = new List<(int Index, int MaxExec, CandidateEffectSummary Sum, double StepVal, bool Q, bool Unc, int StepConsumedSupply, int StepConsumedCompSupply, int OuterAfter)>();
             for (int i = 0; i < groups.Count; i++)
             {
                 int rowMax = spec.AllocationOptions != null && i < spec.AllocationOptions.Count && spec.AllocationOptions[i] != null
@@ -2495,16 +2734,19 @@ namespace YC.AI.Valuation
                 if (rowMax <= 0) continue;
 
                 ctx.VirtualSupplyRemaining = savedSupply;
+                ctx.VirtualCompanySupplyRemaining = savedCompSupply;
                 ctx.ConsumedOuterMainActionSlots = savedOuterSlots;
                 var stepSum = EvaluateSpecList(groups[i], ctx, depth + 1, out bool rq, out bool runc);
                 int stepConsumed = Math.Max(0, savedSupply - ctx.VirtualSupplyRemaining);
+                int stepCompConsumed = Math.Max(0, savedCompSupply - ctx.VirtualCompanySupplyRemaining);
                 double stepVal = EvaluateSummaryNetValue(stepSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
-                rows.Add((i, rowMax, stepSum, stepVal, rq, runc, stepConsumed, ctx.ConsumedOuterMainActionSlots));
+                rows.Add((i, rowMax, stepSum, stepVal, rq, runc, stepConsumed, stepCompConsumed, ctx.ConsumedOuterMainActionSlots));
             }
 
             var ordered = rows.OrderByDescending(r => r.StepVal).ToList();
             int remaining = total;
             int remSupply = savedSupply;
+            int remCompSupply = savedCompSupply;
             int finalOuterSlots = savedOuterSlots;
             var runningDelta = new AssetDelta();
 
@@ -2535,6 +2777,7 @@ namespace YC.AI.Valuation
                         s.SelfDelta.PlaceInfluenceCount = beforePlace + allowedPlace;
                     }
                     remSupply = Math.Max(0, remSupply - row.StepConsumedSupply);
+                    remCompSupply = Math.Max(0, remCompSupply - row.StepConsumedCompSupply);
                     quantified |= row.Q;
                     hasUncovered |= row.Unc;
                     executed++;
@@ -2542,6 +2785,7 @@ namespace YC.AI.Valuation
                 }
             }
             ctx.VirtualSupplyRemaining = remSupply;
+            ctx.VirtualCompanySupplyRemaining = remCompSupply;
             ctx.ConsumedOuterMainActionSlots = finalOuterSlots;
 
             return s;
@@ -2697,16 +2941,19 @@ namespace YC.AI.Valuation
                 else if (mode == ValuationPreviewModes.BestOf)
                 {
                     int preBranchSupply = ctx.VirtualSupplyRemaining;
+                    int preBranchCompSupply = ctx.VirtualCompanySupplyRemaining;
                     CandidateEffectSummary bestSum = null;
                     double bestVal = double.NegativeInfinity;
                     bool bestAfford = false;
                     bool bestQ = false;
                     bool bestUnc = false;
                     int bestRemSupply = preBranchSupply;
+                    int bestRemCompSupply = preBranchCompSupply;
 
                     for (int i = 0; i < node.Branches.Count; i++)
                     {
                         ctx.VirtualSupplyRemaining = preBranchSupply;
+                        ctx.VirtualCompanySupplyRemaining = preBranchCompSupply;
                         var br = EvaluateValuationPreviewNode(node.Branches[i], ctx, depth + 1, out bool bq, out bool bunc);
                         bool afford = CanAffordPreviewSummary(ctx, br);
                         double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
@@ -2720,6 +2967,7 @@ namespace YC.AI.Valuation
                             bestQ = bq;
                             bestUnc = bunc;
                             bestRemSupply = ctx.VirtualSupplyRemaining;
+                            bestRemCompSupply = ctx.VirtualCompanySupplyRemaining;
                         }
                     }
 
@@ -2727,6 +2975,7 @@ namespace YC.AI.Valuation
                     if (bestSum != null && !bestAfford && !ctx.IgnoreCurrentAffordability)
                     {
                         ctx.VirtualSupplyRemaining = preBranchSupply;
+                        ctx.VirtualCompanySupplyRemaining = preBranchCompSupply;
                         quantified = true;
                         if (!node.Optional || keepDirect)
                         {
@@ -2739,18 +2988,22 @@ namespace YC.AI.Valuation
                         quantified |= bestQ;
                         hasUncovered |= bestUnc;
                         ctx.VirtualSupplyRemaining = bestRemSupply;
+                        ctx.VirtualCompanySupplyRemaining = bestRemCompSupply;
                     }
                     else
                     {
                         ctx.VirtualSupplyRemaining = preBranchSupply;
+                        ctx.VirtualCompanySupplyRemaining = preBranchCompSupply;
                         quantified = true;
                     }
                 }
                 else if (mode == ValuationPreviewModes.WeightedAverage || mode == ValuationPreviewModes.BestOfRolls)
                 {
                     int preBranchSupply = ctx.VirtualSupplyRemaining;
+                    int preBranchCompSupply = ctx.VirtualCompanySupplyRemaining;
                     int rolls = mode == ValuationPreviewModes.BestOfRolls ? Math.Max(1, Math.Min(ValuationPreviewNode.MaxRolls, node.Rolls)) : 1;
                     var evaluated = new List<(CandidateEffectSummary Sum, double NetVal, double Weight, int ConsumedSupply, bool Q, bool Unc)>(node.Branches.Count);
+                    var compConsumedList = new List<int>(node.Branches.Count);
                     double totalWeight = 0.0;
                     bool anyExplicitWeight = node.Branches.Any(b => b != null && b.Weight > 0.0 && !double.IsNaN(b.Weight) && !double.IsInfinity(b.Weight));
 
@@ -2761,10 +3014,13 @@ namespace YC.AI.Valuation
                             ? branchNode.Weight
                             : 1.0;
                         ctx.VirtualSupplyRemaining = preBranchSupply;
+                        ctx.VirtualCompanySupplyRemaining = preBranchCompSupply;
                         var br = EvaluateValuationPreviewNode(branchNode, ctx, depth + 1, out bool bq, out bool bunc);
                         int consumed = Math.Max(0, preBranchSupply - ctx.VirtualSupplyRemaining);
+                        int compConsumed = Math.Max(0, preBranchCompSupply - ctx.VirtualCompanySupplyRemaining);
                         double val = EvaluateSummaryNetValue(br, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
                         evaluated.Add((br, val, w, consumed, bq, bunc));
+                        compConsumedList.Add(compConsumed);
                         totalWeight += w;
                     }
 
@@ -2810,6 +3066,8 @@ namespace YC.AI.Valuation
                         }
 
                         var weightedSummary = BuildExactWeightedExpectedSummary(evaluated, probs, ctx, out double avgConsumed, out bool wq, out bool wunc);
+                        double avgCompConsumed = 0.0;
+                        for (int i = 0; i < probs.Length; i++) avgCompConsumed += probs[i] * compConsumedList[i];
                         if (!anyExplicitWeight && mode == ValuationPreviewModes.WeightedAverage && node.Branches.Count > 1)
                         {
                             weightedSummary.CoverageGaps.Add("implicit_uniform_branch_weights");
@@ -2818,10 +3076,12 @@ namespace YC.AI.Valuation
                         quantified |= wq;
                         hasUncovered |= wunc;
                         ctx.VirtualSupplyRemaining = Math.Max(0, preBranchSupply - (int)Math.Round(avgConsumed));
+                        ctx.VirtualCompanySupplyRemaining = Math.Max(0, preBranchCompSupply - (int)Math.Round(avgCompConsumed));
                     }
                     else
                     {
                         ctx.VirtualSupplyRemaining = preBranchSupply;
+                        ctx.VirtualCompanySupplyRemaining = preBranchCompSupply;
                     }
                 }
             }
@@ -4997,6 +5257,24 @@ namespace YC.AI.Valuation
             if (add.HasTraversedRoutePlacement) target.HasTraversedRoutePlacement = true;
             target.UnboundCityMoveCount += add.UnboundCityMoveCount;
             target.UnboundExploreCount += add.UnboundExploreCount;
+            target.ExplorePlaceholderAdded += add.ExplorePlaceholderAdded;
+            target.CityMovePlaceholderAdded += add.CityMovePlaceholderAdded;
+            target.BonusCityMoveCount += add.BonusCityMoveCount;
+            target.CompanyPlaceInfluenceCount += add.CompanyPlaceInfluenceCount;
+            target.CompanyMoveInfluenceCount += add.CompanyMoveInfluenceCount;
+            if (!string.IsNullOrEmpty(add.SourceDefinitionId) && string.IsNullOrEmpty(target.SourceDefinitionId))
+                target.SourceDefinitionId = add.SourceDefinitionId;
+            if (!string.IsNullOrEmpty(add.TargetEnterpriseUpgradeId) && string.IsNullOrEmpty(target.TargetEnterpriseUpgradeId))
+                target.TargetEnterpriseUpgradeId = add.TargetEnterpriseUpgradeId;
+            if (add.TargetedEnterpriseUpgradeSteps != null && add.TargetedEnterpriseUpgradeSteps.Count > 0)
+            {
+                foreach (var kv in add.TargetedEnterpriseUpgradeSteps)
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Value <= 0) continue;
+                    target.TargetedEnterpriseUpgradeSteps[kv.Key] =
+                        (target.TargetedEnterpriseUpgradeSteps.TryGetValue(kv.Key, out int prevCnt) ? prevCnt : 0) + kv.Value;
+                }
+            }
             if (add.AllowedWrappedMainActions != null && add.AllowedWrappedMainActions.Count > 0)
             {
                 foreach (var act in add.AllowedWrappedMainActions)
@@ -5053,6 +5331,12 @@ namespace YC.AI.Valuation
             dest.HasTraversedRoutePlacement = source.HasTraversedRoutePlacement;
             dest.UnboundCityMoveCount = source.UnboundCityMoveCount;
             dest.UnboundExploreCount = source.UnboundExploreCount;
+            dest.ExplorePlaceholderAdded = source.ExplorePlaceholderAdded;
+            dest.CityMovePlaceholderAdded = source.CityMovePlaceholderAdded;
+            dest.BonusCityMoveCount = source.BonusCityMoveCount;
+            dest.CompanyPlaceInfluenceCount = source.CompanyPlaceInfluenceCount;
+            dest.CompanyMoveInfluenceCount = source.CompanyMoveInfluenceCount;
+            dest.TargetEnterpriseUpgradeId = source.TargetEnterpriseUpgradeId ?? string.Empty;
             dest.MechanismScoreBonus = source.MechanismScoreBonus;
             dest.AllowedWrappedMainActions.Clear();
             if (source.AllowedWrappedMainActions != null)
@@ -5100,6 +5384,12 @@ namespace YC.AI.Valuation
                 HasTraversedRoutePlacement = src.HasTraversedRoutePlacement,
                 UnboundCityMoveCount = src.UnboundCityMoveCount,
                 UnboundExploreCount = src.UnboundExploreCount,
+                ExplorePlaceholderAdded = src.ExplorePlaceholderAdded,
+                CityMovePlaceholderAdded = src.CityMovePlaceholderAdded,
+                BonusCityMoveCount = src.BonusCityMoveCount,
+                CompanyPlaceInfluenceCount = src.CompanyPlaceInfluenceCount,
+                CompanyMoveInfluenceCount = src.CompanyMoveInfluenceCount,
+                TargetEnterpriseUpgradeId = src.TargetEnterpriseUpgradeId ?? string.Empty,
                 CityStyleId = src.CityStyleId,
                 MechanismScoreBonus = src.MechanismScoreBonus,
                 AllowedWrappedMainActions = new List<string>(src.AllowedWrappedMainActions ?? new List<string>()),
@@ -5251,6 +5541,808 @@ namespace YC.AI.Valuation
                     return true;
                 default:
                     return false;
+            }
+        }
+
+        internal const string StonehooveEnterpriseDefId = "infected.enterprise.stonehoove_security";
+        internal const string CompanyMarkerTypeId = "infected.company_marker";
+        internal const string CompanyMarkerDefId = "infected.component.company_marker";
+
+        internal sealed class CompanyInfluenceBoardFacts
+        {
+            public readonly HashSet<int> ContractHolders = new HashSet<int>();
+            public readonly List<int> OpponentContractHolders = new List<int>();
+            public readonly Dictionary<int, int> StonehooveLevelByPlayer = new Dictionary<int, int>();
+            public bool SelfHasContract;
+            public int RemainingContractsInPool;
+            public int OnBoardCompanyCount;
+            public int CompanySupplyRemaining;
+            public int SelfStonehooveLevel = -1;
+            public int CoPlayingOpponentCount;
+            public int MaxOpponentStonehooveLevel = -1;
+            public int MaxNonHolderOpponentStonehooveLevel = -1;
+            public double SelfContractProspectWeight;
+        }
+
+        internal static bool IsCompanyInfluence(InfluencePlacementView inf)
+        {
+            return inf != null &&
+                   (string.Equals(inf.OwnerSubject?.SubjectType, "company", StringComparison.OrdinalIgnoreCase) ||
+                    (inf.PlayerId <= 0 && !string.IsNullOrEmpty(inf.OwnerSubject?.InstanceId)));
+        }
+
+        internal static bool IsCompanyOnlyMoveSpec(NormalizedValue args, GameStateView view)
+        {
+            if (args == null || args.Kind != NormalizedValueKind.Object) return false;
+            string promptKey = ReadString(args, "promptKey");
+            if (string.Equals(promptKey, "infected.company.move", StringComparison.Ordinal))
+                return true;
+
+            var excl = GetProp(args, "excludedSubjectKeys");
+            if (excl == null || excl.Kind != NormalizedValueKind.Array || excl.Items == null || excl.Items.Count == 0)
+                return false;
+
+            var exclSet = new HashSet<string>(StringComparer.Ordinal);
+            bool excludesCompany = false;
+            int excludedPlayerCount = 0;
+            foreach (var it in excl.Items)
+            {
+                string key = it?.Kind == NormalizedValueKind.String ? it.StringValue : string.Empty;
+                if (string.IsNullOrEmpty(key)) continue;
+                exclSet.Add(key);
+                if (key.StartsWith("company:", StringComparison.Ordinal)) excludesCompany = true;
+                else if (key.StartsWith("player:", StringComparison.Ordinal)) excludedPlayerCount++;
+            }
+            if (excludesCompany || excludedPlayerCount == 0) return false;
+
+            if (view?.Players != null && view.Players.Count > 0)
+            {
+                foreach (var p in view.Players)
+                {
+                    if (p == null || p.PlayerId <= 0) continue;
+                    string pk = "player:" + p.PlayerId.ToString(CultureInfo.InvariantCulture);
+                    if (!exclSet.Contains(pk)) return false;
+                }
+                return true;
+            }
+            return excludedPlayerCount >= 2;
+        }
+
+        private struct CachedCompanyFactsEntry
+        {
+            public string GameId;
+            public string ContentPackHash;
+            public int StateRevision;
+            public int SelfPlayerId;
+            public ulong BoardHash;
+            public double W4;
+            public double W3;
+            public double W2;
+            public double W1;
+            public double W0;
+            public CompanyInfluenceBoardFacts Facts;
+        }
+
+        [ThreadStatic]
+        private static CachedCompanyFactsEntry[] tlsCompanyFactsCache;
+        [ThreadStatic]
+        private static int tlsCompanyFactsNextSlot;
+
+        private static ulong ComputeCompanyBoardHash(GameStateView view)
+        {
+            unchecked
+            {
+                const ulong fnvPrime = 1099511628211UL;
+                ulong h = 14695981039346656037UL;
+                void MixInt(int v) { h = (h ^ (uint)v) * fnvPrime; }
+                void MixStr(string s)
+                {
+                    h = (h ^ 0xFFUL) * fnvPrime;
+                    if (string.IsNullOrEmpty(s)) return;
+                    for (int i = 0; i < s.Length; i++) h = (h ^ s[i]) * fnvPrime;
+                }
+
+                if (view.Map?.Influences != null)
+                {
+                    MixInt(view.Map.Influences.Count);
+                    for (int i = 0; i < view.Map.Influences.Count; i++)
+                    {
+                        var inf = view.Map.Influences[i];
+                        if (inf == null || !IsCompanyInfluence(inf)) continue;
+                        MixStr(inf.LocationId);
+                        MixStr(inf.RouteId);
+                        MixStr(inf.SlotId);
+                    }
+                }
+                if (view.CompanyControl != null)
+                {
+                    MixInt(view.CompanyControl.Count);
+                    for (int i = 0; i < view.CompanyControl.Count; i++)
+                    {
+                        var cc = view.CompanyControl[i];
+                        if (cc != null) MixInt(cc.PlayerId);
+                    }
+                }
+                if (view.ItemZones?.Items != null)
+                {
+                    MixInt(view.ItemZones.Items.Count);
+                    for (int i = 0; i < view.ItemZones.Items.Count; i++)
+                    {
+                        var item = view.ItemZones.Items[i];
+                        if (item == null) continue;
+                        if (string.Equals(item.DefinitionId, CompanyInfluenceRules.ContractDefinitionId, StringComparison.Ordinal) ||
+                            string.Equals(item.TypeId, ItemTypeRegistry.ContractTokenTypeId, StringComparison.Ordinal) ||
+                            string.Equals(item.TypeId, CompanyMarkerTypeId, StringComparison.Ordinal) ||
+                            string.Equals(item.DefinitionId, CompanyMarkerDefId, StringComparison.Ordinal) ||
+                            string.Equals(item.DefinitionId, StonehooveEnterpriseDefId, StringComparison.Ordinal) ||
+                            (!string.IsNullOrEmpty(item.SlotId) && item.SlotId.StartsWith("level_", StringComparison.Ordinal)))
+                        {
+                            MixStr(item.DefinitionId);
+                            MixStr(item.ZoneId);
+                            MixStr(item.SlotId);
+                        }
+                    }
+                }
+                return h;
+            }
+        }
+
+        internal static CompanyInfluenceBoardFacts InspectCompanyInfluenceBoard(GameStateView view, int selfPlayerId, TacticalFormulaParams ft = null)
+        {
+            var effFt = ft ?? new TacticalFormulaParams();
+            if (view == null)
+            {
+                return new CompanyInfluenceBoardFacts
+                {
+                    RemainingContractsInPool = 2,
+                    CompanySupplyRemaining = 8
+                };
+            }
+
+            int infCount = view.Map?.Influences?.Count ?? 0;
+            int ccCount = view.CompanyControl?.Count ?? 0;
+            int itemCount = view.ItemZones?.Items?.Count ?? 0;
+            int zoneCount = view.ItemZones?.Zones?.Count ?? 0;
+            string packHash = view.ContentPackHash ?? string.Empty;
+            bool canCache = !string.IsNullOrEmpty(view.GameId) && view.StateRevision > 0;
+            ulong boardHash = canCache ? ComputeCompanyBoardHash(view) : 0UL;
+            if (canCache)
+            {
+                var cacheArr = tlsCompanyFactsCache;
+                if (cacheArr != null)
+                {
+                    for (int ci = 0; ci < cacheArr.Length; ci++)
+                    {
+                        ref var e = ref cacheArr[ci];
+                        if (e.Facts != null &&
+                            e.StateRevision == view.StateRevision &&
+                            e.SelfPlayerId == selfPlayerId &&
+                            e.BoardHash == boardHash &&
+                            e.W4 == effFt.CompanyProspectWeightLv4 &&
+                            e.W3 == effFt.CompanyProspectWeightLv3 &&
+                            e.W2 == effFt.CompanyProspectWeightLv2 &&
+                            e.W1 == effFt.CompanyProspectWeightLv1 &&
+                            e.W0 == effFt.CompanyProspectWeightLv0 &&
+                            string.Equals(e.ContentPackHash, packHash, StringComparison.Ordinal) &&
+                            string.Equals(e.GameId, view.GameId, StringComparison.Ordinal))
+                        {
+                            return e.Facts;
+                        }
+                    }
+                }
+            }
+
+            var facts = new CompanyInfluenceBoardFacts();
+
+            if (view.Map?.Influences != null)
+            {
+                for (int i = 0; i < infCount; i++)
+                {
+                    if (IsCompanyInfluence(view.Map.Influences[i]))
+                        facts.OnBoardCompanyCount++;
+                }
+            }
+
+            if (view.CompanyControl != null)
+            {
+                for (int i = 0; i < ccCount; i++)
+                {
+                    var cc = view.CompanyControl[i];
+                    if (cc != null && cc.PlayerId > 0)
+                        facts.ContractHolders.Add(cc.PlayerId);
+                }
+            }
+
+            bool hasContractsPoolZone = false;
+            bool hasCompanyMarkersPoolZone = false;
+            int contractsInPool = 0;
+            int companyMarkersInPool = 0;
+            string stonehooveItemId = null;
+            List<(string ParentId, int OwnerPid, int Level)> trackMarkers = null;
+
+            if (view.ItemZones?.Zones != null && view.ItemZones.Items != null)
+            {
+                var zoneById = new Dictionary<string, ZoneInstanceState>(zoneCount, StringComparer.Ordinal);
+                for (int i = 0; i < zoneCount; i++)
+                {
+                    var z = view.ItemZones.Zones[i]?.Zone;
+                    if (z == null || string.IsNullOrEmpty(z.ZoneId)) continue;
+                    zoneById[z.ZoneId] = z;
+                    if (z.TemplateId == "core.zone.reward_pool" && z.LocalZoneId == "contracts")
+                        hasContractsPoolZone = true;
+                    else if (z.TemplateId == "core.zone.reward_pool" && z.LocalZoneId == "company_markers")
+                        hasCompanyMarkersPoolZone = true;
+                }
+
+                for (int i = 0; i < itemCount; i++)
+                {
+                    var item = view.ItemZones.Items[i];
+                    if (item == null) continue;
+                    if (string.Equals(item.DefinitionId, StonehooveEnterpriseDefId, StringComparison.Ordinal) &&
+                        !string.IsNullOrEmpty(item.ItemId))
+                    {
+                        stonehooveItemId = item.ItemId;
+                    }
+                    if (string.IsNullOrEmpty(item.ZoneId)) continue;
+                    if (!zoneById.TryGetValue(item.ZoneId, out var z) || z == null) continue;
+
+                    if (z.TemplateId == "core.zone.player_rewards" && z.OwnerPlayerId > 0 &&
+                        string.Equals(item.DefinitionId, CompanyInfluenceRules.ContractDefinitionId, StringComparison.Ordinal))
+                    {
+                        facts.ContractHolders.Add(z.OwnerPlayerId);
+                    }
+                    else if (z.TemplateId == "core.zone.reward_pool" && z.LocalZoneId == "contracts" &&
+                             (string.Equals(item.DefinitionId, CompanyInfluenceRules.ContractDefinitionId, StringComparison.Ordinal) ||
+                              string.Equals(item.TypeId, ItemTypeRegistry.ContractTokenTypeId, StringComparison.Ordinal)))
+                    {
+                        contractsInPool++;
+                    }
+                    else if (z.TemplateId == "core.zone.reward_pool" && z.LocalZoneId == "company_markers" &&
+                             (string.Equals(item.TypeId, CompanyMarkerTypeId, StringComparison.Ordinal) ||
+                              string.Equals(item.DefinitionId, CompanyMarkerDefId, StringComparison.Ordinal)))
+                    {
+                        companyMarkersInPool++;
+                    }
+                    else if (z.ParentKind == ZoneParentKind.Item &&
+                             z.TemplateId == "core.zone.board_marker_track" &&
+                             z.OwnerPlayerId > 0 &&
+                             !string.IsNullOrEmpty(z.LocalZoneId) &&
+                             z.LocalZoneId.StartsWith("cooperation_", StringComparison.Ordinal) &&
+                             int.TryParse(z.LocalZoneId.Substring(12), NumberStyles.None, CultureInfo.InvariantCulture, out int trackOwnerPid) &&
+                             trackOwnerPid == z.OwnerPlayerId &&
+                             !string.IsNullOrEmpty(item.SlotId) &&
+                             item.SlotId.StartsWith("level_", StringComparison.Ordinal) &&
+                             int.TryParse(item.SlotId.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out int lvl))
+                    {
+                        if (trackMarkers == null) trackMarkers = new List<(string, int, int)>(24);
+                        trackMarkers.Add((z.ParentId, z.OwnerPlayerId, lvl));
+                    }
+                }
+            }
+
+            facts.RemainingContractsInPool = hasContractsPoolZone
+                ? contractsInPool
+                : Math.Max(0, 2 - facts.ContractHolders.Count);
+            facts.CompanySupplyRemaining = hasCompanyMarkersPoolZone
+                ? companyMarkersInPool
+                : Math.Max(0, 8 - facts.OnBoardCompanyCount);
+
+            facts.SelfHasContract = selfPlayerId > 0 && facts.ContractHolders.Contains(selfPlayerId);
+            foreach (int pid in facts.ContractHolders)
+            {
+                if (pid > 0 && pid != selfPlayerId)
+                    facts.OpponentContractHolders.Add(pid);
+            }
+
+            if (trackMarkers != null && view.Players != null)
+            {
+                string targetParentId = !string.IsNullOrEmpty(stonehooveItemId) ? stonehooveItemId : StonehooveEnterpriseDefId;
+                for (int i = 0; i < view.Players.Count; i++)
+                {
+                    var p = view.Players[i];
+                    if (p == null || p.PlayerId <= 0) continue;
+                    for (int m = 0; m < trackMarkers.Count; m++)
+                    {
+                        var tm = trackMarkers[m];
+                        if (tm.OwnerPid != p.PlayerId) continue;
+                        if (!string.Equals(tm.ParentId, targetParentId, StringComparison.Ordinal)) continue;
+                        int lv = tm.Level;
+                        facts.StonehooveLevelByPlayer[p.PlayerId] = lv;
+                        if (p.PlayerId == selfPlayerId)
+                        {
+                            facts.SelfStonehooveLevel = lv;
+                        }
+                        else
+                        {
+                            if (lv > facts.MaxOpponentStonehooveLevel)
+                                facts.MaxOpponentStonehooveLevel = lv;
+                            if (!facts.ContractHolders.Contains(p.PlayerId) && lv > facts.MaxNonHolderOpponentStonehooveLevel)
+                                facts.MaxNonHolderOpponentStonehooveLevel = lv;
+                            if (lv >= 1 || facts.ContractHolders.Contains(p.PlayerId))
+                                facts.CoPlayingOpponentCount++;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (facts.SelfHasContract)
+            {
+                facts.SelfContractProspectWeight = 1.0;
+            }
+            else if (facts.RemainingContractsInPool <= 0)
+            {
+                facts.SelfContractProspectWeight = 0.0;
+            }
+            else if (facts.SelfStonehooveLevel >= 4)
+            {
+                facts.SelfContractProspectWeight = effFt.CompanyProspectWeightLv4;
+            }
+            else if (facts.SelfStonehooveLevel == 3)
+            {
+                facts.SelfContractProspectWeight = effFt.CompanyProspectWeightLv3;
+            }
+            else if (facts.SelfStonehooveLevel == 2)
+            {
+                facts.SelfContractProspectWeight = effFt.CompanyProspectWeightLv2;
+            }
+            else if (facts.SelfStonehooveLevel == 1)
+            {
+                facts.SelfContractProspectWeight = effFt.CompanyProspectWeightLv1;
+            }
+            else if (facts.SelfStonehooveLevel == 0)
+            {
+                facts.SelfContractProspectWeight = effFt.CompanyProspectWeightLv0;
+            }
+            else
+            {
+                facts.SelfContractProspectWeight = 0.0;
+            }
+
+            if (canCache)
+            {
+                var cacheArr = tlsCompanyFactsCache;
+                if (cacheArr == null)
+                {
+                    cacheArr = new CachedCompanyFactsEntry[4];
+                    tlsCompanyFactsCache = cacheArr;
+                }
+                int slot = tlsCompanyFactsNextSlot++ & 3;
+                cacheArr[slot] = new CachedCompanyFactsEntry
+                {
+                    GameId = view.GameId,
+                    ContentPackHash = packHash,
+                    StateRevision = view.StateRevision,
+                    SelfPlayerId = selfPlayerId,
+                    BoardHash = boardHash,
+                    W4 = effFt.CompanyProspectWeightLv4,
+                    W3 = effFt.CompanyProspectWeightLv3,
+                    W2 = effFt.CompanyProspectWeightLv2,
+                    W1 = effFt.CompanyProspectWeightLv1,
+                    W0 = effFt.CompanyProspectWeightLv0,
+                    Facts = facts
+                };
+            }
+
+            return facts;
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IList<EffectSpec>> StaticDeptAbilitySpecCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, IList<EffectSpec>>(StringComparer.Ordinal);
+
+        internal static bool TryPreviewCachedDepartmentOrSwitchSpecs(
+            EffectRegistry registry,
+            GameState previewState,
+            int playerId,
+            string enterpriseItemId,
+            string abilityId,
+            out IList<EffectSpec> specs)
+        {
+            specs = null;
+            if (registry == null || previewState == null || string.IsNullOrEmpty(abilityId))
+                return false;
+            string packHash = registry.ContentPackHash ?? previewState.ContentPackHash ?? string.Empty;
+            string key = $"{packHash}|{playerId}|{enterpriseItemId ?? string.Empty}|{abilityId}";
+            if (StaticDeptAbilitySpecCache.TryGetValue(key, out var cached))
+            {
+                specs = cached;
+                return specs != null && specs.Count > 0;
+            }
+            if (registry.TryPreviewEnterpriseAbilitySpecs(previewState, playerId, enterpriseItemId ?? string.Empty, abilityId, out var resolved) &&
+                resolved != null && resolved.Count > 0)
+            {
+                if (StaticDeptAbilitySpecCache.Count >= 1024)
+                    StaticDeptAbilitySpecCache.Clear();
+                StaticDeptAbilitySpecCache[key] = resolved;
+                specs = resolved;
+                return true;
+            }
+            return false;
+        }
+
+        private string ResolveArrivalAbilityForNegativeLevelChange(AnalysisContext ctx, string entRef, int toLv)
+        {
+            var entDefs = ctx.EffectRegistry?.EnterpriseDefinitions;
+            if (entDefs == null || toLv < 1) return string.Empty;
+
+            // 1. 若当前分析的源能力本身属于某个科室奖励（如 structural.level_5.reward），同科室降级仍结算该在位科室的 toLv 奖励
+            if (!string.IsNullOrEmpty(ctx.SourceDefinitionId))
+            {
+                var allEnts = ctx.View?.ItemZones?.Items?
+                    .Where(i => i != null && !string.IsNullOrEmpty(i.DefinitionId))
+                    .Select(i => i.DefinitionId)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList() ?? new List<string>();
+                if (!allEnts.Contains("enterprise.rhine_lab"))
+                    allEnts.Add("enterprise.rhine_lab");
+
+                foreach (string edId in allEnts)
+                {
+                    var ed = entDefs.FindEnterprise(edId);
+                    if (ed == null) continue;
+                    var depts = entDefs.GetDepartmentsForEnterprise(ed.RuntimeId);
+                    if (depts == null) continue;
+                    for (int d = 0; d < depts.Count; d++)
+                    {
+                        var dept = depts[d];
+                        if (dept?.Rewards == null) continue;
+                        bool ownsSource = ctx.SourceDefinitionId.StartsWith(dept.DefinitionId, StringComparison.Ordinal) ||
+                                          dept.Rewards.Any(r => r != null && string.Equals(r.AbilityId, ctx.SourceDefinitionId, StringComparison.Ordinal));
+                        if (ownsSource)
+                        {
+                            return dept.Rewards.FirstOrDefault(r => r != null && r.Level == toLv)?.AbilityId ?? string.Empty;
+                        }
+                    }
+                }
+            }
+
+            // 2. 否则查盘面当前在位科室或企业本体定义在 toLv 的奖励能力
+            if (!string.IsNullOrEmpty(entRef) && ctx.PreviewState != null)
+            {
+                try
+                {
+                    var query = new EnterpriseStateQuery(entDefs);
+                    string ab = query.GetRewardAbilityId(ctx.PreviewState, entRef, toLv, out _);
+                    if (!string.IsNullOrEmpty(ab)) return ab;
+                }
+                catch
+                {
+                    // 忽略非实例 ID 的静态前瞻回退
+                }
+            }
+            var fallbackEnt = !string.IsNullOrEmpty(entRef) ? entDefs.FindEnterprise(entRef) : null;
+            return fallbackEnt?.Levels?.FirstOrDefault(l => l != null && l.Level == toLv)?.AbilityId ?? string.Empty;
+        }
+
+        private void EvaluateSwitchDepartmentSpec(NormalizedValue args, AnalysisContext ctx, CandidateEffectSummary s)
+        {
+            double swVal = ctx.ValueProfile?.Profile?.FormulaTuning?.SwitchDepartmentValue ?? 6.0;
+            var entDefs = ctx.EffectRegistry?.EnterpriseDefinitions;
+            if (entDefs == null || ctx.PreviewState == null || ctx.View == null || ctx.DepartmentRecursionDepth >= 2)
+            {
+                s.MechanismScoreBonus += swVal;
+                return;
+            }
+
+            string entItemId = ReadRefOrString(args, "enterpriseItemId");
+            if (string.IsNullOrEmpty(entItemId)) entItemId = ReadRefOrString(args, "enterpriseId");
+
+            var seatStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(ctx.View, ctx.SelfPlayerId);
+            EnterpriseSeatState matchedSeat = default;
+            bool foundSeat = false;
+            EnterpriseDefinition entDef = null;
+
+            if (!string.IsNullOrEmpty(entItemId))
+            {
+                for (int i = 0; i < seatStates.Count; i++)
+                {
+                    if (string.Equals(seatStates[i].ItemId, entItemId, StringComparison.Ordinal) ||
+                        string.Equals(seatStates[i].DefId, entItemId, StringComparison.Ordinal))
+                    {
+                        matchedSeat = seatStates[i];
+                        foundSeat = true;
+                        entDef = entDefs.FindEnterprise(matchedSeat.DefId);
+                        break;
+                    }
+                }
+                if (entDef == null)
+                {
+                    string resolvedDefId = ctx.View.ItemZones?.Items?
+                        .FirstOrDefault(i => i != null && string.Equals(i.ItemId, entItemId, StringComparison.Ordinal))
+                        ?.DefinitionId ?? entItemId;
+                    entDef = entDefs.FindEnterprise(resolvedDefId);
+                }
+            }
+
+            if (entDef == null)
+            {
+                for (int i = 0; i < seatStates.Count; i++)
+                {
+                    var ed = entDefs.FindEnterprise(seatStates[i].DefId);
+                    if (ed != null && (entDefs.GetDepartmentsForEnterprise(ed.RuntimeId)?.Count ?? 0) > 0)
+                    {
+                        matchedSeat = seatStates[i];
+                        foundSeat = true;
+                        entDef = ed;
+                        if (string.IsNullOrEmpty(entItemId)) entItemId = matchedSeat.ItemId;
+                        break;
+                    }
+                }
+            }
+
+            if (entDef == null)
+            {
+                s.MechanismScoreBonus += swVal;
+                return;
+            }
+
+            var allDepts = entDefs.GetDepartmentsForEnterprise(entDef.RuntimeId);
+            if (allDepts == null || allDepts.Count == 0)
+            {
+                s.MechanismScoreBonus += swVal;
+                return;
+            }
+
+            int effectiveLevel = ctx.SwitchDepartmentLevelOverride >= 0
+                ? ctx.SwitchDepartmentLevelOverride
+                : (foundSeat ? matchedSeat.Level : 0);
+
+            string activeDeptDefId = string.Empty;
+            var candidateDepts = new List<DepartmentDefinition>();
+            if (!string.IsNullOrEmpty(entItemId) && ctx.PreviewState.ItemZones?.Items != null)
+            {
+                try
+                {
+                    var query = new EnterpriseStateQuery(entDefs);
+                    string activeItemId = query.GetActiveDepartmentItemId(ctx.PreviewState, entItemId);
+                    if (!string.IsNullOrEmpty(activeItemId))
+                    {
+                        activeDeptDefId = ctx.PreviewState.ItemZones.Items
+                            .FirstOrDefault(i => i != null && string.Equals(i.ItemId, activeItemId, StringComparison.Ordinal))
+                            ?.DefinitionId ?? string.Empty;
+                    }
+
+                    if (!ctx.IgnoreCurrentAffordability)
+                    {
+                        var candItemIds = query.GetDepartmentCandidates(ctx.PreviewState, entItemId);
+                        if (candItemIds != null && candItemIds.Count > 0)
+                        {
+                            var candDefSet = new HashSet<string>(
+                                ctx.PreviewState.ItemZones.Items
+                                    .Where(i => i != null && candItemIds.Contains(i.ItemId) && !string.IsNullOrEmpty(i.DefinitionId))
+                                    .Select(i => i.DefinitionId),
+                                StringComparer.Ordinal);
+                            foreach (var d in allDepts)
+                            {
+                                if (d != null && candDefSet.Contains(d.DefinitionId))
+                                    candidateDepts.Add(d);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // 静态投影缺区域时回退按全量科室排除在位科室
+                }
+            }
+
+            if (candidateDepts.Count == 0)
+            {
+                foreach (var d in allDepts)
+                {
+                    if (d == null) continue;
+                    if (!ctx.IgnoreCurrentAffordability &&
+                        !string.IsNullOrEmpty(activeDeptDefId) &&
+                        string.Equals(d.DefinitionId, activeDeptDefId, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    candidateDepts.Add(d);
+                }
+            }
+
+            var ft = ctx.ValueProfile?.Profile?.FormulaTuning ?? new TacticalFormulaParams();
+            double swScale = Math.Max(0.35, Math.Min(2.00, swVal / 6.0));
+            DepartmentDefinition activeDept = !string.IsNullOrEmpty(activeDeptDefId)
+                ? allDepts.FirstOrDefault(d => d != null && string.Equals(d.DefinitionId, activeDeptDefId, StringComparison.Ordinal))
+                : null;
+
+            double ScoreFutureAbove(DepartmentDefinition dept, int baseLv)
+            {
+                if (dept?.Rewards == null || baseLv >= 5) return 0.0;
+                int effBase = Math.Max(1, baseLv);
+                double sumFut = 0.0;
+                for (int i = 0; i < dept.Rewards.Count; i++)
+                {
+                    var rew = dept.Rewards[i];
+                    if (rew == null || rew.Level <= effBase || string.IsNullOrEmpty(rew.AbilityId)) continue;
+                    int dist = rew.Level - effBase;
+                    int estRound = Math.Min(8, ctx.Round + Math.Max(0, dist - 1));
+                    if (!TryPreviewCachedDepartmentOrSwitchSpecs(ctx.EffectRegistry, ctx.PreviewState, ctx.SelfPlayerId, entItemId ?? string.Empty, rew.AbilityId, out var fSpecs) ||
+                        fSpecs == null || fSpecs.Count == 0)
+                    {
+                        continue;
+                    }
+                    var fSum = AnalyzeSpecs(
+                        fSpecs,
+                        ctx.View,
+                        ctx.SelfPlayerId,
+                        estRound,
+                        ctx.ValueProfile,
+                        isCleanupContext: false,
+                        defaultAsCost: false,
+                        cacheKey: $"sw_dept_fut:{entItemId}:{rew.AbilityId}:r{estRound}",
+                        sourceCategory: "enterprise.department",
+                        sourceDefinitionId: rew.AbilityId,
+                        effectRegistry: ctx.EffectRegistry,
+                        previewState: ctx.PreviewState,
+                        ignoreCurrentAffordability: true,
+                        preserveDirectConditionNetValue: true,
+                        mapQuery: ctx.MapQuery,
+                        overflowActionValue: ctx.OverflowActionValue,
+                        departmentRecursionDepth: ctx.DepartmentRecursionDepth + 1);
+                    if (fSum == null || fSum.CoverageLevel == ValuationCoverageLevel.Uncovered) continue;
+                    double rv = Math.Max(0.0, EvaluateSummaryNetValue(fSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, estRound, ctx.OverflowActionValue));
+                    double w = dist == 1 ? 1.00 : dist == 2 ? ft.RhineDeptRank2Discount : dist == 3 ? ft.RhineDeptRank3Discount : 0.30;
+                    sumFut += rv * w;
+                }
+                return sumFut;
+            }
+
+            // 1 级（或未入轨 0 级）：1 级切换不发放任何即时科室等级奖励
+            if (effectiveLevel <= 1)
+            {
+                if (ctx.IgnoreCurrentAffordability)
+                {
+                    s.MechanismScoreBonus += Math.Min(3.0, swVal * 0.35);
+                    return;
+                }
+                if (candidateDepts.Count == 0)
+                {
+                    s.MechanismScoreBonus -= 35.0;
+                    return;
+                }
+                double activeFut = ScoreFutureAbove(activeDept, 1);
+                double bestCandFut = 0.0;
+                for (int i = 0; i < candidateDepts.Count; i++)
+                {
+                    double cf = ScoreFutureAbove(candidateDepts[i], 1);
+                    if (cf > bestCandFut) bestCandFut = cf;
+                }
+                double futGain = Math.Max(0.0, bestCandFut - activeFut);
+                s.MechanismScoreBonus += (ctx.Round <= 6 && futGain > 1.0)
+                    ? Math.Min(3.5, futGain * 0.40 * swScale)
+                    : 0.0;
+                return;
+            }
+
+            // 2~5 级：切换科室后立即按当前合作等级 effectiveLevel 结算新科室的到达奖励！
+            if (candidateDepts.Count == 0)
+            {
+                if (!ctx.IgnoreCurrentAffordability)
+                    s.MechanismScoreBonus -= 35.0;
+                return;
+            }
+
+            double activeFutureAbove = effectiveLevel < 5 ? ScoreFutureAbove(activeDept, effectiveLevel) : 0.0;
+            int selfScore = ctx.SelfPlayer?.Score ?? 0;
+
+            if (ctx.IgnoreCurrentAffordability)
+            {
+                // 前瞻/轨道估值：评估在 effectiveLevel 触发切换科室时的候选科室期望/最优混合收益
+                double sumCand = 0.0;
+                double bestCandScore = double.NegativeInfinity;
+                CandidateEffectSummary bestCandSum = null;
+                int validCount = 0;
+                for (int i = 0; i < candidateDepts.Count; i++)
+                {
+                    var d = candidateDepts[i];
+                    var immRew = d.Rewards?.FirstOrDefault(r => r != null && r.Level == effectiveLevel);
+                    if (immRew == null || string.IsNullOrEmpty(immRew.AbilityId)) continue;
+                    if (!TryPreviewCachedDepartmentOrSwitchSpecs(ctx.EffectRegistry, ctx.PreviewState, ctx.SelfPlayerId, entItemId ?? string.Empty, immRew.AbilityId, out var cSpecs) ||
+                        cSpecs == null || cSpecs.Count == 0)
+                    {
+                        continue;
+                    }
+                    var cSum = AnalyzeSpecs(
+                        cSpecs,
+                        ctx.View,
+                        ctx.SelfPlayerId,
+                        ctx.Round,
+                        ctx.ValueProfile,
+                        isCleanupContext: false,
+                        defaultAsCost: false,
+                        cacheKey: $"sw_dept_ign:{entItemId}:{immRew.AbilityId}:r{ctx.Round}",
+                        sourceCategory: "enterprise.special",
+                        sourceDefinitionId: immRew.AbilityId,
+                        effectRegistry: ctx.EffectRegistry,
+                        previewState: ctx.PreviewState,
+                        ignoreCurrentAffordability: true,
+                        preserveDirectConditionNetValue: ctx.PreserveDirectConditionNetValue,
+                        mapQuery: ctx.MapQuery,
+                        overflowActionValue: ctx.OverflowActionValue,
+                        departmentRecursionDepth: ctx.DepartmentRecursionDepth + 1);
+                    if (cSum == null || cSum.CoverageLevel == ValuationCoverageLevel.Uncovered) continue;
+                    double cVal = Math.Max(0.0, EvaluateSummaryNetValue(cSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue));
+                    sumCand += cVal;
+                    validCount++;
+                    if (cVal > bestCandScore)
+                    {
+                        bestCandScore = cVal;
+                        bestCandSum = cSum;
+                    }
+                }
+                if (validCount > 0 && bestCandSum != null)
+                {
+                    double maxW = Math.Max(0.0, Math.Min(1.0, ft.EnterpriseDepartmentMaxBlendWeight));
+                    double blended = (sumCand / validCount) * (1.0 - maxW) + Math.Max(0.0, bestCandScore) * maxW;
+                    MergeSummary(s, bestCandSum);
+                    s.MechanismScoreBonus += (blended - bestCandScore);
+                }
+                return;
+            }
+
+            double bestLiveTotal = double.NegativeInfinity;
+            CandidateEffectSummary bestLiveSum = null;
+            double bestLiveAlign = 0.0;
+
+            for (int i = 0; i < candidateDepts.Count; i++)
+            {
+                var d = candidateDepts[i];
+                var immRew = d.Rewards?.FirstOrDefault(r => r != null && r.Level == effectiveLevel);
+                if (immRew == null || string.IsNullOrEmpty(immRew.AbilityId)) continue;
+                if (!TryPreviewCachedDepartmentOrSwitchSpecs(ctx.EffectRegistry, ctx.PreviewState, ctx.SelfPlayerId, entItemId ?? string.Empty, immRew.AbilityId, out var lSpecs) ||
+                    lSpecs == null || lSpecs.Count == 0)
+                {
+                    continue;
+                }
+                var lSum = AnalyzeSpecs(
+                    lSpecs,
+                    ctx.View,
+                    ctx.SelfPlayerId,
+                    ctx.Round,
+                    ctx.ValueProfile,
+                    isCleanupContext: false,
+                    defaultAsCost: false,
+                    cacheKey: $"sw_dept_live:{entItemId}:{immRew.AbilityId}:r{ctx.Round}",
+                    sourceCategory: "enterprise.special",
+                    sourceDefinitionId: immRew.AbilityId,
+                    effectRegistry: ctx.EffectRegistry,
+                    previewState: ctx.PreviewState,
+                    ignoreCurrentAffordability: false,
+                    preserveDirectConditionNetValue: false,
+                    mapQuery: ctx.MapQuery,
+                    overflowActionValue: ctx.OverflowActionValue,
+                    departmentRecursionDepth: ctx.DepartmentRecursionDepth + 1);
+                if (lSum == null || lSum.CoverageLevel == ValuationCoverageLevel.Uncovered) continue;
+                if (lSum.MechanismScoreBonus <= -30.0 ||
+                    !CanAffordDelta(ctx.SelfPlayer?.Resources, lSum.SelfDelta, selfScore))
+                {
+                    continue;
+                }
+
+                double immNet = EvaluateSummaryNetValue(lSum, ctx.ValueProfile, ctx.View, ctx.SelfPlayerId, ctx.Round, ctx.OverflowActionValue);
+                double futAlign = effectiveLevel < 5 && ctx.Round <= 7
+                    ? Math.Max(-1.5, Math.Min(3.0, (ScoreFutureAbove(d, effectiveLevel) - activeFutureAbove) * 0.22 * swScale))
+                    : 0.0;
+                double candTotal = immNet + futAlign;
+                if (candTotal > bestLiveTotal)
+                {
+                    bestLiveTotal = candTotal;
+                    bestLiveSum = lSum;
+                    bestLiveAlign = futAlign;
+                }
+            }
+
+            if (bestLiveSum != null && bestLiveTotal > 0.05)
+            {
+                MergeSummary(s, bestLiveSum);
+                s.MechanismScoreBonus += bestLiveAlign;
+            }
+            else
+            {
+                // 当前两个可切换科室的即时到达奖励均不可支付或无正净值时（如均需放弃可选付款条件），不浪费企特发动机会
+                s.MechanismScoreBonus += 0.0;
             }
         }
     }

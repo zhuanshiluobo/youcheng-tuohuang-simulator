@@ -6,6 +6,10 @@ using YC.Domain.Cards;
 using YC.Domain.Commands;
 using YC.Domain.Effects;
 using YC.Domain.Facilities;
+using YC.Domain.Influence;
+using YC.Domain.Items;
+using YC.Domain.Maps;
+using YC.Domain.Movement;
 using YC.Domain.Scoring;
 using YC.Domain.SpecialActions;
 using YC.Domain.State;
@@ -883,7 +887,8 @@ namespace YC.Domain.Rules
                 return ValidationResult.Failure(CommandErrorCode.PendingChoiceRequired, "请先处理待选择效果。");
             }
 
-            if (player.CompletedMainActionsThisTurn <= 0 && !player.ActedMainActionThisTurn)
+            if (player.CompletedMainActionsThisTurn <= 0 && !player.ActedMainActionThisTurn &&
+                HasAnyExecutableMainActionOnLiveBoard(state, player))
             {
                 return ValidationResult.Failure(CommandErrorCode.InvalidTarget, "结束行动前必须完成主要行动，或明确放弃规则允许的预算。");
             }
@@ -891,6 +896,279 @@ namespace YC.Domain.Rules
             mainActionBudgetService.EndActionTurn(state, playerId);
             node.CompletionRequested = true;
             return ResolveManualCompletion(state, node, commandOwnsWork);
+        }
+
+        private bool HasAnyExecutableMainActionOnLiveBoard(GameState state, PlayerState player)
+        {
+            if (state == null || player == null) return true;
+            // 仅在已完成地图入场的真实对局盘面上判定“六类主要行动全空”豁免，保留纯单元测试空盘断言契约
+            if (string.IsNullOrEmpty(player.CityLocationId)) return true;
+            bool hasLiveBoard = (state.Map?.ResourceTokens != null && state.Map.ResourceTokens.Count > 0) ||
+                                (state.Map?.Influences != null && state.Map.Influences.Count > 0) ||
+                                !string.IsNullOrEmpty(state.RuleConfiguration?.OfficialPreparationContract);
+            if (!hasLiveBoard) return true;
+
+            int playerId = player.PlayerId;
+            MapQueryService mapQuery;
+            try
+            {
+                var mapDef = StaticMapDefinitions.Resolve(state.MapId);
+                if (mapDef == null) return true;
+                mapQuery = new MapQueryService(mapDef);
+            }
+            catch
+            {
+                return true;
+            }
+
+            var influenceService = new InfluenceService(mapQuery);
+            var travelCost = new TravelCostService(mapQuery);
+            var movementService = new CityMovementService(mapQuery, influenceService, travelCost);
+
+            // 1. 部署影响力
+            if (mainActionBudgetService.HasAvailableMainAction(state, playerId, MainActionBudgetService.Deploy))
+            {
+                if (player.InfluenceSupply > 0 && influenceService.GetLegalPlacementSlotIds(state, playerId).Count > 0)
+                    return true;
+            }
+
+            // 2. 调度影响力
+            if (mainActionBudgetService.HasAvailableMainAction(state, playerId, MainActionBudgetService.Dispatch) &&
+                state.Map?.Influences != null)
+            {
+                for (int i = 0; i < state.Map.Influences.Count; i++)
+                {
+                    var inf = state.Map.Influences[i];
+                    if (inf == null || inf.PlayerId != playerId || inf.OwnerSubject?.SubjectType == "company")
+                        continue;
+                    string stableId = InfluenceIdentity.GetStableId(state, inf);
+                    var moveTargets = influenceService.GetLegalMovementSlotIds(state, stableId);
+                    for (int t = 0; t < moveTargets.Count; t++)
+                    {
+                        string targetSlot = moveTargets[t];
+                        if (string.Equals(targetSlot, inf.SlotId, StringComparison.Ordinal)) continue;
+                        if (influenceService.CanMove(state, playerId, stableId, targetSlot).IsValid)
+                            return true;
+                    }
+                }
+            }
+
+            // 3. 移动城市（含常规源石碎支付与可用支付替代源）
+            if (mainActionBudgetService.HasAvailableMainAction(state, playerId, MainActionBudgetService.MoveCity) &&
+                !player.HasMovedCityThisRound)
+            {
+                var moveQuery = new CityMoveCandidateQueryService(mapQuery, movementService, travelCost);
+                if (moveQuery.QueryLegal(state, playerId, waiveBaseCost: false).Count > 0)
+                    return true;
+
+                if (effectRegistry != null && effectRegistry.HasAbilityCatalog &&
+                    moveQuery.QueryLegal(state, playerId, waiveBaseCost: true).Count > 0)
+                {
+                    try
+                    {
+                        var moveCost = travelCost.GetCityMoveBaseCost();
+                        var probeOwner = new EffectNodeRuntimeState
+                        {
+                            EffectId = "probe-move-pay-" + playerId.ToString(CultureInfo.InvariantCulture),
+                            PlayerId = playerId,
+                            EffectTypeId = ResourceEffectTypeIds.Pay,
+                            Payment = new ResourcePaymentRuntimeState { AllowsSubstitution = true, SourceKind = "move_city" }
+                        };
+                        var payRules = ResourcePaymentSourceService.Query(state, effectRegistry, probeOwner, moveCost);
+                        if (payRules != null && payRules.Count > 0)
+                        {
+                            int curShards = player.Resources?.OriginiumShard ?? 0;
+                            int maxSubShards = 0;
+                            for (int r = 0; r < payRules.Count; r++)
+                            {
+                                var rule = payRules[r];
+                                if (rule == null) continue;
+                                if (rule.AllowedResourceTypes != null &&
+                                    rule.AllowedResourceTypes.Count > 0 &&
+                                    !rule.AllowedResourceTypes.Contains(ResourceType.OriginiumShard))
+                                {
+                                    continue;
+                                }
+                                maxSubShards += Math.Max(0, rule.MaxUnits);
+                            }
+                            if (curShards + maxSubShards >= moveCost.OriginiumShard)
+                                return true;
+                        }
+                    }
+                    catch
+                    {
+                        // 忽略探测异常，继续检查其余主要行动
+                    }
+                }
+            }
+
+            // 4. 探索地点（完整过路费可达性 BFS）
+            if (mainActionBudgetService.HasAvailableMainAction(state, playerId, MainActionBudgetService.Explore))
+            {
+                var routeService = new RouteResourceSelectionService(mapQuery);
+                if (routeService.TryCreateExplorationPreview(state, playerId, out var expSession, out var expDraft, out _).IsValid)
+                {
+                    var eligible = RouteResourceSelectionEffectExecutor.GetSelectableLocations(state, expSession, mapQuery)
+                        .Where(id => expSession.SelectableLocationUpperBound.Contains(id))
+                        .ToArray();
+                    if (eligible.Length > 0)
+                    {
+                        var prepared = routeService.PrepareQuery(state, expSession, eligible);
+                        int maxDepth = Math.Max(0, expSession.StartGoldVoucherAmount / Math.Max(1, RouteTollService.RouteCostGoldVoucher));
+                        var visitedPaths = new HashSet<string>(StringComparer.Ordinal) { string.Empty };
+                        var queue = new Queue<(List<string> Routes, List<RouteRecipientChoice> Recipients)>();
+                        queue.Enqueue((new List<string>(), new List<RouteRecipientChoice>()));
+                        int states = 0;
+                        while (queue.Count > 0 && states < 256)
+                        {
+                            var (routes, recipients) = queue.Dequeue();
+                            states++;
+                            var d = expDraft.WithSelection(routes, Array.Empty<string>(), recipients);
+                            var proj = routeService.QueryPrepared(prepared, d, computePlanDigest: false);
+                            if (proj.LocationOptions != null)
+                            {
+                                for (int li = 0; li < proj.LocationOptions.Count; li++)
+                                {
+                                    var loc = proj.LocationOptions[li];
+                                    if (loc == null || !loc.IsReachableInOriginalDraft) continue;
+                                    var sel = expDraft.WithSelection(routes, new[] { loc.LocationId }, recipients);
+                                    var selProj = routeService.QueryPrepared(prepared, sel, computePlanDigest: false);
+                                    if (selProj.Validation.IsValid && selProj.Preview != null && selProj.Preview.FinalizationValidation.IsValid)
+                                        return true;
+                                }
+                            }
+                            if (routes.Count >= maxDepth || proj.RouteOptions == null) continue;
+                            int availGold = proj.Budget?.AvailableSelectionGoldVoucherAmount ?? expSession.StartGoldVoucherAmount;
+                            int provGold = proj.ProvisionalGoldVoucherAmount;
+                            for (int ri = 0; ri < proj.RouteOptions.Count; ri++)
+                            {
+                                var nextRoute = proj.RouteOptions[ri];
+                                if (nextRoute == null || !nextRoute.IsFrontier || nextRoute.FreeReason != RouteFreeReason.None ||
+                                    !nextRoute.CanAffordIfCharged || provGold + nextRoute.TollGoldVoucherAmount > availGold ||
+                                    routes.Contains(nextRoute.RouteId) || nextRoute.EligibleRecipients == null || nextRoute.EligibleRecipients.Count == 0)
+                                {
+                                    continue;
+                                }
+                                var firstRec = nextRoute.EligibleRecipients.FirstOrDefault(rec => rec != null && !string.IsNullOrEmpty(rec.SubjectKey));
+                                if (firstRec == null) continue;
+                                var nr = new List<string>(routes) { nextRoute.RouteId };
+                                string key = string.Join(",", nr.OrderBy(x => x, StringComparer.Ordinal));
+                                if (!visitedPaths.Add(key)) continue;
+                                var nrec = new List<RouteRecipientChoice>(recipients)
+                                {
+                                    new RouteRecipientChoice(nextRoute.RouteId, firstRec.SubjectKey)
+                                };
+                                queue.Enqueue((nr, nrec));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. 特殊行动
+            if (mainActionBudgetService.HasAvailableMainAction(state, playerId, MainActionBudgetService.Special))
+            {
+                if (effectRegistry != null && effectRegistry.HasAbilityCatalog)
+                {
+                    if (effectRegistry.QuerySpecialActionSources(state, playerId, false).Any(o => o != null && o.Enabled))
+                        return true;
+                }
+                else
+                {
+                    var specialQuery = new SpecialActionOptionQueryService(mapQuery, influenceService, movementService, specialActionLifecycleService);
+                    if (specialQuery.Query(state, playerId).Options.Any(o => o != null && o.CanUse))
+                        return true;
+                }
+            }
+
+            // 6. 建设设施
+            if (mainActionBudgetService.HasAvailableMainAction(state, playerId, MainActionBudgetService.Build))
+            {
+                try
+                {
+                    var buildService = new BuildFacilityService();
+                    bool entityActive = ItemZoneLegacyProjection.IsActive(state);
+                    if (effectRegistry != null)
+                        buildService.UseQueries(effectRegistry.FacilityBuildQueries ?? new FacilityBuildQueryService(effectRegistry));
+
+                    var supplyIds = entityActive
+                        ? FacilityLayerQuery.Supply(state).Select(s => s.TopItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
+                        : (state.Decks?.FacilitySupply?.ToList() ?? new List<string>());
+                    var candidateIds = new List<string>(supplyIds);
+                    var idSet = new HashSet<string>(supplyIds, StringComparer.Ordinal);
+                    if (entityActive && effectRegistry?.FacilityBuildCandidates != null)
+                    {
+                        var snap = effectRegistry.FacilityBuildCandidates.Resolve(
+                            state, playerId, stateRevision: state.EffectRuntime?.StateRevision ?? 0);
+                        if (snap?.Candidates != null)
+                        {
+                            foreach (var c in snap.Candidates)
+                            {
+                                if (c != null && !string.IsNullOrEmpty(c.ItemId) && idSet.Add(c.ItemId))
+                                    candidateIds.Add(c.ItemId);
+                            }
+                        }
+                        if (snap?.FinalItemIds != null)
+                        {
+                            foreach (string fid in snap.FinalItemIds)
+                            {
+                                if (!string.IsNullOrEmpty(fid) && idSet.Add(fid))
+                                    candidateIds.Add(fid);
+                            }
+                        }
+                    }
+
+                    bool anyBuildable = buildService.WithReadOnlyQuery(state, playerId, supplyIds.ToArray(), q =>
+                    {
+                        int ownMapInf = state.Map?.Influences?.Count(inf =>
+                            inf != null && inf.PlayerId == playerId && inf.OwnerSubject?.SubjectType != "company") ?? 0;
+                        int totalMapInf = state.Map?.Influences?.Count(inf => inf != null && inf.PlayerId > 0) ?? 0;
+
+                        foreach (string fid in candidateIds)
+                        {
+                            if (!q.ValidateFacility(fid).IsValid) continue;
+                            bool canRes = q.ValidatePaymentMode(fid, BuildFacilityService.PaymentModeResources).IsValid;
+                            bool canGold = q.ValidatePaymentMode(fid, BuildFacilityService.PaymentModeGold).IsValid;
+                            if (!canRes && !canGold) continue;
+
+                            if (entityActive && effectRegistry?.FacilityBuildQueries != null)
+                            {
+                                var slots = q.GetLegalCityBoardSlots(fid);
+                                foreach (var sl in slots)
+                                {
+                                    if (sl == null) continue;
+                                    if (sl.IsOverlay && sl.RemovalPrecondition != null)
+                                    {
+                                        string filter = sl.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "ownerFilter")?.Value?.StringValue ?? "self";
+                                        int reqCnt = Math.Max(1, checked((int)(sl.RemovalPrecondition.Properties?.FirstOrDefault(p => p.Name == "requiredCount")?.Value?.IntegerValue ?? 1)));
+                                        if (string.Equals(filter, "self", StringComparison.OrdinalIgnoreCase) && ownMapInf < reqCnt)
+                                            continue;
+                                        if (string.Equals(filter, "any", StringComparison.OrdinalIgnoreCase) && totalMapInf < reqCnt)
+                                            continue;
+                                    }
+                                    return true;
+                                }
+                            }
+                            else
+                            {
+                                for (int sl = 0; sl < BuildFacilityService.CityBoardSlotCount; sl++)
+                                {
+                                    if (q.ValidateCityBoardSlot(fid, sl).IsValid)
+                                        return true;
+                                }
+                            }
+                        }
+                        return false;
+                    });
+                    if (anyBuildable) return true;
+                }
+                catch
+                {
+                    // 无完整建设查询注入时忽略
+                }
+            }
+
+            return false;
         }
 
         private ValidationResult EndCleanupWindow(

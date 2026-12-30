@@ -8,6 +8,7 @@ using YC.Domain.Influence;
 using YC.Domain.Maps;
 using YC.Domain.Rules;
 using YC.Domain.State;
+using YC.Domain.Travel;
 
 namespace YC.AI.Tactical
 {
@@ -20,10 +21,17 @@ namespace YC.AI.Tactical
         private readonly IMapQueryService mapQuery;
         private readonly Dictionary<string, int> redZoneDistances;
         private readonly Dictionary<string, Dictionary<string, int>> allPairsDistances;
+        private readonly Dictionary<string, List<string>> routeCoveredLocations;
+        private readonly Dictionary<string, double> regionRedZoneRatio;
         private static readonly TacticalFormulaParams DefaultFormula = new TacticalFormulaParams();
         private readonly object exploreBfsCacheLock = new object();
         private string cachedExploreBfsKey = string.Empty;
         private ExploreRedPathBfsSnapshot cachedExploreBfsSnapshot;
+        private readonly object routeTrafficCacheLock = new object();
+        private ulong cachedRouteTrafficHash;
+        private string cachedRouteTrafficGameId = string.Empty;
+        private int cachedRouteTrafficRev = -1;
+        private RouteTrafficSnapshot cachedRouteTrafficSnapshot;
 
         private sealed class ExploreRedPathBfsSnapshot
         {
@@ -34,6 +42,18 @@ namespace YC.AI.Tactical
             public Dictionary<string, int> ReverseDistToRed;
         }
 
+        private sealed class RouteTrafficSnapshot
+        {
+            public HashSet<string> Roads;
+            public HashSet<string> RevealedLocations;
+            public Dictionary<string, HashSet<int>> RouteOwners;
+            public Dictionary<string, Dictionary<int, int>> RouteOwnerCubeCounts;
+            public Dictionary<int, string> PlayerCityById;
+            public Dictionary<int, HashSet<string>> PlayerRemoteMines;
+            public Dictionary<int, Dictionary<string, int>> MinTollFromCity;
+            public Dictionary<int, Dictionary<string, Dictionary<string, int>>> MinTollToMine;
+        }
+
         private static TacticalFormulaParams FT(ValueProfileService vp) => vp?.Profile?.FormulaTuning ?? DefaultFormula;
 
         public SpatialValuationService(IMapQueryService mapQuery)
@@ -41,6 +61,54 @@ namespace YC.AI.Tactical
             this.mapQuery = mapQuery ?? throw new ArgumentNullException(nameof(mapQuery));
             redZoneDistances = ComputeRedZoneDistances(this.mapQuery);
             allPairsDistances = ComputeAllPairsDistances(this.mapQuery);
+            routeCoveredLocations = BuildRouteCoveredLocations(this.mapQuery);
+            regionRedZoneRatio = BuildRegionRedZoneRatios(this.mapQuery);
+        }
+
+        private static Dictionary<string, List<string>> BuildRouteCoveredLocations(IMapQueryService mq)
+        {
+            var dict = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            if (mq?.Map?.Routes == null) return dict;
+            foreach (var r in mq.Map.Routes)
+            {
+                if (r == null || string.IsNullOrEmpty(r.RouteId)) continue;
+                var locs = new List<string>();
+                if (r.CoveredLocationIds != null)
+                {
+                    foreach (string locId in r.CoveredLocationIds)
+                    {
+                        if (!string.IsNullOrEmpty(locId) && !locs.Contains(locId))
+                            locs.Add(locId);
+                    }
+                }
+                if (!string.IsNullOrEmpty(r.FromLocationId) && !locs.Contains(r.FromLocationId))
+                    locs.Add(r.FromLocationId);
+                if (!string.IsNullOrEmpty(r.ToLocationId) && !locs.Contains(r.ToLocationId))
+                    locs.Add(r.ToLocationId);
+                dict[r.RouteId] = locs;
+            }
+            return dict;
+        }
+
+        private static Dictionary<string, double> BuildRegionRedZoneRatios(IMapQueryService mq)
+        {
+            var dict = new Dictionary<string, double>(StringComparer.Ordinal);
+            if (mq?.Map?.Regions == null || mq.Map.Locations == null) return dict;
+            var redLocs = new HashSet<string>(
+                mq.Map.Locations.Where(l => l != null && l.IsRedZone && !string.IsNullOrEmpty(l.LocationId)).Select(l => l.LocationId),
+                StringComparer.Ordinal);
+            foreach (var reg in mq.Map.Regions)
+            {
+                if (reg == null || string.IsNullOrEmpty(reg.RegionId) || reg.LocationIds == null || reg.LocationIds.Count == 0)
+                    continue;
+                int redCnt = 0;
+                for (int i = 0; i < reg.LocationIds.Count; i++)
+                {
+                    if (redLocs.Contains(reg.LocationIds[i])) redCnt++;
+                }
+                dict[reg.RegionId] = (double)redCnt / reg.LocationIds.Count;
+            }
+            return dict;
         }
 
         private static Dictionary<string, Dictionary<string, int>> ComputeAllPairsDistances(IMapQueryService mq)
@@ -161,7 +229,7 @@ namespace YC.AI.Tactical
                     if (candidate.RequestKind == "entrance.location")
                     {
                         string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
-                        return EvaluateCityDestinationValue(view, observation.SeatPlayerId, locId, remainingHarvestRounds, valueProfile, round);
+                        return EvaluateEntranceLocationValue(view, observation.SeatPlayerId, locId, remainingHarvestRounds, valueProfile, round, strategicContext, observation.PublicDefinitions);
                     }
 
                     if (candidate.RequestKind == "effect.city.move.target")
@@ -178,7 +246,7 @@ namespace YC.AI.Tactical
                     {
                         var ftLoc = FT(valueProfile);
                         string locId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetLocationId;
-                        double harvest = EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round) * ftLoc.LocationTargetHarvestScale;
+                        double harvest = EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round, observation.SeatPlayerId) * ftLoc.LocationTargetHarvestScale;
                         var reg = ResolveRegionForLocation(locId);
                         double regBonus = reg != null
                             ? EvaluateShallowRegionControlDelta(view, reg, observation.SeatPlayerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots) * ftLoc.LocationTargetRegionScale
@@ -189,7 +257,7 @@ namespace YC.AI.Tactical
                     if (candidate.RequestKind == "effect.route.choose")
                     {
                         string routeId = !string.IsNullOrEmpty(candidate.TargetId) ? candidate.TargetId : candidate.EffectSummary?.TargetRouteId;
-                        return EvaluateRouteControlValue(view, observation.SeatPlayerId, routeId, remainingHarvestRounds, valueProfile);
+                        return EvaluateRouteControlValue(view, observation.SeatPlayerId, routeId, remainingHarvestRounds, valueProfile, round);
                     }
 
                     // 影响力移动选择（格式："move|<infId>|<destSlotId>"）
@@ -214,7 +282,13 @@ namespace YC.AI.Tactical
                             return EvaluateInfluenceRemovalValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                         if (infOp == "replace")
                             return EvaluateInfluenceReplaceValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
-                        if (infOp == "place" || infOp == "move")
+                        if (infOp == "place")
+                        {
+                            if (IsCompanyPlacementInteraction(observation, candidate))
+                                return EvaluateCompanySlotPlacementValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                            return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+                        }
+                        if (infOp == "move")
                             return EvaluateSlotPlacementValue(view, observation.SeatPlayerId, targetRef, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                     }
 
@@ -224,7 +298,7 @@ namespace YC.AI.Tactical
                     }
                     if (!string.IsNullOrEmpty(candidate.EffectSummary?.TargetLocationId))
                     {
-                        return EvaluateLocationHarvestValue(view, candidate.EffectSummary.TargetLocationId, remainingHarvestRounds, valueProfile, round) * FT(valueProfile).LocationFallbackHarvestScale;
+                        return EvaluateLocationHarvestValue(view, candidate.EffectSummary.TargetLocationId, remainingHarvestRounds, valueProfile, round, observation.SeatPlayerId) * FT(valueProfile).LocationFallbackHarvestScale;
                     }
                     bool supportsUnboundSpatial =
                         candidate.Category == "build_facility" ||
@@ -249,7 +323,8 @@ namespace YC.AI.Tactical
                          candidate.EffectSummary.SelfDelta.PlaceInfluenceCount > 0 ||
                          candidate.EffectSummary.SelfDelta.ReplaceInfluenceCount > 0 ||
                          candidate.EffectSummary.SelfDelta.RemoveInfluenceCount > 0 ||
-                         candidate.EffectSummary.SelfDelta.MoveInfluenceCount > 0))
+                         candidate.EffectSummary.SelfDelta.MoveInfluenceCount > 0 ||
+                         candidate.EffectSummary.CompanyMoveInfluenceCount > 0))
                     {
                         return EvaluateUnboundAbilitySpatialDelta(
                             view,
@@ -281,6 +356,459 @@ namespace YC.AI.Tactical
             return string.Empty;
         }
 
+        private static bool IsCompanyPlacementInteraction(BotObservation observation, BotCandidate candidate)
+        {
+            if (observation?.View?.Effects == null || observation.OpenRequests == null || candidate == null)
+                return false;
+            if (candidate.RequestKind != "effect.influence.place.target")
+                return false;
+            var req = observation.OpenRequests.FirstOrDefault(r => r != null && string.Equals(r.InteractionId, candidate.RequestId, StringComparison.Ordinal));
+            if (req == null || string.IsNullOrEmpty(req.OwnerEffectId))
+                return false;
+            var ownerNode = observation.View.Effects.FirstOrDefault(n => n != null && string.Equals(n.EffectId, req.OwnerEffectId, StringComparison.Ordinal));
+            var props = ownerNode?.NormalizedArguments?.Properties;
+            if (props == null) return false;
+
+            for (int i = 0; i < props.Count; i++)
+            {
+                var p = props[i];
+                if (p == null || p.Value == null) continue;
+                if (string.Equals(p.Name, "ownerSubject", StringComparison.Ordinal) && p.Value.Kind == NormalizedValueKind.Object && p.Value.Properties != null)
+                {
+                    foreach (var sp in p.Value.Properties)
+                    {
+                        if (sp != null && (string.Equals(sp.Name, "subjectType", StringComparison.Ordinal) || string.Equals(sp.Name, "kind", StringComparison.Ordinal)) &&
+                            string.Equals(sp.Value?.StringValue, "company", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+                else if (string.Equals(p.Name, "influenceSource", StringComparison.Ordinal))
+                {
+                    if (p.Value.Kind == NormalizedValueKind.String && string.Equals(p.Value.StringValue, "company_supply", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    if (p.Value.Kind == NormalizedValueKind.Object && p.Value.Properties != null)
+                    {
+                        foreach (var sp in p.Value.Properties)
+                        {
+                            if (sp != null && string.Equals(sp.Name, "kind", StringComparison.Ordinal) &&
+                                string.Equals(sp.Value?.StringValue, "company_supply", StringComparison.OrdinalIgnoreCase))
+                                return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private int CountCompanyMarkersInRegion(GameStateView view, string regionId)
+        {
+            if (view?.Map?.Influences == null || string.IsNullOrEmpty(regionId)) return 0;
+            int cnt = 0;
+            for (int i = 0; i < view.Map.Influences.Count; i++)
+            {
+                var inf = view.Map.Influences[i];
+                if (!EffectSpecValuationAnalyzer.IsCompanyInfluence(inf)) continue;
+                var reg = ResolveRegionForInfluence(inf);
+                if (reg != null && string.Equals(reg.RegionId, regionId, StringComparison.Ordinal))
+                    cnt++;
+            }
+            return cnt;
+        }
+
+        private static bool HasPlayerExistingNormalAccessToLocation(
+            GameStateView view,
+            int playerId,
+            string locationId,
+            string excludeInfluenceId,
+            EffectSpecValuationAnalyzer.CompanyInfluenceBoardFacts facts)
+        {
+            if (view == null || playerId <= 0 || string.IsNullOrEmpty(locationId)) return false;
+            if (view.Players != null && view.Players.Any(p => p != null && p.PlayerId == playerId && string.Equals(p.CityLocationId, locationId, StringComparison.Ordinal)))
+                return true;
+            if (view.Map?.Influences == null) return false;
+            bool hasContract = facts != null && facts.ContractHolders.Contains(playerId);
+            for (int i = 0; i < view.Map.Influences.Count; i++)
+            {
+                var inf = view.Map.Influences[i];
+                if (inf == null || !string.Equals(inf.LocationId, locationId, StringComparison.Ordinal)) continue;
+                if (!string.IsNullOrEmpty(excludeInfluenceId) && string.Equals(inf.InfluenceId, excludeInfluenceId, StringComparison.Ordinal))
+                    continue;
+                bool isComp = EffectSpecValuationAnalyzer.IsCompanyInfluence(inf);
+                if (!isComp && inf.PlayerId == playerId)
+                    return true;
+                if (isComp && hasContract)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasOtherCompanyMarkerAtLocation(GameStateView view, string locationId, string excludeInfluenceId)
+        {
+            if (view?.Map?.Influences == null || string.IsNullOrEmpty(locationId)) return false;
+            for (int i = 0; i < view.Map.Influences.Count; i++)
+            {
+                var inf = view.Map.Influences[i];
+                if (!EffectSpecValuationAnalyzer.IsCompanyInfluence(inf)) continue;
+                if (!string.Equals(inf.LocationId, locationId, StringComparison.Ordinal)) continue;
+                if (!string.IsNullOrEmpty(excludeInfluenceId) && string.Equals(inf.InfluenceId, excludeInfluenceId, StringComparison.Ordinal))
+                    continue;
+                return true;
+            }
+            return false;
+        }
+
+        private double EvaluateCompanyRegionControlDelta(
+            GameStateView view,
+            MapRegionDefinition region,
+            int selfPlayerId,
+            int deltaCompany,
+            EffectSpecValuationAnalyzer.CompanyInfluenceBoardFacts facts,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots,
+            bool allowProspectSetup,
+            int extraSelfDelta = 0)
+        {
+            if (region == null || (deltaCompany == 0 && extraSelfDelta == 0)) return 0.0;
+            var counts = ComputeRegionEffectiveCounts(view, region, selfPlayerId, regionSnapshots, out int effScoreVal, out bool snapTieWin, out int selfTieScoreDelta);
+            bool winsTie = snapTieWin || (regionSnapshots != null && regionSnapshots.TryGetValue(region.RegionId, out var rs) && rs.TieClaimPlayerIds.Contains(selfPlayerId));
+            double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta);
+
+            int c0 = CountCompanyMarkersInRegion(view, region.RegionId);
+            int c1 = Math.Max(0, c0 + deltaCompany);
+            int exactContribDelta = (c1 / 2) - (c0 / 2);
+
+            if (extraSelfDelta != 0)
+            {
+                int cur = counts.TryGetValue(selfPlayerId, out int sc) ? sc : 0;
+                counts[selfPlayerId] = Math.Max(0, cur + extraSelfDelta);
+            }
+            if (exactContribDelta != 0 && facts != null && facts.ContractHolders.Count > 0)
+            {
+                foreach (int holderPid in facts.ContractHolders)
+                {
+                    if (holderPid <= 0) continue;
+                    int cur = counts.TryGetValue(holderPid, out int hc) ? hc : 0;
+                    counts[holderPid] = Math.Max(0, cur + exactContribDelta);
+                }
+            }
+
+            double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta);
+            double totalDelta = after - before;
+
+            // 偶->奇铺垫半对或奇->偶拆掉半对的温和潜在值（仅对已有持约者，或资源点上己方存在冲约预期时生效；航道绝不给无约前景分）
+            if (exactContribDelta == 0 && deltaCompany != 0 && facts != null)
+            {
+                var ft = FT(valueProfile);
+                int maxRounds = view?.MaxRounds > 0 ? view.MaxRounds : 8;
+                bool canCompleteLater = round < maxRounds || facts.CompanySupplyRemaining > 1;
+                if (facts.ContractHolders.Count > 0 && canCompleteLater)
+                {
+                    var hypo = new Dictionary<int, int>(counts);
+                    int stepSign = deltaCompany > 0 ? +1 : -1;
+                    foreach (int holderPid in facts.ContractHolders)
+                    {
+                        if (holderPid <= 0) continue;
+                        int cur = hypo.TryGetValue(holderPid, out int hc) ? hc : 0;
+                        hypo[holderPid] = Math.Max(0, cur + 1);
+                    }
+                    double pairVal = EvaluateRegionControlExpectedValue(hypo, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta) - after;
+                    double setupWeight = deltaCompany > 0 ? ft.CompanyPairSetupAddWeight : ft.CompanyPairSetupRemoveWeight;
+                    totalDelta += stepSign * pairVal * setupWeight;
+                }
+                else if (facts.ContractHolders.Count == 0 && allowProspectSetup && facts.SelfContractProspectWeight > 0.0)
+                {
+                    var hypo = new Dictionary<int, int>(counts);
+                    int curSelf = hypo.TryGetValue(selfPlayerId, out int sc) ? sc : 0;
+                    hypo[selfPlayerId] = Math.Max(0, curSelf + (deltaCompany > 0 ? 1 : -1));
+                    double prospectDelta = EvaluateRegionControlExpectedValue(hypo, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta) - after;
+                    totalDelta += prospectDelta * facts.SelfContractProspectWeight * ft.CompanyProspectRegionScale;
+                }
+            }
+
+            return totalDelta;
+        }
+
+        private double EvaluateCompanySlotPlacementValue(
+            GameStateView view,
+            int selfPlayerId,
+            string slotId,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
+        {
+            if (string.IsNullOrEmpty(slotId) || view == null) return 0.0;
+            var ft = FT(valueProfile);
+            var facts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, selfPlayerId, ft);
+            var region = ResolveRegionForSlot(slotId);
+            bool isRoute = slotId.StartsWith("route:", StringComparison.Ordinal);
+
+            if (isRoute)
+            {
+                // 前期/无人持终身安保合约时，岩蹄标记放航道无采集权、无免路费、无收路费、无区控，收益不存在；
+                // 中后期对持有终身安保合约的玩家，仅核算 2:1 区控价值。
+                if (facts.ContractHolders.Count == 0)
+                    return -Math.Max(0.0, ft.CompanyEarlyRoutePenalty);
+                return EvaluateCompanyRegionControlDelta(
+                    view, region, selfPlayerId, deltaCompany: +1, facts, valueProfile, round, regionSnapshots, allowProspectSetup: false);
+            }
+
+            double score = 0.0;
+            string locId = ExtractLocationIdFromSlotId(slotId);
+            if (!string.IsNullOrEmpty(locId))
+            {
+                double harmScale = Math.Max(0.0, valueProfile?.Profile?.OpponentHarmWeight ?? ft.OpponentHarmWeight);
+
+                if (facts.SelfHasContract)
+                {
+                    if (!HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, locId, null, facts))
+                    {
+                        score += EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round, selfPlayerId);
+                    }
+                    else if (HasOtherCompanyMarkerAtLocation(view, locId, null))
+                    {
+                        score -= ft.CompanyDuplicateLocPenalty;
+                    }
+                }
+                else if (facts.SelfContractProspectWeight > 0.0)
+                {
+                    if (!HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, locId, null, facts) &&
+                        !HasOtherCompanyMarkerAtLocation(view, locId, null))
+                    {
+                        int futureHarvestRounds = Math.Max(0, remainingHarvestRounds - 1);
+                        if (futureHarvestRounds > 0)
+                        {
+                            double futureHarvest = EvaluateLocationHarvestValue(view, locId, futureHarvestRounds, valueProfile, round, selfPlayerId);
+                            score += futureHarvest * facts.SelfContractProspectWeight * ft.CompanyProspectHarvestScale;
+                        }
+                    }
+                    else if (HasOtherCompanyMarkerAtLocation(view, locId, null))
+                    {
+                        score -= ft.CompanyDuplicateLocPenalty;
+                    }
+                }
+
+                for (int i = 0; i < facts.OpponentContractHolders.Count; i++)
+                {
+                    int oppPid = facts.OpponentContractHolders[i];
+                    if (!HasPlayerExistingNormalAccessToLocation(view, oppPid, locId, null, facts))
+                    {
+                        double oppHarvest = EvaluateLocationHarvestValue(view, locId, remainingHarvestRounds, valueProfile, round, oppPid);
+                        score -= oppHarvest * harmScale;
+                    }
+                }
+            }
+
+            if (region != null)
+            {
+                score += EvaluateCompanyRegionControlDelta(
+                    view, region, selfPlayerId, deltaCompany: +1, facts, valueProfile, round, regionSnapshots, allowProspectSetup: true);
+            }
+            return score;
+        }
+
+        private double EvaluateCompanyInfluenceMoveValue(
+            GameStateView view,
+            int selfPlayerId,
+            InfluencePlacementView inf,
+            string destSlotId,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null,
+            EffectSpecValuationAnalyzer.CompanyInfluenceBoardFacts precomputedFacts = null)
+        {
+            if (inf == null || string.IsNullOrEmpty(destSlotId)) return 0.0;
+            var ft = FT(valueProfile);
+            var facts = precomputedFacts ?? EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, selfPlayerId, ft);
+            double harmScale = Math.Max(0.0, valueProfile?.Profile?.OpponentHarmWeight ?? ft.OpponentHarmWeight);
+            double score = 0.0;
+
+            string fromLoc = inf.LocationId ?? string.Empty;
+            bool destIsRoute = destSlotId.StartsWith("route:", StringComparison.Ordinal);
+            string destLoc = destIsRoute ? string.Empty : ExtractLocationIdFromSlotId(destSlotId);
+            bool sameLocation = !string.IsNullOrEmpty(fromLoc) && string.Equals(fromLoc, destLoc, StringComparison.Ordinal);
+
+            if (!sameLocation)
+            {
+                if (!string.IsNullOrEmpty(fromLoc))
+                {
+                    if (facts.SelfHasContract)
+                    {
+                        if (!HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, fromLoc, inf.InfluenceId, facts))
+                            score -= EvaluateLocationHarvestValue(view, fromLoc, remainingHarvestRounds, valueProfile, round, selfPlayerId) * ft.MoveOwnFromHarvestLossRatio;
+                    }
+                    else if (facts.SelfContractProspectWeight > 0.0)
+                    {
+                        if (!HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, fromLoc, inf.InfluenceId, facts) &&
+                            !HasOtherCompanyMarkerAtLocation(view, fromLoc, inf.InfluenceId))
+                        {
+                            score -= EvaluateLocationHarvestValue(view, fromLoc, remainingHarvestRounds, valueProfile, round, selfPlayerId) * facts.SelfContractProspectWeight * ft.CompanyMoveProspectFromLossScale;
+                        }
+                    }
+
+                    for (int i = 0; i < facts.OpponentContractHolders.Count; i++)
+                    {
+                        int oppPid = facts.OpponentContractHolders[i];
+                        if (!HasPlayerExistingNormalAccessToLocation(view, oppPid, fromLoc, inf.InfluenceId, facts))
+                            score += EvaluateLocationHarvestValue(view, fromLoc, remainingHarvestRounds, valueProfile, round, oppPid) * harmScale;
+                    }
+                }
+
+                if (destIsRoute)
+                {
+                    if (facts.ContractHolders.Count == 0)
+                        score -= Math.Max(0.0, ft.CompanyEarlyRoutePenalty);
+                }
+                else if (!string.IsNullOrEmpty(destLoc))
+                {
+                    if (facts.SelfHasContract)
+                    {
+                        if (!HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, destLoc, inf.InfluenceId, facts))
+                            score += EvaluateLocationHarvestValue(view, destLoc, remainingHarvestRounds, valueProfile, round, selfPlayerId);
+                    }
+                    else if (facts.SelfContractProspectWeight > 0.0)
+                    {
+                        if (!HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, destLoc, inf.InfluenceId, facts) &&
+                            !HasOtherCompanyMarkerAtLocation(view, destLoc, inf.InfluenceId))
+                        {
+                            int futureHarvestRounds = Math.Max(0, remainingHarvestRounds - 1);
+                            if (futureHarvestRounds > 0)
+                                score += EvaluateLocationHarvestValue(view, destLoc, futureHarvestRounds, valueProfile, round, selfPlayerId) * facts.SelfContractProspectWeight * ft.CompanyProspectHarvestScale;
+                        }
+                    }
+
+                    for (int i = 0; i < facts.OpponentContractHolders.Count; i++)
+                    {
+                        int oppPid = facts.OpponentContractHolders[i];
+                        if (!HasPlayerExistingNormalAccessToLocation(view, oppPid, destLoc, inf.InfluenceId, facts))
+                            score -= EvaluateLocationHarvestValue(view, destLoc, remainingHarvestRounds, valueProfile, round, oppPid) * harmScale;
+                    }
+                }
+            }
+
+            var fromRegion = ResolveRegionForInfluence(inf);
+            var toRegion = ResolveRegionForSlot(destSlotId);
+            if (fromRegion?.RegionId != toRegion?.RegionId)
+            {
+                if (fromRegion != null)
+                {
+                    score += EvaluateCompanyRegionControlDelta(
+                        view, fromRegion, selfPlayerId, deltaCompany: -1, facts, valueProfile, round, regionSnapshots,
+                        allowProspectSetup: !string.IsNullOrEmpty(fromLoc));
+                }
+                if (toRegion != null)
+                {
+                    score += EvaluateCompanyRegionControlDelta(
+                        view, toRegion, selfPlayerId, deltaCompany: +1, facts, valueProfile, round, regionSnapshots,
+                        allowProspectSetup: !destIsRoute);
+                }
+            }
+            return score;
+        }
+
+        private double EvaluateCompanyInfluenceRemovalValue(
+            GameStateView view,
+            int selfPlayerId,
+            InfluencePlacementView targetInf,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
+        {
+            if (targetInf == null) return 0.0;
+            var ft = FT(valueProfile);
+            var facts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, selfPlayerId, ft);
+            if (facts.ContractHolders.Count == 0)
+            {
+                // 无人持有终身安保合约时，移除岩蹄标记无实质对手破坏收益，避免误抢真对手拆子机会
+                return facts.SelfContractProspectWeight > 0.0
+                    ? -Math.Max(0.0, ft.CompanyRemoveUnownedProspectPenalty) * facts.SelfContractProspectWeight
+                    : -Math.Max(0.0, ft.CompanyRemoveUnownedBasePenalty);
+            }
+
+            double harmScale = Math.Max(0.0, valueProfile?.Profile?.OpponentHarmWeight ?? ft.OpponentHarmWeight);
+            var region = ResolveRegionForInfluence(targetInf);
+            double val = region != null
+                ? EvaluateCompanyRegionControlDelta(view, region, selfPlayerId, deltaCompany: -1, facts, valueProfile, round, regionSnapshots, allowProspectSetup: false)
+                : 0.0;
+
+            if (!string.IsNullOrEmpty(targetInf.LocationId))
+            {
+                if (facts.SelfHasContract &&
+                    !HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, targetInf.LocationId, targetInf.InfluenceId, facts))
+                {
+                    val -= EvaluateLocationHarvestValue(view, targetInf.LocationId, remainingHarvestRounds, valueProfile, round) * ft.RemoveOwnHarvestLossRatio;
+                }
+
+                double locRes = EvaluateLocationResourceValue(view, targetInf.LocationId, valueProfile, round);
+                for (int i = 0; i < facts.OpponentContractHolders.Count; i++)
+                {
+                    int oppPid = facts.OpponentContractHolders[i];
+                    if (!HasPlayerExistingNormalAccessToLocation(view, oppPid, targetInf.LocationId, targetInf.InfluenceId, facts))
+                    {
+                        val += ft.RemoveOppBaseBonus * ft.CompanyRemoveOppBaseScale + locRes * ft.RemoveOppLocResourceScale * harmScale;
+                    }
+                }
+            }
+
+            if (facts.SelfHasContract && facts.OpponentContractHolders.Count == 0)
+            {
+                val -= ft.RemoveOwnDuplicatePenalty;
+            }
+            return val;
+        }
+
+        private double EvaluateCompanyInfluenceReplaceValue(
+            GameStateView view,
+            int selfPlayerId,
+            InfluencePlacementView targetInf,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots = null)
+        {
+            if (targetInf == null) return 0.0;
+            var ft = FT(valueProfile);
+            var facts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, selfPlayerId, ft);
+            double harmScale = Math.Max(0.0, valueProfile?.Profile?.OpponentHarmWeight ?? ft.OpponentHarmWeight);
+
+            double placeHarvest;
+            if (!string.IsNullOrEmpty(targetInf.LocationId) &&
+                facts.SelfHasContract &&
+                !HasPlayerExistingNormalAccessToLocation(view, selfPlayerId, targetInf.LocationId, targetInf.InfluenceId, facts))
+            {
+                // 己方已持约且靠该岩蹄标记即可正常采集，替换为己方子仅保底采集权（并解锁额外采集）
+                placeHarvest = ft.CompanyReplaceSelfOwnedRetentionBonus;
+            }
+            else
+            {
+                placeHarvest = EvaluateSlotHarvestOrRouteValue(view, selfPlayerId, targetInf.SlotId, remainingHarvestRounds, valueProfile, round);
+            }
+
+            double oppLossHarvest = 0.0;
+            if (!string.IsNullOrEmpty(targetInf.LocationId) && facts.OpponentContractHolders.Count > 0)
+            {
+                double locHarvest = EvaluateLocationHarvestValue(view, targetInf.LocationId, remainingHarvestRounds, valueProfile, round);
+                for (int i = 0; i < facts.OpponentContractHolders.Count; i++)
+                {
+                    int oppPid = facts.OpponentContractHolders[i];
+                    if (!HasPlayerExistingNormalAccessToLocation(view, oppPid, targetInf.LocationId, targetInf.InfluenceId, facts))
+                    {
+                        oppLossHarvest += locHarvest * ft.ReplaceOppHarvestBonusRatio * harmScale;
+                    }
+                }
+            }
+
+            var region = ResolveRegionForInfluence(targetInf);
+            double regionSwing = region != null
+                ? EvaluateCompanyRegionControlDelta(view, region, selfPlayerId, deltaCompany: -1, facts, valueProfile, round, regionSnapshots, allowProspectSetup: false, extraSelfDelta: +1)
+                : 0.0;
+            double tempoBonus = facts.OpponentContractHolders.Count > 0 ? ft.ReplaceTempoFlatBonus * ft.CompanyReplaceOppTempoScale : 0.0;
+            return placeHarvest + oppLossHarvest + regionSwing + tempoBonus;
+        }
+
         private double EvaluateInfluenceMoveValue(
             GameStateView view,
             int selfPlayerId,
@@ -294,6 +822,9 @@ namespace YC.AI.Tactical
             var inf = view.Map?.Influences?.FirstOrDefault(i => i.InfluenceId == influenceId || i.SlotId == influenceId);
             if (inf == null)
                 return EvaluateSlotPlacementValue(view, selfPlayerId, destSlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+
+            if (EffectSpecValuationAnalyzer.IsCompanyInfluence(inf))
+                return EvaluateCompanyInfluenceMoveValue(view, selfPlayerId, inf, destSlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
             var fromRegion = ResolveRegionForInfluence(inf);
             var toRegion = ResolveRegionForSlot(destSlotId);
@@ -341,6 +872,9 @@ namespace YC.AI.Tactical
             if (targetInf == null)
                 return EvaluateSlotPlacementValue(view, selfPlayerId, slotOrInfluenceId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
+            if (EffectSpecValuationAnalyzer.IsCompanyInfluence(targetInf))
+                return EvaluateCompanyInfluenceReplaceValue(view, selfPlayerId, targetInf, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+
             var ft = FT(valueProfile);
             if (targetInf.PlayerId == selfPlayerId)
             {
@@ -369,11 +903,75 @@ namespace YC.AI.Tactical
             if (string.IsNullOrEmpty(slotId)) return 0.0;
             double score = EvaluateSlotHarvestOrRouteValue(view, playerId, slotId, remainingHarvestRounds, valueProfile, round);
             var region = ResolveRegionForSlot(slotId);
-            if (region != null)
+            double regionDelta = region != null
+                ? EvaluateShallowRegionControlDelta(view, region, playerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots)
+                : 0.0;
+
+            // 资源点落子若正处于对手城市（或己方红区推进路径）的 1 跳必经高风险碾压位，按预期存活折损折扣收益
+            if (slotId.StartsWith("location:", StringComparison.Ordinal) && remainingHarvestRounds >= 2)
             {
-                score += EvaluateShallowRegionControlDelta(view, region, playerId, selfDelta: +1, oppPlayerId: -1, oppDelta: 0, valueProfile, round, regionSnapshots);
+                string locId = ExtractLocationIdFromSlotId(slotId);
+                if (!string.IsNullOrEmpty(locId))
+                {
+                    double trampleRisk = ComputeLocationPlacementTrampleDiscount(view, playerId, locId, round, valueProfile);
+                    if (trampleRisk > 1e-6)
+                    {
+                        if (score > 0.0) score *= (1.0 - trampleRisk);
+                        if (regionDelta > 0.0) regionDelta *= (1.0 - trampleRisk * 0.55);
+                    }
+                }
             }
-            return score;
+
+            return score + regionDelta;
+        }
+
+        private double ComputeLocationPlacementTrampleDiscount(
+            GameStateView view,
+            int playerId,
+            string locationId,
+            int round,
+            ValueProfileService valueProfile)
+        {
+            if (view?.Players == null || string.IsNullOrEmpty(locationId)) return 0.0;
+            int locRedDist = GetDistanceToRedZone(locationId);
+            bool locHasPure = view.Map?.ResourceTokens?.Any(t =>
+                t != null && string.Equals(t.LocationId, locationId, StringComparison.Ordinal) && t.ResourceType == ResourceType.PureOriginium) == true;
+            double maxRisk = 0.0;
+            var ft = FT(valueProfile);
+
+            for (int i = 0; i < view.Players.Count; i++)
+            {
+                var p = view.Players[i];
+                if (p == null || string.IsNullOrEmpty(p.CityLocationId) || string.Equals(p.CityLocationId, locationId, StringComparison.Ordinal))
+                    continue;
+                if (GetHopDistance(p.CityLocationId, locationId) != 1)
+                    continue;
+
+                int cityRedDist = GetDistanceToRedZone(p.CityLocationId);
+                bool advancesToRed = locRedDist < cityRedDist;
+                if (p.PlayerId == playerId)
+                {
+                    if (round <= 3 && advancesToRed && (valueProfile?.Profile?.RedZoneApproachPotential ?? 0.0) > ft.ExploreRedPathMinApproach)
+                    {
+                        if (0.28 > maxRisk) maxRisk = 0.28;
+                    }
+                }
+                else
+                {
+                    bool oppCityHasPure = view.Map?.ResourceTokens?.Any(t =>
+                        t != null && string.Equals(t.LocationId, p.CityLocationId, StringComparison.Ordinal) && t.ResourceType == ResourceType.PureOriginium) == true;
+                    if (locHasPure && !oppCityHasPure)
+                    {
+                        if (0.35 > maxRisk) maxRisk = 0.35;
+                    }
+                    else if (round <= 5 && advancesToRed)
+                    {
+                        if (0.32 > maxRisk) maxRisk = 0.32;
+                    }
+                }
+            }
+
+            return maxRisk;
         }
 
         private double EvaluateSlotHarvestOrRouteValue(
@@ -398,7 +996,7 @@ namespace YC.AI.Tactical
                     // 因此若己方移动城市已驻扎该点，或己方在该点已有影响力，新增落子的边际采集增量为 0（区控净收益在外部单独计入）。
                     var self = view.Players?.FirstOrDefault(p => p.PlayerId == playerId);
                     bool hasOwnCityHere = self != null && self.CityLocationId == locationId;
-                    int ownCubesHere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && i.LocationId == locationId) ?? 0;
+                    int ownCubesHere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && !EffectSpecValuationAnalyzer.IsCompanyInfluence(i) && i.LocationId == locationId) ?? 0;
                     if (hasOwnCityHere)
                     {
                         score -= ft.SlotOwnCityFootPenalty;
@@ -409,7 +1007,7 @@ namespace YC.AI.Tactical
                     }
                     else
                     {
-                        score += EvaluateLocationHarvestValue(view, locationId, remainingHarvestRounds, valueProfile, round);
+                        score += EvaluateLocationHarvestValue(view, locationId, remainingHarvestRounds, valueProfile, round, playerId);
                     }
                 }
             }
@@ -419,7 +1017,17 @@ namespace YC.AI.Tactical
                 if (parts.Length >= 2)
                 {
                     string routeId = parts[1];
-                    score += EvaluateRouteControlValue(view, playerId, routeId, remainingHarvestRounds, valueProfile);
+                    var snap = GetOrBuildRouteTrafficSnapshot(view, valueProfile);
+                    int ownCubesOnRoute = GetOwnRouteCubeCount(snap, playerId, routeId);
+                    if (ownCubesOnRoute > 0)
+                    {
+                        // 规则：同一航道放第 2 枚己方影响力不增加免路费或收租能力（仅提供外部区控增量），杜绝双份航道流量虚高
+                        score -= ft.SlotDuplicateOwnPenalty * 0.55;
+                    }
+                    else
+                    {
+                        score += EvaluateRouteControlValue(view, playerId, routeId, remainingHarvestRounds, valueProfile, round);
+                    }
                 }
             }
 
@@ -439,12 +1047,17 @@ namespace YC.AI.Tactical
             {
                 bool hasCityThere = view.Players?.Any(p => p != null && p.PlayerId == playerId && p.CityLocationId == existing.LocationId) == true;
                 if (hasCityThere) return 0.0;
-                int cubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && i.LocationId == existing.LocationId) ?? 0;
-                double fullHarvest = EvaluateLocationHarvestValue(view, existing.LocationId, remainingHarvestRounds, valueProfile, round);
+                int cubesThere = view.Map?.Influences?.Count(i => i != null && i.PlayerId == playerId && !EffectSpecValuationAnalyzer.IsCompanyInfluence(i) && i.LocationId == existing.LocationId) ?? 0;
+                double fullHarvest = EvaluateLocationHarvestValue(view, existing.LocationId, remainingHarvestRounds, valueProfile, round, playerId);
                 return cubesThere > 1 ? fullHarvest * FT(valueProfile).DuplicateCubeHarvestRetention : fullHarvest;
             }
             if (!string.IsNullOrEmpty(existing.RouteId))
-                return EvaluateRouteControlValue(view, playerId, existing.RouteId, remainingHarvestRounds, valueProfile);
+            {
+                var snap = GetOrBuildRouteTrafficSnapshot(view, valueProfile);
+                int cubesOnRoute = GetOwnRouteCubeCount(snap, playerId, existing.RouteId);
+                double fullRoute = EvaluateRouteControlValue(view, playerId, existing.RouteId, remainingHarvestRounds, valueProfile, round);
+                return cubesOnRoute > 1 ? fullRoute * FT(valueProfile).DuplicateCubeHarvestRetention : fullRoute;
+            }
             return 0.0;
         }
 
@@ -459,6 +1072,9 @@ namespace YC.AI.Tactical
         {
             var targetInf = view.Map?.Influences?.FirstOrDefault(i => i.InfluenceId == slotOrInfluenceId || i.SlotId == slotOrInfluenceId);
             if (targetInf == null) return 0.0;
+
+            if (EffectSpecValuationAnalyzer.IsCompanyInfluence(targetInf))
+                return EvaluateCompanyInfluenceRemovalValue(view, selfPlayerId, targetInf, remainingHarvestRounds, valueProfile, round, regionSnapshots);
 
             var region = ResolveRegionForInfluence(targetInf);
 
@@ -497,7 +1113,11 @@ namespace YC.AI.Tactical
             }
             else if (!string.IsNullOrEmpty(targetInf.RouteId))
             {
-                val += EvaluateRouteControlValue(view, selfPlayerId, targetInf.RouteId, remainingHarvestRounds, valueProfile) * ft.RemoveOppRouteScale;
+                int targetOwner = targetInf.PlayerId > 0 ? targetInf.PlayerId : selfPlayerId;
+                var snap = GetOrBuildRouteTrafficSnapshot(view, valueProfile);
+                int oppRouteCubes = GetOwnRouteCubeCount(snap, targetOwner, targetInf.RouteId);
+                double routeAnchor = oppRouteCubes > 1 ? ft.RemoveOppDuplicateAnchorScale : 1.0;
+                val += EvaluateRouteControlValue(view, targetOwner, targetInf.RouteId, remainingHarvestRounds, valueProfile, round) * ft.RemoveOppRouteScale * routeAnchor;
             }
 
             if (region != null)
@@ -575,8 +1195,40 @@ namespace YC.AI.Tactical
             int playerId,
             string myCity)
         {
-            string key = $"{view?.GameId ?? string.Empty}|{view?.StateRevision ?? -1}|{playerId}|{myCity}|{view?.Map?.Influences?.Count ?? 0}";
-            if (!string.IsNullOrEmpty(view?.GameId))
+            ulong stateHash = 14695981039346656037UL;
+            unchecked
+            {
+                void MixStr(string s)
+                {
+                    stateHash = (stateHash ^ 0xFFUL) * 1099511628211UL;
+                    if (string.IsNullOrEmpty(s)) return;
+                    for (int i = 0; i < s.Length; i++) stateHash = (stateHash ^ s[i]) * 1099511628211UL;
+                }
+                if (view?.Players != null)
+                {
+                    for (int i = 0; i < view.Players.Count; i++)
+                    {
+                        var p = view.Players[i];
+                        if (p != null && p.PlayerId != playerId && !string.IsNullOrEmpty(p.CityLocationId))
+                            MixStr(p.CityLocationId);
+                    }
+                }
+                if (view?.Map?.Influences != null)
+                {
+                    for (int i = 0; i < view.Map.Influences.Count; i++)
+                    {
+                        var inf = view.Map.Influences[i];
+                        if (inf != null && inf.PlayerId == playerId &&
+                            !string.IsNullOrEmpty(inf.LocationId) &&
+                            !string.Equals(inf.OwnerSubject?.SubjectType, "company", StringComparison.Ordinal))
+                        {
+                            MixStr(inf.LocationId);
+                        }
+                    }
+                }
+            }
+            string key = $"{view?.GameId ?? string.Empty}|{view?.ContentPackHash ?? string.Empty}|{view?.StateRevision ?? -1}|{playerId}|{myCity}|{stateHash:x16}";
+            if (!string.IsNullOrEmpty(view?.GameId) && (view?.StateRevision ?? 0) > 0)
             {
                 lock (exploreBfsCacheLock)
                 {
@@ -871,15 +1523,41 @@ namespace YC.AI.Tactical
             string locationId,
             int remainingHarvestRounds,
             ValueProfileService valueProfile,
-            int round)
+            int round,
+            int playerId = -1)
         {
             if (string.IsNullOrEmpty(locationId) || remainingHarvestRounds <= 0) return 0.0;
             var ft = FT(valueProfile);
             double resourceVal = EvaluateLocationResourceValue(view, locationId, valueProfile, round);
+            if (resourceVal <= 1e-6) return 0.0;
             bool isRed = redZoneDistances.TryGetValue(locationId, out int d) && d == 0;
             double zoneMult = isRed ? ft.RedZoneLocationHarvestMult : ft.OuterZoneLocationHarvestMult;
             double harvestFactor = Math.Min(ft.HarvestHorizonCap, ft.HarvestBaseOffset + remainingHarvestRounds * ft.HarvestPerRoundSlope);
-            return resourceVal * zoneMult * ft.HarvestSlotScale * harvestFactor * valueProfile.Profile.HarvestSpatialScale;
+            double tollEfficiency = 1.0;
+            if (playerId > 0 && view != null)
+            {
+                var snap = GetOrBuildRouteTrafficSnapshot(view, valueProfile);
+                if (snap.PlayerCityById.TryGetValue(playerId, out string selfCity) &&
+                    !string.IsNullOrEmpty(selfCity) &&
+                    !string.Equals(selfCity, locationId, StringComparison.Ordinal) &&
+                    snap.MinTollFromCity.TryGetValue(playerId, out var distMap) &&
+                    distMap.TryGetValue(locationId, out int minToll) &&
+                    minToll < 999)
+                {
+                    if (minToll == 0)
+                    {
+                        tollEfficiency = Math.Max(1.0, ft.LocationFreeRouteHarvestBonus);
+                    }
+                    else
+                    {
+                        double goldUnitNow = valueProfile != null ? valueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, round) : 1.0;
+                        double avgGoldUnit = 0.5 * goldUnitNow + 0.5 * 0.8;
+                        double estTollCost = minToll * avgGoldUnit * Math.Max(0.05, ft.LocationEstTollCostDiscount);
+                        tollEfficiency = Math.Max(0.20, Math.Min(1.0, (resourceVal - estTollCost) / Math.Max(1.0, resourceVal)));
+                    }
+                }
+            }
+            return resourceVal * tollEfficiency * zoneMult * ft.HarvestSlotScale * harvestFactor * valueProfile.Profile.HarvestSpatialScale;
         }
 
         private double EvaluateLocationResourceValue(
@@ -1130,6 +1808,11 @@ namespace YC.AI.Tactical
             if (region == null) return 0.0;
             var counts = ComputeRegionEffectiveCounts(view, region, selfPlayerId, regionSnapshots, out int effScoreVal, out bool snapTieWin, out int selfTieScoreDelta);
             bool winsTie = snapTieWin || (regionSnapshots != null && regionSnapshots.TryGetValue(region.RegionId, out var rs) && rs.TieClaimPlayerIds.Contains(selfPlayerId));
+            int totalBefore = 0;
+            foreach (var kv in counts)
+            {
+                if (kv.Key > 0 && kv.Value > 0) totalBefore += kv.Value;
+            }
             double before = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta);
 
             if (selfDelta != 0)
@@ -1144,7 +1827,18 @@ namespace YC.AI.Tactical
             }
 
             double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScoreVal, round, valueProfile, winsTie, selfTieScoreDelta);
-            return after - before;
+            double delta = after - before;
+
+            // R1–R3 红区未开放前，空无一人的高红区占比区块（如 E/F）终局高度动荡（后续大量城市+影响力涌入），
+            // 对盲占空红区区块的早期区控增幅做温和波动折价，防止 R1 为抢空区而把影响力扔到零即时收益死航道
+            if (round <= 3 && delta > 0.0 && totalBefore == 0 && selfDelta > 0 && oppDelta == 0 &&
+                regionRedZoneRatio.TryGetValue(region.RegionId, out double redRatio) && redRatio >= 0.5)
+            {
+                double earlyClosedScale = round == 1 ? 0.55 : round == 2 ? 0.70 : 0.85;
+                delta *= earlyClosedScale;
+            }
+
+            return delta;
         }
 
         private double EvaluateCityMoveRegionControlDelta(
@@ -1179,17 +1873,35 @@ namespace YC.AI.Tactical
                 }
             }
 
-            // 规则：驶入 destinationId 会清除该地块上所有现存影响力（含己方与对手）
+            // 规则：驶入 destinationId 会清除该地块上所有现存影响力（含己方、对手与岩蹄安保公司标记）
             int ownOnDest = 0;
+            int companyOnDest = 0;
             var oppOnDest = new Dictionary<int, int>();
             if (view.Map?.Influences != null && !string.IsNullOrEmpty(destinationId))
             {
                 foreach (var inf in view.Map.Influences)
                 {
-                    if (inf == null || inf.LocationId != destinationId || inf.PlayerId <= 0) continue;
+                    if (inf == null || inf.LocationId != destinationId) continue;
+                    if (EffectSpecValuationAnalyzer.IsCompanyInfluence(inf))
+                    {
+                        companyOnDest++;
+                        continue;
+                    }
+                    if (inf.PlayerId <= 0) continue;
                     if (inf.PlayerId == selfPlayerId) ownOnDest++;
                     else oppOnDest[inf.PlayerId] = oppOnDest.TryGetValue(inf.PlayerId, out int c) ? c + 1 : 1;
                 }
+            }
+
+            EffectSpecValuationAnalyzer.CompanyInfluenceBoardFacts companyFacts = companyOnDest > 0
+                ? EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, selfPlayerId, FT(valueProfile))
+                : null;
+            int companyContribLoss = 0;
+            if (companyOnDest > 0 && destRegion != null && companyFacts != null && companyFacts.ContractHolders.Count > 0)
+            {
+                int c0 = CountCompanyMarkersInRegion(view, destRegion.RegionId);
+                int c1 = Math.Max(0, c0 - companyOnDest);
+                companyContribLoss = (c0 / 2) - (c1 / 2);
             }
 
             if (curRegion != null && destRegion != null && curRegion.RegionId == destRegion.RegionId)
@@ -1203,6 +1915,15 @@ namespace YC.AI.Tactical
                 {
                     int oc = counts.TryGetValue(kv.Key, out int v) ? v : 0;
                     counts[kv.Key] = Math.Max(0, oc - kv.Value);
+                }
+                if (companyContribLoss > 0 && companyFacts != null)
+                {
+                    foreach (int holderPid in companyFacts.ContractHolders)
+                    {
+                        if (holderPid <= 0) continue;
+                        int hc = counts.TryGetValue(holderPid, out int v) ? v : 0;
+                        counts[holderPid] = Math.Max(0, hc - companyContribLoss);
+                    }
                 }
                 double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScore, round, valueProfile, winsTie, selfTieScoreDelta);
                 return after - before;
@@ -1225,39 +1946,630 @@ namespace YC.AI.Tactical
                     int oc = counts.TryGetValue(kv.Key, out int v) ? v : 0;
                     counts[kv.Key] = Math.Max(0, oc - kv.Value);
                 }
+                if (companyContribLoss > 0 && companyFacts != null)
+                {
+                    foreach (int holderPid in companyFacts.ContractHolders)
+                    {
+                        if (holderPid <= 0) continue;
+                        int hc = counts.TryGetValue(holderPid, out int v) ? v : 0;
+                        counts[holderPid] = Math.Max(0, hc - companyContribLoss);
+                    }
+                }
                 double after = EvaluateRegionControlExpectedValue(counts, selfPlayerId, effScore, round, valueProfile, winsTie, selfTieScoreDelta);
                 totalDelta += after - before;
             }
             return totalDelta;
         }
 
-        private double EvaluateRouteControlValue(GameStateView view, int playerId, string routeId, int remainingHarvestRounds, ValueProfileService valueProfile = null)
+        private static ulong ComputeRouteTrafficStateHash(GameStateView view)
         {
-            if (string.IsNullOrEmpty(routeId) || remainingHarvestRounds <= 0) return 0.0;
-            var ft = FT(valueProfile);
-            try
+            unchecked
             {
-                var route = mapQuery.GetRoute(routeId);
-                double traffic = ft.RouteBaseTrafficWeight;
-                if (view.Players != null)
+                ulong h = 14695981039346656037UL;
+                void MixInt(int v)
                 {
-                    foreach (var p in view.Players)
+                    h ^= (uint)v;
+                    h *= 1099511628211UL;
+                }
+                void MixStr(string s)
+                {
+                    if (string.IsNullOrEmpty(s)) { MixInt(0); return; }
+                    for (int i = 0; i < s.Length; i++)
                     {
-                        if (string.IsNullOrEmpty(p.CityLocationId)) continue;
-                        if (p.CityLocationId == route.FromLocationId || p.CityLocationId == route.ToLocationId ||
-                            (route.CoveredLocationIds != null && route.CoveredLocationIds.Contains(p.CityLocationId)))
+                        h ^= s[i];
+                        h *= 1099511628211UL;
+                    }
+                }
+
+                MixInt(view?.Round ?? 0);
+                if (view?.Players != null)
+                {
+                    MixInt(view.Players.Count);
+                    for (int i = 0; i < view.Players.Count; i++)
+                    {
+                        var p = view.Players[i];
+                        if (p == null) continue;
+                        MixInt(p.PlayerId);
+                        MixStr(p.CityLocationId);
+                    }
+                }
+                if (view?.Map?.Influences != null)
+                {
+                    MixInt(view.Map.Influences.Count);
+                    for (int i = 0; i < view.Map.Influences.Count; i++)
+                    {
+                        var inf = view.Map.Influences[i];
+                        if (inf == null) continue;
+                        MixInt(inf.PlayerId);
+                        MixStr(inf.OwnerSubject?.SubjectType);
+                        MixStr(inf.OwnerSubject?.InstanceId);
+                        MixStr(inf.OwnerSubject?.DefinitionId);
+                        MixStr(inf.SlotId);
+                        MixStr(inf.RouteId);
+                        MixStr(inf.LocationId);
+                    }
+                }
+                if (view?.CompanyControl != null)
+                {
+                    MixInt(view.CompanyControl.Count);
+                    for (int i = 0; i < view.CompanyControl.Count; i++)
+                    {
+                        var cc = view.CompanyControl[i];
+                        if (cc != null) MixInt(cc.PlayerId);
+                    }
+                }
+                if (view?.ItemZones?.Items != null)
+                {
+                    for (int i = 0; i < view.ItemZones.Items.Count; i++)
+                    {
+                        var it = view.ItemZones.Items[i];
+                        if (it != null && string.Equals(it.DefinitionId, CompanyInfluenceRules.ContractDefinitionId, StringComparison.Ordinal))
+                            MixStr(it.ZoneId);
+                    }
+                }
+                if (view?.Map?.ResourceTokens != null)
+                {
+                    MixInt(view.Map.ResourceTokens.Count);
+                    for (int i = 0; i < view.Map.ResourceTokens.Count; i++)
+                    {
+                        var tok = view.Map.ResourceTokens[i];
+                        if (tok == null) continue;
+                        MixStr(tok.LocationId);
+                        MixInt((int)tok.ResourceType);
+                        MixInt(tok.Amount);
+                    }
+                }
+                if (view?.Map?.RoadRouteIds != null)
+                {
+                    MixInt(view.Map.RoadRouteIds.Count);
+                    for (int i = 0; i < view.Map.RoadRouteIds.Count; i++)
+                        MixStr(view.Map.RoadRouteIds[i]);
+                }
+                return h;
+            }
+        }
+
+        private string ResolveInfluenceRouteId(InfluencePlacementView inf)
+        {
+            if (inf == null) return string.Empty;
+            if (!string.IsNullOrEmpty(inf.RouteId)) return inf.RouteId;
+            if (!string.IsNullOrEmpty(inf.SlotId) && inf.SlotId.StartsWith("route:", StringComparison.Ordinal))
+            {
+                var parts = inf.SlotId.Split(':');
+                if (parts.Length >= 2) return parts[1];
+            }
+            return string.Empty;
+        }
+
+        private Dictionary<string, int> ComputeMinTollFromSource(
+            string sourceLocId,
+            HashSet<string> roads,
+            HashSet<string> freeRoutesForPlayer,
+            string forcePaidRouteId = null)
+        {
+            var dist = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (string.IsNullOrEmpty(sourceLocId) || mapQuery?.Map?.Routes == null) return dist;
+            dist[sourceLocId] = 0;
+
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            while (true)
+            {
+                string cur = null;
+                int curDist = int.MaxValue;
+                foreach (var kv in dist)
+                {
+                    if (!visited.Contains(kv.Key) && kv.Value < curDist)
+                    {
+                        curDist = kv.Value;
+                        cur = kv.Key;
+                    }
+                }
+                if (cur == null) break;
+                visited.Add(cur);
+
+                foreach (var kvRoute in routeCoveredLocations)
+                {
+                    var locs = kvRoute.Value;
+                    if (locs == null || locs.Count < 2 || !locs.Contains(cur)) continue;
+                    string rId = kvRoute.Key;
+                    bool isForcedPaid = !string.IsNullOrEmpty(forcePaidRouteId) && string.Equals(rId, forcePaidRouteId, StringComparison.Ordinal);
+                    bool isFree = !isForcedPaid && (roads.Contains(rId) || (freeRoutesForPlayer != null && freeRoutesForPlayer.Contains(rId)));
+                    int edgeCost = isFree ? 0 : RouteTollService.RouteCostGoldVoucher;
+                    int nextDist = curDist + edgeCost;
+                    for (int i = 0; i < locs.Count; i++)
+                    {
+                        string nb = locs[i];
+                        if (string.Equals(nb, cur, StringComparison.Ordinal)) continue;
+                        if (!dist.TryGetValue(nb, out int oldDist) || nextDist < oldDist)
                         {
-                            // 己方城市旁（省路费）或对手城市旁（收过路费）
-                            traffic += p.PlayerId == playerId ? ft.RouteOwnCityTrafficWeight : ft.RouteOppCityTrafficWeight;
+                            dist[nb] = nextDist;
                         }
                     }
                 }
-                return traffic * Math.Min(ft.RouteHorizonCap, ft.RouteHorizonOffset + remainingHarvestRounds * ft.RouteHorizonSlope);
+            }
+            return dist;
+        }
+
+        private RouteTrafficSnapshot GetOrBuildRouteTrafficSnapshot(GameStateView view, ValueProfileService valueProfile)
+        {
+            string gameId = view?.GameId ?? string.Empty;
+            int rev = view?.StateRevision ?? -1;
+            ulong hash = ComputeRouteTrafficStateHash(view);
+            lock (routeTrafficCacheLock)
+            {
+                if (cachedRouteTrafficSnapshot != null &&
+                    cachedRouteTrafficHash == hash &&
+                    cachedRouteTrafficRev == rev &&
+                    string.Equals(cachedRouteTrafficGameId, gameId, StringComparison.Ordinal))
+                {
+                    return cachedRouteTrafficSnapshot;
+                }
+            }
+
+            var roads = new HashSet<string>(view?.Map?.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
+            var revealed = new HashSet<string>(StringComparer.Ordinal);
+            if (view?.Map?.ResourceTokens != null)
+            {
+                for (int i = 0; i < view.Map.ResourceTokens.Count; i++)
+                {
+                    var tok = view.Map.ResourceTokens[i];
+                    if (tok != null && tok.Amount > 0 && !string.IsNullOrEmpty(tok.LocationId))
+                        revealed.Add(tok.LocationId);
+                }
+            }
+
+            var routeOwners = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+            var routeOwnerCounts = new Dictionary<string, Dictionary<int, int>>(StringComparer.Ordinal);
+            var playerFreeRoutes = new Dictionary<int, HashSet<string>>();
+            var playerCityById = new Dictionary<int, string>();
+            var playerRemoteMines = new Dictionary<int, HashSet<string>>();
+
+            if (view?.Players != null)
+            {
+                for (int i = 0; i < view.Players.Count; i++)
+                {
+                    var p = view.Players[i];
+                    if (p == null || p.PlayerId <= 0) continue;
+                    playerCityById[p.PlayerId] = p.CityLocationId ?? string.Empty;
+                    playerFreeRoutes[p.PlayerId] = new HashSet<string>(StringComparer.Ordinal);
+                    playerRemoteMines[p.PlayerId] = new HashSet<string>(StringComparer.Ordinal);
+                }
+            }
+
+            EffectSpecValuationAnalyzer.CompanyInfluenceBoardFacts companyFacts = null;
+            if (view?.Map?.Influences != null)
+            {
+                bool hasAnyCompanyInf = false;
+                for (int i = 0; i < view.Map.Influences.Count; i++)
+                {
+                    var inf = view.Map.Influences[i];
+                    if (inf == null) continue;
+                    if (EffectSpecValuationAnalyzer.IsCompanyInfluence(inf))
+                    {
+                        hasAnyCompanyInf = true;
+                        continue;
+                    }
+                    if (inf.PlayerId <= 0) continue;
+
+                    string rId = ResolveInfluenceRouteId(inf);
+                    if (!string.IsNullOrEmpty(rId))
+                    {
+                        if (!routeOwners.TryGetValue(rId, out var owners))
+                            routeOwners[rId] = owners = new HashSet<int>();
+                        owners.Add(inf.PlayerId);
+
+                        if (!routeOwnerCounts.TryGetValue(rId, out var cntMap))
+                            routeOwnerCounts[rId] = cntMap = new Dictionary<int, int>();
+                        cntMap[inf.PlayerId] = cntMap.TryGetValue(inf.PlayerId, out int c) ? c + 1 : 1;
+
+                        if (!playerFreeRoutes.TryGetValue(inf.PlayerId, out var fr))
+                            playerFreeRoutes[inf.PlayerId] = fr = new HashSet<string>(StringComparer.Ordinal);
+                        fr.Add(rId);
+                    }
+                    else if (!string.IsNullOrEmpty(inf.LocationId) && revealed.Contains(inf.LocationId))
+                    {
+                        playerCityById.TryGetValue(inf.PlayerId, out string cityLoc);
+                        if (!string.Equals(cityLoc, inf.LocationId, StringComparison.Ordinal))
+                        {
+                            if (!playerRemoteMines.TryGetValue(inf.PlayerId, out var mines))
+                                playerRemoteMines[inf.PlayerId] = mines = new HashSet<string>(StringComparer.Ordinal);
+                            mines.Add(inf.LocationId);
+                        }
+                    }
+                }
+
+                if (hasAnyCompanyInf)
+                {
+                    companyFacts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, -1, FT(valueProfile));
+                    if (companyFacts.ContractHolders.Count > 0)
+                    {
+                        for (int i = 0; i < view.Map.Influences.Count; i++)
+                        {
+                            var inf = view.Map.Influences[i];
+                            if (!EffectSpecValuationAnalyzer.IsCompanyInfluence(inf) || string.IsNullOrEmpty(inf.LocationId) || !revealed.Contains(inf.LocationId))
+                                continue;
+                            foreach (int holderPid in companyFacts.ContractHolders)
+                            {
+                                if (holderPid <= 0) continue;
+                                playerCityById.TryGetValue(holderPid, out string cityLoc);
+                                if (!string.Equals(cityLoc, inf.LocationId, StringComparison.Ordinal))
+                                {
+                                    if (!playerRemoteMines.TryGetValue(holderPid, out var mines))
+                                        playerRemoteMines[holderPid] = mines = new HashSet<string>(StringComparer.Ordinal);
+                                    mines.Add(inf.LocationId);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            var minTollFromCity = new Dictionary<int, Dictionary<string, int>>();
+            var minTollToMine = new Dictionary<int, Dictionary<string, Dictionary<string, int>>>();
+            foreach (var kv in playerCityById)
+            {
+                int pid = kv.Key;
+                string cityLoc = kv.Value;
+                if (string.IsNullOrEmpty(cityLoc)) continue;
+                playerFreeRoutes.TryGetValue(pid, out var fr);
+                minTollFromCity[pid] = ComputeMinTollFromSource(cityLoc, roads, fr);
+
+                if (playerRemoteMines.TryGetValue(pid, out var mines) && mines.Count > 0)
+                {
+                    var mineDists = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+                    foreach (string mineLoc in mines)
+                    {
+                        mineDists[mineLoc] = ComputeMinTollFromSource(mineLoc, roads, fr);
+                    }
+                    minTollToMine[pid] = mineDists;
+                }
+            }
+
+            var snap = new RouteTrafficSnapshot
+            {
+                Roads = roads,
+                RevealedLocations = revealed,
+                RouteOwners = routeOwners,
+                RouteOwnerCubeCounts = routeOwnerCounts,
+                PlayerCityById = playerCityById,
+                PlayerRemoteMines = playerRemoteMines,
+                MinTollFromCity = minTollFromCity,
+                MinTollToMine = minTollToMine
+            };
+
+            lock (routeTrafficCacheLock)
+            {
+                cachedRouteTrafficGameId = gameId;
+                cachedRouteTrafficRev = rev;
+                cachedRouteTrafficHash = hash;
+                cachedRouteTrafficSnapshot = snap;
+            }
+            return snap;
+        }
+
+        private static int GetOwnRouteCubeCount(RouteTrafficSnapshot snap, int playerId, string routeId)
+        {
+            if (snap == null || playerId <= 0 || string.IsNullOrEmpty(routeId)) return 0;
+            return snap.RouteOwnerCubeCounts.TryGetValue(routeId, out var cntMap) && cntMap.TryGetValue(playerId, out int cnt)
+                ? cnt
+                : 0;
+        }
+
+        private double EvaluateRouteControlValue(
+            GameStateView view,
+            int playerId,
+            string routeId,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile = null,
+            int round = 1)
+        {
+            if (string.IsNullOrEmpty(routeId) || remainingHarvestRounds <= 0 || view == null) return 0.0;
+            var ft = FT(valueProfile);
+            MapRouteDefinition route;
+            try
+            {
+                route = mapQuery.GetRoute(routeId);
             }
             catch (ArgumentException)
             {
                 return 0.0;
             }
+            if (route == null) return 0.0;
+
+            var snap = GetOrBuildRouteTrafficSnapshot(view, valueProfile);
+            if (snap.Roads.Contains(routeId)) return 0.0;
+
+            if (!routeCoveredLocations.TryGetValue(routeId, out var covered) || covered == null || covered.Count == 0)
+                return 0.0;
+
+            int effRound = round > 0 ? round : Math.Max(1, view.Round);
+            double goldUnit = valueProfile != null
+                ? valueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, effRound)
+                : 1.0;
+            double goldScale = Math.Max(0.15, Math.Min(2.0, goldUnit));
+            double horizon = Math.Min(ft.RouteHorizonCap, ft.RouteHorizonOffset + remainingHarvestRounds * ft.RouteHorizonSlope);
+            double futureHorizon = remainingHarvestRounds > 1
+                ? Math.Min(ft.RouteHorizonCap, ft.RouteHorizonOffset + (remainingHarvestRounds - 1) * ft.RouteHorizonSlope)
+                : 0.0;
+
+            int otherOwnersOnRoute = 0;
+            bool selfAlreadyOwnsRoute = false;
+            if (snap.RouteOwners.TryGetValue(routeId, out var owners))
+            {
+                foreach (int ownerPid in owners)
+                {
+                    if (ownerPid == playerId) selfAlreadyOwnsRoute = true;
+                    else if (ownerPid > 0) otherOwnersOnRoute++;
+                }
+            }
+
+            // 规则：若航道上已有其他玩家占槽，过路玩家可选择付给其他占槽者，收租期望按分流折扣
+            double tollShare = otherOwnersOnRoute == 0 ? 1.0 : 1.0 / (otherOwnersOnRoute + Math.Max(1.0, ft.RouteSharedOwnerDenomBias));
+            double slotFactor = route.InfluenceSlotCount <= 1 ? 1.10 : 0.92;
+            double baseTollUnit = Math.Max(1.8, 0.55 * ft.RouteOwnCityTrafficWeight + 0.45 * ft.RouteOppCityTrafficWeight);
+
+            // 统计航道端点当前可达性与揭露度（R1–R3 红区封闭期间，全端封闭或仅 1 端开放的航道无法产生真实通行）
+            int openCount = 0;
+            int revealedCount = 0;
+            bool anyCityTouchesRoute = false;
+            var oppCitySet = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var kvCity in snap.PlayerCityById)
+            {
+                if (kvCity.Key != playerId && !string.IsNullOrEmpty(kvCity.Value))
+                    oppCitySet.Add(kvCity.Value);
+            }
+
+            for (int i = 0; i < covered.Count; i++)
+            {
+                string locId = covered[i];
+                if (snap.RevealedLocations.Contains(locId)) revealedCount++;
+                bool closedRed = false;
+                try
+                {
+                    var locDef = mapQuery.GetLocation(locId);
+                    closedRed = locDef != null && locDef.IsRedZone && effRound < 4 && !snap.RevealedLocations.Contains(locId);
+                }
+                catch (ArgumentException) { }
+                if (!closedRed) openCount++;
+            }
+
+            foreach (var kvCity in snap.PlayerCityById)
+            {
+                if (!string.IsNullOrEmpty(kvCity.Value) && covered.Contains(kvCity.Value))
+                {
+                    anyCityTouchesRoute = true;
+                    break;
+                }
+            }
+
+            // A. 己方即时采集省费：该航道是否直接降低己方城市到已存在远端矿点的最短过路费
+            double ownActiveSaving = 0.0;
+            if (playerId > 0 &&
+                snap.PlayerCityById.TryGetValue(playerId, out string selfCity) &&
+                !string.IsNullOrEmpty(selfCity) &&
+                snap.PlayerRemoteMines.TryGetValue(playerId, out var selfMines) &&
+                selfMines.Count > 0 &&
+                snap.MinTollFromCity.TryGetValue(playerId, out var selfDistFromCity))
+            {
+                int savedMineCount = 0;
+                double bestOwnProfitRatio = 0.0;
+                Dictionary<string, int> selfDistWithoutRoute = null;
+                if (selfAlreadyOwnsRoute)
+                {
+                    var ownFree = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var kvOwners in snap.RouteOwners)
+                    {
+                        if (kvOwners.Value.Contains(playerId)) ownFree.Add(kvOwners.Key);
+                    }
+                    selfDistWithoutRoute = ComputeMinTollFromSource(selfCity, snap.Roads, ownFree, forcePaidRouteId: routeId);
+                }
+
+                snap.MinTollToMine.TryGetValue(playerId, out var selfMineDists);
+                foreach (string mineLoc in selfMines)
+                {
+                    if (!selfDistFromCity.TryGetValue(mineLoc, out int curDist)) continue;
+                    int distAfterFree;
+                    bool helps;
+                    if (selfAlreadyOwnsRoute && selfDistWithoutRoute != null)
+                    {
+                        int distWithout = selfDistWithoutRoute.TryGetValue(mineLoc, out int dw) ? dw : 999;
+                        helps = curDist < distWithout;
+                        distAfterFree = curDist;
+                    }
+                    else
+                    {
+                        if (curDist <= 0 || selfMineDists == null || !selfMineDists.TryGetValue(mineLoc, out var toMine))
+                            continue;
+                        int bestViaFree = int.MaxValue;
+                        for (int i = 0; i < covered.Count; i++)
+                        {
+                            if (!selfDistFromCity.TryGetValue(covered[i], out int d1)) continue;
+                            for (int j = 0; j < covered.Count; j++)
+                            {
+                                if (i == j || !toMine.TryGetValue(covered[j], out int d2)) continue;
+                                int cand = d1 + d2;
+                                if (cand < bestViaFree) bestViaFree = cand;
+                            }
+                        }
+                        helps = bestViaFree < curDist;
+                        distAfterFree = bestViaFree;
+                    }
+
+                    if (!helps) continue;
+                    double mineRes = valueProfile != null
+                        ? EvaluateLocationResourceValue(view, mineLoc, valueProfile, effRound)
+                        : 3.0;
+                    if (mineRes <= 1e-6) continue;
+                    double profitRatio = Math.Max(0.25, Math.Min(1.0, (mineRes - distAfterFree * goldUnit * 0.45) / Math.Max(2.0, 2.0 * goldUnit)));
+                    savedMineCount++;
+                    if (profitRatio > bestOwnProfitRatio) bestOwnProfitRatio = profitRatio;
+                }
+
+                if (savedMineCount > 0)
+                {
+                    double multiMineBoost = savedMineCount >= 2 ? Math.Max(1.0, ft.RouteMultiMineSavingBoost) : 1.0;
+                    double harmWeight = Math.Max(0.0, valueProfile?.Profile?.OpponentHarmWeight ?? ft.OpponentHarmWeight);
+                    double denyOppMult = otherOwnersOnRoute > 0 ? (1.0 + harmWeight * Math.Max(0.0, ft.RouteDenyOppTollFactor)) : 1.0;
+                    ownActiveSaving = baseTollUnit * Math.Max(0.10, ft.RouteOwnActiveSavingScale) * bestOwnProfitRatio * multiMineBoost * denyOppMult * goldScale * horizon;
+                }
+            }
+
+            // B. 对手即时采集收租：尚未在本航道占子的对手，其远端矿点最短付费路径必经本航道
+            double oppActiveToll = 0.0;
+            var activeOppPayers = new HashSet<int>();
+            foreach (var kvCity in snap.PlayerCityById)
+            {
+                int oppPid = kvCity.Key;
+                if (oppPid <= 0 || oppPid == playerId) continue;
+                if (owners != null && owners.Contains(oppPid)) continue;
+                if (string.IsNullOrEmpty(kvCity.Value)) continue;
+                if (!snap.PlayerRemoteMines.TryGetValue(oppPid, out var oppMines) || oppMines.Count == 0) continue;
+                if (!snap.MinTollFromCity.TryGetValue(oppPid, out var oppDistFromCity)) continue;
+                if (!snap.MinTollToMine.TryGetValue(oppPid, out var oppMineDists)) continue;
+
+                double bestOppContrib = 0.0;
+                foreach (string mineLoc in oppMines)
+                {
+                    if (!oppDistFromCity.TryGetValue(mineLoc, out int curDist) || curDist < RouteTollService.RouteCostGoldVoucher)
+                        continue;
+                    if (!oppMineDists.TryGetValue(mineLoc, out var toMine)) continue;
+
+                    int bestViaFree = int.MaxValue;
+                    for (int i = 0; i < covered.Count; i++)
+                    {
+                        if (!oppDistFromCity.TryGetValue(covered[i], out int d1)) continue;
+                        for (int j = 0; j < covered.Count; j++)
+                        {
+                            if (i == j || !toMine.TryGetValue(covered[j], out int d2)) continue;
+                            int cand = d1 + d2;
+                            if (cand < bestViaFree) bestViaFree = cand;
+                        }
+                    }
+
+                    if (bestViaFree + RouteTollService.RouteCostGoldVoucher != curDist)
+                        continue;
+
+                    double mineRes = valueProfile != null
+                        ? EvaluateLocationResourceValue(view, mineLoc, valueProfile, effRound)
+                        : 3.0;
+                    if (mineRes < curDist * goldUnit * 0.55) continue;
+
+                    double certainty = curDist == RouteTollService.RouteCostGoldVoucher ? 1.0 : Math.Max(0.10, Math.Min(1.0, ft.RouteMultiHopTollCertainty));
+                    double oppProfitRatio = Math.Max(0.45, Math.Min(1.0, mineRes / Math.Max(2.0, curDist * goldUnit * 1.15)));
+                    double contrib = certainty * oppProfitRatio;
+                    if (contrib > bestOppContrib) bestOppContrib = contrib;
+                }
+
+                if (bestOppContrib > 0.0)
+                {
+                    activeOppPayers.Add(oppPid);
+                    oppActiveToll += baseTollUnit * Math.Max(0.10, ft.RouteOppActiveTollScale) * bestOppContrib * tollShare * slotFactor * goldScale * horizon;
+                }
+            }
+
+            // C. 潜在/未来城市交通分：仅当该玩家尚无即时采集流量且航道连通至少 2 个开放端点时给予折价前景分
+            double speculativeTraffic = 0.0;
+            if (openCount >= 2 && futureHorizon > 0.0)
+            {
+                if (playerId > 0 &&
+                    ownActiveSaving <= 1e-6 &&
+                    snap.PlayerCityById.TryGetValue(playerId, out string selfCitySpec) &&
+                    !string.IsNullOrEmpty(selfCitySpec) &&
+                    covered.Contains(selfCitySpec))
+                {
+                    bool hasOpenDestination = false;
+                    for (int i = 0; i < covered.Count; i++)
+                    {
+                        string locId = covered[i];
+                        if (string.Equals(locId, selfCitySpec, StringComparison.Ordinal) || oppCitySet.Contains(locId)) continue;
+                        try
+                        {
+                            var locDef = mapQuery.GetLocation(locId);
+                            if (locDef != null && !(locDef.IsRedZone && effRound < 4 && !snap.RevealedLocations.Contains(locId)))
+                            {
+                                hasOpenDestination = true;
+                                break;
+                            }
+                        }
+                        catch (ArgumentException) { }
+                    }
+                    if (hasOpenDestination)
+                    {
+                        speculativeTraffic += ft.RouteOwnCityTrafficWeight * Math.Max(0.0, ft.RouteSpecSelfTrafficScale) * goldScale * futureHorizon;
+                    }
+                }
+
+                foreach (var kvCity in snap.PlayerCityById)
+                {
+                    int oppPid = kvCity.Key;
+                    string oppCity = kvCity.Value;
+                    if (oppPid <= 0 || oppPid == playerId || string.IsNullOrEmpty(oppCity)) continue;
+                    if (owners != null && owners.Contains(oppPid)) continue;
+                    if (activeOppPayers.Contains(oppPid)) continue;
+                    if (!covered.Contains(oppCity)) continue;
+
+                    int oppRedDist = GetDistanceToRedZone(oppCity);
+                    bool leadsForward = false;
+                    for (int i = 0; i < covered.Count; i++)
+                    {
+                        string locId = covered[i];
+                        if (string.Equals(locId, oppCity, StringComparison.Ordinal)) continue;
+                        bool isUnrev = !snap.RevealedLocations.Contains(locId);
+                        try
+                        {
+                            var locDef = mapQuery.GetLocation(locId);
+                            if (locDef == null || (locDef.IsRedZone && effRound < 4 && isUnrev)) continue;
+                            if (GetDistanceToRedZone(locId) < oppRedDist || isUnrev)
+                            {
+                                leadsForward = true;
+                                break;
+                            }
+                        }
+                        catch (ArgumentException) { }
+                    }
+                    double dirScale = leadsForward
+                        ? Math.Max(0.0, ft.RouteSpecOppForwardScale)
+                        : Math.Max(0.0, ft.RouteSpecOppSideScale);
+                    speculativeTraffic += ft.RouteOppCityTrafficWeight * dirScale * tollShare * slotFactor * goldScale * futureHorizon;
+                }
+            }
+
+            // D. 航道基础活跃度分：仅对当前可通行（>=2 开放端点）航道生效；封闭死航道归 0，远离城矿的空白航道大幅压低
+            double baseTraffic = 0.0;
+            if (openCount >= 2)
+            {
+                if (revealedCount == 0 && !anyCityTouchesRoute)
+                {
+                    baseTraffic = ft.RouteBaseTrafficWeight * 0.12 * tollShare * goldScale * horizon * 0.5;
+                }
+                else
+                {
+                    double liveness = Math.Min(1.0, 0.35 + 0.25 * revealedCount);
+                    baseTraffic = ft.RouteBaseTrafficWeight * liveness * tollShare * goldScale * horizon * 0.45;
+                }
+            }
+
+            return ownActiveSaving + oppActiveToll + speculativeTraffic + baseTraffic;
         }
 
         private double EvaluateCityMoveNetValue(
@@ -1326,6 +2638,7 @@ namespace YC.AI.Tactical
             if (destActualRes > 1e-6)
             {
                 int ownCubesOnDest = 0;
+                int companyCubesOnDest = 0;
                 int totalCubesOnDest = 0;
                 var oppPlayersOnDest = new HashSet<int>();
                 if (view.Map?.Influences != null)
@@ -1334,9 +2647,16 @@ namespace YC.AI.Tactical
                     {
                         if (inf == null || inf.LocationId != destinationId) continue;
                         totalCubesOnDest++;
-                        if (inf.PlayerId == playerId) ownCubesOnDest++;
+                        if (EffectSpecValuationAnalyzer.IsCompanyInfluence(inf)) companyCubesOnDest++;
+                        else if (inf.PlayerId == playerId) ownCubesOnDest++;
                         else if (inf.PlayerId > 0) oppPlayersOnDest.Add(inf.PlayerId);
                     }
+                }
+                if (companyCubesOnDest > 0)
+                {
+                    var destCompFacts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, playerId, ft);
+                    for (int ci = 0; ci < destCompFacts.OpponentContractHolders.Count; ci++)
+                        oppPlayersOnDest.Add(destCompFacts.OpponentContractHolders[ci]);
                 }
 
                 if (destHighRatio > 0.0)
@@ -1350,8 +2670,47 @@ namespace YC.AI.Tactical
                 if (oppPlayersOnDest.Count > 0)
                 {
                     double denialWeight = ft.StrongholdOppDenialBase + ft.StrongholdOppDenialHarmSlope * Math.Max(0.0, valueProfile.Profile.OpponentHarmWeight);
-                    double oppCountFactor = Math.Min(2.3, oppPlayersOnDest.Count == 1 ? 1.0 : 1.0 + ft.StrongholdOppExtraSlope * (oppPlayersOnDest.Count - 1));
-                    strongholdAndDenialNet += destActualRes * effHorizon * denialWeight * oppCountFactor;
+                    double mineTierScale = destHighRatio > 0.0 ? 1.0 : Math.Max(0.0, ft.StrongholdOppDenialLowMineScale);
+                    double tollWeight = Math.Max(0.0, ft.StrongholdOppDenialTollWeight);
+                    double tollFloor = Math.Max(0.0, Math.Min(1.0, ft.StrongholdOppDenialTollFloor));
+                    double goldUnitNow = Math.Max(0.0, valueProfile.GetEffectiveUnitPrice(AssetValueKind.GoldVoucher, round));
+                    RouteTrafficSnapshot trafficSnap = tollWeight > 1e-6 ? GetOrBuildRouteTrafficSnapshot(view, valueProfile) : null;
+
+                    double maxOppRatio = 0.0;
+                    double sumOppRatios = 0.0;
+                    foreach (int oppPid in oppPlayersOnDest.OrderBy(id => id))
+                    {
+                        double oppRatio = 1.0;
+                        if (trafficSnap != null && oppPid > 0)
+                        {
+                            if (trafficSnap.PlayerCityById.TryGetValue(oppPid, out string oppCity) &&
+                                !string.IsNullOrEmpty(oppCity) &&
+                                !string.Equals(oppCity, destinationId, StringComparison.Ordinal))
+                            {
+                                if (trafficSnap.MinTollFromCity.TryGetValue(oppPid, out var oppDistMap) &&
+                                    oppDistMap.TryGetValue(destinationId, out int minToll) &&
+                                    minToll < 999)
+                                {
+                                    if (minToll > 0)
+                                    {
+                                        double oppTollCost = minToll * goldUnitNow * tollWeight;
+                                        oppRatio = Math.Max(tollFloor, Math.Min(1.0, (destActualRes - oppTollCost) / Math.Max(1.0, destActualRes)));
+                                    }
+                                }
+                                else
+                                {
+                                    oppRatio = tollFloor;
+                                }
+                            }
+                        }
+                        if (oppRatio > maxOppRatio) maxOppRatio = oppRatio;
+                        sumOppRatios += oppRatio;
+                    }
+
+                    double oppCountFactor = oppPlayersOnDest.Count == 1
+                        ? maxOppRatio
+                        : Math.Min(2.3, maxOppRatio + ft.StrongholdOppExtraSlope * Math.Max(0.0, sumOppRatios - maxOppRatio));
+                    strongholdAndDenialNet += destActualRes * effHorizon * denialWeight * oppCountFactor * mineTierScale;
                 }
             }
 
@@ -1423,17 +2782,35 @@ namespace YC.AI.Tactical
             double regionDelta = EvaluateCityMoveRegionControlDelta(view, playerId, curLocId, destinationId, valueProfile, round, regionSnapshots);
 
             // 通用地图拓扑势能：
-            // 1) R1-R3 向红区（IsRedZone）缩短 BFS 步数的定位势能
+            // 1) R1-R3 向红区（IsRedZone）缩短/远离 BFS 步数的对称定位势能，以及 R3 离开红区 1 步门户位时结合预计 R4 顺位的先手保护惩罚
             // 2) R4-R6 开放后驶入红区（或继续在未翻开红区开矿）的进红区势能，均由离线训练校准（已驻扎高价值矿点时不鼓励弃矿漫游）
             double redZoneBonus = 0.0;
             double approachWeight = valueProfile.Profile.RedZoneApproachPotential;
             if (round <= 3 && Math.Abs(approachWeight) > 1e-6 &&
                 redZoneDistances.TryGetValue(curLocId, out int curDist) &&
-                redZoneDistances.TryGetValue(destinationId, out int destDist) &&
-                curDist > destDist)
+                redZoneDistances.TryGetValue(destinationId, out int destDist))
             {
                 double roundRamp = round == 1 ? ft.RedApproachRampR1 : round == 2 ? ft.RedApproachRampR2 : ft.RedApproachRampR3;
-                redZoneBonus += (curDist - destDist) * approachWeight * roundRamp;
+                if (curDist > destDist)
+                {
+                    redZoneBonus += (curDist - destDist) * approachWeight * roundRamp;
+                }
+                else if (destDist > curDist && approachWeight > 1e-6)
+                {
+                    redZoneBonus -= (destDist - curDist) * approachWeight * roundRamp * Math.Max(0.0, ft.RedApproachRetreatPenaltyRatio);
+                }
+
+                if (round == 3 && curDist == 1 && destDist > 1 && approachWeight > 1e-6)
+                {
+                    double gatewayEntryWeight = Math.Max(0.0, valueProfile.Profile.RedZoneEntryBonus);
+                    if (gatewayEntryWeight > 1e-6 && HasLiveAdjacentRedZoneGateway(view, playerId, curLocId))
+                    {
+                        double orderFactor = ComputeProjectedNextRoundOrderFactor(view, playerId);
+                        double gatewayPenalty = gatewayEntryWeight *
+                            (Math.Max(0.0, ft.RedGatewayLeaveBasePenalty) + orderFactor * Math.Max(0.0, ft.RedGatewayLeaveFirstOrderBonus));
+                        redZoneBonus -= gatewayPenalty;
+                    }
+                }
             }
 
             double entryWeight = valueProfile.Profile.RedZoneEntryBonus;
@@ -1453,6 +2830,82 @@ namespace YC.AI.Tactical
             return harvestNet + eventAndRevealBonus + strongholdAndDenialNet + regionDelta + redZoneBonus + valueProfile.Profile.CityMoveBaseBonus;
         }
 
+        private bool HasLiveAdjacentRedZoneGateway(GameStateView view, int selfPlayerId, string curLocId)
+        {
+            if (string.IsNullOrEmpty(curLocId) || mapQuery == null) return false;
+            var otherCities = new HashSet<string>(StringComparer.Ordinal);
+            if (view?.Players != null)
+            {
+                foreach (var p in view.Players)
+                {
+                    if (p != null && p.PlayerId != selfPlayerId && !string.IsNullOrEmpty(p.CityLocationId))
+                        otherCities.Add(p.CityLocationId);
+                }
+            }
+            try
+            {
+                foreach (var adj in mapQuery.GetAdjacentLocations(curLocId))
+                {
+                    if (adj != null && adj.IsRedZone && adj.CanDockCity && !otherCities.Contains(adj.LocationId))
+                        return true;
+                }
+            }
+            catch (ArgumentException) { }
+            return false;
+        }
+
+        private static double ComputeProjectedNextRoundOrderFactor(GameStateView view, int playerId)
+        {
+            if (view == null || playerId <= 0) return 0.5;
+            List<int> order = null;
+            if (view.CurrentRoundPlayerOrder != null && view.CurrentRoundPlayerOrder.Count > 0)
+            {
+                order = view.CurrentRoundPlayerOrder;
+            }
+            else if (view.LaunchPlayerOrder != null && view.LaunchPlayerOrder.Count > 0)
+            {
+                order = RotatePlayerOrder(view.LaunchPlayerOrder, view.StartPlayerId);
+            }
+            else if (view.Players != null && view.Players.Count > 0)
+            {
+                var ids = new List<int>(view.Players.Count);
+                for (int i = 0; i < view.Players.Count; i++)
+                {
+                    if (view.Players[i] != null && view.Players[i].PlayerId > 0)
+                        ids.Add(view.Players[i].PlayerId);
+                }
+                order = RotatePlayerOrder(ids, view.StartPlayerId);
+            }
+
+            if (order == null || order.Count <= 1) return 1.0;
+            int idx = order.IndexOf(playerId);
+            if (idx < 0) return 0.5;
+            // 标准回合轮转下，下回合由当前顺位第 2 位（idx=1）起手，因此预计下回合 0-based 顺位为 (idx - 1 + n) % n
+            int n = order.Count;
+            int nextRank = (idx - 1 + n) % n;
+            return Math.Max(0.0, Math.Min(1.0, 1.0 - (double)nextRank / Math.Max(1, n - 1)));
+        }
+
+        private static List<int> RotatePlayerOrder(IReadOnlyList<int> source, int startPlayerId)
+        {
+            var result = new List<int>(source.Count);
+            if (source.Count == 0) return result;
+            int startIdx = 0;
+            for (int i = 0; i < source.Count; i++)
+            {
+                if (source[i] == startPlayerId)
+                {
+                    startIdx = i;
+                    break;
+                }
+            }
+            for (int offset = 0; offset < source.Count; offset++)
+            {
+                result.Add(source[(startIdx + offset) % source.Count]);
+            }
+            return result;
+        }
+
         private double EstimateUnrevealedLocationResourceValue(
             GameStateView view,
             MapLocationDefinition loc,
@@ -1470,8 +2923,8 @@ namespace YC.AI.Tactical
             if (!isRedEvent)
             {
                 double outerMult = loc.EventColor == EventColor.Yellow
-                    ? Math.Min(1.45, Math.Max(0.80, ft.UnrevealedYellowExpectedUnits * 0.60))
-                    : Math.Min(1.35, Math.Max(0.75, ft.UnrevealedGreenExpectedUnits * 0.65));
+                    ? Math.Min(3.20, Math.Max(0.20, ft.UnrevealedYellowExpectedUnits * 0.60))
+                    : Math.Min(2.80, Math.Max(0.15, ft.UnrevealedGreenExpectedUnits * 0.65));
                 return avgBasicUnit * outerMult;
             }
 
@@ -1513,7 +2966,7 @@ namespace YC.AI.Tactical
             }
 
             double nonPureRedAvg = (4.0 * oriUnit + 1.0 * ironUnit) / 3.0;
-            double redScale = Math.Min(1.15, Math.Max(0.75, ft.UnrevealedRedExpectedUnits * 0.45));
+            double redScale = Math.Min(2.60, Math.Max(0.25, ft.UnrevealedRedExpectedUnits * 0.45));
             return (pureProb * pureUnit + (1.0 - pureProb) * nonPureRedAvg) * redScale;
         }
 
@@ -1539,6 +2992,422 @@ namespace YC.AI.Tactical
             {
                 return 0.0;
             }
+        }
+
+        private double EvaluateEntranceLocationValue(
+            GameStateView view,
+            int playerId,
+            string destinationId,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            StrategicContext strategicContext,
+            GameContentDefinitions publicDefs = null)
+        {
+            if (string.IsNullOrEmpty(destinationId) || remainingHarvestRounds <= 0 || valueProfile == null || mapQuery == null)
+                return 0.0;
+
+            var ft = FT(valueProfile);
+            var prof = valueProfile.Profile;
+            double baseDest = EvaluateCityDestinationValue(view, playerId, destinationId, remainingHarvestRounds, valueProfile, round);
+
+            MapLocationDefinition locDef = null;
+            try { locDef = mapQuery.GetLocation(destinationId); } catch (ArgumentException) { }
+            if (locDef == null) return baseDest;
+
+            int rzDist = redZoneDistances.TryGetValue(destinationId, out int d) ? d : 4;
+            double rzFastScore = Math.Max(0.0, 4.0 - rzDist);
+
+            int adjCount = 0;
+            int forwardExitCount = 0;
+            int yellowAdjCount = 0;
+            var adjIds = new HashSet<string>(StringComparer.Ordinal);
+            var forwardExitIds = new HashSet<string>(StringComparer.Ordinal);
+            try
+            {
+                foreach (var adj in mapQuery.GetAdjacentLocations(destinationId))
+                {
+                    if (adj == null || string.IsNullOrEmpty(adj.LocationId)) continue;
+                    adjCount++;
+                    adjIds.Add(adj.LocationId);
+                    if (adj.EventColor == EventColor.Yellow) yellowAdjCount++;
+                    // 仅统计真正踏入中圈/红区方向（adjDist <= 2 且严格拉近红区）的有效推进出口，避免 B-01(dist=4) 邻接 5 个绿格(dist=3) 被误算成 5 个推进出口
+                    if (redZoneDistances.TryGetValue(adj.LocationId, out int adjDist) && adjDist < rzDist && adjDist <= 2)
+                    {
+                        forwardExitCount++;
+                        forwardExitIds.Add(adj.LocationId);
+                    }
+                }
+            }
+            catch (ArgumentException) { }
+
+            double hubScore = adjCount - 4.0;
+            int sameRegionRivalCount = 0;
+            double sameRegionPressure = 0.0;
+            double adjRivalPressure = 0.0;
+            double sharedForwardPressure = 0.0;
+            double twoHopRivalPressure = 0.0;
+            string locRegionId = locDef.RegionId ?? string.Empty;
+
+            // 1) 已入场城市（不可选位置）扩展分析：融合已落位对手的先后手顺序、所用企业家、自选企业及 1/2 跳走廊重叠
+            if (view?.Players != null)
+            {
+                foreach (var p in view.Players)
+                {
+                    if (p == null || p.PlayerId == playerId || string.IsNullOrEmpty(p.CityLocationId))
+                        continue;
+                    string rCity = p.CityLocationId;
+
+                    double rPickProgress = ComputeEntrancePickProgress(view, p.PlayerId);
+                    double rOrderLead = 1.0 - rPickProgress; // 首动=1.0，末动=0.0
+                    double orderMult = Math.Max(0.1, 1.0 + rOrderLead * ft.EntranceRivalOrderThreatScale);
+
+                    double rEpNbrDelta = 0.0;
+                    double rEpCorDelta = 0.0;
+                    if (prof?.EntrepreneurProfiles != null && prof.EntrepreneurProfiles.Count > 0)
+                    {
+                        string rEpId = ValueProfileFactory.ResolveEntrepreneurId(view, p.PlayerId, null);
+                        if (!string.IsNullOrEmpty(rEpId))
+                        {
+                            EntrepreneurLayer3Params rEp = null;
+                            if (!prof.EntrepreneurProfiles.TryGetValue(rEpId, out rEp))
+                                prof.EntrepreneurProfiles.TryGetValue("default", out rEp);
+                            if (rEp != null)
+                            {
+                                double rEpRed = rEp.EntranceRedRushBias + rEp.RouteStanceRedZoneBiasDelta * ft.EntranceEntRouteBiasScale;
+                                rEpCorDelta = rEpRed * ft.EntranceRivalEpCorridorScale;
+                                rEpNbrDelta = (rEp.EntranceRivalRepelBias + ft.EntranceFlankToNeighborThreat * rEp.EntranceFlankAloneBias) * ft.EntranceRivalEpNeighborScale;
+                            }
+                        }
+                    }
+
+                    double rEntNbrDelta = 0.0;
+                    double rEntCorDelta = 0.0;
+                    if (prof != null && Math.Abs(ft.EntranceRivalEntThreatScale) > 1e-9)
+                    {
+                        var rEntStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, p.PlayerId);
+                        if (rEntStates != null && rEntStates.Count > 0)
+                        {
+                            double sumR = 0.0, sumF = 0.0;
+                            int cnt = 0;
+                            foreach (var rst in rEntStates)
+                            {
+                                if (rst.Level <= 0 || string.IsNullOrEmpty(rst.DefId)) continue;
+                                var rov = prof.ResolveEnterpriseOverlay(rst.DefId);
+                                if (rov == null) continue;
+                                sumR += rov.EntranceRedRushBias + rov.RouteRedZoneBiasDelta * ft.EntranceEntRouteBiasScale;
+                                sumF += rov.EntranceFlankAloneBias;
+                                cnt++;
+                            }
+                            if (cnt > 0)
+                            {
+                                rEntCorDelta = (sumR / cnt) * ft.EntranceRivalEntThreatScale;
+                                rEntNbrDelta = (sumF / cnt) * ft.EntranceRivalEntThreatScale;
+                            }
+                        }
+                    }
+
+                    double rivalNbrWeight = Math.Max(0.1, Math.Min(4.0, orderMult + rEpNbrDelta + rEntNbrDelta));
+                    double rivalCorWeight = Math.Max(0.1, Math.Min(4.0, orderMult + rEpCorDelta + rEntCorDelta));
+
+                    bool isAdj = adjIds.Contains(rCity);
+                    if (isAdj)
+                    {
+                        adjRivalPressure += rivalNbrWeight;
+                    }
+                    else if (GetHopDistance(destinationId, rCity) == 2)
+                    {
+                        twoHopRivalPressure += rivalCorWeight;
+                    }
+
+                    try
+                    {
+                        var rLoc = mapQuery.GetLocation(rCity);
+                        if (rLoc != null && !string.IsNullOrEmpty(locRegionId) &&
+                            string.Equals(rLoc.RegionId, locRegionId, StringComparison.Ordinal))
+                        {
+                            sameRegionRivalCount++;
+                            sameRegionPressure += rivalNbrWeight;
+                        }
+                        if (forwardExitIds.Count > 0)
+                        {
+                            foreach (var rAdj in mapQuery.GetAdjacentLocations(rCity))
+                            {
+                                if (rAdj != null && forwardExitIds.Contains(rAdj.LocationId))
+                                {
+                                    sharedForwardPressure += rivalCorWeight;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch (ArgumentException) { }
+                }
+            }
+
+            // 2) 入场顺序：pickProgress = 0（首动/10金）.. 1（末动/18金）；orderSign = +1（首动）.. -1（末动）
+            double pickProgress = ComputeEntrancePickProgress(view, playerId);
+            double orderSign = 1.0 - 2.0 * pickProgress;
+
+            double redRushAxis = rzFastScore + 0.5 * forwardExitCount;
+            double flankAloneAxis = (sameRegionRivalCount == 0 ? 1.0 : -1.0) - 0.5 * hubScore - 0.5 * adjRivalPressure;
+
+            // 3) 本局在场企业（环境池）+ 自己选的企业（Level > 0，或回退 ActiveSeatEnterpriseOverlay）
+            double selfEntRedBias = 0.0;
+            double selfEntFlankBias = 0.0;
+            double tableEntRedBias = 0.0;
+            double tableEntFlankBias = 0.0;
+
+            var entStates = EnterpriseAndFacilityValuationService.GetPlayerEnterpriseStates(view, playerId);
+            if (entStates != null && entStates.Count > 0 && prof != null)
+            {
+                int selfCnt = 0;
+                int tableCnt = 0;
+                foreach (var st in entStates)
+                {
+                    if (string.IsNullOrEmpty(st.DefId)) continue;
+                    var ov = prof.ResolveEnterpriseOverlay(st.DefId);
+                    if (ov == null) continue;
+                    double rBias = ov.EntranceRedRushBias + ov.RouteRedZoneBiasDelta * ft.EntranceEntRouteBiasScale;
+                    double fBias = ov.EntranceFlankAloneBias;
+                    tableEntRedBias += rBias;
+                    tableEntFlankBias += fBias;
+                    tableCnt++;
+                    if (st.Level > 0)
+                    {
+                        selfEntRedBias += rBias;
+                        selfEntFlankBias += fBias;
+                        selfCnt++;
+                    }
+                }
+                if (tableCnt > 0)
+                {
+                    tableEntRedBias /= tableCnt;
+                    tableEntFlankBias /= tableCnt;
+                }
+                if (selfCnt > 0)
+                {
+                    selfEntRedBias /= selfCnt;
+                    selfEntFlankBias /= selfCnt;
+                }
+            }
+
+            if (Math.Abs(selfEntRedBias) <= 1e-9 && Math.Abs(selfEntFlankBias) <= 1e-9 && prof?.ActiveSeatEnterpriseOverlay != null)
+            {
+                var seatOv = prof.ActiveSeatEnterpriseOverlay;
+                selfEntRedBias = seatOv.EntranceRedRushBias + seatOv.RouteRedZoneBiasDelta * ft.EntranceEntRouteBiasScale;
+                selfEntFlankBias = seatOv.EntranceFlankAloneBias;
+            }
+
+            // 4) 本局可见城市样式（CityStyleStrategyOverlay + 通用结构需求）
+            double tableStyleRedBias = 0.0;
+            double tableStyleFlankBias = 0.0;
+            double styleReqDelta = 0.0;
+            var styleColorDemand = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            double styleColorDemandTotal = 0.0;
+
+            var publicStyleIds = view?.Decks?.PublicCityStyleSupplyIds;
+            if (publicStyleIds != null && publicStyleIds.Count > 0)
+            {
+                double styleOvWeightSum = 0.0;
+                double reqFacSum = 0.0;
+                int resolvedStyleCount = 0;
+                for (int i = 0; i < publicStyleIds.Count; i++)
+                {
+                    string rawStyleId = publicStyleIds[i];
+                    if (string.IsNullOrEmpty(rawStyleId)) continue;
+
+                    string resolvedStyleId = rawStyleId;
+                    if (OneStepCityStyleEvaluator.TryResolveCityStyleDefinition(view, rawStyleId, out var stDef, publicDefs) && stDef != null)
+                    {
+                        resolvedStyleId = stDef.CityStyleId;
+                        resolvedStyleCount++;
+                        int reqCnt = stDef.DeclarationRequirement?.RequiredFacilityCount ?? 0;
+                        if (reqCnt <= 0 && stDef.DeclarationRequirement?.RequiredPatternCells != null)
+                            reqCnt = stDef.DeclarationRequirement.RequiredPatternCells.Count;
+                        reqFacSum += reqCnt > 0 ? reqCnt : 2.5;
+
+                        double levelW = stDef.Level == 1 ? 1.5 : 1.0;
+                        var cells = stDef.DeclarationRequirement?.RequiredPatternCells;
+                        if (cells != null)
+                        {
+                            for (int ci = 0; ci < cells.Count; ci++)
+                            {
+                                var allowed = cells[ci]?.AllowedFacilityColors;
+                                if (allowed == null || allowed.Count == 0) continue;
+                                double perColorW = levelW / allowed.Count;
+                                for (int ai = 0; ai < allowed.Count; ai++)
+                                {
+                                    string col = allowed[ai];
+                                    if (string.IsNullOrEmpty(col)) continue;
+                                    styleColorDemand[col] = (styleColorDemand.TryGetValue(col, out double curW) ? curW : 0.0) + perColorW;
+                                    styleColorDemandTotal += perColorW;
+                                }
+                            }
+                        }
+                    }
+
+                    if (prof?.ActiveCityStyleProfiles != null && prof.ActiveCityStyleProfiles.Count > 0)
+                    {
+                        var sov = prof.ResolveCityStyleOverlay(resolvedStyleId);
+                        if (sov != null)
+                        {
+                            double w = Math.Max(0.35, Math.Min(2.0, 1.0 + sov.TargetPlanPriorityBias * 0.03));
+                            tableStyleRedBias += w * (sov.EntranceRedRushBias + sov.RouteRedZoneBiasDelta * ft.EntranceStyleRouteToRedWeight);
+                            tableStyleFlankBias += w * (sov.EntranceFlankAloneBias + sov.BoardBuildTempoDelta * ft.EntranceStyleTempoToFlankWeight);
+                            styleOvWeightSum += w;
+                        }
+                    }
+                }
+                if (styleOvWeightSum > 1e-9)
+                {
+                    tableStyleRedBias /= styleOvWeightSum;
+                    tableStyleFlankBias /= styleOvWeightSum;
+                }
+                if (resolvedStyleCount > 0)
+                {
+                    styleReqDelta = (reqFacSum / resolvedStyleCount) - 2.5;
+                }
+            }
+
+            // 5) 初始设施供应区（6 张明牌设施的廉价度、样式配色契合度、入场节奏密度与基础矿产渴求度，官方与 DIY 通用）
+            double facAffordDelta = 0.0;
+            double facStyleSynDelta = 0.0;
+            double facEntryDelta = 0.0;
+            double facBasicDelta = 0.0;
+
+            var publicFacilityIds = view?.Decks?.PublicFacilitySupplyIds;
+            if (publicFacilityIds != null && publicFacilityIds.Count > 0)
+            {
+                double affordSum = 0.0;
+                double basicShareSum = 0.0;
+                double entryCount = 0.0;
+                double styleSynSum = 0.0;
+                int resolvedFacCount = 0;
+                for (int i = 0; i < publicFacilityIds.Count; i++)
+                {
+                    string rawFacId = publicFacilityIds[i];
+                    if (string.IsNullOrEmpty(rawFacId)) continue;
+                    if (!OneStepCityStyleEvaluator.TryResolveFacilityDefinition(view, rawFacId, out var fdef, publicDefs) || fdef == null)
+                        continue;
+
+                    resolvedFacCount++;
+                    var rc = fdef.ResourceCost;
+                    int basicCost = rc != null
+                        ? Math.Max(0, rc.Originium)
+                          + Math.Max(0, rc.OriginiumShard)
+                          + Math.Max(0, rc.Iron)
+                          + Math.Max(0, rc.PureOriginium) * 3
+                        : 0;
+                    int goldCost = Math.Max(0, fdef.GoldVoucherCost);
+                    double totalEffCost = goldCost + basicCost * 3.0;
+                    double affordDenom = Math.Max(6.0, ft.EntranceFacAffordNormDenom);
+                    affordSum += Math.Max(0.0, Math.Min(1.0, 1.0 - totalEffCost / affordDenom));
+                    basicShareSum += totalEffCost > 1e-6 ? (basicCost * 3.0) / totalEffCost : 0.0;
+                    bool isEntry = fdef.HasEntryEffect ||
+                        (fdef.Keywords != null && fdef.Keywords.Any(k => string.Equals(k, "entry", StringComparison.OrdinalIgnoreCase)));
+                    if (isEntry) entryCount += 1.0;
+
+                    if (styleColorDemandTotal > 1e-6)
+                    {
+                        string fColor = fdef.Color ?? string.Empty;
+                        if (string.Equals(fColor, "rainbow", StringComparison.OrdinalIgnoreCase))
+                        {
+                            styleSynSum += 1.0;
+                        }
+                        else if (!string.IsNullOrEmpty(fColor) && styleColorDemand.TryGetValue(fColor, out double cDemand))
+                        {
+                            // 单色在 3 色池均值为 ~0.33，乘以可训练协同倍率并截断到 1.0 得到 [0, 1] 契合度
+                            styleSynSum += Math.Min(1.0, (cDemand / styleColorDemandTotal) * Math.Max(0.25, ft.EntranceFacStyleSynMult));
+                        }
+                    }
+                }
+
+                if (resolvedFacCount > 0)
+                {
+                    facAffordDelta = (affordSum / resolvedFacCount) - 0.50;
+                    facBasicDelta = (basicShareSum / resolvedFacCount) - 0.55;
+                    facEntryDelta = (entryCount / resolvedFacCount) - 0.35;
+                    if (styleColorDemandTotal > 1e-6)
+                    {
+                        facStyleSynDelta = (styleSynSum / resolvedFacCount) - 0.50;
+                    }
+                }
+            }
+
+            // 6) 自己所用企业家入场倾向（直接读 ActiveEntrepreneurTuning，或按 ResolveEntrepreneurId 回退）
+            double epRedBias = 0.0;
+            double epFlankBias = 0.0;
+            var epTuning = prof?.ActiveEntrepreneurTuning;
+            if (epTuning == null && prof?.EntrepreneurProfiles != null && prof.EntrepreneurProfiles.Count > 0)
+            {
+                string epId = ValueProfileFactory.ResolveEntrepreneurId(view, playerId, strategicContext);
+                if (!string.IsNullOrEmpty(epId))
+                {
+                    if (!prof.EntrepreneurProfiles.TryGetValue(epId, out epTuning))
+                        prof.EntrepreneurProfiles.TryGetValue("default", out epTuning);
+                }
+            }
+            if (epTuning != null)
+            {
+                epRedBias = epTuning.EntranceRedRushBias + epTuning.RouteStanceRedZoneBiasDelta * ft.EntranceEntRouteBiasScale;
+                epFlankBias = epTuning.EntranceFlankAloneBias;
+            }
+
+            double combinedRedBias = selfEntRedBias
+                                   + tableEntRedBias * ft.EntranceTableEntRedScale
+                                   + tableStyleRedBias * ft.EntranceTableStyleRedScale
+                                   + epRedBias * ft.EntrepreneurEntranceRedRushScale
+                                   + facAffordDelta * ft.EntranceFacAffordRedWeight
+                                   + facStyleSynDelta * ft.EntranceFacStyleSynRedWeight
+                                   + facEntryDelta * ft.EntranceFacEntryRedWeight;
+            double combinedFlankBias = selfEntFlankBias
+                                     + tableEntFlankBias * ft.EntranceTableEntCrowdScale
+                                     + tableStyleFlankBias * ft.EntranceTableStyleFlankScale
+                                     + epFlankBias * ft.EntrepreneurEntranceFlankScale
+                                     + facAffordDelta * ft.EntranceFacAffordFlankWeight
+                                     + facStyleSynDelta * ft.EntranceFacStyleSynFlankWeight
+                                     + styleReqDelta * ft.EntranceStyleReqFlankWeight;
+            double yellowBasicAxis = yellowAdjCount - 1.5;
+
+            return baseDest
+                 + rzFastScore * ft.EntranceRedDistWeight
+                 + forwardExitCount * ft.EntranceForwardExitWeight
+                 + yellowAdjCount * ft.EntranceYellowAdjWeight
+                 + hubScore * ft.EntranceHubDegreeWeight
+                 - sameRegionPressure * ft.EntranceSameRegionRivalPenalty
+                 - adjRivalPressure * ft.EntranceAdjRivalPenalty
+                 - sharedForwardPressure * ft.EntranceSharedExitRivalPenalty
+                 - twoHopRivalPressure * ft.EntranceTwoHopRivalPenalty
+                 + orderSign * redRushAxis * ft.EntranceOrderRedBiasSlope
+                 + orderSign * hubScore * ft.EntranceOrderHubBiasSlope
+                 - pickProgress * (sameRegionPressure + 0.5 * adjRivalPressure) * ft.EntranceOrderAvoidRivalSlope
+                 + combinedRedBias * redRushAxis
+                 + combinedFlankBias * flankAloneAxis
+                 + facBasicDelta * yellowBasicAxis * ft.EntranceFacBasicDemandYellowWeight;
+        }
+
+        private static double ComputeEntrancePickProgress(GameStateView view, int playerId)
+        {
+            if (view == null || playerId <= 0) return 0.5;
+            List<int> order = null;
+            if (view.LaunchPlayerOrder != null && view.LaunchPlayerOrder.Count > 0)
+                order = view.LaunchPlayerOrder;
+            else if (view.CurrentRoundPlayerOrder != null && view.CurrentRoundPlayerOrder.Count > 0)
+                order = view.CurrentRoundPlayerOrder;
+            else if (view.Players != null && view.Players.Count > 0)
+            {
+                order = new List<int>(view.Players.Count);
+                for (int i = 0; i < view.Players.Count; i++)
+                {
+                    if (view.Players[i] != null && view.Players[i].PlayerId > 0)
+                        order.Add(view.Players[i].PlayerId);
+                }
+            }
+            if (order == null || order.Count <= 1) return 0.0;
+            int idx = order.IndexOf(playerId);
+            if (idx < 0) return 0.5;
+            return Math.Max(0.0, Math.Min(1.0, (double)idx / Math.Max(1, order.Count - 1)));
         }
 
         private double EvaluateCityDestinationValue(
@@ -1648,6 +3517,10 @@ namespace YC.AI.Tactical
                 var roads = new HashSet<string>(view.Map?.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
                 int spareAfterDeparture = Math.Max(0, (self?.InfluenceSupply ?? 0) - (string.IsNullOrEmpty(selfCity) ? 0 : 1));
                 double cityMoveStaticRef = valueProfile.GetEffectValue("city.move", round);
+                double cityMoveLayer1Ref = valueProfile.GetEffectReferenceValue("city.move");
+                double cityMoveBaselineToDeduct = (summary.CityMovePlaceholderAdded > 0.0 || summary.BonusCityMoveCount > 0)
+                    ? (summary.CityMovePlaceholderAdded + summary.BonusCityMoveCount * cityMoveLayer1Ref)
+                    : (summary.UnboundCityMoveCount * cityMoveStaticRef);
 
                 if (summary.UnboundCityMoveCount >= 2 && !string.IsNullOrEmpty(selfCity))
                 {
@@ -1703,7 +3576,7 @@ namespace YC.AI.Tactical
                     {
                         return -25.0;
                     }
-                    total += (bestPairVal - summary.UnboundCityMoveCount * cityMoveStaticRef);
+                    total += (bestPairVal - cityMoveBaselineToDeduct);
                     movedCityDest = bestPairDest;
                 }
                 else
@@ -1740,7 +3613,7 @@ namespace YC.AI.Tactical
                         return -25.0;
                     }
 
-                    total += (bestMoveSpatial - cityMoveStaticRef);
+                    total += (bestMoveSpatial - cityMoveBaselineToDeduct);
                     movedCityDest = bestDest;
 
                     // 若伴随额外自由放子/航道铺子，匹配对应航道空槽净空间增量（扣除第一层静态底价防重复计价）
@@ -1787,7 +3660,10 @@ namespace YC.AI.Tactical
                 }
                 if (!double.IsNegativeInfinity(bestExplore))
                 {
-                    total += (bestExplore - 10.0);
+                    double explorePlaceholder = summary.ExplorePlaceholderAdded > 0.0
+                        ? (summary.ExplorePlaceholderAdded / Math.Max(1, summary.UnboundExploreCount))
+                        : FT(valueProfile).ExploreFlatMechanismValue;
+                    total += (bestExplore - explorePlaceholder);
                 }
             }
 
@@ -1798,14 +3674,24 @@ namespace YC.AI.Tactical
                 total += EvaluateBestUnboundSlotPlacements(view, playerId, purePlaceCount, remainingHarvestRounds, valueProfile, round, regionSnapshots);
             }
 
-            // 4. 未定目标替换 / 移除对手影响力（返回相对第一层静态底价的净空间增量）
+            // 4. 未定目标替换 / 移除对手影响力（返回相对第一层静态底价的净空间增量；对手持约时同步计入岩蹄标记目标）
             if (summary.SelfDelta.ReplaceInfluenceCount > 0 && view.Map?.Influences != null)
             {
                 double replaceRef = valueProfile.GetEffectValue("influence.replace", round);
+                var repFacts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, playerId, FT(valueProfile));
                 var repScores = new List<double>();
                 foreach (var inf in view.Map.Influences)
                 {
-                    if (inf == null || inf.PlayerId <= 0 || inf.PlayerId == playerId || inf.OwnerSubject?.SubjectType == "company") continue;
+                    if (inf == null) continue;
+                    bool isComp = EffectSpecValuationAnalyzer.IsCompanyInfluence(inf);
+                    if (isComp)
+                    {
+                        if (repFacts.OpponentContractHolders.Count == 0) continue;
+                    }
+                    else if (inf.PlayerId <= 0 || inf.PlayerId == playerId)
+                    {
+                        continue;
+                    }
                     double rv = EvaluateInfluenceReplaceValue(view, playerId, inf.InfluenceId ?? inf.SlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                     if (rv > 0.0) repScores.Add(rv);
                 }
@@ -1822,11 +3708,21 @@ namespace YC.AI.Tactical
             {
                 double removeRef = valueProfile.GetEffectValue("influence.remove", round);
                 bool canBenefitFromSelfRem = (valueProfile?.DynamicPricing?.RemoveOwnTriggerBonusPerUse ?? 0.0) > 0.0;
+                var remFacts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, playerId, FT(valueProfile));
                 var remScores = new List<double>();
                 foreach (var inf in view.Map.Influences)
                 {
-                    if (inf == null || inf.PlayerId <= 0 || inf.OwnerSubject?.SubjectType == "company") continue;
-                    if (inf.PlayerId == playerId && !canBenefitFromSelfRem) continue;
+                    if (inf == null) continue;
+                    bool isComp = EffectSpecValuationAnalyzer.IsCompanyInfluence(inf);
+                    if (isComp)
+                    {
+                        if (remFacts.OpponentContractHolders.Count == 0) continue;
+                    }
+                    else
+                    {
+                        if (inf.PlayerId <= 0) continue;
+                        if (inf.PlayerId == playerId && !canBenefitFromSelfRem) continue;
+                    }
                     double rv = EvaluateInfluenceRemovalValue(view, playerId, inf.InfluenceId ?? inf.SlotId, remainingHarvestRounds, valueProfile, round, regionSnapshots);
                     if (rv > 0.0) remScores.Add(rv);
                 }
@@ -1844,6 +3740,12 @@ namespace YC.AI.Tactical
             if (summary.SelfDelta.MoveInfluenceCount > 0)
             {
                 total += EvaluateBestUnboundInfluenceMoves(view, playerId, summary.SelfDelta.MoveInfluenceCount, remainingHarvestRounds, valueProfile, round, regionSnapshots);
+            }
+
+            // 6. 未定目标移动岩蹄安保公司影响力（例如岩蹄 L1 移 2 枚 / L4 移 1 枚）：按盘面真实公司标记与合法空槽重算净空间增量
+            if (summary.CompanyMoveInfluenceCount > 0)
+            {
+                total += EvaluateBestUnboundCompanyInfluenceMoves(view, playerId, summary.CompanyMoveInfluenceCount, remainingHarvestRounds, valueProfile, round, regionSnapshots);
             }
 
             return total;
@@ -2021,6 +3923,150 @@ namespace YC.AI.Tactical
             if (matched < count)
             {
                 sum -= (count - matched) * moveRef;
+            }
+            return sum;
+        }
+
+        private double EvaluateBestUnboundCompanyInfluenceMoves(
+            GameStateView view,
+            int playerId,
+            int count,
+            int remainingHarvestRounds,
+            ValueProfileService valueProfile,
+            int round,
+            Dictionary<string, RegionControlObservation> regionSnapshots)
+        {
+            if (count <= 0 || view?.Map == null || mapQuery?.Map == null) return 0.0;
+
+            var ftMove = FT(valueProfile);
+            var facts = EffectSpecValuationAnalyzer.InspectCompanyInfluenceBoard(view, playerId, ftMove);
+            double moveRef = valueProfile.GetEffectValue("influence.move", round);
+            double sharedRatio = ftMove.SharedCompanyInfluencePlaceRatio;
+            double moveScale = (facts.SelfHasContract || facts.OpponentContractHolders.Count > 0)
+                ? ftMove.CompanyMoveActiveScale
+                : (facts.RemainingContractsInPool > 0
+                    ? (ftMove.CompanyMoveProspectBase + ftMove.CompanyMoveProspectSlope * facts.SelfContractProspectWeight)
+                    : ftMove.CompanyMoveNoContractScale);
+            double staticPlaceholderPerMove = moveRef * sharedRatio * moveScale;
+
+            var companyInfs = view.Map.Influences?
+                .Where(EffectSpecValuationAnalyzer.IsCompanyInfluence)
+                .ToList() ?? new List<InfluencePlacementView>();
+            if (companyInfs.Count == 0)
+            {
+                return -count * staticPlaceholderPerMove;
+            }
+
+            var occupied = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var inf in view.Map.Influences)
+            {
+                if (inf != null && !string.IsNullOrEmpty(inf.SlotId))
+                    occupied.Add(inf.SlotId);
+            }
+            var dockedCities = new HashSet<string>(StringComparer.Ordinal);
+            if (view.Players != null)
+            {
+                foreach (var p in view.Players)
+                {
+                    if (p != null && !string.IsNullOrEmpty(p.CityLocationId))
+                        dockedCities.Add(p.CityLocationId);
+                }
+            }
+            var resourceLocs = new HashSet<string>(StringComparer.Ordinal);
+            if (view.Map.ResourceTokens != null)
+            {
+                foreach (var t in view.Map.ResourceTokens)
+                {
+                    if (t != null && !string.IsNullOrEmpty(t.LocationId))
+                        resourceLocs.Add(t.LocationId);
+                }
+            }
+            var roads = new HashSet<string>(view.Map.RoadRouteIds ?? new List<string>(), StringComparer.Ordinal);
+
+            var destSlots = new List<string>();
+            if (mapQuery.Map.Locations != null)
+            {
+                foreach (var loc in mapQuery.Map.Locations)
+                {
+                    if (loc == null || !resourceLocs.Contains(loc.LocationId) || dockedCities.Contains(loc.LocationId)) continue;
+                    for (int idx = 0; idx < loc.InfluenceSlotCount; idx++)
+                    {
+                        string sid = InfluenceService.GetLocationSlotId(loc.LocationId, idx);
+                        if (!occupied.Contains(sid)) { destSlots.Add(sid); break; }
+                    }
+                }
+            }
+            if (facts.ContractHolders.Count > 0 && mapQuery.Map.Routes != null)
+            {
+                // 同区域内的不同航道空槽对公司标记仅提供相同的 2:1 区控价值，每区最多保留 count 个代表空槽即可等价
+                var routeSlotsPerRegion = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var route in mapQuery.Map.Routes)
+                {
+                    if (route == null || roads.Contains(route.RouteId)) continue;
+                    var routeRegion = ResolveRegionForRoute(route.RouteId);
+                    string regKey = routeRegion?.RegionId ?? string.Empty;
+                    if (routeSlotsPerRegion.TryGetValue(regKey, out int existingCnt) && existingCnt >= count)
+                        continue;
+                    for (int idx = 0; idx < route.InfluenceSlotCount; idx++)
+                    {
+                        string sid = InfluenceService.GetRouteSlotId(route.RouteId, idx);
+                        if (!occupied.Contains(sid))
+                        {
+                            destSlots.Add(sid);
+                            routeSlotsPerRegion[regKey] = existingCnt + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (destSlots.Count == 0)
+                return -count * staticPlaceholderPerMove;
+
+            var usedInf = new HashSet<int>();
+            var usedDest = new HashSet<int>();
+            double sum = 0.0;
+            int matched = 0;
+            int steps = Math.Min(count, Math.Min(companyInfs.Count, destSlots.Count));
+            for (int s = 0; s < steps; s++)
+            {
+                int bestInfIdx = -1;
+                int bestDestIdx = -1;
+                double bestVal = 0.0;
+                for (int ii = 0; ii < companyInfs.Count; ii++)
+                {
+                    if (usedInf.Contains(ii)) continue;
+                    for (int di = 0; di < destSlots.Count; di++)
+                    {
+                        if (usedDest.Contains(di)) continue;
+                        string destSlot = destSlots[di];
+                        if (string.Equals(destSlot, companyInfs[ii].SlotId, StringComparison.Ordinal)) continue;
+                        double mv = EvaluateCompanyInfluenceMoveValue(view, playerId, companyInfs[ii], destSlot, remainingHarvestRounds, valueProfile, round, regionSnapshots, facts);
+                        if (mv > bestVal)
+                        {
+                            bestVal = mv;
+                            bestInfIdx = ii;
+                            bestDestIdx = di;
+                        }
+                    }
+                }
+                if (bestInfIdx < 0) break;
+                usedInf.Add(bestInfIdx);
+                usedDest.Add(bestDestIdx);
+                double discount = matched == 0 ? 1.0 : FT(valueProfile).UnboundMultiInfluenceDiscount;
+                double defaultMoveScale = (facts.SelfHasContract || facts.OpponentContractHolders.Count > 0)
+                    ? 0.65
+                    : (facts.RemainingContractsInPool > 0
+                        ? Math.Max(0.05, 0.20 + 0.45 * facts.SelfContractProspectWeight)
+                        : 0.05);
+                double spatialMoveMult = Math.Max(0.10, Math.Min(3.0, moveScale / defaultMoveScale));
+                sum += Math.Max(-staticPlaceholderPerMove, bestVal * spatialMoveMult * discount - staticPlaceholderPerMove);
+                matched++;
+            }
+
+            if (matched < count)
+            {
+                sum -= (count - matched) * staticPlaceholderPerMove;
             }
             return sum;
         }

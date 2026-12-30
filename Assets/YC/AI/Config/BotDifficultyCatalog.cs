@@ -30,6 +30,13 @@ namespace YC.AI.Config
         Auto        // 交由第三层 StrategicContext 根据地图、红区拥挤度、碎片与样式进度动态自主决策
     }
 
+    public enum BotHardModelPresetId
+    {
+        Balanced,   // 12-29 14h S1 #1 A_ema（均衡稳健，困难默认）
+        Aggressive, // 12-29 14h S2 优胜 hof_Aema_g036（强压对抗）
+        Farming     // 12-26 20h 冠军 A_ema（高分经营）
+    }
+
     [Serializable]
     public sealed class BotParameterBundle
     {
@@ -116,6 +123,10 @@ namespace YC.AI.Config
 
                 case BotDifficultyId.Hard:
                 default:
+                    if (route == BotRouteStrategyId.Auto)
+                    {
+                        ValueProfileFactory.ApplyEnterpriseBalancedPreset(profile);
+                    }
                     opts.EnableConversionCurve = true;
                     opts.EnableLocalSpatialEval = true;
                     opts.EnableOneStepStyleEval = true;
@@ -216,6 +227,95 @@ namespace YC.AI.Config
             ApplyEffectOverrides(bundle.ValueProfile, effectValueOverrides);
             string policyId = string.IsNullOrWhiteSpace(customPolicyId)
                 ? $"{bundle.DifficultyId}_{bundle.RouteStrategyId}"
+                : customPolicyId;
+            return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, policyId);
+        }
+
+        public static BotHardModelPresetId MapHardPresetFromRoomStyle(string relationStyleId)
+        {
+            if (string.Equals(relationStyleId, "vindictive", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(relationStyleId, "aggressive", StringComparison.OrdinalIgnoreCase))
+            {
+                return BotHardModelPresetId.Aggressive;
+            }
+            if (string.Equals(relationStyleId, "neutral", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(relationStyleId, "farming", StringComparison.OrdinalIgnoreCase))
+            {
+                return BotHardModelPresetId.Farming;
+            }
+            return BotHardModelPresetId.Balanced;
+        }
+
+        public static string RoomStyleFromHardPreset(BotHardModelPresetId preset)
+        {
+            switch (preset)
+            {
+                case BotHardModelPresetId.Aggressive:
+                    return "vindictive";
+                case BotHardModelPresetId.Farming:
+                    return "neutral";
+                default:
+                    return "balanced";
+            }
+        }
+
+        public static bool TryResolveHardPresetByProfileVersion(string profileVersion, out BotHardModelPresetId preset)
+        {
+            if (string.Equals(profileVersion, ValueProfileFactory.EnterpriseAggressiveVersion, StringComparison.Ordinal))
+            {
+                preset = BotHardModelPresetId.Aggressive;
+                return true;
+            }
+            if (string.Equals(profileVersion, ValueProfileFactory.EnterpriseFarmingVersion, StringComparison.Ordinal))
+            {
+                preset = BotHardModelPresetId.Farming;
+                return true;
+            }
+            if (string.Equals(profileVersion, ValueProfileFactory.EnterpriseBalancedVersion, StringComparison.Ordinal))
+            {
+                preset = BotHardModelPresetId.Balanced;
+                return true;
+            }
+            preset = BotHardModelPresetId.Balanced;
+            return false;
+        }
+
+        public static BotParameterBundle CreateHardPresetBundle(
+            BotHardModelPresetId preset,
+            BotRouteStrategyId route = BotRouteStrategyId.Auto)
+        {
+            var bundle = CreateBundle(BotDifficultyId.Hard, BotRelationStyleId.Balanced, route);
+            switch (preset)
+            {
+                case BotHardModelPresetId.Aggressive:
+                    ValueProfileFactory.ApplyEnterpriseAggressivePreset(bundle.ValueProfile);
+                    break;
+                case BotHardModelPresetId.Farming:
+                    ValueProfileFactory.ApplyEnterpriseFarmingPreset(bundle.ValueProfile);
+                    break;
+                case BotHardModelPresetId.Balanced:
+                default:
+                    ValueProfileFactory.ApplyEnterpriseBalancedPreset(bundle.ValueProfile);
+                    break;
+            }
+            bundle.StyleId = RoomStyleFromHardPreset(preset);
+            return bundle;
+        }
+
+        public static IBotPolicy CreateHardPresetPolicy(
+            BotHardModelPresetId preset,
+            BotRouteStrategyId route,
+            IMapQueryService mapQuery,
+            IDictionary<string, double> effectValueOverrides = null,
+            string customPolicyId = null)
+        {
+            var bundle = CreateHardPresetBundle(preset, route);
+            ApplyEffectOverrides(bundle.ValueProfile, effectValueOverrides);
+            string presetTag = preset == BotHardModelPresetId.Aggressive ? "aggressive"
+                : preset == BotHardModelPresetId.Farming ? "farming"
+                : "balanced";
+            string policyId = string.IsNullOrWhiteSpace(customPolicyId)
+                ? $"hard_{presetTag}_{bundle.RouteStrategyId}"
                 : customPolicyId;
             return new TacticalDecisionService(mapQuery, bundle.ValueProfile, bundle.ScoringOptions, policyId);
         }

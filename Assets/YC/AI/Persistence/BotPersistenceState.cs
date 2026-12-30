@@ -62,7 +62,10 @@ namespace YC.AI.Persistence
                 var cfg = configLookup?.Invoke(kv.Key);
                 string diff = cfg != null ? cfg.Difficulty.ToString().ToLowerInvariant()
                     : (metaLookup != null ? metaLookup(kv.Key).Diff : (rt.Policy?.PolicyId ?? "hard"));
-                string style = cfg != null ? cfg.Style.ToString().ToLowerInvariant()
+                string style = cfg != null
+                    ? (cfg.Difficulty == BotDifficultyId.Hard && cfg.UseHardPreset
+                        ? BotDifficultyCatalog.RoomStyleFromHardPreset(cfg.HardPreset)
+                        : cfg.Style.ToString().ToLowerInvariant())
                     : (metaLookup != null ? metaLookup(kv.Key).Style : "balanced");
                 int seed = cfg != null ? cfg.BotRngSeed
                     : (metaLookup != null ? metaLookup(kv.Key).Seed : kv.Key * 1009);
